@@ -204,6 +204,16 @@ struct GeneralSettings: View {
                         label: { $0.label }
                     )
                 }
+                SettingsRow("Language", detail: "Choose the interface language for PiCode.") {
+                    Dropdown(
+                        selection: Binding(
+                            get: { state.preferences.language },
+                            set: { state.preferences.language = $0; state.preferences.persist() }
+                        ),
+                        values: AppLanguage.allCases,
+                        label: { $0.displayName }
+                    )
+                }
                 SettingsRow("Reduce motion", detail: "Overrides the system setting for PiCode's animations only.") {
                     Toggle("", isOn: Binding(
                         get: { state.preferences.reducedMotionOverride ?? false },

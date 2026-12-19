@@ -29,9 +29,9 @@ final class PreferencesStore {
         }
         var label: String {
             switch self {
-            case .system: return "System"
-            case .light: return "Light"
-            case .dark: return "Dark"
+            case .system: return L10n.string("System")
+            case .light: return L10n.string("Light")
+            case .dark: return L10n.string("Dark")
             }
         }
     }
@@ -43,13 +43,14 @@ final class PreferencesStore {
         var id: String { rawValue }
         var label: String {
             switch self {
-            case .returnKey: return "Return sends, Shift-Return adds a line"
-            case .commandReturn: return "Command-Return sends, Return adds a line"
+            case .returnKey: return L10n.string("Return sends, Shift-Return adds a line")
+            case .commandReturn: return L10n.string("Command-Return sends, Return adds a line")
             }
         }
     }
 
     var appearance: Appearance
+    var language: AppLanguage
     var sendKey: SendKey
     var showInspector: Bool
     var showSidebar: Bool
@@ -90,9 +91,17 @@ final class PreferencesStore {
 
     private let defaults: UserDefaults
 
+    var effectiveLocale: Locale {
+        _ = language
+        return AppLocalization.effectiveLocale
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         appearance = Appearance(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
+        let storedLanguage = AppLanguage(rawValue: defaults.string(forKey: AppLocalization.preferenceKey) ?? "") ?? .system
+        language = storedLanguage
+        AppLocalization.setLanguage(storedLanguage)
         sendKey = SendKey(rawValue: defaults.string(forKey: Keys.sendKey) ?? "") ?? .returnKey
         showInspector = defaults.object(forKey: Keys.showInspector) as? Bool ?? true
         showSidebar = defaults.object(forKey: Keys.showSidebar) as? Bool ?? true
@@ -126,6 +135,7 @@ final class PreferencesStore {
 
     func persist() {
         defaults.set(appearance.rawValue, forKey: Keys.appearance)
+        AppLocalization.apply(language, to: defaults)
         defaults.set(sendKey.rawValue, forKey: Keys.sendKey)
         defaults.set(showInspector, forKey: Keys.showInspector)
         defaults.set(showSidebar, forKey: Keys.showSidebar)

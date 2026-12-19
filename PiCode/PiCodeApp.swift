@@ -27,6 +27,7 @@ struct PiCodeApp: App {
             RootView(state: state)
                 .frame(minWidth: 900, minHeight: 560)
                 .preferredColorScheme(state.preferences.appearance.colorScheme)
+                .environment(\.locale, state.preferences.effectiveLocale)
         }
         // The content column draws its own header, so the window draws no title
         // bar or toolbar above it: the content runs to the top of the window and
@@ -45,6 +46,7 @@ struct PiCodeCommands: Commands {
     let state: AppState
 
     var body: some Commands {
+        let _ = state.preferences.language
         CommandGroup(replacing: .newItem) {
             Button(PaletteCommand.newSession.title) { state.run(.newSession) }
                 .keyboardShortcut("n", modifiers: .command)
@@ -61,7 +63,7 @@ struct PiCodeCommands: Commands {
                 .keyboardShortcut(",", modifiers: .command)
         }
 
-        CommandMenu("Session") {
+        CommandMenu(L10n.string("Session")) {
             Button(PaletteCommand.renameSession.title) { state.run(.renameSession) }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(state.activeController == nil)
@@ -88,7 +90,7 @@ struct PiCodeCommands: Commands {
                 .disabled(state.activeController == nil)
         }
 
-        CommandMenu("Agent") {
+        CommandMenu(L10n.string("Agent")) {
             Button(PaletteCommand.focusComposer.title) { state.run(.focusComposer) }
                 .keyboardShortcut("l", modifiers: .command)
                 .disabled(state.activeController == nil)

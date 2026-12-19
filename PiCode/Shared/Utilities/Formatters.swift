@@ -28,23 +28,24 @@ extension JSONDecoder {
 enum Format {
     static func relativeTime(_ date: Date?, now: Date = Date()) -> String {
         guard let date else { return "" }
+        let locale = AppLocalization.effectiveLocale
         let seconds = now.timeIntervalSince(date)
-        if seconds < 5 { return "now" }
-        if seconds < 60 { return "\(Int(seconds))s ago" }
-        if seconds < 3600 { return "\(Int(seconds / 60))m ago" }
+        if seconds < 5 { return L10n.string("now") }
+        if seconds < 60 { return L10n.string("\(Int(seconds))s ago") }
+        if seconds < 3600 { return L10n.string("\(Int(seconds / 60))m ago") }
         if Calendar.current.isDateInToday(date) {
-            return date.formatted(date: .omitted, time: .shortened)
+            return date.formatted(.dateTime.hour().minute().locale(locale))
         }
-        if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
+        if Calendar.current.isDateInYesterday(date) { return L10n.string("Yesterday") }
         if seconds < 60 * 60 * 24 * 7 {
-            return date.formatted(.dateTime.weekday(.abbreviated))
+            return date.formatted(.dateTime.weekday(.abbreviated).locale(locale))
         }
-        return date.formatted(date: .abbreviated, time: .omitted)
+        return date.formatted(.dateTime.month(.abbreviated).day().year().locale(locale))
     }
 
     static func timestamp(_ date: Date?) -> String {
         guard let date else { return "" }
-        return date.formatted(date: .omitted, time: .shortened)
+        return date.formatted(.dateTime.hour().minute().locale(AppLocalization.effectiveLocale))
     }
 
     /// Stable transcript time, independent of the system's 12/24-hour setting.
@@ -63,21 +64,14 @@ enum Format {
     /// Time-only label for the activity timeline.
     static func clockTime(_ date: Date?) -> String {
         guard let date else { return "" }
-        return clockTimeFormatter.string(from: date)
+        return date.formatted(.dateTime.hour().minute().second().locale(AppLocalization.effectiveLocale))
     }
 
-    private static let clockTimeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .none
-        formatter.timeStyle = .medium
-        return formatter
-    }()
-
     static func dayHeading(_ date: Date?) -> String {
-        guard let date else { return "Unknown" }
-        if Calendar.current.isDateInToday(date) { return "Today" }
-        if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
-        return date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
+        guard let date else { return L10n.string("Unknown") }
+        if Calendar.current.isDateInToday(date) { return L10n.string("Today") }
+        if Calendar.current.isDateInYesterday(date) { return L10n.string("Yesterday") }
+        return date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().locale(AppLocalization.effectiveLocale))
     }
 
     static func duration(_ seconds: Double) -> String {
@@ -97,7 +91,7 @@ enum Format {
     }
 
     static func lineCount(_ count: Int) -> String {
-        count == 1 ? "1 line" : "\(count.formatted()) lines"
+        count == 1 ? L10n.string("1 line") : L10n.string("\(count.formatted()) lines")
     }
 
     /// Compact token counts: 1.2k, 34.5k, 1.1M.
