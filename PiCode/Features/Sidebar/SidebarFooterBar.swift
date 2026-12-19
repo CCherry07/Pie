@@ -2,7 +2,7 @@
 //  SidebarFooterBar.swift
 //  PiCode
 //
-//  Compact sidebar bottom bar replacing the legacy external AppRail:
+//  Compact sidebar bottom bar hosting app-level destinations:
 //  Packages toggle, app-level More menu, self-updater indicator, and Settings.
 //
 
