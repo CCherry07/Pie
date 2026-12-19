@@ -126,6 +126,7 @@ struct ComposerTextView: NSViewRepresentable {
         weak var textView: ComposerSTTextView?
         var lastFocusTick = 0
         var lastAppliedReplacementID: UUID?
+        var pendingBaseText: String?
         var pendingTextSync: String?
         var isProgrammaticChange = false
 
@@ -138,6 +139,7 @@ struct ComposerTextView: NSViewRepresentable {
                 guard let textView else { return }
                 textView.updatePlaceholderVisibility()
                 guard !isProgrammaticChange else { return }
+                pendingBaseText = nil
                 pendingTextSync = nil
                 let updatedText = textView.text ?? ""
                 if parent.text != updatedText {
@@ -185,6 +187,13 @@ struct ComposerTextView: NSViewRepresentable {
 
         func applyPendingReplacement(_ replacement: ComposerRangeReplacement, to textView: ComposerSTTextView) {
             lastAppliedReplacementID = replacement.id
+            let baseText = parent.text
+
+            isProgrammaticChange = true
+            if textView.hasMarkedText() {
+                textView.inputContext?.discardMarkedText()
+                textView.unmarkText()
+            }
 
             let current = textView.text ?? ""
             let utf16Length = (current as NSString).length
@@ -193,11 +202,11 @@ struct ComposerTextView: NSViewRepresentable {
             let clampedRange = NSRange(location: start, length: end - start)
 
             guard let textRange = NSTextRange(clampedRange, in: textView.textContentManager) else {
+                isProgrammaticChange = false
                 clearPendingReplacement(id: replacement.id)
                 return
             }
 
-            isProgrammaticChange = true
             textView.breakUndoCoalescing()
             textView.replaceCharacters(in: textRange, with: replacement.insertion)
             textView.breakUndoCoalescing()
@@ -208,14 +217,16 @@ struct ComposerTextView: NSViewRepresentable {
             textView.textSelection = NSRange(location: newCaret, length: 0)
             textView.updatePlaceholderVisibility()
             isProgrammaticChange = false
+            pendingBaseText = baseText
             pendingTextSync = updatedText
 
             DispatchQueue.main.async { [weak self, weak textView] in
                 guard let self else { return }
-                if self.pendingTextSync == updatedText {
+                if self.pendingTextSync == updatedText, self.parent.text == baseText {
                     if self.parent.text != updatedText {
                         self.parent.text = updatedText
                     }
+                    self.pendingBaseText = nil
                     self.pendingTextSync = nil
                 }
                 if self.parent.pendingReplacement.wrappedValue?.id == replacement.id {
@@ -405,23 +416,39 @@ struct ComposerTextView: NSViewRepresentable {
         if let replacement = pendingReplacement.wrappedValue,
            replacement.id != context.coordinator.lastAppliedReplacementID {
             context.coordinator.applyPendingReplacement(replacement, to: textView)
-        } else if let pendingTextSync = context.coordinator.pendingTextSync {
-            if text == pendingTextSync {
-                context.coordinator.pendingTextSync = nil
-            }
-            textView.updatePlaceholderVisibility()
-        } else if (textView.text ?? "") != text {
-            context.coordinator.isProgrammaticChange = true
-            let selected = textView.selectedRange()
-            let previousLocation = selected.location == NSNotFound ? 0 : selected.location
-            textView.text = text
-            let limit = (text as NSString).length
-            textView.textSelection = NSRange(location: min(previousLocation, limit), length: 0)
-            textView.updatePlaceholderVisibility()
-            context.coordinator.isProgrammaticChange = false
-            context.coordinator.emitCaretContext(for: textView)
         } else {
-            textView.updatePlaceholderVisibility()
+            var shouldSyncExternalText = true
+            if let pendingTextSync = context.coordinator.pendingTextSync {
+                if text == pendingTextSync {
+                    context.coordinator.pendingBaseText = nil
+                    context.coordinator.pendingTextSync = nil
+                    shouldSyncExternalText = false
+                } else if text == context.coordinator.pendingBaseText {
+                    shouldSyncExternalText = false
+                } else {
+                    // External state changed (e.g. Send, draft switch, prefill); drop stale deferred sync.
+                    context.coordinator.pendingBaseText = nil
+                    context.coordinator.pendingTextSync = nil
+                }
+            }
+
+            if shouldSyncExternalText, (textView.text ?? "") != text {
+                context.coordinator.isProgrammaticChange = true
+                if textView.hasMarkedText() {
+                    textView.inputContext?.discardMarkedText()
+                    textView.unmarkText()
+                }
+                let selected = textView.selectedRange()
+                let previousLocation = selected.location == NSNotFound ? 0 : selected.location
+                textView.text = text
+                let limit = (text as NSString).length
+                textView.textSelection = NSRange(location: min(previousLocation, limit), length: 0)
+                textView.updatePlaceholderVisibility()
+                context.coordinator.isProgrammaticChange = false
+                context.coordinator.emitCaretContext(for: textView)
+            } else {
+                textView.updatePlaceholderVisibility()
+            }
         }
 
         if context.coordinator.lastFocusTick != focusTick {
@@ -629,12 +656,15 @@ final class ComposerSTTextView: STTextView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard isEditable,
+              window?.firstResponder === self,
               event.type == .keyDown,
               event.charactersIgnoringModifiers?.lowercased() == "v" else {
             return super.performKeyEquivalent(with: event)
         }
 
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let modifiers = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
         if modifiers == [.command] {
             if handlePaste(forcePlainText: false) {
                 return true
