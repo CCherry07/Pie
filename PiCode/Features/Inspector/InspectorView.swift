@@ -71,21 +71,15 @@ struct InspectorView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         case .diff(let path, let source):
-            VStack(spacing: 0) {
-                ArtifactSubHeader(
-                    tab: workspace.activeTab,
-                    controller: controller,
-                    state: state,
-                    wrapsText: $wrapsText
-                )
-                ChangeArtifactView(
-                    path: path,
-                    source: source,
-                    controller: controller,
-                    wrapsText: wrapsText
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            DiffReviewView(
+                path: path,
+                source: source,
+                controller: controller,
+                state: state,
+                wrapsText: $wrapsText
+            )
+            .id("\(path)::\(source.rawValue)")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .tool(let itemId):
             VStack(spacing: 0) {
                 ArtifactSubHeader(
@@ -746,72 +740,6 @@ struct FileArtifactView: View {
             }
         }
         .task(id: path) { preview = FilePreviewLoader.load(path: path) }
-    }
-}
-
-/// A file diff resolved against the requested `DiffSource`.
-struct ChangeArtifactView: View {
-    var path: String
-    var source: DiffSource = .workingTree
-    var controller: PiSessionController
-    var wrapsText: Bool
-
-    @State private var diff: String?
-    @State private var isLoading = true
-
-    var body: some View {
-        Group {
-            if isLoading {
-                ProgressView().controlSize(.small).padding(16)
-            } else if let diff, !diff.isEmpty {
-                DiffView(diff: diff, wrapsText: wrapsText)
-            } else {
-                EmptyStateView(
-                    systemImage: "note-01",
-                    title: "No text diff",
-                    message: emptyMessage
-                )
-            }
-        }
-        .task(id: "\(source.rawValue):\(path)") { await load() }
-    }
-
-    private var emptyMessage: LocalizedStringKey {
-        switch source {
-        case .staged:
-            return "No staged text diff is available for this file."
-        case .sessionWrite:
-            return "No patch output was recorded for this file in the current session."
-        case .workingTree:
-            return "This file is binary or unchanged in the working tree. Open the edit call itself to see the change Pi made."
-        }
-    }
-
-    private func load() async {
-        isLoading = true
-        diff = await controller.diff(for: resolvedChange(), source: source)
-        isLoading = false
-    }
-
-    private func resolvedChange() -> GitFileChange {
-        let absolute = InspectorPathHelper.absolutePath(for: path, projectPath: controller.projectPath)
-        let candidates = controller.git.changes + controller.sessionChanges
-        if let match = candidates.first(where: { candidate in
-            let candidateAbs = InspectorPathHelper.absolutePath(for: candidate.path, projectPath: controller.projectPath)
-            return candidate.path == path || candidateAbs == absolute
-        }) {
-            return match
-        }
-        return GitFileChange(
-            path: path,
-            oldPath: nil,
-            status: .modified,
-            isStaged: source == .staged,
-            hasStagedChanges: source == .staged,
-            hasUnstagedChanges: source == .workingTree,
-            additions: nil,
-            deletions: nil
-        )
     }
 }
 

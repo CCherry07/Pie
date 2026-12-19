@@ -666,7 +666,13 @@ final class AppState {
     var sessionPendingDeletion: SessionRef?
     var legacyV3Notice: LegacyV3Notice?
     var errorBanner: String?
+    struct ToastAction {
+        var title: String
+        var perform: @MainActor () -> Void
+    }
+
     var toast: String?
+    var toastAction: ToastAction?
     private var toastTask: Task<Void, Never>?
 
     // MARK: - Dock badge
@@ -1502,14 +1508,32 @@ final class AppState {
 
     // MARK: - Presentation helpers
 
-    func showToast(_ message: String) {
+    func showToast(
+        _ message: String,
+        actionTitle: String? = nil,
+        duration: TimeInterval = 2.6,
+        onAction: (@MainActor () -> Void)? = nil
+    ) {
         toast = message
-        toastTask?.cancel()
-        toastTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
-            guard !Task.isCancelled else { return }
-            self?.toast = nil
+        if let actionTitle, let onAction {
+            toastAction = ToastAction(title: actionTitle, perform: onAction)
+        } else {
+            toastAction = nil
         }
+        toastTask?.cancel()
+        let nanos = UInt64(max(0.5, duration) * 1_000_000_000)
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled else { return }
+            self?.dismissToast()
+        }
+    }
+
+    func dismissToast() {
+        toastTask?.cancel()
+        toastTask = nil
+        toast = nil
+        toastAction = nil
     }
 
     func present(error: String) {

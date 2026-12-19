@@ -508,14 +508,26 @@ struct RootView: View {
     @ViewBuilder
     private var toast: some View {
         if let toast = state.toast {
-            Text(toast)
-                .font(.callout)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().stroke(.separator))
-                .padding(.bottom, 18)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+            HStack(spacing: 10) {
+                Text(toast)
+                    .font(.callout)
+                if let action = state.toastAction {
+                    Button(action.title) {
+                        let perform = action.perform
+                        state.dismissToast()
+                        perform()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().stroke(.separator))
+            .padding(.bottom, 18)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 

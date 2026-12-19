@@ -392,6 +392,26 @@
         }
       }
     },
+    "%lld comments no longer match the current diff": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条批注已无法匹配当前差异"
+          }
+        }
+      }
+    },
+    "%lld comments ready": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条批注待发送"
+          }
+        }
+      }
+    },
     "%lld entries": {
       "localizations": {
         "zh-Hans": {
@@ -564,6 +584,26 @@
         }
       }
     },
+    "1 comment no longer matches the current diff": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 条批注已无法匹配当前差异"
+          }
+        }
+      }
+    },
+    "1 comment ready": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 条批注待发送"
+          }
+        }
+      }
+    },
     "1 line": {
       "localizations": {
         "zh-Hans": {
@@ -626,6 +666,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "稍后将自动重试"
+          }
+        }
+      }
+    },
+    "Add comment": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加批注"
           }
         }
       }
@@ -2693,6 +2743,16 @@
         }
       }
     },
+    "Delete comment": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除批注"
+          }
+        }
+      }
+    },
     "Delete Session?": {
       "localizations": {
         "zh-Hans": {
@@ -2759,6 +2819,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "听写（使用 macOS 听写功能）"
+          }
+        }
+      }
+    },
+    "Diff layout": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差异布局"
+          }
+        }
+      }
+    },
+    "Diff source": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差异来源"
           }
         }
       }
@@ -2919,6 +2999,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "编辑 %@"
+          }
+        }
+      }
+    },
+    "Edit comment": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑批注"
           }
         }
       }
@@ -3419,6 +3509,16 @@
         }
       }
     },
+    "Hide": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏"
+          }
+        }
+      }
+    },
     "Hide Pinned": {
       "localizations": {
         "zh-Hans": {
@@ -3605,6 +3705,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "输入"
+          }
+        }
+      }
+    },
+    "Insert into Composer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "填入输入框"
+          }
+        }
+      }
+    },
+    "Inserted %lld comments into composer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %lld 条批注填入输入框"
+          }
+        }
+      }
+    },
+    "Inserted 1 comment into composer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 1 条批注填入输入框"
           }
         }
       }
@@ -3885,6 +4015,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "浅色"
+          }
+        }
+      }
+    },
+    "Line %lld (%@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld 行（%@）"
           }
         }
       }
@@ -6609,6 +6749,16 @@
         }
       }
     },
+    "Save comment": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存批注"
+          }
+        }
+      }
+    },
     "Saved %@ for Pi.": {
       "localizations": {
         "zh-Hans": {
@@ -7319,6 +7469,26 @@
         }
       }
     },
+    "Split": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双栏"
+          }
+        }
+      }
+    },
+    "Split view requires at least 560 pt of width; showing Unified instead.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双栏视图至少需要 560 pt 宽度，当前已回退为单栏。"
+          }
+        }
+      }
+    },
     "Staged": {
       "localizations": {
         "zh-Hans": {
@@ -7595,6 +7765,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换并生成分支摘要…"
+          }
+        }
+      }
+    },
+    "Switch between Unified and Split diff layouts.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在单栏与双栏差异布局之间切换。"
           }
         }
       }
@@ -8429,6 +8609,16 @@
         }
       }
     },
+    "Unanchored": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未锚定"
+          }
+        }
+      }
+    },
     "Unavailable": {
       "localizations": {
         "zh-Hans": {
@@ -8455,6 +8645,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "未提交：1 个文件"
+          }
+        }
+      }
+    },
+    "Undo": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销"
+          }
+        }
+      }
+    },
+    "Unified": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单栏"
           }
         }
       }
@@ -8855,6 +9065,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "工作区"
+          }
+        }
+      }
+    },
+    "Write a review comment…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入审查批注…"
           }
         }
       }
@@ -9678,6 +9898,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "上下文 %lld%%"
+          }
+        }
+      }
+    },
+    "⌘↩ Submit · Esc Cancel": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⌘↩ 提交 · Esc 取消"
           }
         }
       }

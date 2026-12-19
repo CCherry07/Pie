@@ -53,9 +53,17 @@ enum InspectorArtifactRendering {
     static func parseDiff(_ diff: String) -> [GitDiffLine] {
         var oldLine: Int?
         var newLine: Int?
-        return diff.split(separator: "\n", omittingEmptySubsequences: false).enumerated().map { index, raw in
+        let rawLines = diff.split(separator: "\n", omittingEmptySubsequences: false)
+        return rawLines.enumerated().map { index, raw in
             let rawLine = String(raw)
 
+            if rawLine.isEmpty,
+               index + 1 < rawLines.count,
+               rawLines[index + 1].hasPrefix("diff --session ") {
+                oldLine = nil
+                newLine = nil
+                return GitDiffLine(id: index, kind: .metadata, text: rawLine, oldLine: nil, newLine: nil)
+            }
             if rawLine.hasPrefix("@@") {
                 let starts = hunkStarts(rawLine)
                 oldLine = starts.old
@@ -63,6 +71,10 @@ enum InspectorArtifactRendering {
                 return GitDiffLine(id: index, kind: .hunk, text: rawLine, oldLine: nil, newLine: nil)
             }
             if isDiffMetadata(rawLine) {
+                if rawLine.hasPrefix("diff ") {
+                    oldLine = nil
+                    newLine = nil
+                }
                 return GitDiffLine(id: index, kind: .metadata, text: rawLine, oldLine: nil, newLine: nil)
             }
             if rawLine.hasPrefix("+") {

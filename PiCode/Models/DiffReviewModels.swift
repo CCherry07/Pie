@@ -57,6 +57,36 @@ enum DiffSource: String, Codable, Hashable, Sendable {
     }
 }
 
+/// Display layout for the diff review viewer.
+enum DiffLayoutMode: String, CaseIterable, Identifiable, Sendable {
+    case unified
+    case split
+
+    var id: String { rawValue }
+}
+
+/// One aligned row in a side-by-side (split) diff view.
+struct SplitDiffRow: Identifiable, Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case metadata(GitDiffLine)
+        case hunk(GitDiffLine)
+        case pair(old: GitDiffLine?, new: GitDiffLine?)
+    }
+
+    let id: Int
+    let kind: Kind
+
+    var oldLine: GitDiffLine? {
+        guard case .pair(let old, _) = kind else { return nil }
+        return old
+    }
+
+    var newLine: GitDiffLine? {
+        guard case .pair(_, let new) = kind else { return nil }
+        return new
+    }
+}
+
 /// Draft line-level review comment attached to a specific file, diff source, side, and line.
 struct DiffReviewComment: Identifiable, Equatable, Sendable {
     enum Side: String, Codable, Hashable, Sendable {
@@ -98,6 +128,57 @@ struct DiffReviewComment: Identifiable, Equatable, Sendable {
 }
 
 enum DiffCommentFormatter {
+    /// Aligns unified diff lines into side-by-side rows. Contiguous deletions
+    /// followed immediately by contiguous additions are paired onto shared rows.
+    static func pairSplitRows(_ lines: [GitDiffLine]) -> [SplitDiffRow] {
+        var rows: [SplitDiffRow] = []
+        rows.reserveCapacity(lines.count)
+        var index = 0
+        var nextID = 0
+
+        while index < lines.count {
+            let line = lines[index]
+            switch line.kind {
+            case .metadata:
+                rows.append(SplitDiffRow(id: nextID, kind: .metadata(line)))
+                nextID += 1
+                index += 1
+            case .hunk:
+                rows.append(SplitDiffRow(id: nextID, kind: .hunk(line)))
+                nextID += 1
+                index += 1
+            case .context:
+                rows.append(SplitDiffRow(id: nextID, kind: .pair(old: line, new: line)))
+                nextID += 1
+                index += 1
+            case .deletion:
+                var deletions: [GitDiffLine] = []
+                while index < lines.count, lines[index].kind == .deletion {
+                    deletions.append(lines[index])
+                    index += 1
+                }
+                var additions: [GitDiffLine] = []
+                while index < lines.count, lines[index].kind == .addition {
+                    additions.append(lines[index])
+                    index += 1
+                }
+                let count = max(deletions.count, additions.count)
+                for offset in 0..<count {
+                    let oldLine = offset < deletions.count ? deletions[offset] : nil
+                    let newLine = offset < additions.count ? additions[offset] : nil
+                    rows.append(SplitDiffRow(id: nextID, kind: .pair(old: oldLine, new: newLine)))
+                    nextID += 1
+                }
+            case .addition:
+                rows.append(SplitDiffRow(id: nextID, kind: .pair(old: nil, new: line)))
+                nextID += 1
+                index += 1
+            }
+        }
+
+        return rows
+    }
+
     /// Partitions comments belonging strictly to `(filePath, source)` into those
     /// whose `(side, lineNumber)` still exists in `diffLines` and those whose line
     /// disappeared. Comments for other files or diff sources are excluded from both.

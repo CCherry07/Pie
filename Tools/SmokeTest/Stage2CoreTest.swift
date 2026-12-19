@@ -49,6 +49,7 @@ struct Stage2CoreTest {
         testSessionWriteDiffBuilder()
         testDiffCommentPartition()
         testDiffCommentFormat()
+        testPairSplitRows()
         testInspectorWorkspace()
         await testSharedDocumentStore()
         testNotificationPolicyAndAttention()
@@ -319,6 +320,64 @@ struct Stage2CoreTest {
         expect(formatted.contains(comment.linePreview), "Formatted markdown should include truncated preview")
         expect(formatted.contains("Please simplify this condition."), "Formatted markdown should include body")
         expectEqual(DiffCommentFormatter.format([]), "", "Empty comments format to empty string")
+    }
+
+    // 5b. DiffCommentFormatter.pairSplitRows
+    @MainActor private static func testPairSplitRows() {
+        expectEqual(DiffCommentFormatter.pairSplitRows([]), [], "Empty diff lines produce no split rows")
+
+        let meta = GitDiffLine(id: 0, kind: .metadata, text: "diff --git a/F.swift b/F.swift", oldLine: nil, newLine: nil)
+        let hunk = GitDiffLine(id: 1, kind: .hunk, text: "@@ -1,6 +1,7 @@", oldLine: nil, newLine: nil)
+        let ctx1 = GitDiffLine(id: 2, kind: .context, text: "let header = 0", oldLine: 1, newLine: 1)
+        let del1 = GitDiffLine(id: 3, kind: .deletion, text: "let a = 1", oldLine: 2, newLine: nil)
+        let del2 = GitDiffLine(id: 4, kind: .deletion, text: "let b = 2", oldLine: 3, newLine: nil)
+        let add1 = GitDiffLine(id: 5, kind: .addition, text: "let a = 10", oldLine: nil, newLine: 2)
+        let add2 = GitDiffLine(id: 6, kind: .addition, text: "let b = 20", oldLine: nil, newLine: 3)
+        let add3 = GitDiffLine(id: 7, kind: .addition, text: "let c = 30", oldLine: nil, newLine: 4)
+        let ctx2 = GitDiffLine(id: 8, kind: .context, text: "let mid = 0", oldLine: 4, newLine: 5)
+        let pureDel1 = GitDiffLine(id: 9, kind: .deletion, text: "let gone1 = true", oldLine: 5, newLine: nil)
+        let pureDel2 = GitDiffLine(id: 10, kind: .deletion, text: "let gone2 = true", oldLine: 6, newLine: nil)
+        let hunk2 = GitDiffLine(id: 11, kind: .hunk, text: "@@ -10,0 +10,2 @@", oldLine: nil, newLine: nil)
+        let pureAdd1 = GitDiffLine(id: 12, kind: .addition, text: "let added1 = true", oldLine: nil, newLine: 10)
+        let pureAdd2 = GitDiffLine(id: 13, kind: .addition, text: "let added2 = true", oldLine: nil, newLine: 11)
+        let ctx3 = GitDiffLine(id: 14, kind: .context, text: "let tail = 0", oldLine: 10, newLine: 12)
+        let extraDel1 = GitDiffLine(id: 15, kind: .deletion, text: "let old1 = 1", oldLine: 11, newLine: nil)
+        let extraDel2 = GitDiffLine(id: 16, kind: .deletion, text: "let old2 = 2", oldLine: 12, newLine: nil)
+        let shortAdd = GitDiffLine(id: 17, kind: .addition, text: "let merged = 3", oldLine: nil, newLine: 13)
+
+        let rows = DiffCommentFormatter.pairSplitRows([
+            meta, hunk, ctx1,
+            del1, del2, add1, add2, add3,
+            ctx2,
+            pureDel1, pureDel2,
+            hunk2,
+            pureAdd1, pureAdd2,
+            ctx3,
+            extraDel1, extraDel2, shortAdd
+        ])
+
+        let expectedKinds: [SplitDiffRow.Kind] = [
+            .metadata(meta),
+            .hunk(hunk),
+            .pair(old: ctx1, new: ctx1),
+            .pair(old: del1, new: add1),
+            .pair(old: del2, new: add2),
+            .pair(old: nil, new: add3),
+            .pair(old: ctx2, new: ctx2),
+            .pair(old: pureDel1, new: nil),
+            .pair(old: pureDel2, new: nil),
+            .hunk(hunk2),
+            .pair(old: nil, new: pureAdd1),
+            .pair(old: nil, new: pureAdd2),
+            .pair(old: ctx3, new: ctx3),
+            .pair(old: extraDel1, new: shortAdd),
+            .pair(old: extraDel2, new: nil)
+        ]
+
+        expectEqual(rows.map(\.kind), expectedKinds, "pairSplitRows should align metadata, hunks, context, paired edits, pure deletions, and pure additions")
+        expectEqual(Set(rows.map(\.id)).count, rows.count, "SplitDiffRow ids must be unique")
+        expectEqual(rows.count > 3 ? rows[3].oldLine : nil, del1, "Paired row oldLine accessor returns deletion")
+        expectEqual(rows.count > 3 ? rows[3].newLine : nil, add1, "Paired row newLine accessor returns addition")
     }
 
     // 6. InspectorWorkspace state machine
