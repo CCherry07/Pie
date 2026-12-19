@@ -8,6 +8,7 @@ import SwiftUI
 struct ConversationRowsView: View {
     var controller: PiSessionController
     var virtualizer: TranscriptVirtualizer
+    var annotationSurfaces: AnnotationSurfaceRegistry? = nil
     @State private var hover = TranscriptHoverState()
 
     var body: some View {
@@ -16,7 +17,8 @@ struct ConversationRowsView: View {
                 Color.clear.frame(height: height)
             } else {
                 ConversationMessageRow(row: row, response: controller.responseMetadata[row.id],
-                                       controller: controller, hover: hover)
+                                       controller: controller, hover: hover,
+                                       annotationSurfaces: annotationSurfaces)
                     .equatable()
                     .background(TranscriptRowHeightReporter(id: row.id, virtualizer: virtualizer))
             }

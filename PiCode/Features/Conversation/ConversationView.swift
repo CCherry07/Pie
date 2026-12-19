@@ -113,7 +113,11 @@ struct ConversationView: View {
                                     // happens. The rows are built from the same array the
                                     // controller holds, so a line grows in place while a
                                     // turn is streaming.
-                                    ConversationRowsView(controller: controller, virtualizer: virtualizer)
+                                    ConversationRowsView(
+                                        controller: controller,
+                                        virtualizer: virtualizer,
+                                        annotationSurfaces: state.annotationSurfaces
+                                    )
                                 }
 
                                 if showsThinkingIndicator {

@@ -75,6 +75,24 @@ struct RootView: View {
                         SidecarFloatingPanelView(state: state)
                     }
                 }
+                .background(
+                    SelectionInteractionMonitor(
+                        isEnabled: state.phase == .ready
+                            && !state.isPackagesVisible
+                            && state.activeController != nil
+                            && state.preferences.showSelectionActionPill,
+                        registry: state.annotationSurfaces,
+                        onAnnotate: { snapshot in
+                            state.presentQuickAnnotation(for: snapshot)
+                        },
+                        onAskSidecar: { snapshot in
+                            Task { await state.sendSelection(snapshot, note: nil, to: .sidecar) }
+                        },
+                        onSendToMain: { snapshot in
+                            Task { await state.sendSelection(snapshot, note: nil, to: .main) }
+                        }
+                    )
+                )
                 .animation(.spring(response: 0.28, dampingFraction: 0.88), value: state.sidecarPresentation)
                 .overlay(alignment: .bottom) { toast }
                 .overlay(alignment: .top) { errorBanner }

@@ -16,9 +16,11 @@ struct ConversationMessageRow: View, @MainActor Equatable {
     var response: TranscriptResponseMetadata?
     var controller: PiSessionController
     var hover: TranscriptHoverState
+    var annotationSurfaces: AnnotationSurfaceRegistry? = nil
 
     static func == (lhs: ConversationMessageRow, rhs: ConversationMessageRow) -> Bool {
         lhs.controller === rhs.controller && lhs.hover === rhs.hover
+            && lhs.annotationSurfaces === rhs.annotationSurfaces
             && lhs.row == rhs.row && lhs.response == rhs.response
     }
 
@@ -43,6 +45,11 @@ struct ConversationMessageRow: View, @MainActor Equatable {
             }
         }
         .contentShape(Rectangle())
+        .background {
+            if let annotationSurfaces, let tag = annotationTag {
+                Color.clear.annotationSurface(tag, in: annotationSurfaces)
+            }
+        }
         .onHover { hovering in
             guard let responseHoverID else { return }
             if hovering {
@@ -51,6 +58,22 @@ struct ConversationMessageRow: View, @MainActor Equatable {
                 hover.responseID = nil
                 hover.actionID = nil
             }
+        }
+    }
+
+    private var annotationTag: AnnotationSurfaceTag? {
+        switch row {
+        case .item(let item):
+            let role: AnnotationTranscriptRole
+            switch item.kind {
+            case .user: role = .user
+            case .assistant: role = .assistant
+            default: role = .system
+            }
+            return .transcript(messageID: item.id, role: role, label: nil)
+        case .group(let items, _, _):
+            guard let first = items.first else { return nil }
+            return .toolOutput(itemID: first.id, toolName: first.toolName ?? L10n.string("Tool"))
         }
     }
 }

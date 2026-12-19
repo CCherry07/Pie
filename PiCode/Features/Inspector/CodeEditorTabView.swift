@@ -29,6 +29,7 @@ struct CodeEditorTabView: View {
     @State private var didJustSave = false
     @State private var saveFeedbackTask: Task<Void, Never>?
     @State private var reloadRetryCount = 0
+    @State private var annotationProviderID = UUID()
 
     private var canonicalPath: String {
         CanonicalPath.of(path)
@@ -92,10 +93,41 @@ struct CodeEditorTabView: View {
                 coordinator.applyExternalText(newText)
             }
         }
+        .onAppear {
+            registerAnnotationProvider()
+        }
         .onDisappear {
+            unregisterAnnotationProvider()
             saveFeedbackTask?.cancel()
             saveFeedbackTask = nil
         }
+    }
+
+    private func registerAnnotationProvider() {
+        let providerID = annotationProviderID
+        let relPath = relativeDisplayPath
+        state.annotationSurfaces.registerStructuredProvider(
+            AnnotationSurfaceRegistry.StructuredProvider(
+                id: providerID,
+                surfaceKind: "codeEditor",
+                windowNumberProvider: { [weak coordinator] in
+                    coordinator?.windowNumber
+                },
+                screenRectProvider: { [weak coordinator] in
+                    coordinator?.screenRect ?? .zero
+                },
+                selectionProvider: { [weak coordinator] pointerScreenPoint in
+                    coordinator?.captureSelection(
+                        relativePath: relPath,
+                        pointerScreenPoint: pointerScreenPoint
+                    )
+                }
+            )
+        )
+    }
+
+    private func unregisterAnnotationProvider() {
+        state.annotationSurfaces.unregisterStructuredProvider(id: annotationProviderID)
     }
 
     // MARK: - Header
@@ -606,6 +638,72 @@ private final class CodeEditorCoordinator: TextViewCoordinator {
     var currentEditorText: String? {
         guard let controller, controller.isViewLoaded else { return nil }
         return controller.text
+    }
+
+    var windowNumber: Int? {
+        controller?.view.window?.windowNumber
+    }
+
+    var screenRect: CGRect {
+        guard let view = controller?.view, let window = view.window else { return .zero }
+        let rectInWindow = view.convert(view.bounds, to: nil)
+        return window.convertToScreen(rectInWindow)
+    }
+
+    func captureSelection(
+        relativePath: String,
+        pointerScreenPoint: CGPoint?
+    ) -> TextSelectionSnapshot? {
+        guard let controller, controller.isViewLoaded, let window = controller.view.window else {
+            return nil
+        }
+        let selections = controller.textView.selectionManager.textSelections
+        guard let nonEmpty = selections.first(where: { $0.range.length > 0 }) else {
+            return nil
+        }
+        let text = controller.text
+        let nsText = text as NSString
+        guard nonEmpty.range.location >= 0, NSMaxRange(nonEmpty.range) <= nsText.length else {
+            return nil
+        }
+        let selected = nsText.substring(with: nonEmpty.range)
+        guard !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        let startLine = Self.lineNumber(atUTF16Offset: nonEmpty.range.location, in: nsText)
+        let endOffset = max(nonEmpty.range.location, NSMaxRange(nonEmpty.range) - 1)
+        let endLine = max(startLine, Self.lineNumber(atUTF16Offset: endOffset, in: nsText))
+
+        let anchorPoint = pointerScreenPoint ?? {
+            let rect = screenRect
+            return CGPoint(x: rect.midX, y: rect.midY)
+        }()
+        let anchorRect = CGRect(
+            x: anchorPoint.x - 16,
+            y: anchorPoint.y - 10,
+            width: 32,
+            height: 20
+        )
+
+        return TextSelectionSnapshot(
+            source: .file(filePath: relativePath, startLine: startLine, endLine: endLine),
+            selectedText: selected,
+            screenRect: anchorRect,
+            windowNumber: window.windowNumber
+        )
+    }
+
+    private static func lineNumber(atUTF16Offset offset: Int, in text: NSString) -> Int {
+        let clamped = min(max(0, offset), text.length)
+        var line = 1
+        var idx = 0
+        while idx < clamped {
+            if text.character(at: idx) == 0x0A {
+                line += 1
+            }
+            idx += 1
+        }
+        return line
     }
 
     nonisolated func prepareCoordinator(controller: TextViewController) {

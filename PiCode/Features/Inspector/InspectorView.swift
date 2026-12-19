@@ -84,6 +84,10 @@ struct InspectorView: View {
                 )
                 if let item = controller.items.first(where: { $0.id == itemId }) {
                     InspectorToolArtifactView(item: item, wrapsText: wrapsText)
+                        .annotationSurface(
+                            .toolOutput(itemID: item.id, toolName: item.toolName ?? L10n.string("Tool")),
+                            in: state.annotationSurfaces
+                        )
                 } else {
                     EmptyStateView(
                         systemImage: "folder-open",

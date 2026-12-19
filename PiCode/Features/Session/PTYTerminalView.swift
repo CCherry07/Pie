@@ -20,6 +20,7 @@ struct PTYTerminalView: NSViewRepresentable {
     var colorScheme: ColorScheme
     var autoFocusOnMount: Bool
     var focusToken: Int
+    var annotationRegistry: AnnotationSurfaceRegistry? = nil
     var onToggleTerminal: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -33,6 +34,7 @@ struct PTYTerminalView: NSViewRepresentable {
             session: session,
             coordinator: context.coordinator,
             colorScheme: colorScheme,
+            annotationRegistry: annotationRegistry,
             onToggleTerminal: onToggleTerminal,
             requestFocus: autoFocusOnMount
         )
@@ -46,6 +48,7 @@ struct PTYTerminalView: NSViewRepresentable {
             session: session,
             coordinator: context.coordinator,
             colorScheme: colorScheme,
+            annotationRegistry: annotationRegistry,
             onToggleTerminal: onToggleTerminal,
             requestFocus: shouldFocus
         )
@@ -105,6 +108,8 @@ final class PTYTerminalContainerView: NSView {
 
     private(set) weak var attachedSession: ManagedPTYSession?
     private(set) weak var attachedTerminalView: PiTerminalView?
+    private weak var annotationRegistry: AnnotationSurfaceRegistry?
+    private let annotationProviderID = UUID()
     private var onToggleTerminal: (() -> Void)?
     private var keyMonitor: Any?
     private var pendingFocus = false
@@ -124,10 +129,13 @@ final class PTYTerminalContainerView: NSView {
         session: ManagedPTYSession,
         coordinator: PTYTerminalView.Coordinator,
         colorScheme: ColorScheme,
+        annotationRegistry: AnnotationSurfaceRegistry?,
         onToggleTerminal: @escaping () -> Void,
         requestFocus: Bool
     ) {
         self.onToggleTerminal = onToggleTerminal
+        self.annotationRegistry = annotationRegistry
+        registerAnnotationProvider()
 
         let terminalView = session.terminalView
         if attachedSession !== session || attachedTerminalView !== terminalView || terminalView.superview !== self {
@@ -163,10 +171,54 @@ final class PTYTerminalContainerView: NSView {
     }
 
     func detach(coordinator: PTYTerminalView.Coordinator?) {
+        annotationRegistry?.unregisterStructuredProvider(id: annotationProviderID)
+        annotationRegistry = nil
         removeKeyMonitor()
         onToggleTerminal = nil
         pendingFocus = false
         detachCurrentTerminal(matchingCoordinator: coordinator)
+    }
+
+    private func registerAnnotationProvider() {
+        guard let annotationRegistry else { return }
+        annotationRegistry.registerStructuredProvider(
+            AnnotationSurfaceRegistry.StructuredProvider(
+                id: annotationProviderID,
+                surfaceKind: "terminal",
+                windowNumberProvider: { [weak self] in
+                    self?.window?.windowNumber
+                },
+                screenRectProvider: { [weak self] in
+                    guard let self, let window = self.window else { return .zero }
+                    let rectInWindow = self.convert(self.bounds, to: nil)
+                    return window.convertToScreen(rectInWindow)
+                },
+                selectionProvider: { [weak self] pointerScreenPoint in
+                    guard let self,
+                          let window = self.window,
+                          let terminal = self.attachedTerminalView,
+                          terminal.selectionActive,
+                          let text = terminal.getSelection(),
+                          !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        return nil
+                    }
+                    let screenRect = window.convertToScreen(self.convert(self.bounds, to: nil))
+                    let anchorPoint = pointerScreenPoint ?? CGPoint(x: screenRect.midX, y: screenRect.midY)
+                    let anchorRect = CGRect(
+                        x: anchorPoint.x - 16,
+                        y: anchorPoint.y - 10,
+                        width: 32,
+                        height: 20
+                    )
+                    return TextSelectionSnapshot(
+                        source: .terminal(workingDirectory: self.attachedSession?.currentDirectory),
+                        selectedText: text,
+                        screenRect: anchorRect,
+                        windowNumber: window.windowNumber
+                    )
+                }
+            )
+        )
     }
 
     override func viewDidMoveToWindow() {

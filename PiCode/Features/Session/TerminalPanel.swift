@@ -207,6 +207,7 @@ struct TerminalPanel: View {
                         colorScheme: colorScheme,
                         autoFocusOnMount: shouldAutoFocusPTY,
                         focusToken: ptyFocusToken,
+                        annotationRegistry: state.annotationSurfaces,
                         onToggleTerminal: { state.isTerminalVisible = false }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

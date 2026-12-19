@@ -68,6 +68,9 @@ final class AppState {
     let sceneRouter: AppSceneRouter
     /// Persisted per-main-session Sidecar bindings (`mainKey -> SidecarBinding`).
     let sidecarStore: SidecarSessionStore
+    /// Tracks active Tier 1 structured editors and Tier 2 readable text surfaces
+    /// for universal selection capture across Diff, Editor, Transcript, Tools, and Terminal.
+    let annotationSurfaces = AnnotationSurfaceRegistry()
     /// Controller key from a notification click received before launch finished.
     private var pendingNotificationControllerKey: String?
     /// Detects and remembers every coding-agent harness on this Mac.
@@ -454,6 +457,27 @@ final class AppState {
     /// Target message ID when jumping to a transcript annotation from the global queue.
     private(set) var transcriptScrollTargetMessageID: String?
     private(set) var transcriptScrollRevision = 0
+
+    /// Active selection awaiting a quick annotation note in the floating Liquid Glass popover.
+    var activeQuickAnnotation: TextSelectionSnapshot?
+
+    func presentQuickAnnotation(for snapshot: TextSelectionSnapshot) {
+        guard !snapshot.isEmpty else { return }
+        activeQuickAnnotation = snapshot
+    }
+
+    func dismissQuickAnnotation() {
+        activeQuickAnnotation = nil
+    }
+
+    func captureActiveSelection(in window: NSWindow? = NSApp.keyWindow) -> TextSelectionSnapshot? {
+        guard let window else { return nil }
+        return annotationSurfaces.captureCurrentSelection(
+            in: window,
+            pointerScreenPoint: nil,
+            allowClipboardProbe: true
+        )
+    }
 
     /// Active Sidecar controller bound to the current main session, if already spawned.
     var activeSidecarController: PiSessionController? {
