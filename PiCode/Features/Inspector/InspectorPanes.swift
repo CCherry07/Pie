@@ -310,14 +310,17 @@ struct CodeViewer: View {
 struct TerminalPane: View {
     var controller: PiSessionController
     var onClose: (() -> Void)? = nil
+    var showsHeader: Bool = true
 
     @State private var command = ""
     @State private var expandedIds: Set<String> = []
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
+            if showsHeader {
+                header
+                Divider()
+            }
             history
             Divider()
             input

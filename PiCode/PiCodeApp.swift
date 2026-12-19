@@ -95,6 +95,7 @@ final class PiCodeAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
 
     func applicationWillTerminate(_ notification: Notification) {
         onWillTerminate?()
+        state?.terminalSessions.stopAll()
         state?.stopAllSessions()
     }
 }
@@ -115,6 +116,9 @@ struct PiCodeApp: App {
         let appState = AppState()
         _state = State(initialValue: appState)
         appDelegate.attach(state: appState)
+        appDelegate.onWillTerminate = { [weak appState] in
+            appState?.terminalSessions.stopAll()
+        }
         #if DEBUG
         DebugSnapshot.scheduleIfRequested()
         DebugScrollBench.scheduleIfRequested()
@@ -221,6 +225,8 @@ struct PiCodeCommands: Commands {
                 .keyboardShortcut("i", modifiers: [.command, .option])
             Button(PaletteCommand.toggleSidebar.title) { state.run(.toggleSidebar) }
                 .keyboardShortcut("s", modifiers: [.control, .command])
+            Button(PaletteCommand.toggleTerminal.title) { state.run(.toggleTerminal) }
+                .keyboardShortcut("`", modifiers: .control)
         }
     }
 }

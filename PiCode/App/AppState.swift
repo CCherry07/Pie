@@ -60,6 +60,8 @@ final class AppState {
     let drafts: DraftStore
     /// App-wide shared editor buffers keyed by canonical absolute file path.
     let sharedDocuments = SharedDocumentStore(maxEditableBytes: 2 * 1024 * 1024)
+    /// Independent per-session interactive PTY shells (never pruned with RPC controllers).
+    let terminalSessions = TerminalSessionManager()
     /// Bundle-guarded macOS system notification delivery service.
     let systemNotifications = SystemNotificationService()
     /// Controller key from a notification click received before launch finished.
@@ -692,15 +694,18 @@ final class AppState {
     /// Whether the terminal panel is open under the conversation. Like the two
     /// panels above it, this is a remembered window-layout fact.
     ///
-    /// The panel is Pi's *bash* surface (`TerminalPane`), not a second shell:
-    /// PiCode does not start a login shell and give it a pty (§6). Commands run
-    /// through Pi's own bash tool, so they land in the session the user is
-    /// already in, and an interactive shell is still one click away in the
-    /// panel's own “Open in Terminal”.
+    /// The panel supports two surfaces: an interactive login-shell PTY (`Shell`,
+    /// managed independently by `terminalSessions`) and Pi's integrated `bash`
+    /// tool (`Pi bash`, rendered by `TerminalPane`).
     var isTerminalVisible: Bool {
         get { preferences.showTerminal }
         set { preferences.showTerminal = newValue; preferences.persist() }
     }
+
+    /// Active surface inside the bottom terminal panel. In-memory only:
+    /// defaults to interactive `Shell` on launch and stays on the user's pick
+    /// while hiding and reopening the panel.
+    var terminalPanelMode: TerminalPanelMode = .shell
 
     /// The open terminal panel's height in points. Not persisted: it is a
     /// per-visit adjustment, and the default is the measured comfortable size.
@@ -928,6 +933,7 @@ final class AppState {
             controllers[session.controllerKey] = controllers.removeValue(forKey: oldKey)
             lastAccess[session.controllerKey] = lastAccess.removeValue(forKey: oldKey)
             migrateInspectorWorkspace(from: oldKey, to: session.controllerKey)
+            terminalSessions.migrate(from: oldKey, to: session.controllerKey)
             recordControllerKeyMigration(from: oldKey, to: session.controllerKey)
             if selectedSessionKey == oldKey { selectedSessionKey = session.controllerKey }
         }
@@ -1188,6 +1194,7 @@ final class AppState {
                 self.controllers.removeValue(forKey: oldKey)
                 self.lastAccess.removeValue(forKey: oldKey)
                 self.migrateInspectorWorkspace(from: oldKey, to: newKey)
+                self.terminalSessions.migrate(from: oldKey, to: newKey)
                 self.recordControllerKeyMigration(from: oldKey, to: newKey)
             }
             self.controllers[newKey] = controller
@@ -1326,6 +1333,9 @@ final class AppState {
     /// Keeps at most `limit` child processes alive so idle sessions do not
     /// accumulate `pi` processes. A session with work in flight is never pruned:
     /// switching away from a running task must not stop it.
+    ///
+    /// Interactive PTY shells in `terminalSessions` are intentionally untouched
+    /// here so pruning idle RPC controllers never kills running dev servers.
     private func pruneControllers(limit: Int = 4) {
         guard controllers.count > limit else { return }
         let ordered = lastAccess.sorted { $0.value < $1.value }
@@ -1386,6 +1396,7 @@ final class AppState {
         controllers[key] = nil
         lastAccess[key] = nil
         releaseInspectorWorkspace(for: key)
+        terminalSessions.terminate(key: key)
         if selectedSessionKey == key {
             selectedSessionKey = nil
         }
@@ -1445,6 +1456,7 @@ final class AppState {
                 lastAccess[key] = nil
             }
             releaseInspectorWorkspace(for: key)
+            terminalSessions.terminate(key: key)
             if selectedSessionKey == key { selectedSessionKey = nil }
             dropFromIndex(session.id)
             do {
@@ -1455,6 +1467,10 @@ final class AppState {
             Task { await refreshIndex() }
         } else {
             releaseInspectorWorkspace(for: key)
+            terminalSessions.terminate(key: key)
+            if session.isEphemeral, let selected = selectedSessionKey, selected != key {
+                terminalSessions.terminate(key: selected)
+            }
             preferences.hiddenSessions.insert(session.id)
             preferences.persist()
             dropFromIndex(session.id)

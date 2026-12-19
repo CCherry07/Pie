@@ -5479,6 +5479,16 @@
         }
       }
     },
+    "Pi bash": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pi bash"
+          }
+        }
+      }
+    },
     "Pi builds the session tree as messages are exchanged.": {
       "localizations": {
         "zh-Hans": {
@@ -6589,12 +6599,32 @@
         }
       }
     },
+    "Restart": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重启"
+          }
+        }
+      }
+    },
     "Restart %@": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "重启 %@"
+          }
+        }
+      }
+    },
+    "Restart Shell": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重启 Shell"
           }
         }
       }
@@ -7439,6 +7469,36 @@
         }
       }
     },
+    "Shell": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shell"
+          }
+        }
+      }
+    },
+    "Shell exited": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shell 已退出"
+          }
+        }
+      }
+    },
+    "Shell exited (code %lld)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shell 已退出（退出码 %lld）"
+          }
+        }
+      }
+    },
     "Show": {
       "localizations": {
         "zh-Hans": {
@@ -8145,6 +8205,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "系统提示词"
+          }
+        }
+      }
+    },
+    "Terminal mode": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端模式"
           }
         }
       }

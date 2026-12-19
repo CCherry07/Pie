@@ -1,0 +1,354 @@
+//
+//  PTYTerminalView.swift
+//  PiCode
+//
+//  `NSViewRepresentable` wrapper that hosts a `ManagedPTYSession`'s persistent
+//  `LocalProcessTerminalView` inside a lightweight AppKit container.
+//
+//  Lifecycle guarantee: `dismantleNSView` ONLY detaches the terminal view from
+//  its container and tears down the scoped key monitor — it NEVER terminates the
+//  underlying PTY process. Switching sessions, toggling to `Pi bash`, or hiding
+//  the bottom panel leaves running shells and dev servers untouched.
+//
+
+import AppKit
+import SwiftTerm
+import SwiftUI
+
+struct PTYTerminalView: NSViewRepresentable {
+    var session: ManagedPTYSession
+    var colorScheme: ColorScheme
+    var autoFocusOnMount: Bool
+    var focusToken: Int
+    var onToggleTerminal: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> PTYTerminalContainerView {
+        let container = PTYTerminalContainerView()
+        context.coordinator.lastFocusToken = focusToken
+        container.attach(
+            session: session,
+            coordinator: context.coordinator,
+            colorScheme: colorScheme,
+            onToggleTerminal: onToggleTerminal,
+            requestFocus: autoFocusOnMount
+        )
+        return container
+    }
+
+    func updateNSView(_ nsView: PTYTerminalContainerView, context: Context) {
+        let shouldFocus = context.coordinator.lastFocusToken != focusToken
+        context.coordinator.lastFocusToken = focusToken
+        nsView.attach(
+            session: session,
+            coordinator: context.coordinator,
+            colorScheme: colorScheme,
+            onToggleTerminal: onToggleTerminal,
+            requestFocus: shouldFocus
+        )
+    }
+
+    static func dismantleNSView(_ nsView: PTYTerminalContainerView, coordinator: Coordinator) {
+        // Strictly detach the view only — NEVER terminate the running PTY process here.
+        nsView.detach(coordinator: coordinator)
+    }
+
+    // MARK: - Coordinator
+
+    /// View-scoped SwiftTerm delegate coordinator attached while `PTYTerminalView`
+    /// is mounted. `LocalProcessTerminalView.terminalDelegate` remains owned by
+    /// `LocalProcessTerminalView` itself so keyboard input and `TIOCSWINSZ` resize
+    /// handling stay intact; `ManagedPTYSession` forwards `processDelegate` events
+    /// here while visible and continues capturing background exits when hidden.
+    @MainActor
+    final class Coordinator: NSObject, TerminalViewDelegate, LocalProcessTerminalViewDelegate {
+        var lastFocusToken: Int = 0
+        private(set) var lastCols: Int = 0
+        private(set) var lastRows: Int = 0
+        private(set) var lastTitle: String = ""
+        private(set) var lastDirectory: String?
+        private(set) var lastExitCode: Int32?
+
+        // MARK: LocalProcessTerminalViewDelegate
+
+        nonisolated func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {
+            recordSize(newCols: newCols, newRows: newRows)
+        }
+
+        nonisolated func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
+            recordTitle(title)
+        }
+
+        nonisolated func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+            recordDirectory(directory)
+        }
+
+        nonisolated func processTerminated(source: TerminalView, exitCode: Int32?) {
+            recordExitCode(exitCode)
+        }
+
+        // MARK: TerminalViewDelegate
+
+        nonisolated func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+            recordSize(newCols: newCols, newRows: newRows)
+        }
+
+        nonisolated func setTerminalTitle(source: TerminalView, title: String) {
+            recordTitle(title)
+        }
+
+        nonisolated func send(source: TerminalView, data: ArraySlice<UInt8>) {
+            // `LocalProcessTerminalView` keeps `terminalDelegate = self`, so input
+            // flows directly to `LocalProcess.send(data:)`.
+        }
+
+        nonisolated func scrolled(source: TerminalView, position: Double) {}
+
+        nonisolated func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+
+        private nonisolated func recordSize(newCols: Int, newRows: Int) {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self.lastCols = newCols
+                    self.lastRows = newRows
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.lastCols = newCols
+                    self?.lastRows = newRows
+                }
+            }
+        }
+
+        private nonisolated func recordTitle(_ title: String) {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self.lastTitle = title
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.lastTitle = title
+                }
+            }
+        }
+
+        private nonisolated func recordDirectory(_ directory: String?) {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self.lastDirectory = directory
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.lastDirectory = directory
+                }
+            }
+        }
+
+        private nonisolated func recordExitCode(_ exitCode: Int32?) {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self.lastExitCode = exitCode
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.lastExitCode = exitCode
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Host container NSView
+
+/// Lightweight AppKit host that mounts and detaches a `ManagedPTYSession`'s
+/// `PiTerminalView` without owning its process lifecycle.
+@MainActor
+final class PTYTerminalContainerView: NSView {
+    private static let horizontalInset: CGFloat = 8
+    private static let verticalInset: CGFloat = 6
+
+    private(set) weak var attachedSession: ManagedPTYSession?
+    private(set) weak var attachedTerminalView: PiTerminalView?
+    private var onToggleTerminal: (() -> Void)?
+    private var activeColorScheme: ColorScheme = .dark
+    private var keyMonitor: Any?
+    private var pendingFocus = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        clipsToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func attach(
+        session: ManagedPTYSession,
+        coordinator: PTYTerminalView.Coordinator,
+        colorScheme: ColorScheme,
+        onToggleTerminal: @escaping () -> Void,
+        requestFocus: Bool
+    ) {
+        self.onToggleTerminal = onToggleTerminal
+        self.activeColorScheme = colorScheme
+
+        let terminalView = session.terminalView
+        if attachedSession !== session || attachedTerminalView !== terminalView || terminalView.superview !== self {
+            detachCurrentTerminal(matchingCoordinator: coordinator)
+            if terminalView.superview !== self {
+                terminalView.removeFromSuperview()
+                terminalView.translatesAutoresizingMaskIntoConstraints = true
+                terminalView.autoresizingMask = []
+                addSubview(terminalView)
+            }
+            attachedSession = session
+            attachedTerminalView = terminalView
+        }
+
+        session.viewDelegate = coordinator
+        terminalView.onAppearanceChanged = { [weak self, weak terminalView] in
+            guard let self, let terminalView else { return }
+            let resolved = PiTerminalView.effectiveColorScheme(for: terminalView.effectiveAppearance)
+            terminalView.applyTheme(colorScheme: resolved)
+            self.layer?.backgroundColor = PiTerminalView.backgroundNSColor(for: resolved).cgColor
+        }
+
+        applyTheme(colorScheme: colorScheme)
+        layoutAttachedTerminal()
+
+        if window != nil {
+            installKeyMonitorIfNeeded()
+        }
+
+        if requestFocus {
+            focusAttachedTerminal()
+        }
+    }
+
+    func detach(coordinator: PTYTerminalView.Coordinator?) {
+        removeKeyMonitor()
+        onToggleTerminal = nil
+        pendingFocus = false
+        detachCurrentTerminal(matchingCoordinator: coordinator)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installKeyMonitorIfNeeded()
+            layoutAttachedTerminal()
+            if pendingFocus {
+                pendingFocus = false
+                focusAttachedTerminal()
+            }
+        } else {
+            removeKeyMonitor()
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            removeKeyMonitor()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func layout() {
+        super.layout()
+        layoutAttachedTerminal()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        layoutAttachedTerminal()
+    }
+
+    private func applyTheme(colorScheme: ColorScheme) {
+        layer?.backgroundColor = PiTerminalView.backgroundNSColor(for: colorScheme).cgColor
+        attachedTerminalView?.applyTheme(colorScheme: colorScheme)
+    }
+
+    private func layoutAttachedTerminal() {
+        guard let terminalView = attachedTerminalView else { return }
+        let width = max(0, bounds.width - Self.horizontalInset * 2)
+        let height = max(0, bounds.height - Self.verticalInset * 2)
+        guard width > 0, height > 0 else { return }
+        let insetFrame = NSRect(
+            x: Self.horizontalInset,
+            y: Self.verticalInset,
+            width: width,
+            height: height
+        )
+        if terminalView.frame != insetFrame {
+            terminalView.frame = insetFrame
+        }
+    }
+
+    private func detachCurrentTerminal(matchingCoordinator coordinator: PTYTerminalView.Coordinator?) {
+        if let currentSession = attachedSession,
+           let coordinator,
+           currentSession.viewDelegate === coordinator {
+            currentSession.viewDelegate = nil
+        }
+        if let currentView = attachedTerminalView {
+            currentView.onAppearanceChanged = nil
+            if currentView.superview === self {
+                currentView.removeFromSuperview()
+            }
+        }
+        attachedSession = nil
+        attachedTerminalView = nil
+    }
+
+    private func focusAttachedTerminal() {
+        guard let terminalView = attachedTerminalView else { return }
+        guard let window else {
+            pendingFocus = true
+            return
+        }
+        DispatchQueue.main.async { [weak self, weak terminalView, weak window] in
+            guard let self,
+                  let terminalView,
+                  let window,
+                  terminalView.superview === self,
+                  window.isKeyWindow,
+                  window.attachedSheet == nil else {
+                return
+            }
+            window.makeFirstResponder(terminalView)
+        }
+    }
+
+    /// Intercepts `⌃\`` when the hosted PTY has first-responder focus so the
+    /// shortcut toggles the bottom panel cleanly instead of sending NUL (`^``)
+    /// into the shell. All other keys (`Ctrl+C`, `Ctrl+D`, `Ctrl+R`, `Up/Down`,
+    /// etc.) are returned untouched and flow straight to SwiftTerm.
+    private func installKeyMonitorIfNeeded() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self,
+                  let window = self.window,
+                  event.window === window,
+                  let terminalView = self.attachedTerminalView,
+                  window.firstResponder === terminalView,
+                  PiTerminalView.isToggleTerminalShortcut(event) else {
+                return event
+            }
+            self.onToggleTerminal?()
+            return nil
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+}
