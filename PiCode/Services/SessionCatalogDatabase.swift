@@ -92,8 +92,19 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(statement) }
 
+        let available = HarnessDescriptor.all.map(\.id)
         while sqlite3_step(statement) == SQLITE_ROW {
             guard let id = text(statement, 0), let cwd = text(statement, 4) else { continue }
+            let resolvedHarness: HarnessID
+            if let rawHarnessID = text(statement, 10), !rawHarnessID.isEmpty {
+                let candidate = HarnessID(rawValue: rawHarnessID)
+                guard available.contains(candidate) || AgentRuntimeFactory.hasAdapter(for: candidate) else {
+                    continue
+                }
+                resolvedHarness = candidate
+            } else {
+                resolvedHarness = .pi
+            }
             refs.append(SessionRef(
                 id: id,
                 sessionId: text(statement, 1),
@@ -106,10 +117,7 @@ final class SessionCatalogDatabase: @unchecked Sendable {
                 firstUserMessage: text(statement, 8),
                 parentSession: text(statement, 9),
                 isPinned: sqlite3_column_int(statement, 11) != 0,
-                harnessID: HarnessID.resolved(
-                    text(statement, 10).map(HarnessID.init(rawValue:)),
-                    available: HarnessDescriptor.all.map(\.id)
-                )
+                harnessID: resolvedHarness
             ))
         }
 

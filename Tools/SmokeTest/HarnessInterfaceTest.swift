@@ -9,6 +9,7 @@
 //
 
 import Foundation
+import SQLite3
 
 @main
 enum HarnessInterfaceTest {
@@ -182,6 +183,51 @@ func run() -> Int32 {
     HarnessSessionIndex.register(StubSessionProvider(harnessID: custom, sessions: [stubSession]))
     check("HarnessSessionIndex includes registered provider sessions",
           HarnessSessionIndex.load().contains { $0.id == "custom-agent:s1" })
+
+    print("\n== SessionCatalogDatabase stale row filtering ==")
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("picode-catalog-test-\(UUID().uuidString)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let dbURL = tempDir.appendingPathComponent("sessions.db")
+    var dbHandle: OpaquePointer?
+    let opened = sqlite3_open_v2(dbURL.path, &dbHandle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK
+    check("opened temp SQLite catalog db", opened)
+    if opened, let dbHandle {
+        let seedSQL = """
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                session_id TEXT,
+                file_path TEXT,
+                name TEXT,
+                cwd TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                message_count INTEGER NOT NULL,
+                first_user_message TEXT,
+                parent_session TEXT,
+                harness_id TEXT,
+                is_pinned INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO sessions VALUES ('stale-claude', 'c1', '/tmp/claude.jsonl', 'Claude', '/tmp/proj', 1, 4, 1, 'hi', NULL, 'claude-code', 0);
+            INSERT INTO sessions VALUES ('pi-row', 'p1', '/tmp/pi.jsonl', 'Pi', '/tmp/proj', 1, 3, 1, 'hi', NULL, 'pi', 0);
+            INSERT INTO sessions VALUES ('empty-row', 'e1', '/tmp/empty.jsonl', 'Empty', '/tmp/proj', 1, 2, 1, 'hi', NULL, '', 0);
+            INSERT INTO sessions VALUES ('null-row', 'n1', '/tmp/null.jsonl', 'Null', '/tmp/proj', 1, 1, 1, 'hi', NULL, NULL, 0);
+            INSERT INTO sessions VALUES ('custom-row', 'u1', NULL, 'Custom', '/tmp/proj', 1, 0, 1, 'hi', NULL, 'custom-agent', 0);
+            """
+        let seeded = sqlite3_exec(dbHandle, seedSQL, nil, nil, nil) == SQLITE_OK
+        sqlite3_close(dbHandle)
+        check("seeded temp SQLite catalog db", seeded)
+
+        let catalog = SessionCatalogDatabase(url: dbURL)
+        let loaded = catalog.loadProjects().flatMap(\.sessions)
+        let loadedByID = Dictionary(uniqueKeysWithValues: loaded.map { ($0.id, $0) })
+        check("skips stale claude-code row", loadedByID["stale-claude"] == nil, loaded.map(\.id).joined(separator: ", "))
+        check("preserves pi row as .pi", loadedByID["pi-row"]?.harnessID == .pi)
+        check("preserves empty harness_id row as .pi", loadedByID["empty-row"]?.harnessID == .pi)
+        check("preserves NULL harness_id row as .pi", loadedByID["null-row"]?.harnessID == .pi)
+        check("preserves registered custom harness row", loadedByID["custom-row"]?.harnessID == custom)
+    }
 
     print(failures == 0 ? "\nRESULT: all checks passed" : "\nRESULT: \(failures) check(s) failed")
     return failures == 0 ? 0 : 1
