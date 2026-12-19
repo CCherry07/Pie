@@ -1255,4 +1255,112 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(merged.map(\.role), ["custom", "custom", "user", "assistant"])
         XCTAssertEqual(merged.last?.textContent, "好的。")
     }
+
+    func testSubagentCallsAndEventsFoldIntoToolGroupsAndRouteToSubagentTab() {
+        let (state, main, _, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let agentID = "01a28f68-e557-774b-adb8-d6608be270fa"
+        let t0 = Date(timeIntervalSince1970: 1_797_702_350)
+
+        var spawn = TranscriptItem(id: "spawn-1", kind: .toolCall, text: "spawn_agent", isStreaming: false, timestamp: t0)
+        spawn.toolName = "spawn_agent"
+        spawn.toolStatus = .success
+        spawn.toolArguments = .object(["agent": .string("reviewer"), "task": .string("Review src/App.tsx")])
+        spawn.toolDetails = .object(["agentId": .string(agentID), "agent": .string("reviewer")])
+        spawn.toolEndedAt = t0.addingTimeInterval(0.5)
+
+        var msgEvent = TranscriptItem(
+            id: "sub-msg-1",
+            kind: .subagentEvent,
+            text: "Reviewer tool policy forbids shell commands, so I can inspect files only.",
+            isStreaming: false,
+            timestamp: t0.addingTimeInterval(2.0)
+        )
+        msgEvent.subagentId = agentID
+        msgEvent.subagentEventKind = .message
+
+        var bash = TranscriptItem(id: "bash-1", kind: .toolCall, text: "bash", isStreaming: false, timestamp: t0.addingTimeInterval(3.0))
+        bash.toolName = "bash"
+        bash.toolStatus = .success
+        bash.toolArguments = .object(["command": .string("git diff")])
+        bash.toolEndedAt = t0.addingTimeInterval(4.0)
+
+        var settledEvent = TranscriptItem(
+            id: "sub-settled-1",
+            kind: .subagentEvent,
+            text: "## Review\n\n- P1: Focus lost.",
+            isStreaming: false,
+            timestamp: t0.addingTimeInterval(8.0)
+        )
+        settledEvent.subagentId = agentID
+        settledEvent.subagentProfile = "reviewer"
+        settledEvent.subagentEventKind = .settled
+        settledEvent.subagentOutcome = "succeeded"
+
+        let reply = TranscriptItem(id: "reply-1", kind: .assistant, text: "Done reviewing.", isStreaming: false, timestamp: t0.addingTimeInterval(9.0))
+
+        // 1. QuietFamily recognizes subagent orchestration calls and non-parent callbacks
+        XCTAssertEqual(QuietFamily.of(spawn), .subagent)
+        XCTAssertEqual(QuietFamily.of(msgEvent), .subagent)
+        XCTAssertEqual(QuietFamily.of(settledEvent), .subagent)
+        XCTAssertEqual(QuietFamily.subagent.systemImage, "user-multiple")
+        XCTAssertFalse(spawn.foldedSummary.isEmpty)
+        XCTAssertFalse(msgEvent.foldedSummary.isEmpty)
+        XCTAssertFalse(settledEvent.foldedSummary.isEmpty)
+
+        // 2. Adjacent spawn_agent, agent_message, bash, and agent_settled fold into ONE tool group
+        let rows = TranscriptRows.group([spawn, msgEvent, bash, settledEvent, reply], isWorking: false)
+        XCTAssertEqual(rows.count, 2, "Subagent events must fold seamlessly into the surrounding tool run")
+        guard case .group(let grouped, _, _) = rows[0] else {
+            XCTFail("Expected first row to be a folded tool group")
+            return
+        }
+        XCTAssertEqual(grouped.map(\.id), ["spawn-1", "sub-msg-1", "bash-1", "sub-settled-1"])
+        XCTAssertEqual(rows[0].groupSystemImage, "user-multiple")
+        XCTAssertEqual(rows[1], .item(reply))
+
+        // 3. Parent steer messages inside a child subagent tab must stay unfolded
+        var parentSteer = TranscriptItem(id: "parent-msg-1", kind: .subagentEvent, text: "Check tab sync too.", isStreaming: false, timestamp: t0)
+        parentSteer.subagentId = "parent"
+        parentSteer.subagentEventKind = .message
+        XCTAssertNil(QuietFamily.of(parentSteer))
+        XCTAssertFalse(TranscriptRows.isProcess(parentSteer))
+        let childRows = TranscriptRows.group([parentSteer, bash], isWorking: false)
+        XCTAssertEqual(childRows.count, 2)
+        XCTAssertEqual(childRows[0], .item(parentSteer))
+
+        // 4. Clicking a folded .subagentEvent routes straight to the subagent's read-only right tab
+        main.configureForPreview(
+            sessionName: "Main",
+            sessionId: "stage4-main-fold",
+            connection: .connected,
+            items: [spawn, msgEvent, bash, settledEvent, reply]
+        )
+        let msgSummary = SubagentSessionParser.foldedStepSummary(for: msgEvent, subagentsByID: main.subagentsByID)
+        XCTAssertTrue(msgSummary.contains("reviewer"), "Summary should resolve profile title from controller registry: \(msgSummary)")
+        XCTAssertTrue(msgSummary.contains("Reviewer tool policy"))
+
+        state.openInInspector(toolId: "sub-settled-1")
+        XCTAssertTrue(state.isInspectorVisible)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .subagent(id: agentID))
+
+        // 5. ToolGroupView mounts cleanly for both single-step and multi-step subagent groups
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 320),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let singleHost = NSHostingView(rootView: ToolGroupView(row: .group([settledEvent]), controller: main))
+        window.contentView = singleHost
+        window.layoutIfNeeded()
+        XCTAssertGreaterThan(singleHost.fittingSize.height, 14)
+
+        let multiHost = NSHostingView(rootView: ToolGroupView(row: rows[0], controller: main))
+        window.contentView = multiHost
+        window.layoutIfNeeded()
+        XCTAssertGreaterThan(multiHost.fittingSize.height, 14)
+        window.contentView = nil
+    }
 }

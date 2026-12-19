@@ -12243,6 +12243,16 @@
         }
       }
     },
+    "subagent" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子代理"
+          }
+        }
+      }
+    },
     "summarization" : {
       "localizations" : {
         "zh-Hans" : {

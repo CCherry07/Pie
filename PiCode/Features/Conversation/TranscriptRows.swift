@@ -44,17 +44,23 @@ enum QuietFamily: String, CaseIterable {
     case command
     case edit
     case read
+    case subagent
     case thinking
 
     /// The family an item belongs to, or `nil` for the rows that stand alone. The
     /// tool names are the ones Pi actually sends (checked across the real sessions
-    /// on this machine: `bash`, `read`, `edit`, `write`).
+    /// on this machine: `bash`, `read`, `edit`, `write`, plus `pi-rs` subagent
+    /// orchestration tools and callbacks).
     static func of(_ item: TranscriptItem) -> QuietFamily? {
         switch item.kind {
         case .thinking:
             return .thinking
         case .toolCall:
             return of(toolName: item.toolName)
+        case .subagentEvent:
+            // Inside a child subagent's own read-only tab, `parent` messages are
+            // steer prompts from the main session and stay unfolded as messages.
+            return item.subagentId == "parent" ? nil : .subagent
         default:
             return nil
         }
@@ -65,6 +71,7 @@ enum QuietFamily: String, CaseIterable {
         case "bash": return .command
         case "edit", "multiedit", "write", "patch", "apply_patch": return .edit
         case "read": return .read
+        case let name where SubagentSessionParser.isSubagentToolName(name): return .subagent
         default: return nil
         }
     }
@@ -74,6 +81,7 @@ enum QuietFamily: String, CaseIterable {
         case .command: return "terminal"
         case .edit: return "edit-02"
         case .read: return "note-01"
+        case .subagent: return "user-multiple"
         case .thinking: return "bulb"
         }
     }
@@ -86,6 +94,7 @@ enum QuietFamily: String, CaseIterable {
         case .command: return L10n.string("Ran command")
         case .edit: return L10n.string("Edited file")
         case .read: return L10n.string("Read file")
+        case .subagent: return L10n.string("Subagent")
         case .thinking: return L10n.string("Thinking")
         }
     }
@@ -100,17 +109,20 @@ enum QuietFamily: String, CaseIterable {
         case .command: return L10n.string("Ran command")
         case .edit: return L10n.string("Edited file")
         case .read: return L10n.string("Read file")
+        case .subagent: return L10n.string("Subagent")
         case .thinking: return L10n.string("Thinking")
         }
     }
 
     /// …and when the run holds several of the same family. Only a command has a
-    /// singular, and reasoning reads the same however much of it there is.
+    /// singular, and reasoning or subagent activity reads the same however many
+    /// steps belong to it.
     var pluralLabel: String {
         switch self {
         case .command: return L10n.string("Ran commands")
         case .edit: return L10n.string("Edited files")
         case .read: return L10n.string("Read files")
+        case .subagent: return L10n.string("Subagent")
         case .thinking: return L10n.string("Thinking")
         }
     }
@@ -123,6 +135,7 @@ enum QuietFamily: String, CaseIterable {
         case .command: return count == 1 ? L10n.string("ran command") : L10n.string("ran commands")
         case .edit: return count == 1 ? L10n.string("edited file") : L10n.string("edited files")
         case .read: return count == 1 ? L10n.string("read file") : L10n.string("read files")
+        case .subagent: return L10n.string("subagent")
         case .thinking: return L10n.string("thinking")
         }
     }
@@ -387,13 +400,16 @@ enum TranscriptRows {
         return rows
     }
 
-    /// What a finished turn folds away: the reasoning, the calls, and any orphaned
-    /// tool result. A note Pi wrote between calls is the agent's answer, not the
-    /// work that produced it, so it stays an ordinary row even when it interrupts a
-    /// run. A compaction or another system row is not process — it stays visible.
+    /// What a finished turn folds away: the reasoning, the calls, any orphaned
+    /// tool result, and background subagent callbacks in the parent session. A note
+    /// Pi wrote between calls is the agent's answer, not the work that produced it,
+    /// so it stays an ordinary row even when it interrupts a run. A compaction,
+    /// parent steer message inside a child subagent tab, or other system row is not
+    /// process — it stays visible.
     static func isProcess(_ item: TranscriptItem) -> Bool {
         switch item.kind {
         case .thinking, .toolCall, .toolResult: return true
+        case .subagentEvent: return item.subagentId != "parent"
         default: return false
         }
     }
@@ -401,14 +417,18 @@ enum TranscriptRows {
 
 extension TranscriptItem {
     /// The one line that identifies this call on a folded row: the command it ran,
-    /// or the file it touched. Falls back to the generic input summary for shapes
-    /// that carry neither — including reasoning, which is identified by its family
-    /// rather than by a preview of what the model was thinking.
+    /// the file it touched, or the subagent step summary. Falls back to the generic
+    /// input summary for shapes that carry none of those — including reasoning,
+    /// which is identified by its family rather than by a preview of what the model
+    /// was thinking.
     ///
     /// The path is not abbreviated here — this is the only place the file is named
     /// on a folded row, and the transcript's own change chips show the full path
     /// too, so the two agree.
     var foldedSummary: String {
+        if QuietFamily.of(self) == .subagent {
+            return SubagentSessionParser.foldedStepSummary(for: self)
+        }
         if let command = toolArguments?.string("command"), !command.isEmpty {
             return command.oneLinePreview(limit: 120)
         }

@@ -123,6 +123,16 @@ struct SubagentCustomMessagePayload: Equatable, Sendable {
 enum SubagentSessionParser {
     static let checkpointCustomType = "pi.subagents.agent"
 
+    /// Tool names belonging to `pi-rs` subagent orchestration.
+    static let subagentToolNames: Set<String> = [
+        "spawn_agent", "wait_agent", "send_message", "followup_task", "interrupt_agent"
+    ]
+
+    static func isSubagentToolName(_ name: String?) -> Bool {
+        guard let name else { return false }
+        return subagentToolNames.contains(name.lowercased())
+    }
+
     /// Recognizes `agent_message` and `agent_settled` custom entries and strips the
     /// raw UUID/outcome preamble so the UI renders clean headers and Markdown bodies.
     static func parseCustomMessage(
@@ -181,8 +191,13 @@ enum SubagentSessionParser {
     }
 
     /// Extracts an associated subagent ID from a subagent orchestration tool call
-    /// (`spawn_agent`, `wait_agent`, `send_message`, `followup_task`, `interrupt_agent`).
+    /// (`spawn_agent`, `wait_agent`, `send_message`, `followup_task`, `interrupt_agent`)
+    /// or a non-parent `.subagentEvent` callback row.
     static func agentID(forToolItem item: TranscriptItem) -> String? {
+        if item.kind == .subagentEvent {
+            guard let id = item.subagentId, !id.isEmpty, id != "parent" else { return nil }
+            return id
+        }
         guard item.kind == .toolCall, let name = item.toolName?.lowercased() else { return nil }
         switch name {
         case "spawn_agent":
@@ -206,6 +221,108 @@ enum SubagentSessionParser {
         default:
             return nil
         }
+    }
+
+    /// Returns the terminal lifecycle state for a `.settled` subagent event row,
+    /// or `nil` for message events and tool calls.
+    static func settledLifecycle(
+        for item: TranscriptItem,
+        subagentsByID: [String: SubagentSessionSummary] = [:]
+    ) -> SubagentLifecycleState? {
+        guard item.kind == .subagentEvent, item.subagentEventKind == .settled else { return nil }
+        let summary = item.subagentId.flatMap { subagentsByID[$0] }
+        return SubagentLifecycleState(
+            rawState: nil,
+            outcome: item.subagentOutcome ?? summary?.outcome ?? "succeeded"
+        )
+    }
+
+    /// Compact single-line summary for a folded subagent step (either an
+    /// orchestration tool call or a `.subagentEvent` callback). Always non-empty
+    /// so folded tool headers and expanded step lists stay descriptive.
+    static func foldedStepSummary(
+        for item: TranscriptItem,
+        subagentsByID: [String: SubagentSessionSummary] = [:]
+    ) -> String {
+        if item.kind == .subagentEvent {
+            let summary = item.subagentId.flatMap { subagentsByID[$0] }
+            let trimmedProfile = item.subagentProfile?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let profile = (trimmedProfile?.isEmpty == false ? trimmedProfile : nil)
+                ?? summary?.displayTitle
+            let status: String
+            if let lifecycle = settledLifecycle(for: item, subagentsByID: subagentsByID) {
+                status = lifecycle.label
+            } else {
+                status = L10n.string("Message")
+            }
+            let preview = SidecarPillSnapshot.sanitizePreview(item.text, maxLength: 90)
+            let parts = [profile, status, preview]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+            return parts.isEmpty ? status : parts.joined(separator: " · ")
+        }
+
+        let lower = (item.toolName ?? "").lowercased()
+        let resolvedID = agentID(forToolItem: item)
+        let summary = resolvedID.flatMap { subagentsByID[$0] }
+        let argProfile = item.toolArguments?.string("agent") ?? item.toolArguments?.string("profile")
+        let profile = summary?.displayTitle
+            ?? (argProfile?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? argProfile : nil)
+
+        var parts: [String] = []
+        switch lower {
+        case "spawn_agent":
+            if let profile { parts.append(profile) }
+            let task = summary?.task
+                ?? item.toolArguments?.string("task")
+                ?? item.toolArguments?.string("prompt")
+            if let preview = SidecarPillSnapshot.sanitizePreview(task, maxLength: 80), !preview.isEmpty {
+                parts.append(preview)
+            }
+        case "send_message", "followup_task":
+            if let profile { parts.append(profile) }
+            let body = item.toolArguments?.string("message")
+                ?? item.toolArguments?.string("task")
+                ?? item.toolArguments?.string("prompt")
+            if let preview = SidecarPillSnapshot.sanitizePreview(body, maxLength: 80), !preview.isEmpty {
+                parts.append(preview)
+            }
+        case "wait_agent":
+            if let profile {
+                parts.append(profile)
+            } else if let agents = item.toolDetails?.array("agents"), !agents.isEmpty {
+                let names = agents.compactMap { entry -> String? in
+                    if let name = entry.string("agent"), !name.isEmpty { return name }
+                    if let id = entry.string("id") ?? entry.string("agentId"),
+                       let hit = subagentsByID[id] {
+                        return hit.displayTitle
+                    }
+                    return nil
+                }
+                if !names.isEmpty {
+                    parts.append(names.joined(separator: ", "))
+                }
+            } else if let ids = item.toolArguments?.array("ids"), !ids.isEmpty {
+                let names = ids.compactMap { entry -> String? in
+                    guard let id = entry.stringValue, !id.isEmpty else { return nil }
+                    return subagentsByID[id]?.displayTitle ?? String(id.prefix(8))
+                }
+                if !names.isEmpty {
+                    parts.append(names.joined(separator: ", "))
+                }
+            }
+        case "interrupt_agent":
+            if let profile { parts.append(profile) }
+            parts.append(L10n.string("Interrupted"))
+        default:
+            break
+        }
+
+        if !parts.isEmpty {
+            return parts.joined(separator: " · ")
+        }
+        let fallback = item.toolInputSummary
+        return fallback.isEmpty ? (item.toolName ?? L10n.string("Subagent")) : fallback
     }
 
     /// Builds the authoritative per-agent summary table from parent session `entries`

@@ -44,6 +44,7 @@ struct ToolGroupView: View {
     var controller: PiSessionController
 
     @Environment(\.piCodeOpenTool) private var openTool
+    @Environment(\.piCodeOpenSubagent) private var openSubagent
     @Environment(\.locale) private var locale
     @State private var isExpanded = false
     @State private var isHovering = false
@@ -90,7 +91,7 @@ struct ToolGroupView: View {
     private var header: some View {
         Button {
             if let single = singleStep {
-                openTool(single.id)
+                openStep(single)
             } else {
                 withAnimation(.easeOut(duration: 0.15)) { isExpanded.toggle() }
             }
@@ -130,12 +131,34 @@ struct ToolGroupView: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .help(singleStep == nil
-            ? (isExpanded ? LocalizedStringKey("Hide the details of these steps") : LocalizedStringKey("Show the details of these steps"))
-            : LocalizedStringKey("Show this in the inspector"))
+        .subagentStepContextMenu(
+            item: singleStep,
+            openSubagent: openSubagent
+        )
+        .help(headerHelpText)
         .accessibilityLabel(steps.count == 1
             ? LocalizedStringKey("\(headline), 1 step")
             : LocalizedStringKey("\(headline), \(steps.count) steps"))
+    }
+
+    private func openStep(_ item: TranscriptItem) {
+        if let agentID = SubagentSessionParser.agentID(forToolItem: item) {
+            openSubagent(agentID)
+        } else {
+            openTool(item.id)
+        }
+    }
+
+    private var headerHelpText: LocalizedStringKey {
+        guard let single = singleStep else {
+            return isExpanded
+                ? LocalizedStringKey("Hide the details of these steps")
+                : LocalizedStringKey("Show the details of these steps")
+        }
+        if SubagentSessionParser.agentID(forToolItem: single) != nil {
+            return LocalizedStringKey("Open read-only subagent session in right tab")
+        }
+        return LocalizedStringKey("Show this in the inspector")
     }
 
     /// The step that opens directly when the run is a single task. A lone call has
@@ -149,22 +172,48 @@ struct ToolGroupView: View {
     // What the line says (`headline`) is `TranscriptRow`'s decision, not this
     // view's, so the smoke test can print the same words the transcript draws.
 
-    /// The one thing worth naming on a folded line: the command, or the file. Only
-    /// when there is one call to name — a run of six has six answers, and the run's
-    /// own line already names the families. The step count is deliberately not drawn,
-    /// so the line stays a label rather than an inventory.
+    /// The one thing worth naming on a folded line: the command, the file, or the
+    /// subagent step. Only when there is one call to name — a run of six has six
+    /// answers, and the run's own line already names the families. The step count is
+    /// deliberately not drawn, so the line stays a label rather than an inventory.
     @ViewBuilder
     private var summary: some View {
         if steps.count == 1, let item = steps.first {
-            let text = item.foldedSummary
+            let text = singleStepSummary(for: item)
             if !text.isEmpty {
                 Text(text)
                     .font(Typography.codeBlockCompact)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(QuietFamily.of(item) == .subagent ? .tail : .middle)
             }
         }
+    }
+
+    private func singleStepSummary(for item: TranscriptItem) -> String {
+        if QuietFamily.of(item) == .subagent {
+            return SubagentSessionParser.foldedStepSummary(
+                for: item,
+                subagentsByID: controller.subagentsByID
+            )
+        }
+        return item.foldedSummary
+    }
+
+    private func isFailedStep(_ item: TranscriptItem) -> Bool {
+        if item.toolStatus == .failure { return true }
+        if let lifecycle = SubagentSessionParser.settledLifecycle(for: item, subagentsByID: controller.subagentsByID) {
+            return lifecycle == .failed || lifecycle == .timedOut
+        }
+        return false
+    }
+
+    private func isCancelledStep(_ item: TranscriptItem) -> Bool {
+        if item.toolStatus == .cancelled { return true }
+        if let lifecycle = SubagentSessionParser.settledLifecycle(for: item, subagentsByID: controller.subagentsByID) {
+            return lifecycle == .interrupted
+        }
+        return false
     }
 
     /// Running or done — the folded line carries the state the user cannot see
@@ -184,9 +233,9 @@ struct ToolGroupView: View {
             // elapsed clock is not drawn here, so the line is the action and not a
             // timer.
             ProgressView().controlSize(.small)
-        } else if row.isLiveTurn, items.contains(where: { $0.toolStatus == .failure }) {
+        } else if row.isLiveTurn, items.contains(where: { isFailedStep($0) }) {
             StatusPill(text: "Failed", systemImage: "cancel-circle", tint: .red, isProminent: true)
-        } else if items.contains(where: { $0.toolStatus == .cancelled }) {
+        } else if items.contains(where: { isCancelledStep($0) }) {
             StatusPill(text: "Cancelled", systemImage: "slash", tint: .orange)
         } else if row.isLiveTurn {
             // Between two steps: Pi is thinking or about to write. The separate
@@ -198,18 +247,24 @@ struct ToolGroupView: View {
 
 /// One step inside an opened run: its own dimmed line. Selecting it opens that
 /// call's content — the terminal block a command ran, the file a read returned,
-/// the diff an edit made, or a generic tool's output — in the right panel, where
-/// there is room to read it without pushing the conversation around.
+/// the diff an edit made, a subagent's read-only session tab, or a generic
+/// tool's output — in the right panel, where there is room to read it without
+/// pushing the conversation around.
 struct ToolActionRow: View {
     var item: TranscriptItem
     var controller: PiSessionController
 
     @Environment(\.piCodeOpenTool) private var openTool
+    @Environment(\.piCodeOpenSubagent) private var openSubagent
     @State private var isHovering = false
 
     var body: some View {
         Button {
-            openTool(item.id)
+            if let agentID = subagentID {
+                openSubagent(agentID)
+            } else {
+                openTool(item.id)
+            }
         } label: {
             HStack(spacing: 7) {
                 HugeIcon(name: familyIcon)
@@ -229,18 +284,18 @@ struct ToolActionRow: View {
                         .font(Typography.codeBlockCompact)
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                        .truncationMode(family == .subagent ? .tail : .middle)
                 }
 
                 Spacer(minLength: 0)
 
                 diffStats
 
-                if item.toolStatus == .failure {
+                if isFailure {
                     HugeIcon(name: "cancel-circle")
                         .imageScale(.small)
                         .foregroundStyle(.red)
-                } else if item.toolStatus == .cancelled {
+                } else if isCancelled {
                     HugeIcon(name: "slash")
                         .imageScale(.small)
                         .foregroundStyle(.orange)
@@ -252,24 +307,37 @@ struct ToolActionRow: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .help("Show this in the inspector")
+        .subagentStepContextMenu(item: item, openSubagent: openSubagent)
+        .help(subagentID != nil
+            ? LocalizedStringKey("Open read-only subagent session in right tab")
+            : LocalizedStringKey("Show this in the inspector"))
     }
 
     private var family: QuietFamily? { QuietFamily.of(item) }
 
-    private var isSubagentCall: Bool {
-        guard let name = item.toolName?.lowercased() else { return false }
-        return name == "spawn_agent" || name == "wait_agent" || name == "send_message"
-            || name == "followup_task" || name == "interrupt_agent"
+    private var subagentID: String? {
+        SubagentSessionParser.agentID(forToolItem: item)
+    }
+
+    private var settledLifecycle: SubagentLifecycleState? {
+        SubagentSessionParser.settledLifecycle(for: item, subagentsByID: controller.subagentsByID)
+    }
+
+    private var isFailure: Bool {
+        item.toolStatus == .failure
+            || settledLifecycle == .failed
+            || settledLifecycle == .timedOut
+    }
+
+    private var isCancelled: Bool {
+        item.toolStatus == .cancelled || settledLifecycle == .interrupted
     }
 
     /// The step's family name: "Run command", "Edited file", "Read file",
     /// "Subagent", or "Action". Every action row carries a label, so an opened
     /// run reads as a list of actions rather than a list of bare file names.
     private var stepLabel: String {
-        if let label = family?.stepLabel { return label }
-        if isSubagentCall { return L10n.string("Subagent") }
-        return L10n.string("Action")
+        family?.stepLabel ?? L10n.string("Action")
     }
 
     /// What the step names, beside its label. A command names itself; a read or an
@@ -279,24 +347,20 @@ struct ToolActionRow: View {
         switch family {
         case .read, .edit:
             return item.toolFileDisplayName
+        case .subagent:
+            let text = SubagentSessionParser.foldedStepSummary(
+                for: item,
+                subagentsByID: controller.subagentsByID
+            )
+            return text.isEmpty ? nil : text
         default:
-            if isSubagentCall,
-               let agentID = SubagentSessionParser.agentID(forToolItem: item),
-               let summary = controller.subagentsByID[agentID] {
-                if let task = summary.task?.trimmingCharacters(in: .whitespacesAndNewlines), !task.isEmpty {
-                    return "\(summary.displayTitle) · \(task.oneLinePreview(limit: 80))"
-                }
-                return summary.displayTitle
-            }
             let text = item.foldedSummary
             return text.isEmpty ? nil : text
         }
     }
 
     private var familyIcon: String {
-        if let icon = family?.systemImage { return icon }
-        if isSubagentCall { return "user-multiple" }
-        return "wrench-01"
+        family?.systemImage ?? "wrench-01"
     }
 
     /// Only the calls that changed something have numbers to show; a read's chip
@@ -310,11 +374,40 @@ struct ToolActionRow: View {
     }
 
     private var statusTint: Color {
-        switch item.toolStatus {
-        case .failure: return .red
-        case .cancelled: return .orange
-        case .running: return .accentColor
-        default: return .secondary
+        if isFailure { return .red }
+        if isCancelled { return .orange }
+        if item.toolStatus == .running || item.isStreaming { return .accentColor }
+        return .secondary
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func subagentStepContextMenu(
+        item: TranscriptItem?,
+        openSubagent: PiCodeOpenSubagentAction
+    ) -> some View {
+        if let item, QuietFamily.of(item) == .subagent {
+            let agentID = SubagentSessionParser.agentID(forToolItem: item)
+            let copyableText = item.kind == .subagentEvent ? item.text : (item.toolOutput ?? "")
+            if agentID != nil || !copyableText.isEmpty {
+                self.contextMenu {
+                    if let agentID {
+                        Button("View Subagent Session") {
+                            openSubagent(agentID)
+                        }
+                    }
+                    if !copyableText.isEmpty {
+                        Button("Copy Content") {
+                            WorkspaceLauncher.copyToPasteboard(copyableText)
+                        }
+                    }
+                }
+            } else {
+                self
+            }
+        } else {
+            self
         }
     }
 }
@@ -339,9 +432,9 @@ struct QuietStepContent: View {
         case .edit:
             EditStepContent(item: item)
         default:
-            if item.kind == .assistant {
-                // A note Pi wrote between two calls. It is prose, so it renders as
-                // prose; the fold is what hid it, not a different kind of row.
+            if item.kind == .assistant || item.kind == .subagentEvent {
+                // A note Pi wrote between two calls or an unlinked subagent
+                // message. It is prose, so it renders as prose.
                 MarkdownView(text: item.text, isStreaming: item.isStreaming)
             } else {
                 ToolCallContent(item: item, controller: controller)

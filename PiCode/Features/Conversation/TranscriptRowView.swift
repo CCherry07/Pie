@@ -93,7 +93,6 @@ struct TranscriptRowView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
-    @Environment(\.piCodeOpenSubagent) private var openSubagent
     @State private var isHovering = false
     @State private var hoveredAction: String?
     @State private var isEditing = false
@@ -334,126 +333,11 @@ struct TranscriptRowView: View {
             }
             .noticeSurface()
         } else {
-            let agentID = item.subagentId
-            let summary = agentID.flatMap { controller.subagentsByID[$0] }
-            let profile = (item.subagentProfile?.isEmpty == false ? item.subagentProfile : nil)
-                ?? summary?.displayTitle
-                ?? L10n.string("Subagent")
-            let isSettled = item.subagentEventKind == .settled
-            let lifecycle = isSettled
-                ? SubagentLifecycleState(rawState: nil, outcome: item.subagentOutcome ?? summary?.outcome ?? "succeeded")
-                : (summary?.state ?? .running)
-            let statusText = isSettled ? lifecycle.label : L10n.string("Message")
-            let preview = SidecarPillSnapshot.sanitizePreview(item.text, maxLength: 110)
-
-            Button {
-                if let agentID, !agentID.isEmpty {
-                    openSubagent(agentID)
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    subagentEventIcon(isSettled: isSettled, lifecycle: lifecycle)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(L10n.string("Subagent"))
-                                .font(Typography.noticeSemibold)
-                                .foregroundStyle(.secondary)
-                            Text(verbatim: "·")
-                                .font(Typography.notice)
-                                .foregroundStyle(.tertiary)
-                            Text(verbatim: profile)
-                                .font(Typography.noticeSemibold)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Text(verbatim: statusText)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(subagentEventTint(isSettled: isSettled, lifecycle: lifecycle))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    Capsule()
-                                        .fill(subagentEventTint(isSettled: isSettled, lifecycle: lifecycle).opacity(0.12))
-                                )
-                        }
-
-                        if let preview, !preview.isEmpty {
-                            Text(verbatim: preview)
-                                .font(Typography.notice)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                    }
-
-                    Spacer(minLength: 8)
-
-                    if let agentID, !agentID.isEmpty {
-                        HStack(spacing: 3) {
-                            Text("View session")
-                                .font(.system(size: 11.5, weight: .medium))
-                            HugeIcon(name: "arrow-right-01", size: 11)
-                        }
-                        .foregroundStyle(isHovering ? Color.accentColor : Color.secondary)
-                        .fixedSize()
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(isHovering ? AppTheme.sidebarRowHighlight.opacity(0.85) : AppTheme.elevated)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(isHovering ? Color.accentColor.opacity(0.28) : AppTheme.cardStroke, lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .disabled(agentID == nil || agentID?.isEmpty == true)
-            .onHover { isHovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: isHovering)
-            .help("Open read-only subagent session in right tab")
-            .contextMenu {
-                if let agentID, !agentID.isEmpty {
-                    Button("View Subagent Session") {
-                        openSubagent(agentID)
-                    }
-                }
-                if !item.text.isEmpty {
-                    Button("Copy Content") {
-                        WorkspaceLauncher.copyToPasteboard(item.text)
-                    }
-                }
-            }
+            // Non-parent subagent events fold into `ToolGroupView` in normal
+            // transcripts; if ever rendered standalone, keep the same quiet
+            // borderless single-line tool step appearance.
+            ToolActionRow(item: item, controller: controller)
         }
-    }
-
-    @ViewBuilder
-    private func subagentEventIcon(isSettled: Bool, lifecycle: SubagentLifecycleState) -> some View {
-        if isSettled {
-            if lifecycle.isFailure {
-                HugeIcon(name: "alert-01", size: 14)
-                    .foregroundStyle(AppTheme.diffRemovedAccent)
-                    .frame(width: 18, height: 18)
-            } else {
-                HugeIcon(name: "checkmark-circle-01", size: 14)
-                    .foregroundStyle(AppTheme.diffAddedAccent)
-                    .frame(width: 18, height: 18)
-            }
-        } else {
-            HugeIcon(name: "user-multiple", size: 14)
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 18, height: 18)
-        }
-    }
-
-    private func subagentEventTint(isSettled: Bool, lifecycle: SubagentLifecycleState) -> Color {
-        if isSettled {
-            return lifecycle.isFailure ? AppTheme.diffRemovedAccent : AppTheme.diffAddedAccent
-        }
-        return Color.accentColor
     }
 
     private var errorRow: some View {

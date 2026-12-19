@@ -2118,7 +2118,7 @@ final class PiSessionController {
             if Self.fileModifyingToolNames.contains(toolName.lowercased()) {
                 checkExternalChangesForProjectBuffers(touchedPath: toolFilePath(for: toolCallId))
             }
-            if Self.subagentToolNames.contains(toolName.lowercased()) {
+            if SubagentSessionParser.isSubagentToolName(toolName) {
                 recomputeSubagents()
             }
 
@@ -2420,10 +2420,6 @@ final class PiSessionController {
         recentFileChanges = aggregateFileChanges()
         recomputeSubagents()
     }
-
-    private static let subagentToolNames: Set<String> = [
-        "spawn_agent", "wait_agent", "send_message", "followup_task", "interrupt_agent"
-    ]
 
     private func recomputeSubagents() {
         guard !isReadOnlySubagent else { return }
