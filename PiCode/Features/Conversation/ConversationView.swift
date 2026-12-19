@@ -204,6 +204,24 @@ struct ConversationView: View {
             .environment(\.piCodeOpenTool, PiCodeOpenToolAction(identity: ObjectIdentifier(controller)) { id in
                 state.openInInspector(toolId: id)
             })
+            .environment(\.piCodeTranscriptAnnotate, PiCodeTranscriptAnnotateAction(identity: ObjectIdentifier(controller)) { messageID, fallbackText, target in
+                if controller.isSidecar, target == .main {
+                    state.sendSidecarConclusionToMain(fallbackText)
+                    return
+                }
+                let captured = state.captureActiveSelection()
+                let snapshot = captured ?? TextSelectionSnapshot(
+                    source: .transcript(messageID: messageID, role: .assistant, label: nil),
+                    selectedText: fallbackText,
+                    screenRect: .zero,
+                    windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+                )
+                if let target {
+                    Task { await state.sendSelection(snapshot, note: nil, to: target) }
+                } else {
+                    state.presentQuickAnnotation(for: snapshot)
+                }
+            })
             .onAppear {
                 virtualizer.screens = state.preferences.transcriptOffscreenScreens
                 virtualizer.onHeightChangeAboveViewport = { [scrollAnchor] delta in

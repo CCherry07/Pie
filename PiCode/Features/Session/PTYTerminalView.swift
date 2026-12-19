@@ -21,6 +21,7 @@ struct PTYTerminalView: NSViewRepresentable {
     var autoFocusOnMount: Bool
     var focusToken: Int
     var annotationRegistry: AnnotationSurfaceRegistry? = nil
+    var onSelectionAction: ((AnnotationRouteTarget?, TextSelectionSnapshot) -> Void)? = nil
     var onToggleTerminal: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -35,6 +36,7 @@ struct PTYTerminalView: NSViewRepresentable {
             coordinator: context.coordinator,
             colorScheme: colorScheme,
             annotationRegistry: annotationRegistry,
+            onSelectionAction: onSelectionAction,
             onToggleTerminal: onToggleTerminal,
             requestFocus: autoFocusOnMount
         )
@@ -49,6 +51,7 @@ struct PTYTerminalView: NSViewRepresentable {
             coordinator: context.coordinator,
             colorScheme: colorScheme,
             annotationRegistry: annotationRegistry,
+            onSelectionAction: onSelectionAction,
             onToggleTerminal: onToggleTerminal,
             requestFocus: shouldFocus
         )
@@ -130,12 +133,24 @@ final class PTYTerminalContainerView: NSView {
         coordinator: PTYTerminalView.Coordinator,
         colorScheme: ColorScheme,
         annotationRegistry: AnnotationSurfaceRegistry?,
+        onSelectionAction: ((AnnotationRouteTarget?, TextSelectionSnapshot) -> Void)?,
         onToggleTerminal: @escaping () -> Void,
         requestFocus: Bool
     ) {
         self.onToggleTerminal = onToggleTerminal
         self.annotationRegistry = annotationRegistry
         registerAnnotationProvider()
+        session.terminalView.onSelectionContextAction = { [weak self, weak session] target, text in
+            guard let self, let window = self.window else { return }
+            let screenRect = window.convertToScreen(self.convert(self.bounds, to: nil))
+            let snapshot = TextSelectionSnapshot(
+                source: .terminal(workingDirectory: session?.currentDirectory),
+                selectedText: text,
+                screenRect: CGRect(x: screenRect.midX - 16, y: screenRect.midY - 10, width: 32, height: 20),
+                windowNumber: window.windowNumber
+            )
+            onSelectionAction?(target, snapshot)
+        }
 
         let terminalView = session.terminalView
         if attachedSession !== session || attachedTerminalView !== terminalView || terminalView.superview !== self {
@@ -171,6 +186,7 @@ final class PTYTerminalContainerView: NSView {
     }
 
     func detach(coordinator: PTYTerminalView.Coordinator?) {
+        attachedTerminalView?.onSelectionContextAction = nil
         annotationRegistry?.unregisterStructuredProvider(id: annotationProviderID)
         annotationRegistry = nil
         removeKeyMonitor()

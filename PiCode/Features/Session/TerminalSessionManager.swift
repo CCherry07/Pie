@@ -191,6 +191,66 @@ final class PiTerminalView: LocalProcessTerminalView {
         installColors(ansiPalette)
     }
 
+    /// Context-menu callback for selected terminal text: `target == nil` opens
+    /// Quick Annotation; `.sidecar` / `.main` routes directly.
+    var onSelectionContextAction: ((AnnotationRouteTarget?, String) -> Void)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let baseMenu = super.menu(for: event) ?? NSMenu()
+        guard selectionActive,
+              let text = getSelection(),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              onSelectionContextAction != nil else {
+            return baseMenu
+        }
+
+        let menu = (baseMenu.copy() as? NSMenu) ?? baseMenu
+        if !menu.items.isEmpty {
+            menu.addItem(.separator())
+        }
+
+        let annotateItem = NSMenuItem(
+            title: L10n.string("Annotate Selection…"),
+            action: #selector(handleAnnotateSelectionMenuItem),
+            keyEquivalent: ""
+        )
+        annotateItem.target = self
+        menu.addItem(annotateItem)
+
+        let sidecarItem = NSMenuItem(
+            title: L10n.string("Ask Sidecar"),
+            action: #selector(handleAskSidecarMenuItem),
+            keyEquivalent: ""
+        )
+        sidecarItem.target = self
+        menu.addItem(sidecarItem)
+
+        let mainItem = NSMenuItem(
+            title: L10n.string("Quote in Main Chat"),
+            action: #selector(handleQuoteInMainMenuItem),
+            keyEquivalent: ""
+        )
+        mainItem.target = self
+        menu.addItem(mainItem)
+
+        return menu
+    }
+
+    @objc private func handleAnnotateSelectionMenuItem() {
+        guard let text = getSelection(), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        onSelectionContextAction?(nil, text)
+    }
+
+    @objc private func handleAskSidecarMenuItem() {
+        guard let text = getSelection(), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        onSelectionContextAction?(.sidecar, text)
+    }
+
+    @objc private func handleQuoteInMainMenuItem() {
+        guard let text = getSelection(), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        onSelectionContextAction?(.main, text)
+    }
+
     private static func swiftTermColor(rgb: UInt32) -> SwiftTerm.Color {
         let r = UInt16((rgb >> 16) & 0xff)
         let g = UInt16((rgb >> 8) & 0xff)

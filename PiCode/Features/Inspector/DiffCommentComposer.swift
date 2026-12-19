@@ -81,6 +81,7 @@ struct DiffCommentComposer: View {
     var isEditing: Bool = false
     @Binding var text: String
     var onCopySnippet: (() -> Void)? = nil
+    var onAskSidecar: (() -> Void)? = nil
     var onSubmit: () -> Void
     var onCancel: () -> Void
 
@@ -240,6 +241,29 @@ struct DiffCommentComposer: View {
                 Spacer(minLength: 4)
 
                 DiffCommentSecondaryPill(title: "Cancel", action: onCancel)
+
+                if let onAskSidecar, !isEditing {
+                    Button {
+                        onAskSidecar()
+                    } label: {
+                        HStack(spacing: 4) {
+                            HugeIcon(name: "message-multiple-01", size: 11)
+                            Text("Sidecar")
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(Color.accentColor.opacity(0.28), lineWidth: 0.5)
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Send this selection and note to Sidecar Chat")
+                }
 
                 DiffCommentPrimaryPill(
                     title: isEditing ? "Save comment" : "Add comment",
@@ -525,7 +549,7 @@ struct DiffCommentAnchorPill: View {
     }
 }
 
-private struct DiffKeycapBadge: View {
+struct DiffKeycapBadge: View {
     var label: String
 
     var body: some View {
@@ -542,7 +566,7 @@ private struct DiffKeycapBadge: View {
     }
 }
 
-private struct DiffCommentSecondaryPill: View {
+struct DiffCommentSecondaryPill: View {
     var title: LocalizedStringKey
     var action: () -> Void
 
@@ -571,7 +595,7 @@ private struct DiffCommentSecondaryPill: View {
     }
 }
 
-private struct DiffCommentPrimaryPill: View {
+struct DiffCommentPrimaryPill: View {
     var title: LocalizedStringKey
     var isEnabled: Bool
     var action: () -> Void
@@ -601,7 +625,7 @@ private struct DiffCommentPrimaryPill: View {
 
 // MARK: - AppKit multiline editor with auto-grow, focus tracking, and IME-safe shortcuts
 
-private struct DiffCommentTextView: NSViewRepresentable {
+struct DiffCommentTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var measuredHeight: CGFloat
     @Binding var isFocused: Bool

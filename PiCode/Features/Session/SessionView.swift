@@ -254,6 +254,10 @@ struct SessionView: View {
                 UntrustedProjectNotice(controller: controller)
             }
 
+            if role == .main, !controller.reviewAnnotations.isEmpty {
+                PendingAnnotationsTrayView(state: state, controller: controller)
+            }
+
             if !controller.queue.isEmpty {
                 queuedPrompts
             }
@@ -266,6 +270,7 @@ struct SessionView: View {
             || !controller.compatibilityNotices.isEmpty
             || needsTrustDecision
             || controller.trustState == .untrusted
+            || (role == .main && !controller.reviewAnnotations.isEmpty)
             || !controller.queue.isEmpty
     }
 

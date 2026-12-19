@@ -94,6 +94,12 @@ struct RootView: View {
                     )
                 )
                 .animation(.spring(response: 0.28, dampingFraction: 0.88), value: state.sidecarPresentation)
+                .overlay {
+                    if let snapshot = state.activeQuickAnnotation {
+                        QuickAnnotationOverlayView(state: state, snapshot: snapshot)
+                    }
+                }
+                .animation(.spring(response: 0.24, dampingFraction: 0.88), value: state.activeQuickAnnotation != nil)
                 .overlay(alignment: .bottom) { toast }
                 .overlay(alignment: .top) { errorBanner }
         }
@@ -561,8 +567,12 @@ struct RootView: View {
             }
 
         case .focusComposer:
-            _ = state.consumePendingComposerFocus()
-            composerFocusTick += 1
+            if let snapshot = state.captureActiveSelection(), !snapshot.source.isDiff {
+                state.presentQuickAnnotation(for: snapshot)
+            } else {
+                _ = state.consumePendingComposerFocus()
+                composerFocusTick += 1
+            }
 
         case .interrupt:
             Task { await controller?.interrupt() }
@@ -589,7 +599,11 @@ struct RootView: View {
             state.toggleSidecar()
 
         case .askSidecar:
-            state.openSidecar(focusComposer: true)
+            if let snapshot = state.captureActiveSelection() {
+                Task { await state.sendSelection(snapshot, note: nil, to: .sidecar) }
+            } else {
+                state.openSidecar(focusComposer: true)
+            }
 
         case .copyTranscript:
             guard let controller else { return }

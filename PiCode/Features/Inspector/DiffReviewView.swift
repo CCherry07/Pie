@@ -176,7 +176,7 @@ struct DiffReviewView: View {
                 )
             }
             .safeAreaBar(edge: .bottom, spacing: 0) {
-                if !controller.diffComments.isEmpty {
+                if !controller.reviewAnnotations.isEmpty {
                     commentPoolArea(effectiveLayout: effectiveLayout)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
@@ -185,12 +185,18 @@ struct DiffReviewView: View {
             }
             .animation(.spring(response: 0.26, dampingFraction: 0.88), value: isFindVisible)
             .animation(.spring(response: 0.26, dampingFraction: 0.88), value: isCommentQueueExpanded)
-            .animation(.easeInOut(duration: 0.16), value: controller.diffComments.count)
+            .animation(.easeInOut(duration: 0.16), value: controller.reviewAnnotations.count)
             .animation(.easeInOut(duration: 0.16), value: showsStaleComments)
-            .onChange(of: controller.diffComments.count) { _, newCount in
+            .onChange(of: controller.reviewAnnotations.count) { _, newCount in
                 if newCount == 0 {
                     isCommentQueueExpanded = false
                 }
+            }
+            .onChange(of: activeComposerAnchor) { _, anchor in
+                syncActiveDiffSelection(anchor: anchor)
+            }
+            .onDisappear {
+                state.annotationSurfaces.activeDiffSelection = nil
             }
             .onChange(of: findQuery) { _, _ in
                 currentMatchIndex = 0
@@ -702,6 +708,9 @@ struct DiffReviewView: View {
                             onQuickComment: {
                                 handleGutterDragEnded(startLineID: line.id, locationY: 0, forcedSide: nil, forceSingleLine: true)
                             },
+                            onAskSidecar: {
+                                askSidecarForLine(line, forcedSide: nil)
+                            },
                             onCopyLine: {
                                 state.copyToPasteboard(line.text)
                             }
@@ -841,6 +850,11 @@ struct DiffReviewView: View {
                                         handleGutterDragEnded(startLineID: oldLine.id, locationY: 0, forcedSide: .old, forceSingleLine: true)
                                     }
                                 },
+                                onAskSidecar: {
+                                    if let oldLine {
+                                        askSidecarForLine(oldLine, forcedSide: .old)
+                                    }
+                                },
                                 onCopyLine: {
                                     if let oldLine {
                                         state.copyToPasteboard(oldLine.text)
@@ -907,6 +921,11 @@ struct DiffReviewView: View {
                                 onQuickComment: {
                                     if let newLine {
                                         handleGutterDragEnded(startLineID: newLine.id, locationY: 0, forcedSide: .new, forceSingleLine: true)
+                                    }
+                                },
+                                onAskSidecar: {
+                                    if let newLine {
+                                        askSidecarForLine(newLine, forcedSide: .new)
                                     }
                                 },
                                 onCopyLine: {
@@ -1191,6 +1210,31 @@ struct DiffReviewView: View {
                 let text = anchor.codeSnippet ?? anchor.linePreview
                 if !text.isEmpty {
                     state.copyToPasteboard(text)
+                }
+            },
+            onAskSidecar: {
+                let text = anchor.codeSnippet ?? anchor.linePreview
+                let draftNote = composerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                let snap = TextSelectionSnapshot(
+                    source: .diff(
+                        filePath: normalizedPath,
+                        diffSource: source,
+                        side: anchor.side,
+                        startLine: anchor.lineNumber,
+                        endLine: anchor.endLineNumber
+                    ),
+                    selectedText: text,
+                    screenRect: .zero,
+                    windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+                )
+                activeComposerAnchor = nil
+                composerDraft = ""
+                Task {
+                    await state.sendSelection(
+                        snap,
+                        note: draftNote.isEmpty ? nil : draftNote,
+                        to: .sidecar
+                    )
                 }
             },
             onSubmit: {
@@ -1592,29 +1636,92 @@ struct DiffReviewView: View {
         }
     }
 
+    private func askSidecarForLine(_ line: GitDiffLine, forcedSide: DiffReviewComment.Side?) {
+        let side: DiffReviewComment.Side
+        let lineNumber: Int?
+        switch forcedSide {
+        case .old:
+            side = .old
+            lineNumber = line.oldLine
+        case .new:
+            side = .new
+            lineNumber = line.newLine
+        case .context:
+            side = .context
+            lineNumber = line.newLine ?? line.oldLine
+        case nil:
+            if line.kind == .context, let num = line.newLine ?? line.oldLine {
+                side = .context
+                lineNumber = num
+            } else if let newLine = line.newLine {
+                side = .new
+                lineNumber = newLine
+            } else {
+                side = .old
+                lineNumber = line.oldLine
+            }
+        }
+        guard let lineNumber else { return }
+        let snap = TextSelectionSnapshot(
+            source: .diff(
+                filePath: normalizedPath,
+                diffSource: source,
+                side: side,
+                startLine: lineNumber,
+                endLine: lineNumber
+            ),
+            selectedText: line.text,
+            screenRect: .zero,
+            windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+        )
+        Task {
+            await state.sendSelection(snap, note: nil, to: .sidecar)
+        }
+    }
+
+    private func syncActiveDiffSelection(anchor: DiffCommentAnchor?) {
+        guard let anchor else {
+            state.annotationSurfaces.activeDiffSelection = nil
+            return
+        }
+        let text = anchor.codeSnippet ?? anchor.linePreview
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            state.annotationSurfaces.activeDiffSelection = nil
+            return
+        }
+        state.annotationSurfaces.activeDiffSelection = TextSelectionSnapshot(
+            source: .diff(
+                filePath: normalizedPath,
+                diffSource: source,
+                side: anchor.side,
+                startLine: anchor.lineNumber,
+                endLine: anchor.endLineNumber
+            ),
+            selectedText: text,
+            screenRect: .zero,
+            windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+        )
+    }
+
     private func commentQueueTray(effectiveLayout: DiffLayoutMode) -> some View {
         ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 2) {
-                ForEach(controller.diffComments) { comment in
-                    DiffReviewQueueRow(
-                        comment: comment,
-                        absolutePath: InspectorPathHelper.absolutePath(
-                            for: comment.filePath,
-                            projectPath: controller.projectPath
-                        ),
-                        isCurrentFile: comment.filePath == normalizedPath && comment.source == source,
+                ForEach(controller.reviewAnnotations) { annotation in
+                    PendingAnnotationQueueRow(
+                        annotation: annotation,
+                        projectPath: controller.projectPath,
                         onSelect: {
-                            jumpToReviewComment(comment, effectiveLayout: effectiveLayout)
+                            jumpToAnnotation(annotation, effectiveLayout: effectiveLayout)
                         },
                         onDelete: {
-                            if editingCommentID == comment.id {
+                            if editingCommentID == annotation.id {
                                 editingCommentID = nil
                                 editingDraft = ""
                             }
-                            if hoveredComment?.id == comment.id {
+                            if hoveredComment?.id == annotation.id {
                                 hoveredComment = nil
                             }
-                            controller.deleteDiffComment(id: comment.id)
+                            controller.deleteAnnotation(id: annotation.id)
                         }
                     )
                 }
@@ -1631,24 +1738,26 @@ struct DiffReviewView: View {
         )
     }
 
-    private func jumpToReviewComment(_ comment: DiffReviewComment, effectiveLayout: DiffLayoutMode) {
+    private func jumpToAnnotation(_ annotation: ReviewAnnotation, effectiveLayout: DiffLayoutMode) {
         isCommentQueueExpanded = false
-        if comment.filePath == normalizedPath && comment.source == source {
+        if let comment = annotation.asDiffComment,
+           comment.filePath == normalizedPath && comment.source == source {
             if let matchingLine = visibleLines.first(where: { Self.commentAttachesToLine(comment, line: $0, forcedSide: nil) }) {
                 scrollToLine(matchingLine.id, layout: effectiveLayout)
+                return
             }
-        } else {
-            state.openInspectorTab(.diff(path: comment.filePath, source: comment.source), line: nil)
         }
+        state.jumpToAnnotation(annotation)
     }
 
     private var commentPoolBar: some View {
-        let count = controller.diffComments.count
+        let count = controller.reviewAnnotations.count
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 commentPoolTogglePill(count)
-                Spacer(minLength: 8)
+                Spacer(minLength: 6)
                 commentPoolClearButton
+                commentPoolSidecarButton
                 commentPoolInsertButton
             }
             .padding(.leading, 8)
@@ -1668,8 +1777,9 @@ struct DiffReviewView: View {
                     Spacer(minLength: 4)
                     commentPoolClearButton
                 }
-                HStack(spacing: 0) {
+                HStack(spacing: 6) {
                     Spacer(minLength: 0)
+                    commentPoolSidecarButton
                     commentPoolInsertButton
                 }
             }
@@ -1724,12 +1834,39 @@ struct DiffReviewView: View {
 
     private var commentPoolClearButton: some View {
         DiffPoolClearPill {
-            for id in controller.diffComments.map(\.id) {
-                controller.deleteDiffComment(id: id)
-            }
+            controller.clearAnnotations()
             isCommentQueueExpanded = false
             dismissInlineEditors()
         }
+    }
+
+    private var commentPoolSidecarButton: some View {
+        Button {
+            isCommentQueueExpanded = false
+            dismissInlineEditors()
+            Task {
+                _ = await state.routePendingAnnotations(to: .sidecar, from: controller)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                HugeIcon(name: "message-multiple-01", size: 12)
+                Text("Sidecar")
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4.5)
+            .background(Color.accentColor.opacity(0.12), in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(Color.accentColor.opacity(0.28), lineWidth: 0.5)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+        .help("Send all pending annotations to Sidecar Chat")
     }
 
     private var commentPoolInsertButton: some View {
@@ -1746,20 +1883,9 @@ struct DiffReviewView: View {
     }
 
     private func insertCommentsIntoComposer() {
-        let count = controller.consumeDiffCommentsToComposer()
-        guard count > 0 else { return }
         dismissInlineEditors()
-        // Focus composer without ever auto-sending the inserted review comments.
-        state.run(.focusComposer)
-        let message = count == 1
-            ? L10n.string("Inserted 1 comment into composer")
-            : L10n.string("Inserted \(count) comments into composer")
-        state.showToast(
-            message,
-            actionTitle: L10n.string("Undo"),
-            duration: 5.0
-        ) { [weak controller] in
-            controller?.undoLastConsumedDiffComments()
+        Task {
+            _ = await state.routePendingAnnotations(to: .main, from: controller)
         }
     }
 
@@ -2122,6 +2248,7 @@ private struct UnifiedDiffRowView: View {
     var onCodeDoubleTap: (CGPoint) -> Void
     var onCodeSingleTap: () -> Void
     var onQuickComment: () -> Void
+    var onAskSidecar: () -> Void
     var onCopyLine: () -> Void
 
     @State private var isGutterHovered = false
@@ -2263,6 +2390,7 @@ private struct UnifiedDiffRowView: View {
         .contextMenu {
             if isCommentable {
                 Button("Add comment", action: onQuickComment)
+                Button("Ask Sidecar", action: onAskSidecar)
             }
             Button("Copy", action: onCopyLine)
         }
@@ -2298,6 +2426,7 @@ private struct SplitDiffCellView: View {
     var onCodeDoubleTap: (CGPoint) -> Void
     var onCodeSingleTap: () -> Void
     var onQuickComment: () -> Void
+    var onAskSidecar: () -> Void
     var onCopyLine: () -> Void
 
     @State private var isGutterHovered = false
@@ -2396,6 +2525,7 @@ private struct SplitDiffCellView: View {
             .contextMenu {
                 if isCommentable {
                     Button("Add comment", action: onQuickComment)
+                    Button("Ask Sidecar", action: onAskSidecar)
                 }
                 Button("Copy", action: onCopyLine)
             }
@@ -2469,74 +2599,6 @@ private struct SplitDiffCellView: View {
         if hasAccentSelection { return AppTheme.diffSelectionAccent }
         if isGutterHovered && isCommentable { return .primary.opacity(0.8) }
         return .secondary.opacity(0.58)
-    }
-}
-
-private struct DiffReviewQueueRow: View {
-    var comment: DiffReviewComment
-    var absolutePath: String
-    var isCurrentFile: Bool
-    var onSelect: () -> Void
-    var onDelete: () -> Void
-
-    @State private var isHovered = false
-
-    private var fileName: String {
-        (comment.filePath as NSString).lastPathComponent
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Button(action: onSelect) {
-                HStack(spacing: 7) {
-                    FileTypeIcon(path: absolutePath, size: 13)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Text(verbatim: fileName)
-                                .font(.caption.weight(isCurrentFile ? .semibold : .medium))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-
-                            DiffCommentAnchorPill(
-                                side: comment.side,
-                                lineNumber: comment.lineNumber,
-                                endLineNumber: comment.endLineNumber
-                            )
-                        }
-
-                        Text(verbatim: comment.body)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    Spacer(minLength: 4)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            DiffCircularIconButton(
-                iconName: "delete-01",
-                iconSize: 11,
-                diameter: 22,
-                hoverTint: AppTheme.diffRemovedAccent,
-                help: "Delete",
-                accessibilityLabel: "Delete comment",
-                action: onDelete
-            )
-            .opacity(isHovered ? 1 : 0.35)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isHovered ? AppTheme.sidebarRowHighlight.opacity(0.8) : Color.clear)
-        )
-        .onHover { isHovered = $0 }
-        .animation(.easeOut(duration: 0.12), value: isHovered)
     }
 }
 

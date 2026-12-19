@@ -166,6 +166,26 @@ struct CodeEditorTabView: View {
                     .fixedSize()
             }
 
+            Button {
+                if let snap = coordinator.captureSelection(relativePath: relativeDisplayPath, pointerScreenPoint: nil) {
+                    Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
+                } else {
+                    let snap = TextSelectionSnapshot(
+                        source: .file(filePath: relativeDisplayPath, startLine: 1, endLine: 1),
+                        selectedText: buffer?.text.prefix(1_200).description ?? relativeDisplayPath,
+                        screenRect: .zero,
+                        windowNumber: coordinator.windowNumber ?? 0
+                    )
+                    Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
+                }
+            } label: {
+                HugeIcon(name: "message-multiple-01", size: 13)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help("Ask Sidecar about selection or file")
+            .accessibilityLabel("Ask Sidecar")
+
             Button(action: saveDocument) {
                 Group {
                     if didJustSave {

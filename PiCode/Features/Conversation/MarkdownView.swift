@@ -153,10 +153,49 @@ private struct PiCodeOpenToolKey: EnvironmentKey {
     static let defaultValue = PiCodeOpenToolAction.disabled
 }
 
+/// Invoked from transcript response actions to annotate or route a passage to Sidecar/Main.
+struct PiCodeTranscriptAnnotateAction: Equatable, Sendable {
+    var identity: PiCodeActionIdentity = .unique(UUID())
+    /// `target == nil` opens Quick Annotation; `.sidecar` / `.main` routes directly.
+    var handler: @MainActor @Sendable (String, String, AnnotationRouteTarget?) -> Void
+
+    init(identity: PiCodeActionIdentity = .unique(UUID()),
+         handler: @escaping @MainActor @Sendable (String, String, AnnotationRouteTarget?) -> Void) {
+        self.identity = identity
+        self.handler = handler
+    }
+
+    init(identity: ObjectIdentifier,
+         handler: @escaping @MainActor @Sendable (String, String, AnnotationRouteTarget?) -> Void) {
+        self.identity = .object(identity)
+        self.handler = handler
+    }
+
+    static func == (lhs: PiCodeTranscriptAnnotateAction, rhs: PiCodeTranscriptAnnotateAction) -> Bool {
+        lhs.identity == rhs.identity
+    }
+
+    @MainActor
+    func callAsFunction(messageID: String, text: String, target: AnnotationRouteTarget?) {
+        handler(messageID, text, target)
+    }
+
+    static let disabled = PiCodeTranscriptAnnotateAction(identity: .disabled) { _, _, _ in }
+}
+
+private struct PiCodeTranscriptAnnotateKey: EnvironmentKey {
+    static let defaultValue = PiCodeTranscriptAnnotateAction.disabled
+}
+
 extension EnvironmentValues {
     var piCodeOpenTool: PiCodeOpenToolAction {
         get { self[PiCodeOpenToolKey.self] }
         set { self[PiCodeOpenToolKey.self] = newValue }
+    }
+
+    var piCodeTranscriptAnnotate: PiCodeTranscriptAnnotateAction {
+        get { self[PiCodeTranscriptAnnotateKey.self] }
+        set { self[PiCodeTranscriptAnnotateKey.self] = newValue }
     }
 }
 

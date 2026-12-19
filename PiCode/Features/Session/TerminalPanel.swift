@@ -208,6 +208,13 @@ struct TerminalPanel: View {
                         autoFocusOnMount: shouldAutoFocusPTY,
                         focusToken: ptyFocusToken,
                         annotationRegistry: state.annotationSurfaces,
+                        onSelectionAction: { target, snapshot in
+                            if let target {
+                                Task { await state.sendSelection(snapshot, note: nil, to: target) }
+                            } else {
+                                state.presentQuickAnnotation(for: snapshot)
+                            }
+                        },
                         onToggleTerminal: { state.isTerminalVisible = false }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

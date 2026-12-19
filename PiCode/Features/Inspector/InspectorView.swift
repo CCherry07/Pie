@@ -83,11 +83,53 @@ struct InspectorView: View {
                     wrapsText: $wrapsText
                 )
                 if let item = controller.items.first(where: { $0.id == itemId }) {
+                    let toolName = item.toolName ?? L10n.string("Tool")
                     InspectorToolArtifactView(item: item, wrapsText: wrapsText)
                         .annotationSurface(
-                            .toolOutput(itemID: item.id, toolName: item.toolName ?? L10n.string("Tool")),
+                            .toolOutput(itemID: item.id, toolName: toolName),
                             in: state.annotationSurfaces
                         )
+                        .contextMenu {
+                            Button("Annotate Selection…") {
+                                if let snap = state.captureActiveSelection() {
+                                    state.presentQuickAnnotation(for: snap)
+                                } else if let fallback = item.toolOutput ?? item.commandText, !fallback.isEmpty {
+                                    let snap = TextSelectionSnapshot(
+                                        source: .toolOutput(itemID: item.id, toolName: toolName),
+                                        selectedText: fallback,
+                                        screenRect: .zero,
+                                        windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+                                    )
+                                    state.presentQuickAnnotation(for: snap)
+                                }
+                            }
+                            Button("Ask Sidecar") {
+                                if let snap = state.captureActiveSelection() {
+                                    Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
+                                } else if let fallback = item.toolOutput ?? item.commandText, !fallback.isEmpty {
+                                    let snap = TextSelectionSnapshot(
+                                        source: .toolOutput(itemID: item.id, toolName: toolName),
+                                        selectedText: fallback,
+                                        screenRect: .zero,
+                                        windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+                                    )
+                                    Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
+                                }
+                            }
+                            Button("Quote in Main Chat") {
+                                if let snap = state.captureActiveSelection() {
+                                    Task { await state.sendSelection(snap, note: nil, to: .main) }
+                                } else if let fallback = item.toolOutput ?? item.commandText, !fallback.isEmpty {
+                                    let snap = TextSelectionSnapshot(
+                                        source: .toolOutput(itemID: item.id, toolName: toolName),
+                                        selectedText: fallback,
+                                        screenRect: .zero,
+                                        windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+                                    )
+                                    Task { await state.sendSelection(snap, note: nil, to: .main) }
+                                }
+                            }
+                        }
                 } else {
                     EmptyStateView(
                         systemImage: "folder-open",
@@ -215,7 +257,7 @@ struct InspectorTabBar: View {
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 2) {
-                pinnedTab(.changes, title: "Changes", icon: "edit-02", badgeCount: controller.diffComments.count)
+                pinnedTab(.changes, title: "Changes", icon: "edit-02", badgeCount: controller.reviewAnnotations.count)
                 pinnedTab(.context, title: "Context", icon: "chart-01", badgeCount: 0)
             }
             .padding(.leading, 8)
