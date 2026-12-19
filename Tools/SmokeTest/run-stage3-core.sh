@@ -85,6 +85,12 @@ for file in \
         echo "  ok   opaque reading view ${file#"$APP/"} has no direct .glassEffect("
     fi
 done
+if grep -qF '.keyboardShortcut("f", modifiers: .command)' "$APP/Features/Inspector/DiffReviewView.swift"; then
+    echo "  FAIL DiffReviewView uses window-wide .keyboardShortcut(\"f\", modifiers: .command) instead of focus-scoped monitor"
+    fail=1
+else
+    echo "  ok   DiffReviewView does not attach window-wide ⌘F shortcut"
+fi
 for file in \
     "$APP/Features/Conversation/ConversationView.swift" \
     "$APP/Features/Inspector/CodeEditorTabView.swift" \

@@ -28,7 +28,6 @@ struct RootView: View {
                 onOpenPalette: openPalette,
                 onOpenSettings: { state.openSettings(tab: state.settingsTab) }
             )
-            .navigationSplitViewColumnWidth(min: 220, ideal: 268, max: 380)
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.width
             } action: { newWidth in
@@ -36,6 +35,7 @@ struct RootView: View {
                     state.sidebarWidth = newWidth
                 }
             }
+            .navigationSplitViewColumnWidth(min: 220, ideal: 268, max: 380)
         } detail: {
             detailPane
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
@@ -48,11 +48,6 @@ struct RootView: View {
                 }
                 .inspector(isPresented: inspectorPresentedBinding) {
                     InspectorView(state: state)
-                        .inspectorColumnWidth(
-                            min: AppState.minInspectorWidth,
-                            ideal: state.inspectorPreferredWidth,
-                            max: AppState.maxInspectorWidthCap
-                        )
                         .onGeometryChange(for: CGFloat.self) { proxy in
                             proxy.size.width
                         } action: { newWidth in
@@ -65,6 +60,11 @@ struct RootView: View {
                                 expandRevision: state.splitDiffExpandRevision,
                                 targetWidth: AppState.minSplitDiffInspectorWidth
                             )
+                        )
+                        .inspectorColumnWidth(
+                            min: AppState.minInspectorWidth,
+                            ideal: state.inspectorPreferredWidth,
+                            max: AppState.maxInspectorWidthCap
                         )
                 }
                 .overlay(alignment: .bottom) { toast }
@@ -632,6 +632,11 @@ private struct InspectorSplitWidthSync: NSViewRepresentable {
         guard expandRevision != context.coordinator.lastHandledRevision else { return }
         context.coordinator.lastHandledRevision = expandRevision
         DispatchQueue.main.async { [weak nsView] in
+            guard let nsView else { return }
+            Self.expandInspectorIfNeeded(from: nsView, targetWidth: targetWidth)
+        }
+        // Retry once after NavigationSplitView sidebar-collapse animation settles on narrow windows.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [weak nsView] in
             guard let nsView else { return }
             Self.expandInspectorIfNeeded(from: nsView, targetWidth: targetWidth)
         }

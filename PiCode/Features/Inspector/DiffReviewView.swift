@@ -11,6 +11,7 @@
 //  - Inline line-level review comments, stale-comment notice, and composer pool bar
 //
 
+import AppKit
 import SwiftUI
 
 struct DiffReviewView: View {
@@ -224,6 +225,9 @@ struct DiffReviewView: View {
                     scrollToLine(first.lineID, layout: effectiveLayout)
                 }
             }
+            .background(
+                DiffFindShortcutMonitor(onTriggerFind: { toggleFind() })
+            )
         }
         .background(AppTheme.background)
         .task(id: reloadToken) {
@@ -286,7 +290,6 @@ struct DiffReviewView: View {
                     .foregroundStyle(isFindVisible ? Color.accentColor : Color.secondary)
             }
             .buttonStyle(.borderless)
-            .keyboardShortcut("f", modifiers: .command)
             .help("Find in Diff (⌘F)")
             .accessibilityLabel("Find in Diff (⌘F)")
 
@@ -1389,5 +1392,118 @@ private enum DiffLineStyle {
         case .hunk: return AppTheme.elevated
         default: return Color.primary.opacity(0.02)
         }
+    }
+}
+
+// MARK: - Scoped ⌘F handler
+
+enum DiffFindShortcutMatcher {
+    static func shouldHandle(
+        charactersIgnoringModifiers: String?,
+        modifierFlags: NSEvent.ModifierFlags,
+        isInsideDiffView: Bool
+    ) -> Bool {
+        guard isInsideDiffView else { return false }
+        let normalized = modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        return normalized == .command
+            && charactersIgnoringModifiers?.lowercased() == "f"
+    }
+}
+
+/// Intercepts `⌘F` only when keyboard focus or the last pointer interaction is
+/// inside `DiffReviewView` so pressing `⌘F` elsewhere (composer, transcript,
+/// or `CodeEditorTabView`) is never hijacked by the diff panel.
+private struct DiffFindShortcutMonitor: NSViewRepresentable {
+    var onTriggerFind: () -> Void
+
+    func makeNSView(context: Context) -> DiffFindMonitorNSView {
+        let view = DiffFindMonitorNSView()
+        view.onTriggerFind = onTriggerFind
+        return view
+    }
+
+    func updateNSView(_ nsView: DiffFindMonitorNSView, context: Context) {
+        nsView.onTriggerFind = onTriggerFind
+    }
+}
+
+private final class DiffFindMonitorNSView: NSView {
+    var onTriggerFind: (() -> Void)?
+
+    private var keyMonitor: Any?
+    private var mouseMonitor: Any?
+    private var lastClickInside = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installMonitorsIfNeeded()
+        } else {
+            removeMonitors()
+            lastClickInside = false
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            removeMonitors()
+            lastClickInside = false
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func installMonitorsIfNeeded() {
+        if mouseMonitor == nil {
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else { return event }
+                let rectInWindow = self.convert(self.bounds, to: nil)
+                self.lastClickInside = rectInWindow.contains(event.locationInWindow)
+                return event
+            }
+        }
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else {
+                    return event
+                }
+                let inside = self.isFocusInsideDiffView(in: window)
+                guard DiffFindShortcutMatcher.shouldHandle(
+                    charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                    modifierFlags: event.modifierFlags,
+                    isInsideDiffView: inside
+                ) else {
+                    return event
+                }
+                self.onTriggerFind?()
+                return nil
+            }
+        }
+    }
+
+    private func removeMonitors() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        if let mouseMonitor {
+            NSEvent.removeMonitor(mouseMonitor)
+            self.mouseMonitor = nil
+        }
+    }
+
+    private func isFocusInsideDiffView(in window: NSWindow) -> Bool {
+        let diffRect = convert(bounds, to: nil)
+        guard !diffRect.isEmpty else { return false }
+
+        if let responderView = window.firstResponder as? NSView {
+            let responderRect = responderView.convert(responderView.bounds, to: nil)
+            let spansWholeWindow = responderRect.width >= window.frame.width * 0.9
+            if !spansWholeWindow && !responderRect.isEmpty {
+                return diffRect.intersects(responderRect)
+            }
+        }
+        return lastClickInside
     }
 }

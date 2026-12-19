@@ -1385,5 +1385,28 @@ struct Stage2CoreTest {
         // Also verify fileLines loads working tree lines
         let loadedLines = await service.fileLines(directory: dir.path, path: "Sample.swift", source: .workingTree)
         expectEqual(loadedLines?.count, 24, "fileLines loads all 24 lines cleanly")
+
+        // Verify concurrent stdin/stdout pipe I/O does not deadlock when payload > 64KB pipe buffer
+        let largePayload = Data(repeating: 0x61, count: 256 * 1024)
+        let catResult = await GitStatusService.runProcess(
+            executable: URL(fileURLWithPath: "/bin/cat"),
+            arguments: [],
+            stdinData: largePayload
+        )
+        expectEqual(catResult.exitCode, 0, "256KB concurrent pipe echo succeeds")
+        expectEqual(catResult.stdout.utf8.count, 256 * 1024, "256KB concurrent pipe preserves all bytes without deadlock")
+
+        // Also verify staging a real >128KB patch succeeds cleanly
+        let largeFileURL = dir.appendingPathComponent("Large.txt")
+        let baseLines = (1...2600).map { "line-\($0) original content padding 0123456789abcdef" }
+        try? (baseLines.joined(separator: "\n") + "\n").write(to: largeFileURL, atomically: true, encoding: .utf8)
+        expectEqual(runGit(["add", "Large.txt"]), 0, "git add Large.txt")
+        expectEqual(runGit(["commit", "-m", "add large"]), 0, "git commit Large.txt")
+        let updatedLines = (1...2600).map { "line-\($0) modified content padding 0123456789abcdef" }
+        try? (updatedLines.joined(separator: "\n") + "\n").write(to: largeFileURL, atomically: true, encoding: .utf8)
+        let largeDiff = await service.diff(directory: dir.path, path: "Large.txt", staged: false)
+        expect(largeDiff.utf8.count > 128_000, "large working-tree diff exceeds 128KB")
+        let stageLargeErr = await service.applyPatch(directory: dir.path, patch: largeDiff, cached: true, reverse: false)
+        expect(stageLargeErr == nil, "staging >128KB patch succeeds without deadlock (got: \(stageLargeErr ?? "nil"))")
     }
 }

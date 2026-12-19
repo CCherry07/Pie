@@ -203,4 +203,126 @@ final class Stage3Tests: XCTestCase {
         XCTAssertTrue(commands.contains(.openSettings))
         XCTAssertTrue(commands.allSatisfy { $0.shortcutHint != nil })
     }
+
+    // MARK: - Final review regression tests (Important findings #1, #2, #3, #5)
+
+    func testMenuBarSummaryUsesSessionPromptTitleForUnnamedActiveController() {
+        let state = PreviewFixtures.makeAppState(language: .english)
+        guard let active = state.activeController,
+              let firstProject = state.projects.first,
+              var firstSession = firstProject.sessions.first else {
+            XCTFail("Expected preview fixture project and active controller")
+            return
+        }
+
+        // Simulate an unnamed live session whose disk SessionRef carries a user prompt preview.
+        active.configureForPreview(sessionName: nil)
+        active.recordAttention(.needsInput)
+        firstSession.name = nil
+        firstSession.firstUserMessage = "Fix OAuth redirect race condition"
+        let updatedProject = ProjectGroup(
+            id: firstProject.id,
+            path: firstProject.path,
+            name: firstProject.name,
+            sessions: [firstSession] + Array(firstProject.sessions.dropFirst()),
+            isPinned: firstProject.isPinned,
+            trustState: firstProject.trustState,
+            workingDirectory: firstProject.workingDirectory,
+            addedAt: firstProject.addedAt
+        )
+        state.configureForPreview(
+            phase: .ready,
+            projects: [updatedProject] + Array(state.projects.dropFirst()),
+            expandedProjects: [firstProject.path],
+            selectedProjectPath: firstProject.path,
+            selectedSessionKey: firstSession.controllerKey,
+            controllers: [firstSession.controllerKey: active]
+        )
+
+        let item = state.menuBarSummary.attentionItems.first
+        XCTAssertNotNil(item)
+        XCTAssertEqual(
+            item?.title,
+            firstSession.displayName,
+            "Unnamed active controller should show session prompt title rather than projectName"
+        )
+        XCTAssertNotEqual(item?.title, active.projectName)
+    }
+
+    func testRequestSplitDiffRoomDoesNotOptimisticallyOverwriteMeasuredInspectorWidth() {
+        let (state, cleanup) = makeIsolatedAppState()
+        defer { cleanup() }
+
+        state.windowWidth = 1000
+        state.sidebarWidth = 268
+        state.isSidebarVisible = true
+        state.inspectorWidth = 420
+
+        let rev0 = state.splitDiffExpandRevision
+        XCTAssertTrue(state.requestSplitDiffRoom())
+        XCTAssertFalse(state.isSidebarVisible)
+        XCTAssertEqual(
+            state.inspectorWidth,
+            420,
+            "inspectorWidth must stay measured by geometry rather than optimistically overwritten to 560"
+        )
+        let rev1 = state.splitDiffExpandRevision
+        XCTAssertGreaterThan(rev1, rev0)
+
+        // Calling again while measured inspectorWidth is still < 560 must re-trigger expansion.
+        XCTAssertTrue(state.requestSplitDiffRoom())
+        XCTAssertGreaterThan(state.splitDiffExpandRevision, rev1)
+    }
+
+    func testAppSceneRouterUnhidesHiddenAppBeforeWindowLookup() {
+        var isHidden = true
+        var events: [String] = []
+        let router = AppSceneRouter(
+            windowsProvider: {
+                events.append(isHidden ? "lookup-while-hidden" : "lookup-after-unhide")
+                return []
+            },
+            isHiddenProvider: { isHidden },
+            unhideHandler: {
+                events.append("unhide")
+                isHidden = false
+            }
+        )
+        router.registerOpenWindowHandler { id in
+            events.append("open:\(id)")
+        }
+
+        router.showMainWindow()
+        XCTAssertEqual(events, ["unhide", "lookup-after-unhide", "open:\(MainWindowScene.id)"])
+
+        isHidden = true
+        events.removeAll()
+        router.openSettings()
+        XCTAssertEqual(events, ["unhide", "lookup-after-unhide", "open:\(SettingsWindowScene.id)"])
+    }
+
+    func testDiffFindShortcutIsScopedToDiffViewFocus() {
+        XCTAssertTrue(
+            DiffFindShortcutMatcher.shouldHandle(
+                charactersIgnoringModifiers: "f",
+                modifierFlags: [.command],
+                isInsideDiffView: true
+            )
+        )
+        XCTAssertFalse(
+            DiffFindShortcutMatcher.shouldHandle(
+                charactersIgnoringModifiers: "f",
+                modifierFlags: [.command],
+                isInsideDiffView: false
+            ),
+            "⌘F outside DiffReviewView must not hijack find from editor, transcript, or composer"
+        )
+        XCTAssertFalse(
+            DiffFindShortcutMatcher.shouldHandle(
+                charactersIgnoringModifiers: "f",
+                modifierFlags: [.command, .shift],
+                isInsideDiffView: true
+            )
+        )
+    }
 }

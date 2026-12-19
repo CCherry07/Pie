@@ -376,10 +376,21 @@ struct GitStatusService {
     // MARK: - Process
 
     private func git(_ arguments: [String], stdinData: Data? = nil) async -> PiDiscoveryService.CommandResult {
+        await Self.runProcess(executable: executable, arguments: arguments, stdinData: stdinData)
+    }
+
+    /// Runs a child process with concurrent stdin write and stdout/stderr draining
+    /// so large payloads (>64KB kernel pipe buffer) can never deadlock.
+    static func runProcess(
+        executable: URL,
+        arguments: [String],
+        stdinData: Data? = nil
+    ) async -> PiDiscoveryService.CommandResult {
         await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
+            let queue = DispatchQueue.global(qos: .userInitiated)
+            queue.async {
                 let process = Process()
-                process.executableURL = self.executable
+                process.executableURL = executable
                 process.arguments = arguments
                 let stdinPipe = stdinData != nil ? Pipe() : nil
                 process.standardInput = stdinPipe ?? FileHandle.nullDevice
@@ -399,17 +410,39 @@ struct GitStatusService {
                     return
                 }
 
+                final class DataBox: @unchecked Sendable {
+                    var value = Data()
+                }
+                let outBox = DataBox()
+                let errBox = DataBox()
+                let ioGroup = DispatchGroup()
+
                 if let stdinPipe, let stdinData {
-                    try? stdinPipe.fileHandleForWriting.write(contentsOf: stdinData)
-                    try? stdinPipe.fileHandleForWriting.close()
+                    ioGroup.enter()
+                    queue.async {
+                        try? stdinPipe.fileHandleForWriting.write(contentsOf: stdinData)
+                        try? stdinPipe.fileHandleForWriting.close()
+                        ioGroup.leave()
+                    }
                 }
 
-                let outData = (try? out.fileHandleForReading.readToEnd()) ?? Data()
-                let errData = (try? err.fileHandleForReading.readToEnd()) ?? Data()
+                ioGroup.enter()
+                queue.async {
+                    outBox.value = (try? out.fileHandleForReading.readToEnd()) ?? Data()
+                    ioGroup.leave()
+                }
+
+                ioGroup.enter()
+                queue.async {
+                    errBox.value = (try? err.fileHandleForReading.readToEnd()) ?? Data()
+                    ioGroup.leave()
+                }
+
+                ioGroup.wait()
                 process.waitUntilExit()
                 continuation.resume(returning: PiDiscoveryService.CommandResult(
-                    stdout: String(data: outData, encoding: .utf8) ?? "",
-                    stderr: String(data: errData, encoding: .utf8) ?? "",
+                    stdout: String(data: outBox.value, encoding: .utf8) ?? "",
+                    stderr: String(data: errBox.value, encoding: .utf8) ?? "",
                     exitCode: process.terminationStatus
                 ))
             }

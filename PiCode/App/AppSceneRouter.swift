@@ -23,9 +23,17 @@ enum SettingsWindowScene {
 final class AppSceneRouter {
     private var openWindowHandler: ((String) -> Void)?
     private let windowsProvider: () -> [NSWindow]
+    private let isHiddenProvider: () -> Bool
+    private let unhideHandler: () -> Void
 
-    init(windowsProvider: @escaping () -> [NSWindow] = { NSApp.windows }) {
+    init(
+        windowsProvider: @escaping () -> [NSWindow] = { NSApp.windows },
+        isHiddenProvider: @escaping () -> Bool = { NSApp.isHidden },
+        unhideHandler: @escaping () -> Void = { NSApp.unhide(nil) }
+    ) {
         self.windowsProvider = windowsProvider
+        self.isHiddenProvider = isHiddenProvider
+        self.unhideHandler = unhideHandler
     }
 
     /// Registers SwiftUI's `@Environment(\.openWindow)` value action.
@@ -50,6 +58,9 @@ final class AppSceneRouter {
     /// Brings the existing open/miniaturized main window to front, or asks SwiftUI
     /// `openWindow` to reopen the single-instance main window when closed.
     func showMainWindow() {
+        if isHiddenProvider() {
+            unhideHandler()
+        }
         NSApp.activate()
         if let window = findMainWindow() {
             if window.isMiniaturized {
@@ -73,6 +84,9 @@ final class AppSceneRouter {
 
     /// Brings the standalone Settings window to front, or opens it via `openWindow`.
     func openSettings() {
+        if isHiddenProvider() {
+            unhideHandler()
+        }
         NSApp.activate()
         if let window = findSettingsWindow() {
             if window.isMiniaturized {

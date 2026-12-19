@@ -245,6 +245,10 @@ final class AppState {
     /// Ensures at least 560pt of inspector width for Split Diff. On narrow
     /// windows, collapses the sidebar when doing so frees enough room; returns
     /// `false` if Split Diff still cannot fit so the caller falls back to Unified.
+    ///
+    /// Leaves measured `inspectorWidth` to `.onGeometryChange` rather than
+    /// optimistically overwriting it, so repeated attempts can retry expansion
+    /// if `NSSplitView` hasn't finished resizing yet.
     @discardableResult
     func requestSplitDiffRoom() -> Bool {
         if inspectorWidth >= Self.minSplitDiffInspectorWidth {
@@ -257,7 +261,6 @@ final class AppState {
             sidebarWidth: sidebarWidth
         )
         if currentMax >= Self.minSplitDiffInspectorWidth {
-            inspectorWidth = Self.minSplitDiffInspectorWidth
             inspectorPreferredWidth = max(inspectorPreferredWidth, Self.minSplitDiffInspectorWidth)
             splitDiffExpandRevision += 1
             return true
@@ -270,7 +273,6 @@ final class AppState {
             )
             if expandedMax >= Self.minSplitDiffInspectorWidth {
                 isSidebarVisible = false
-                inspectorWidth = Self.minSplitDiffInspectorWidth
                 inspectorPreferredWidth = max(inspectorPreferredWidth, Self.minSplitDiffInspectorWidth)
                 splitDiffExpandRevision += 1
                 return true
@@ -363,6 +365,12 @@ final class AppState {
     /// Aggregated, prioritized session snapshot for `MenuBarExtra`.
     var menuBarSummary: MenuBarSummary {
         var items: [MenuBarSessionItem] = []
+        var sessionsByKey: [String: SessionRef] = [:]
+        for project in projects {
+            for session in project.sessions {
+                sessionsByKey[session.controllerKey] = session
+            }
+        }
 
         for (key, controller) in controllers {
             let effectiveKey: String
@@ -372,10 +380,14 @@ final class AppState {
                 effectiveKey = key
             }
             let updatedAt = lastAccess[key] ?? Date()
+            let title = resolvedMenuBarTitle(
+                for: controller,
+                matchingSession: sessionsByKey[effectiveKey] ?? sessionsByKey[key]
+            )
             items.append(
                 MenuBarSessionItem(
                     controllerKey: effectiveKey,
-                    title: controller.displayTitle,
+                    title: title,
                     projectName: controller.projectName,
                     attention: controller.sessionAttention,
                     isRunning: controller.hasPendingWork,
@@ -403,6 +415,26 @@ final class AppState {
         }
 
         return MenuBarSummary.build(from: items)
+    }
+
+    private func resolvedMenuBarTitle(
+        for controller: PiSessionController,
+        matchingSession: SessionRef?
+    ) -> String {
+        if let name = controller.sessionName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !name.isEmpty {
+            return name
+        }
+        if let session = matchingSession,
+           session.isNamed || session.firstUserMessage?.isEmpty == false {
+            return session.displayName
+        }
+        if let firstPrompt = controller.items.first(where: { $0.kind == .user })?.text
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !firstPrompt.isEmpty {
+            return firstPrompt.oneLinePreview(limit: 48)
+        }
+        return controller.projectName
     }
 
     /// Text the inspector wants appended to the composer (e.g. an `@path`
