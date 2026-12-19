@@ -349,6 +349,15 @@ private struct SidecarMinimizedPillView: View {
                         }
 
                         DiffCircularIconButton(
+                            iconName: "sidebar-right",
+                            iconSize: 11.5,
+                            diameter: 22,
+                            help: "Dock in right tab"
+                        ) {
+                            state.dockSidecarInInspector()
+                        }
+
+                        DiffCircularIconButton(
                             iconName: "arrow-up-right-01",
                             iconSize: 11.5,
                             diameter: 22,

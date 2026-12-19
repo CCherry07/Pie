@@ -512,6 +512,21 @@ final class AppState {
         return sidecar.sessionAttention != .none
     }
 
+    /// True when the active Sidecar chat is actually visible to the user on screen
+    /// right now (accounting for inspector visibility and active tab when docked).
+    var isActiveSidecarDisplayedOnScreen: Bool {
+        switch sidecarPresentation {
+        case .hidden, .minimizedPill:
+            return false
+        case .dockedFloating, .poppedOutWindow:
+            return true
+        case .inspectorTab:
+            return isInspectorPresentedInDetail
+                && !isNotificationsVisible
+                && activeInspectorWorkspace.activeTab == .sidecar
+        }
+    }
+
     var activeSidecarPillStatus: SidecarPillStatus {
         let attention = activeSidecarController?.sessionAttention ?? .none
         return SidecarPillStatus.resolve(
@@ -603,6 +618,15 @@ final class AppState {
             selectedChangePath = normalizedPath
         case .changes, .context, .tool:
             normalizedTab = tab
+        case .sidecar:
+            normalizedTab = .sidecar
+            if sidecarPresentation != .inspectorTab {
+                if sidecarPresentation == .poppedOutWindow {
+                    sceneRouter.closeSidecarWindow()
+                }
+                sidecarPresentation = .inspectorTab
+            }
+            activeSidecarController?.markAttentionRead()
         }
         workspace.open(normalizedTab, highlightLine: line)
         inspectorWorkspaces[key] = workspace
@@ -837,6 +861,10 @@ final class AppState {
         var workspace = inspectorWorkspace(for: key)
         workspace.close(tab)
         inspectorWorkspaces[key] = workspace
+
+        if tab == .sidecar, key == currentWorkspaceKey, sidecarPresentation == .inspectorTab {
+            sidecarPresentation = .hidden
+        }
 
         if case .file(let path) = tab {
             let canonical = CanonicalPath.of(path)
@@ -1839,15 +1867,15 @@ final class AppState {
         }
         sidecar.onAgentCompleted = { [weak self, weak sidecar] in
             guard let self, let sidecar else { return }
-            let isExpandedNow = self.sidecarPresentation.isExpanded && self.activeSidecarController === sidecar
-            if !isExpandedNow {
+            let isDisplayedNow = self.isActiveSidecarDisplayedOnScreen && self.activeSidecarController === sidecar
+            if !isDisplayedNow {
                 sidecar.recordAttention(.unreadDone)
             }
         }
         sidecar.onAgentFailed = { [weak self, weak sidecar] _ in
             guard let self, let sidecar else { return }
-            let isExpandedNow = self.sidecarPresentation.isExpanded && self.activeSidecarController === sidecar
-            if !isExpandedNow {
+            let isDisplayedNow = self.isActiveSidecarDisplayedOnScreen && self.activeSidecarController === sidecar
+            if !isDisplayedNow {
                 sidecar.recordAttention(.failed)
             }
         }
@@ -1861,13 +1889,49 @@ final class AppState {
         return sidecar
     }
 
+    private func removeSidecarTabFromActiveInspector() {
+        guard let key = currentWorkspaceKey else { return }
+        var workspace = inspectorWorkspace(for: key)
+        guard workspace.openTabs.contains(.sidecar) else { return }
+        workspace.close(.sidecar)
+        inspectorWorkspaces[key] = workspace
+    }
+
     func openSidecar(focusComposer: Bool = true) {
         guard activeController != nil else { return }
-        if sidecarPresentation == .hidden || sidecarPresentation == .minimizedPill {
+        switch sidecarPresentation {
+        case .hidden, .minimizedPill:
             sidecarPresentation = .dockedFloating
-        } else if sidecarPresentation == .poppedOutWindow {
+        case .dockedFloating:
+            break
+        case .inspectorTab:
+            openInspectorTab(.sidecar, line: nil)
+        case .poppedOutWindow:
             sceneRouter.openSidecarWindow()
         }
+        activeSidecarController?.markAttentionRead()
+        if focusComposer {
+            sidecarComposerFocusTick += 1
+        }
+        Task { [weak self] in
+            _ = await self?.ensureSidecarController()
+            if focusComposer {
+                self?.sidecarComposerFocusTick += 1
+            }
+        }
+    }
+
+    /// Docks the live Sidecar session as an on-demand dynamic tab inside the right
+    /// Inspector panel without restarting its underlying `PiSessionController`.
+    func dockSidecarInInspector(focusComposer: Bool = true) {
+        guard activeController != nil else { return }
+        let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+        sidecarPresentation = .inspectorTab
+        if wasPoppedOut {
+            sceneRouter.closeSidecarWindow()
+            sceneRouter.showMainWindow()
+        }
+        openInspectorTab(.sidecar, line: nil)
         activeSidecarController?.markAttentionRead()
         if focusComposer {
             sidecarComposerFocusTick += 1
@@ -1885,6 +1949,9 @@ final class AppState {
     func minimizeSidecar() {
         guard activeController != nil else { return }
         let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+        if sidecarPresentation == .inspectorTab {
+            removeSidecarTabFromActiveInspector()
+        }
         sidecarPresentation = .minimizedPill
         if wasPoppedOut {
             sceneRouter.closeSidecarWindow()
@@ -1892,18 +1959,29 @@ final class AppState {
     }
 
     /// Primary `⌥⌘L` / toolbar toggle: alternates between expanded Sidecar and its
-    /// minimized Liquid Glass capsule; explicit close (`×`) dismisses to `.hidden`.
+    /// minimized Liquid Glass capsule; if docked in the right inspector while hidden
+    /// behind another tab, reveals it first before minimizing.
     func toggleSidecar() {
         guard activeController != nil else { return }
-        if sidecarPresentation.isExpanded {
-            minimizeSidecar()
-        } else {
+        switch sidecarPresentation {
+        case .hidden, .minimizedPill:
             openSidecar(focusComposer: true)
+        case .dockedFloating, .poppedOutWindow:
+            minimizeSidecar()
+        case .inspectorTab:
+            if isActiveSidecarDisplayedOnScreen {
+                minimizeSidecar()
+            } else {
+                openSidecar(focusComposer: true)
+            }
         }
     }
 
     func closeSidecar() {
         let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+        if sidecarPresentation == .inspectorTab {
+            removeSidecarTabFromActiveInspector()
+        }
         sidecarPresentation = .hidden
         if wasPoppedOut {
             sceneRouter.closeSidecarWindow()
@@ -1914,6 +1992,9 @@ final class AppState {
     /// without restarting its underlying `PiSessionController`.
     func popOutSidecar() {
         guard activeController != nil else { return }
+        if sidecarPresentation == .inspectorTab {
+            removeSidecarTabFromActiveInspector()
+        }
         sidecarPresentation = .poppedOutWindow
         activeSidecarController?.markAttentionRead()
         sceneRouter.openSidecarWindow()
@@ -1923,10 +2004,13 @@ final class AppState {
         }
     }
 
-    /// Docks the popped-out companion window back into the main window's
-    /// floating Liquid Glass panel without interrupting any running turn.
+    /// Docks the popped-out window or right-inspector Sidecar tab back into the
+    /// main window's floating Liquid Glass panel without interrupting any running turn.
     func dockSidecar() {
         let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+        if sidecarPresentation == .inspectorTab {
+            removeSidecarTabFromActiveInspector()
+        }
         sidecarPresentation = .dockedFloating
         if wasPoppedOut {
             sceneRouter.closeSidecarWindow()

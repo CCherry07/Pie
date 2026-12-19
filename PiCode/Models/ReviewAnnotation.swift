@@ -15,14 +15,17 @@ enum SidecarPresentation: String, Equatable, Hashable, Sendable {
     case hidden
     case minimizedPill
     case dockedFloating
+    case inspectorTab
     case poppedOutWindow
 
-    /// True whenever the full interactive Sidecar chat UI is open (either floating or popped out).
+    /// True whenever the full interactive Sidecar chat UI is open (floating, docked in
+    /// the right inspector tab, or popped out in a standalone window).
     var isExpanded: Bool {
-        self == .dockedFloating || self == .poppedOutWindow
+        self == .dockedFloating || self == .inspectorTab || self == .poppedOutWindow
     }
 
-    /// True whenever any Sidecar surface (expanded panel, popped-out window, or minimized capsule) is visible.
+    /// True whenever any Sidecar surface (expanded panel, inspector tab, popped-out
+    /// window, or minimized capsule) is visible.
     var isVisible: Bool {
         self != .hidden
     }

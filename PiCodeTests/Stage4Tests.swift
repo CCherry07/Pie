@@ -227,6 +227,50 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(state.sidecarPresentation, .hidden)
     }
 
+    func testSidecarDockInInspectorTabPreservesControllerAndSyncsTabLifecycle() {
+        let router = AppSceneRouter(windowsProvider: { [] })
+        let (state, _, sidecar, _, cleanup) = makeIsolatedStateWithMainAndSidecar(sceneRouter: router)
+        defer { cleanup() }
+
+        let initialID = ObjectIdentifier(sidecar)
+
+        // Float -> Dock into right Inspector tab
+        state.openSidecar()
+        state.dockSidecarInInspector()
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertTrue(state.isInspectorVisible)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sidecar)
+        XCTAssertTrue(state.activeInspectorWorkspace.dynamicTabs.contains(.sidecar))
+        XCTAssertTrue(state.isActiveSidecarDisplayedOnScreen)
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        // Switching to another inspector tab marks Sidecar not displayed on screen; openSidecar reveals it again
+        state.openInspectorTab(.changes, line: nil)
+        XCTAssertFalse(state.isActiveSidecarDisplayedOnScreen)
+        state.openSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sidecar)
+        XCTAssertTrue(state.isActiveSidecarDisplayedOnScreen)
+
+        // Detaching back to floating panel removes the Inspector .sidecar tab without restarting Sidecar
+        state.dockSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertFalse(state.activeInspectorWorkspace.openTabs.contains(.sidecar))
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        // Docking into right tab then minimizing removes the .sidecar tab and enters capsule
+        state.dockSidecarInInspector()
+        state.minimizeSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
+        XCTAssertFalse(state.activeInspectorWorkspace.openTabs.contains(.sidecar))
+
+        // Docking into right tab then closing the dynamic tab directly sets presentation to .hidden
+        state.dockSidecarInInspector()
+        state.closeInspectorTab(.sidecar)
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+        XCTAssertFalse(state.activeInspectorWorkspace.openTabs.contains(.sidecar))
+    }
+
     func testSidecarMinimizedCapsuleTracksAttentionAndExpandsOnSendSelection() async {
         let (state, main, sidecar, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
         defer { cleanup() }

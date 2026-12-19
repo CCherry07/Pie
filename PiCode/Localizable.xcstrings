@@ -3416,6 +3416,26 @@
         }
       }
     },
+    "Dock in Right Tab" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停靠到右侧标签页"
+          }
+        }
+      }
+    },
+    "Dock in right tab" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停靠到右侧标签页"
+          }
+        }
+      }
+    },
     "Dock inside main window" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3943,6 +3963,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在差异中查找…"
+          }
+        }
+      }
+    },
+    "Float as Panel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浮出为悬浮面板"
+          }
+        }
+      }
+    },
+    "Float as panel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浮出为悬浮面板"
           }
         }
       }
@@ -9389,6 +9429,7 @@
       }
     },
     "Sidecar · Error" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -9399,6 +9440,7 @@
       }
     },
     "Sidecar · Input needed" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -9409,6 +9451,7 @@
       }
     },
     "Sidecar · Reply ready" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {

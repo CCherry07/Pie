@@ -53,6 +53,9 @@ struct InspectorView: View {
             ChangesPane(state: state, controller: controller)
         case .context:
             ContextPane(state: state, controller: controller)
+        case .sidecar:
+            SidecarChatView(state: state, mode: .inspectorTab)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .file(let path):
             CodeEditorTabView(
                 path: path,
@@ -278,6 +281,7 @@ struct InspectorTabBar: View {
                                     tab: tab,
                                     isActive: workspace.activeTab == tab,
                                     isDirty: isDirty(tab),
+                                    statusDotColor: statusDotColor(for: tab),
                                     title: tabTitle(tab),
                                     subtitleTag: tabSubtitleTag(tab),
                                     tooltip: tabTooltip(tab),
@@ -345,10 +349,22 @@ struct InspectorTabBar: View {
         return state.sharedDocuments.buffer(for: path)?.isDirty == true
     }
 
+    private func statusDotColor(for tab: InspectorTab) -> Color? {
+        guard tab == .sidecar else { return nil }
+        switch state.activeSidecarPillStatus {
+        case .thinking: return Color.accentColor
+        case .replyReady: return AppTheme.diffAddedAccent
+        case .needsInput: return Color.orange
+        case .failed: return AppTheme.diffRemovedAccent
+        case .idle: return nil
+        }
+    }
+
     private func tabTitle(_ tab: InspectorTab) -> String {
         switch tab {
         case .changes: return L10n.string("Changes")
         case .context: return L10n.string("Context")
+        case .sidecar: return L10n.string("Sidecar")
         case .file(let path): return (path as NSString).lastPathComponent
         case .diff(let path, _): return (path as NSString).lastPathComponent
         case .tool(let itemId):
@@ -379,7 +395,7 @@ struct InspectorTabBar: View {
             return InspectorPathHelper.relativePath(of: path, from: controller.projectPath)
         case .tool:
             return tabTitle(tab)
-        case .changes, .context:
+        case .changes, .context, .sidecar:
             return tabTitle(tab)
         }
     }
@@ -388,6 +404,7 @@ struct InspectorTabBar: View {
         switch tab {
         case .changes: return "edit-02"
         case .context: return "chart-01"
+        case .sidecar: return "message-multiple-01"
         case .file: return "note-01"
         case .diff: return "edit-02"
         case .tool(let itemId):
@@ -400,7 +417,7 @@ struct InspectorTabBar: View {
         switch tab {
         case .file(let path): return path
         case .diff(let path, _): return path
-        case .changes, .context, .tool: return nil
+        case .changes, .context, .sidecar, .tool: return nil
         }
     }
 
@@ -414,7 +431,7 @@ struct InspectorTabBar: View {
             guard let item = controller.items.first(where: { $0.id == itemId }),
                   let rawPath = item.toolFilePath else { return nil }
             return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
-        case .changes, .context:
+        case .changes, .context, .sidecar:
             return nil
         }
     }
@@ -478,6 +495,7 @@ private struct InspectorDynamicTabChip: View {
     var tab: InspectorTab
     var isActive: Bool
     var isDirty: Bool
+    var statusDotColor: Color? = nil
     var title: String
     var subtitleTag: String?
     var tooltip: String
@@ -530,6 +548,10 @@ private struct InspectorDynamicTabChip: View {
                         .fill(Color.primary.opacity(0.8))
                         .frame(width: 6, height: 6)
                         .accessibilityLabel("Unsaved changes")
+                } else if let statusDotColor {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 6, height: 6)
                 }
             }
             .frame(width: 14, height: 14)
@@ -664,7 +686,7 @@ private struct ArtifactSubHeader: View {
             guard let item = controller.items.first(where: { $0.id == itemId }),
                   let rawPath = item.toolFilePath else { return nil }
             return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
-        case .changes, .context:
+        case .changes, .context, .sidecar:
             return nil
         }
     }

@@ -13,6 +13,7 @@ import SwiftUI
 struct SidecarChatView: View {
     enum Mode: Equatable {
         case dockedFloating
+        case inspectorTab
         case poppedOutWindow
     }
 
@@ -24,6 +25,7 @@ struct SidecarChatView: View {
     @State private var isMoreHovered = false
     @State private var isPinHovered = false
     @State private var isMinimizeHovered = false
+    @State private var isFloatHovered = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -53,37 +55,51 @@ struct SidecarChatView: View {
 
     private var headerBar: some View {
         HStack(spacing: 6) {
-            HStack(spacing: 6) {
-                HugeIcon(name: "message-multiple-01", size: 14)
-                    .foregroundStyle(.secondary)
+            if mode == .inspectorTab {
+                HStack(spacing: 6) {
+                    linkedContextTogglePill
 
-                Text("Sidecar")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .fixedSize()
-
-                if state.isActiveSidecarBusy {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 6, height: 6)
-                        .accessibilityLabel("Running")
+                    if state.isActiveSidecarBusy {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                            .accessibilityLabel("Running")
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 6) {
+                    HugeIcon(name: "message-multiple-01", size: 14)
+                        .foregroundStyle(.secondary)
 
-                if let projectName = state.activeController?.projectName {
-                    Text(verbatim: projectName)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                    Text("Sidecar")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
-                        .truncationMode(.middle)
-                        .layoutPriority(-1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .gesture(headerDragGesture)
+                        .fixedSize()
 
-            linkedContextTogglePill
+                    if state.isActiveSidecarBusy {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                            .accessibilityLabel("Running")
+                    }
+
+                    if let projectName = state.activeController?.projectName {
+                        Text(verbatim: projectName)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .layoutPriority(-1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .gesture(headerDragGesture)
+
+                linkedContextTogglePill
+            }
 
             DiffCircularIconButton(
                 iconName: "arrow-left-02",
@@ -97,8 +113,18 @@ struct SidecarChatView: View {
 
             moreMenu
 
-            if mode == .poppedOutWindow {
+            switch mode {
+            case .poppedOutWindow:
                 pinButton
+
+                DiffCircularIconButton(
+                    iconName: "sidebar-right",
+                    iconSize: 12.5,
+                    diameter: 24,
+                    help: "Dock in right tab"
+                ) {
+                    state.dockSidecarInInspector()
+                }
 
                 DiffCircularIconButton(
                     iconName: "shrink",
@@ -108,7 +134,31 @@ struct SidecarChatView: View {
                 ) {
                     state.dockSidecar()
                 }
-            } else {
+
+            case .inspectorTab:
+                floatPanelButton
+
+                minimizeButton
+
+                DiffCircularIconButton(
+                    iconName: "arrow-up-right-01",
+                    iconSize: 13,
+                    diameter: 24,
+                    help: "Pop out Sidecar window"
+                ) {
+                    state.popOutSidecar()
+                }
+
+            case .dockedFloating:
+                DiffCircularIconButton(
+                    iconName: "sidebar-right",
+                    iconSize: 12.5,
+                    diameter: 24,
+                    help: "Dock in right tab"
+                ) {
+                    state.dockSidecarInInspector()
+                }
+
                 minimizeButton
 
                 DiffCircularIconButton(
@@ -132,7 +182,7 @@ struct SidecarChatView: View {
         }
         .padding(.leading, 12)
         .padding(.trailing, 8)
-        .frame(height: 40)
+        .frame(height: mode == .inspectorTab ? 36 : 40)
     }
 
     private var headerDragGesture: some Gesture {
@@ -188,6 +238,18 @@ struct SidecarChatView: View {
             }
             .disabled(state.activeSidecarController == nil || state.activeController == nil)
 
+            if mode != .inspectorTab {
+                Button("Dock in Right Tab") {
+                    state.dockSidecarInInspector()
+                }
+                .disabled(state.activeController == nil)
+            } else {
+                Button("Float as Panel") {
+                    state.dockSidecar()
+                }
+                .disabled(state.activeController == nil)
+            }
+
             Button("Minimize to Capsule") {
                 state.minimizeSidecar()
             }
@@ -221,6 +283,27 @@ struct SidecarChatView: View {
         .animation(.easeOut(duration: 0.12), value: isMoreHovered)
         .help("Sidecar actions")
         .accessibilityLabel("Sidecar actions")
+    }
+
+    private var floatPanelButton: some View {
+        Button {
+            state.dockSidecar()
+        } label: {
+            Image(systemName: "rectangle.inset.bottomright.filled")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(isFloatHovered ? Color.primary : Color.secondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle()
+                        .fill(isFloatHovered ? AppTheme.sidebarRowHighlight.opacity(0.85) : Color.clear)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isFloatHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isFloatHovered)
+        .help("Float as panel")
+        .accessibilityLabel("Float as panel")
     }
 
     private var minimizeButton: some View {

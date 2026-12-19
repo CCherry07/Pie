@@ -320,6 +320,12 @@ struct Stage4CoreTest {
         expectEqual(SidecarPresentation.dockedFloating.isExpanded, true, "dockedFloating is expanded")
         expectEqual(SidecarPresentation.dockedFloating.isInMainWindowOverlay, true, "dockedFloating renders in overlay")
 
+        expectEqual(SidecarPresentation.inspectorTab.isVisible, true, "inspectorTab is visible")
+        expectEqual(SidecarPresentation.inspectorTab.isExpanded, true, "inspectorTab is expanded")
+        expectEqual(SidecarPresentation.inspectorTab.isInMainWindowOverlay, false, "inspectorTab renders in right Inspector, not overlay")
+        expectEqual(InspectorTab.sidecar.isPinned, false, "InspectorTab.sidecar is an on-demand dynamic tab")
+        expectEqual(InspectorTab.pinnedTabs, [.changes, .context], "Pinned tabs stay compact as [.changes, .context]")
+
         expectEqual(SidecarPresentation.poppedOutWindow.isVisible, true, "poppedOutWindow is visible")
         expectEqual(SidecarPresentation.poppedOutWindow.isExpanded, true, "poppedOutWindow is expanded")
         expectEqual(SidecarPresentation.poppedOutWindow.isInMainWindowOverlay, false, "poppedOutWindow is not in overlay")

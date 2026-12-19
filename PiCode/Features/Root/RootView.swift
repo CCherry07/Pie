@@ -273,6 +273,10 @@ struct RootView: View {
             return "Expand Sidecar (⌥⌘L)"
         case .dockedFloating, .poppedOutWindow:
             return "Minimize Sidecar (⌥⌘L)"
+        case .inspectorTab:
+            return state.isActiveSidecarDisplayedOnScreen
+                ? "Minimize Sidecar (⌥⌘L)"
+                : "Show Sidecar (⌥⌘L)"
         }
     }
 
@@ -398,7 +402,7 @@ struct RootView: View {
                     state.toggleSidecar()
                 } label: {
                     HugeIcon(name: "message-multiple-01", size: 15)
-                        .foregroundStyle(state.sidecarPresentation.isExpanded ? Color.accentColor : Color.primary)
+                        .foregroundStyle(state.isActiveSidecarDisplayedOnScreen ? Color.accentColor : Color.primary)
                         .overlay(alignment: .topTrailing) {
                             if state.isActiveSidecarBusy {
                                 Circle()
