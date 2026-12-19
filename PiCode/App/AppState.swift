@@ -452,6 +452,8 @@ final class AppState {
     var sidecarPanelSize: CGSize = CGSize(width: 430, height: 560)
     /// User drag offset of the in-window floating Sidecar panel from bottom-trailing anchor.
     var sidecarPanelOffset: CGSize = .zero
+    /// User drag offset of the minimized Sidecar Liquid Glass capsule from bottom-trailing anchor.
+    var sidecarPillOffset: CGSize = .zero
     /// Incremented to focus the Sidecar composer independently from the Main composer.
     private(set) var sidecarComposerFocusTick = 0
     /// Target message ID when jumping to a transcript annotation from the global queue.
@@ -492,6 +494,20 @@ final class AppState {
     var activeSidecarHasAttention: Bool {
         guard let sidecar = activeSidecarController else { return false }
         return sidecar.sessionAttention != .none
+    }
+
+    var activeSidecarPillStatus: SidecarPillStatus {
+        let attention = activeSidecarController?.sessionAttention ?? .none
+        return SidecarPillStatus.resolve(
+            isBusy: isActiveSidecarBusy,
+            isFailed: attention == .failed,
+            needsInput: attention == .needsInput,
+            hasUnreadReply: attention == .unreadDone
+        )
+    }
+
+    var activePendingAnnotationCount: Int {
+        activeController?.reviewAnnotations.count ?? 0
     }
 
     var isActiveSidecarLinkedToMain: Bool {
@@ -1784,15 +1800,15 @@ final class AppState {
         }
         sidecar.onAgentCompleted = { [weak self, weak sidecar] in
             guard let self, let sidecar else { return }
-            let isVisibleNow = self.sidecarPresentation.isVisible && self.activeSidecarController === sidecar
-            if !isVisibleNow {
+            let isExpandedNow = self.sidecarPresentation.isExpanded && self.activeSidecarController === sidecar
+            if !isExpandedNow {
                 sidecar.recordAttention(.unreadDone)
             }
         }
         sidecar.onAgentFailed = { [weak self, weak sidecar] _ in
             guard let self, let sidecar else { return }
-            let isVisibleNow = self.sidecarPresentation.isVisible && self.activeSidecarController === sidecar
-            if !isVisibleNow {
+            let isExpandedNow = self.sidecarPresentation.isExpanded && self.activeSidecarController === sidecar
+            if !isExpandedNow {
                 sidecar.recordAttention(.failed)
             }
         }
@@ -1808,7 +1824,7 @@ final class AppState {
 
     func openSidecar(focusComposer: Bool = true) {
         guard activeController != nil else { return }
-        if sidecarPresentation == .hidden {
+        if sidecarPresentation == .hidden || sidecarPresentation == .minimizedPill {
             sidecarPresentation = .dockedFloating
         } else if sidecarPresentation == .poppedOutWindow {
             sceneRouter.openSidecarWindow()
@@ -1825,10 +1841,23 @@ final class AppState {
         }
     }
 
+    /// Collapses Sidecar into a compact draggable macOS 27 Liquid Glass capsule in
+    /// the main window without interrupting any active turn or restarting the controller.
+    func minimizeSidecar() {
+        guard activeController != nil else { return }
+        let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+        sidecarPresentation = .minimizedPill
+        if wasPoppedOut {
+            sceneRouter.closeSidecarWindow()
+        }
+    }
+
+    /// Primary `⌥⌘L` / toolbar toggle: alternates between expanded Sidecar and its
+    /// minimized Liquid Glass capsule; explicit close (`×`) dismisses to `.hidden`.
     func toggleSidecar() {
         guard activeController != nil else { return }
-        if sidecarPresentation.isVisible {
-            closeSidecar()
+        if sidecarPresentation.isExpanded {
+            minimizeSidecar()
         } else {
             openSidecar(focusComposer: true)
         }

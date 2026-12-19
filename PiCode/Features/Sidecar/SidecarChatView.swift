@@ -23,6 +23,7 @@ struct SidecarChatView: View {
 
     @State private var isMoreHovered = false
     @State private var isPinHovered = false
+    @State private var isMinimizeHovered = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -106,6 +107,8 @@ struct SidecarChatView: View {
                     state.dockSidecar()
                 }
             } else {
+                minimizeButton
+
                 DiffCircularIconButton(
                     iconName: "arrow-up-right-01",
                     iconSize: 13,
@@ -183,6 +186,11 @@ struct SidecarChatView: View {
             }
             .disabled(state.activeSidecarController == nil || state.activeController == nil)
 
+            Button("Minimize to Capsule") {
+                state.minimizeSidecar()
+            }
+            .disabled(state.activeController == nil)
+
             Button("Promote to Regular Session") {
                 Task { await state.promoteActiveSidecarToMainSession() }
             }
@@ -211,6 +219,27 @@ struct SidecarChatView: View {
         .animation(.easeOut(duration: 0.12), value: isMoreHovered)
         .help("Sidecar actions")
         .accessibilityLabel("Sidecar actions")
+    }
+
+    private var minimizeButton: some View {
+        Button {
+            state.minimizeSidecar()
+        } label: {
+            Image(systemName: "minus")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(isMinimizeHovered ? Color.primary : Color.secondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle()
+                        .fill(isMinimizeHovered ? AppTheme.sidebarRowHighlight.opacity(0.85) : Color.clear)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isMinimizeHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isMinimizeHovered)
+        .help("Minimize to capsule (⌥⌘L)")
+        .accessibilityLabel("Minimize to capsule (⌥⌘L)")
     }
 
     private var pinButton: some View {

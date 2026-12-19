@@ -13,11 +13,45 @@ import Foundation
 /// Presentation mode of the full-capability Sidecar companion chat.
 enum SidecarPresentation: String, Equatable, Hashable, Sendable {
     case hidden
+    case minimizedPill
     case dockedFloating
     case poppedOutWindow
 
+    /// True whenever the full interactive Sidecar chat UI is open (either floating or popped out).
+    var isExpanded: Bool {
+        self == .dockedFloating || self == .poppedOutWindow
+    }
+
+    /// True whenever any Sidecar surface (expanded panel, popped-out window, or minimized capsule) is visible.
     var isVisible: Bool {
         self != .hidden
+    }
+
+    /// True when Sidecar renders inside the main window overlay (`dockedFloating` or `minimizedPill`).
+    var isInMainWindowOverlay: Bool {
+        self == .dockedFloating || self == .minimizedPill
+    }
+}
+
+/// Live visual state shown inside the minimized Sidecar Liquid Glass capsule.
+enum SidecarPillStatus: Equatable, Sendable {
+    case idle
+    case thinking
+    case replyReady
+    case needsInput
+    case failed
+
+    static func resolve(
+        isBusy: Bool,
+        isFailed: Bool,
+        needsInput: Bool,
+        hasUnreadReply: Bool
+    ) -> SidecarPillStatus {
+        if needsInput { return .needsInput }
+        if isBusy { return .thinking }
+        if isFailed { return .failed }
+        if hasUnreadReply { return .replyReady }
+        return .idle
     }
 }
 

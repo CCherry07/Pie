@@ -2,8 +2,10 @@
 //  SidecarFloatingPanelView.swift
 //  PiCode
 //
-//  In-window draggable and edge-resizable macOS 27 Liquid Glass Sidecar panel
-//  anchored inside `RootView`'s detail workspace.
+//  In-window macOS 27 Liquid Glass Sidecar host rendered inside `RootView`'s
+//  detail workspace. Smoothly morphs between the expanded draggable/resizable
+//  floating chat panel (`.dockedFloating`) and a compact draggable Liquid Glass
+//  status capsule (`.minimizedPill`) via `PiGlassMorphContainer`.
 //
 
 import SwiftUI
@@ -16,31 +18,96 @@ struct SidecarFloatingPanelView: View {
     private static let minHeight: CGFloat = 380
     private static let edgeInset: CGFloat = 14
     private static let outerCornerRadius: CGFloat = 20
+    private static let defaultPillSize = CGSize(width: 152, height: 36)
 
+    @Namespace private var morphNamespace
     @State private var liveDragTranslation: CGSize = .zero
+    @State private var livePillDragTranslation: CGSize = .zero
+    @State private var measuredPillSize: CGSize = defaultPillSize
     @State private var resizeStartSize: CGSize?
     @State private var isLeadingEdgeHovered = false
     @State private var isTopEdgeHovered = false
 
+    /// Pure clamping helper shared by both the expanded floating panel and the
+    /// minimized capsule so neither can be dragged outside the main window.
+    nonisolated static func clampedOffset(
+        baseOffset: CGSize,
+        extraTranslation: CGSize,
+        itemSize: CGSize,
+        in container: CGSize,
+        edgeInset: CGFloat = 14
+    ) -> CGSize {
+        let maxLeft = max(0, container.width - itemSize.width - edgeInset * 2)
+        let maxUp = max(0, container.height - itemSize.height - edgeInset * 2)
+        let rawX = baseOffset.width + extraTranslation.width
+        let rawY = baseOffset.height + extraTranslation.height
+        return CGSize(
+            width: min(0, max(-maxLeft, rawX)),
+            height: min(0, max(-maxUp, rawY))
+        )
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let containerSize = geometry.size
-            let clampedSize = resolvedSize(in: containerSize)
-            let clampedOffset = resolvedOffset(
-                panelSize: clampedSize,
+            let clampedPanelSize = resolvedSize(in: containerSize)
+            let clampedPanelOffset = Self.clampedOffset(
+                baseOffset: state.sidecarPanelOffset,
+                extraTranslation: liveDragTranslation,
+                itemSize: clampedPanelSize,
                 in: containerSize,
-                extraTranslation: liveDragTranslation
+                edgeInset: Self.edgeInset
+            )
+            let clampedPillOffset = Self.clampedOffset(
+                baseOffset: state.sidecarPillOffset,
+                extraTranslation: livePillDragTranslation,
+                itemSize: measuredPillSize,
+                in: containerSize,
+                edgeInset: Self.edgeInset
             )
 
             ZStack(alignment: .bottomTrailing) {
                 Color.clear
                     .allowsHitTesting(false)
 
-                panelChrome(size: clampedSize, containerSize: containerSize)
-                    .frame(width: clampedSize.width, height: clampedSize.height)
-                    .offset(clampedOffset)
-                    .padding(Self.edgeInset)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                PiGlassMorphContainer(spacing: 24) {
+                    if state.sidecarPresentation == .dockedFloating {
+                        panelChrome(size: clampedPanelSize, containerSize: containerSize)
+                            .frame(width: clampedPanelSize.width, height: clampedPanelSize.height)
+                            .piGlassMorphID("sidecar-shell", in: morphNamespace)
+                            .offset(clampedPanelOffset)
+                            .padding(Self.edgeInset)
+                            .transition(.scale(scale: 0.92, anchor: .bottomTrailing).combined(with: .opacity))
+                    } else if state.sidecarPresentation == .minimizedPill {
+                        SidecarMinimizedPillView(
+                            state: state,
+                            onDragChanged: { translation in
+                                livePillDragTranslation = translation
+                            },
+                            onDragEnded: { translation in
+                                state.sidecarPillOffset = Self.clampedOffset(
+                                    baseOffset: state.sidecarPillOffset,
+                                    extraTranslation: translation,
+                                    itemSize: measuredPillSize,
+                                    in: containerSize,
+                                    edgeInset: Self.edgeInset
+                                )
+                                livePillDragTranslation = .zero
+                            }
+                        )
+                        .onGeometryChange(for: CGSize.self) { proxy in
+                            proxy.size
+                        } action: { newSize in
+                            if newSize.width > 0 && newSize.height > 0 {
+                                measuredPillSize = newSize
+                            }
+                        }
+                        .piGlassMorphID("sidecar-shell", in: morphNamespace)
+                        .offset(clampedPillOffset)
+                        .padding(Self.edgeInset)
+                        .transition(.scale(scale: 0.86, anchor: .bottomTrailing).combined(with: .opacity))
+                    }
+                }
             }
         }
     }
@@ -54,10 +121,12 @@ struct SidecarFloatingPanelView: View {
                 liveDragTranslation = translation
             },
             onHeaderDragEnded: { translation in
-                let committed = resolvedOffset(
-                    panelSize: size,
+                let committed = Self.clampedOffset(
+                    baseOffset: state.sidecarPanelOffset,
+                    extraTranslation: translation,
+                    itemSize: size,
                     in: containerSize,
-                    extraTranslation: translation
+                    edgeInset: Self.edgeInset
                 )
                 state.sidecarPanelOffset = committed
                 liveDragTranslation = .zero
@@ -165,19 +234,189 @@ struct SidecarFloatingPanelView: View {
             height: min(max(state.sidecarPanelSize.height, Self.minHeight), maxH)
         )
     }
+}
 
-    private func resolvedOffset(
-        panelSize: CGSize,
-        in container: CGSize,
-        extraTranslation: CGSize
-    ) -> CGSize {
-        let maxLeft = max(0, container.width - panelSize.width - Self.edgeInset * 2)
-        let maxUp = max(0, container.height - panelSize.height - Self.edgeInset * 2)
-        let rawX = state.sidecarPanelOffset.width + extraTranslation.width
-        let rawY = state.sidecarPanelOffset.height + extraTranslation.height
-        return CGSize(
-            width: min(0, max(-maxLeft, rawX)),
-            height: min(0, max(-maxUp, rawY))
+// MARK: - Minimized macOS 27 Liquid Glass Capsule
+
+private struct SidecarMinimizedPillView: View {
+    @Bindable var state: AppState
+    var onDragChanged: (CGSize) -> Void
+    var onDragEnded: (CGSize) -> Void
+
+    @State private var isHovered = false
+    @State private var isDragging = false
+
+    private var pillStatus: SidecarPillStatus {
+        state.activeSidecarPillStatus
+    }
+
+    private var pendingCount: Int {
+        state.activePendingAnnotationCount
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            // Main clickable & draggable body — expands cleanly on click, moves freely on drag.
+            HStack(spacing: 7) {
+                leadingStatusIndicator
+
+                Text(statusLabel)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                if pendingCount > 0 {
+                    Text(verbatim: "\(pendingCount)")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule()
+                                .fill(Color.accentColor.opacity(0.16))
+                        )
+                } else if pillStatus == .idle && state.isActiveSidecarLinkedToMain {
+                    Circle()
+                        .fill(AppTheme.diffAddedAccent.opacity(0.85))
+                        .frame(width: 5, height: 5)
+                }
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, isHovered ? 4 : 12)
+            .frame(height: 36)
+            .contentShape(Capsule())
+            .onTapGesture {
+                guard !isDragging else { return }
+                state.openSidecar(focusComposer: true)
+            }
+            .gesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { value in
+                        isDragging = true
+                        onDragChanged(value.translation)
+                    }
+                    .onEnded { value in
+                        onDragEnded(value.translation)
+                        DispatchQueue.main.async {
+                            isDragging = false
+                        }
+                    }
+            )
+            .accessibilityLabel("Expand Sidecar")
+            .help("Click to expand Sidecar (⌥⌘L) · Drag to reposition")
+
+            if isHovered {
+                HStack(spacing: 2) {
+                    DiffCircularIconButton(
+                        iconName: "arrow-up-right-01",
+                        iconSize: 11.5,
+                        diameter: 22,
+                        help: "Pop out Sidecar window"
+                    ) {
+                        state.popOutSidecar()
+                    }
+
+                    DiffCircularIconButton(
+                        iconName: "cancel-circle",
+                        iconSize: 11.5,
+                        diameter: 22,
+                        help: "Close Sidecar"
+                    ) {
+                        state.closeSidecar()
+                    }
+                }
+                .padding(.trailing, 7)
+                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+            }
+        }
+        .piGlassSurface(
+            in: Capsule(),
+            interactive: true,
+            tint: statusTint,
+            fallbackFill: AppTheme.elevated,
+            fallbackStroke: fallbackStrokeColor,
+            fallbackShadow: AppTheme.composerShadow
         )
+        .shadow(color: AppTheme.composerShadow.opacity(0.55), radius: 14, y: 6)
+        .onHover { hovering in
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                isHovered = hovering
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var leadingStatusIndicator: some View {
+        switch pillStatus {
+        case .thinking:
+            ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.78)
+                .frame(width: 14, height: 14)
+
+        case .replyReady:
+            HugeIcon(name: "message-multiple-01", size: 13.5)
+                .foregroundStyle(Color.accentColor)
+                .overlay(alignment: .topTrailing) {
+                    Circle()
+                        .fill(AppTheme.diffAddedAccent)
+                        .frame(width: 5.5, height: 5.5)
+                        .offset(x: 2, y: -2)
+                }
+
+        case .needsInput:
+            HugeIcon(name: "message-multiple-01", size: 13.5)
+                .foregroundStyle(Color.orange)
+                .overlay(alignment: .topTrailing) {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 5.5, height: 5.5)
+                        .offset(x: 2, y: -2)
+                }
+
+        case .failed:
+            HugeIcon(name: "message-multiple-01", size: 13.5)
+                .foregroundStyle(AppTheme.diffRemovedAccent)
+                .overlay(alignment: .topTrailing) {
+                    Circle()
+                        .fill(AppTheme.diffRemovedAccent)
+                        .frame(width: 5.5, height: 5.5)
+                        .offset(x: 2, y: -2)
+                }
+
+        case .idle:
+            HugeIcon(name: "message-multiple-01", size: 13.5)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var statusLabel: LocalizedStringKey {
+        switch pillStatus {
+        case .thinking: return "Sidecar · Thinking…"
+        case .replyReady: return "Sidecar · Reply ready"
+        case .needsInput: return "Sidecar · Input needed"
+        case .failed: return "Sidecar · Error"
+        case .idle: return "Sidecar"
+        }
+    }
+
+    private var statusTint: Color? {
+        switch pillStatus {
+        case .thinking: return Color.accentColor.opacity(0.08)
+        case .replyReady: return AppTheme.diffAddedAccent.opacity(0.09)
+        case .needsInput: return Color.orange.opacity(0.10)
+        case .failed: return AppTheme.diffRemovedAccent.opacity(0.10)
+        case .idle: return nil
+        }
+    }
+
+    private var fallbackStrokeColor: Color {
+        switch pillStatus {
+        case .thinking: return Color.accentColor.opacity(0.4)
+        case .replyReady: return AppTheme.diffAddedAccent.opacity(0.45)
+        case .needsInput: return Color.orange.opacity(0.5)
+        case .failed: return AppTheme.diffRemovedAccent.opacity(0.5)
+        case .idle: return AppTheme.cardStroke
+        }
     }
 }

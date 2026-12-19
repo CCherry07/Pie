@@ -71,7 +71,7 @@ struct RootView: View {
                     if state.phase == .ready,
                        !state.isPackagesVisible,
                        state.activeController != nil,
-                       state.sidecarPresentation == .dockedFloating {
+                       state.sidecarPresentation.isInMainWindowOverlay {
                         SidecarFloatingPanelView(state: state)
                     }
                 }
@@ -267,6 +267,17 @@ struct RootView: View {
         }
     }
 
+    private var sidecarToolbarHelp: LocalizedStringKey {
+        switch state.sidecarPresentation {
+        case .hidden:
+            return "Show Sidecar (⌥⌘L)"
+        case .minimizedPill:
+            return "Expand Sidecar (⌥⌘L)"
+        case .dockedFloating, .poppedOutWindow:
+            return "Minimize Sidecar (⌥⌘L)"
+        }
+    }
+
     private func openPalette() {
         state.openPalette()
         sheet = .palette
@@ -389,7 +400,7 @@ struct RootView: View {
                     state.toggleSidecar()
                 } label: {
                     HugeIcon(name: "message-multiple-01", size: 15)
-                        .foregroundStyle(state.sidecarPresentation.isVisible ? Color.accentColor : Color.primary)
+                        .foregroundStyle(state.sidecarPresentation.isExpanded ? Color.accentColor : Color.primary)
                         .overlay(alignment: .topTrailing) {
                             if state.isActiveSidecarBusy {
                                 Circle()
@@ -404,8 +415,8 @@ struct RootView: View {
                             }
                         }
                 }
-                .help(state.sidecarPresentation.isVisible ? LocalizedStringKey("Hide Sidecar (⌥⌘L)") : LocalizedStringKey("Show Sidecar (⌥⌘L)"))
-                .accessibilityLabel(state.sidecarPresentation.isVisible ? LocalizedStringKey("Hide Sidecar (⌥⌘L)") : LocalizedStringKey("Show Sidecar (⌥⌘L)"))
+                .help(sidecarToolbarHelp)
+                .accessibilityLabel(sidecarToolbarHelp)
 
                 Button {
                     state.toggleNotifications()

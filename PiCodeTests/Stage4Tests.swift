@@ -188,6 +188,112 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
     }
 
+    func testSidecarToggleAlternatesBetweenExpandedAndMinimizedCapsuleWhileCloseDismisses() {
+        let router = AppSceneRouter(windowsProvider: { [] })
+        let (state, _, sidecar, _, cleanup) = makeIsolatedStateWithMainAndSidecar(sceneRouter: router)
+        defer { cleanup() }
+
+        let initialID = ObjectIdentifier(sidecar)
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+
+        // First ⌥⌘L opens expanded floating panel
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertTrue(state.sidecarPresentation.isExpanded)
+
+        // Second ⌥⌘L collapses into minimized Liquid Glass capsule (preserving live controller)
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
+        XCTAssertTrue(state.sidecarPresentation.isVisible)
+        XCTAssertFalse(state.sidecarPresentation.isExpanded)
+        XCTAssertTrue(state.sidecarPresentation.isInMainWindowOverlay)
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        // Third ⌥⌘L expands smoothly back from capsule
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        // Pop-out followed by toggleSidecar collapses to capsule in main window
+        state.popOutSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .poppedOutWindow)
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        // Explicit close dismisses completely to .hidden
+        state.closeSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+    }
+
+    func testSidecarMinimizedCapsuleTracksAttentionAndExpandsOnSendSelection() async {
+        let (state, main, sidecar, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        state.minimizeSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
+        XCTAssertEqual(state.activeSidecarPillStatus, .idle)
+
+        // Unread reply arriving while minimized lights up capsule status
+        sidecar.recordAttention(.unreadDone)
+        XCTAssertEqual(state.activeSidecarPillStatus, .replyReady)
+
+        // Pending annotation count reflects main controller pool
+        main.addAnnotation(
+            source: .file(filePath: "PiCode/App/AppState.swift", startLine: 10, endLine: 12),
+            quote: "let x = 1",
+            body: "Check"
+        )
+        XCTAssertEqual(state.activePendingAnnotationCount, 1)
+
+        // Sending a selection to Sidecar expands from capsule and marks attention read
+        let snapshot = TextSelectionSnapshot(
+            source: .terminal(workingDirectory: "/tmp/repo"),
+            selectedText: "exit status 1",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+        await state.sendSelection(snapshot, note: nil, to: .sidecar)
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertEqual(state.activeSidecarPillStatus, .idle)
+    }
+
+    func testSidecarClampedOffsetKeepsDraggableCapsuleInsideWindowBounds() {
+        let container = CGSize(width: 900, height: 600)
+        let pillSize = CGSize(width: 160, height: 36)
+
+        // Dragging past bottom-right clamps cleanly to (0, 0)
+        let pastBottomRight = SidecarFloatingPanelView.clampedOffset(
+            baseOffset: .zero,
+            extraTranslation: CGSize(width: 120, height: 80),
+            itemSize: pillSize,
+            in: container,
+            edgeInset: 14
+        )
+        XCTAssertEqual(pastBottomRight, .zero)
+
+        // Dragging past top-left clamps to exact negative inset ceiling
+        let pastTopLeft = SidecarFloatingPanelView.clampedOffset(
+            baseOffset: .zero,
+            extraTranslation: CGSize(width: -2000, height: -2000),
+            itemSize: pillSize,
+            in: container,
+            edgeInset: 14
+        )
+        XCTAssertEqual(pastTopLeft.width, -(900 - 160 - 28), accuracy: 0.5)
+        XCTAssertEqual(pastTopLeft.height, -(600 - 36 - 28), accuracy: 0.5)
+
+        // Valid intermediate drag preserves exact translation
+        let middle = SidecarFloatingPanelView.clampedOffset(
+            baseOffset: CGSize(width: -100, height: -50),
+            extraTranslation: CGSize(width: -40, height: -20),
+            itemSize: pillSize,
+            in: container,
+            edgeInset: 14
+        )
+        XCTAssertEqual(middle, CGSize(width: -140, height: -70))
+    }
+
     // MARK: - Dual-Controller Isolation
 
     func testDualControllerDraftKeysAndComposerInsertionAreIsolated() {

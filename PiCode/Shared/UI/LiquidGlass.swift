@@ -68,4 +68,42 @@ extension View {
             )
         )
     }
+
+    /// Associates a floating Liquid Glass element with a shared morph identity inside
+    /// `PiGlassMorphContainer`, falling back cleanly when Reduce Transparency is enabled.
+    func piGlassMorphID<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID) -> some View {
+        modifier(PiGlassMorphIDModifier(id: id, namespace: namespace))
+    }
+}
+
+private struct PiGlassMorphIDModifier<ID: Hashable & Sendable>: ViewModifier {
+    var id: ID
+    var namespace: Namespace.ID
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content
+        } else {
+            content.glassEffectID(id, in: namespace)
+        }
+    }
+}
+
+/// Wraps morphing macOS 27 Liquid Glass sibling surfaces in `GlassEffectContainer`,
+/// automatically bypassing glass compositing when Reduce Transparency is active.
+struct PiGlassMorphContainer<Content: View>: View {
+    var spacing: CGFloat = 24
+    @ViewBuilder var content: () -> Content
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        if reduceTransparency {
+            content()
+        } else {
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        }
+    }
 }

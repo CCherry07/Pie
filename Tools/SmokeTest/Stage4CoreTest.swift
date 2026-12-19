@@ -50,6 +50,7 @@ struct Stage4CoreTest {
         testHarnessLaunchSessionDirectory()
         testPiPathsSidecarIsolation()
         testPreferencesStage4DefaultsAndPersistence()
+        testSidecarPresentationAndPillStatusPriority()
 
         if failures > 0 {
             fputs("FAIL: \(failures) of \(checks) assertion(s) failed\n", stderr)
@@ -303,5 +304,51 @@ struct Stage4CoreTest {
         expectEqual(reloaded.showSelectionActionPill, false, "showSelectionActionPill persists false")
         expectEqual(reloaded.sidecarLinkMainContext, false, "sidecarLinkMainContext persists false")
         expectEqual(reloaded.sidecarAlwaysOnTop, true, "sidecarAlwaysOnTop persists true")
+    }
+
+    @MainActor
+    private static func testSidecarPresentationAndPillStatusPriority() {
+        expectEqual(SidecarPresentation.hidden.isVisible, false, "hidden is not visible")
+        expectEqual(SidecarPresentation.hidden.isExpanded, false, "hidden is not expanded")
+        expectEqual(SidecarPresentation.hidden.isInMainWindowOverlay, false, "hidden is not in overlay")
+
+        expectEqual(SidecarPresentation.minimizedPill.isVisible, true, "minimizedPill is visible")
+        expectEqual(SidecarPresentation.minimizedPill.isExpanded, false, "minimizedPill is not expanded")
+        expectEqual(SidecarPresentation.minimizedPill.isInMainWindowOverlay, true, "minimizedPill renders in overlay")
+
+        expectEqual(SidecarPresentation.dockedFloating.isVisible, true, "dockedFloating is visible")
+        expectEqual(SidecarPresentation.dockedFloating.isExpanded, true, "dockedFloating is expanded")
+        expectEqual(SidecarPresentation.dockedFloating.isInMainWindowOverlay, true, "dockedFloating renders in overlay")
+
+        expectEqual(SidecarPresentation.poppedOutWindow.isVisible, true, "poppedOutWindow is visible")
+        expectEqual(SidecarPresentation.poppedOutWindow.isExpanded, true, "poppedOutWindow is expanded")
+        expectEqual(SidecarPresentation.poppedOutWindow.isInMainWindowOverlay, false, "poppedOutWindow is not in overlay")
+
+        // Priority: needsInput > thinking > failed > replyReady > idle
+        expectEqual(
+            SidecarPillStatus.resolve(isBusy: true, isFailed: true, needsInput: true, hasUnreadReply: true),
+            .needsInput,
+            "needsInput wins over all other states"
+        )
+        expectEqual(
+            SidecarPillStatus.resolve(isBusy: true, isFailed: true, needsInput: false, hasUnreadReply: true),
+            .thinking,
+            "thinking wins over failed and replyReady"
+        )
+        expectEqual(
+            SidecarPillStatus.resolve(isBusy: false, isFailed: true, needsInput: false, hasUnreadReply: true),
+            .failed,
+            "failed wins over replyReady"
+        )
+        expectEqual(
+            SidecarPillStatus.resolve(isBusy: false, isFailed: false, needsInput: false, hasUnreadReply: true),
+            .replyReady,
+            "replyReady shows when unread reply exists"
+        )
+        expectEqual(
+            SidecarPillStatus.resolve(isBusy: false, isFailed: false, needsInput: false, hasUnreadReply: false),
+            .idle,
+            "idle when no active work or attention"
+        )
     }
 }
