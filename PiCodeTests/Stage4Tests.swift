@@ -420,6 +420,63 @@ final class Stage4Tests: XCTestCase {
         )
     }
 
+    func testElasticLayoutTiersAndResponsiveGuttersAdaptAcrossNarrowAndWidePanes() {
+        // Sidecar and narrow split panes tighten gutters smoothly
+        XCTAssertEqual(ConversationLayout.responsiveHorizontalPadding(forPaneWidth: 360, isSidecar: true), 10)
+        XCTAssertEqual(ConversationLayout.responsiveHorizontalPadding(forPaneWidth: 430, isSidecar: true), 12)
+        XCTAssertEqual(ConversationLayout.responsiveHorizontalPadding(forPaneWidth: 480, isSidecar: false), 12)
+        XCTAssertEqual(ConversationLayout.responsiveHorizontalPadding(forPaneWidth: 760, isSidecar: false), ConversationLayout.horizontalPadding)
+
+        // Composer density tiers adapt to container width
+        XCTAssertEqual(ComposerLayoutTier.resolve(availableWidth: 340, isSidecar: true), .tight)
+        XCTAssertEqual(ComposerLayoutTier.resolve(availableWidth: 406, isSidecar: true), .compact)
+        XCTAssertEqual(ComposerLayoutTier.resolve(availableWidth: 580, isSidecar: true), .regular)
+        XCTAssertEqual(ComposerLayoutTier.resolve(availableWidth: 680, isSidecar: false), .regular)
+    }
+
+    func testSidecarComposerWithVeryLongModelNameFitsStrictlyWithinNarrowPanel() {
+        let (state, _, sidecar, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let longModel = PiModel(json: .object([
+            "provider": .string("ark"),
+            "id": .string("gpt-6.2-sol-7.5x-ark-agent-plan"),
+            "name": .string("gpt-6.2-sol 7.5x · Ark Agent Plan Ultra Long"),
+            "reasoning": .bool(true),
+            "contextWindow": .number(200_000)
+        ]))
+        sidecar.configureForPreview(
+            sessionName: "Sidecar",
+            sessionId: "stage4-sidecar-1",
+            connection: .connected,
+            model: longModel,
+            thinkingLevel: "high"
+        )
+
+        for targetWidth in [CGFloat(360), CGFloat(430)] {
+            let padding = ConversationLayout.responsiveHorizontalPadding(forPaneWidth: targetWidth, isSidecar: true)
+            let tier = ComposerLayoutTier.resolve(availableWidth: targetWidth - padding * 2, isSidecar: true)
+            let host = NSHostingView(
+                rootView: ComposerView(
+                    state: state,
+                    controller: sidecar,
+                    focusTick: 0,
+                    role: .sidecar
+                )
+                .padding(.horizontal, padding)
+                .environment(\.composerLayoutTier, tier)
+                .frame(width: targetWidth)
+            )
+            host.frame = NSRect(x: 0, y: 0, width: targetWidth, height: 180)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(
+                host.fittingSize.width,
+                targetWidth + 1.0,
+                "Composer must never overflow a \(Int(targetWidth))pt Sidecar panel even with a long model name"
+            )
+        }
+    }
+
     // MARK: - Dual-Controller Isolation
 
     func testDualControllerDraftKeysAndComposerInsertionAreIsolated() {

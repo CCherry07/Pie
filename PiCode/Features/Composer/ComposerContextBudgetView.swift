@@ -19,18 +19,20 @@ struct ComposerContextBudgetChip: View {
     @State private var isHoveringChip = false
     @State private var isHoveringPopover = false
     @State private var hoverTask: Task<Void, Never>?
+    @Environment(\.composerLayoutTier) private var layoutTier
 
     var body: some View {
         let rounded = snapshot.roundedPercent
         let progress = snapshot.percent / 100
         let tint = chipTint
+        let isCompact = layoutTier != .regular
 
         Button {
             hoverTask?.cancel()
             isPopoverPresented = false
             onOpenContext?()
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: isCompact ? 4 : 5) {
                 ZStack {
                     Circle()
                         .stroke(tint.opacity(0.22), lineWidth: 1.75)
@@ -41,12 +43,18 @@ struct ComposerContextBudgetChip: View {
                 }
                 .frame(width: 12, height: 12)
 
-                Text("ctx \(rounded)%")
-                    .font(.system(size: 12, weight: .regular).monospacedDigit())
-                    .foregroundStyle(isHoveringChip || isPopoverPresented ? activeLabelTint : tint)
-                    .lineLimit(1)
+                Group {
+                    if isCompact {
+                        Text(verbatim: "\(rounded)%")
+                    } else {
+                        Text("ctx \(rounded)%")
+                    }
+                }
+                .font(.system(size: 12, weight: .regular).monospacedDigit())
+                .foregroundStyle(isHoveringChip || isPopoverPresented ? activeLabelTint : tint)
+                .lineLimit(1)
             }
-            .padding(.horizontal, 5)
+            .padding(.horizontal, isCompact ? 3 : 5)
             .frame(height: 24)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)

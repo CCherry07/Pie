@@ -102,23 +102,30 @@ struct ComposerAccessControl: View {
     @Bindable var controller: PiSessionController
     @State private var isShowingPopover = false
     @Environment(\.locale) private var locale
+    @Environment(\.composerLayoutTier) private var layoutTier
 
     var body: some View {
         let _ = locale
+        let isCompact = layoutTier != .regular
         return Button {
             isShowingPopover = true
         } label: {
             HStack(spacing: 5) {
                 HugeIcon(name: controlSymbol)
                     .font(.system(size: 13))
-                Text(accessLabel)
-                    .font(.system(size: 13.5))
+                if !isCompact {
+                    Text(accessLabel)
+                        .font(.system(size: 13.5))
+                        .lineLimit(1)
+                }
             }
             .foregroundStyle(controlForeground)
+            .frame(minWidth: isCompact ? 24 : nil)
             .frame(height: 24)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .fixedSize()
         .help("Access: \(shortLabel)")
         .popover(isPresented: $isShowingPopover, arrowEdge: .bottom) { popover }
     }

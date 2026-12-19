@@ -61,6 +61,7 @@ struct SidecarChatView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .fixedSize()
 
                 if state.isActiveSidecarBusy {
                     Circle()
@@ -75,6 +76,7 @@ struct SidecarChatView: View {
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .layoutPriority(-1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

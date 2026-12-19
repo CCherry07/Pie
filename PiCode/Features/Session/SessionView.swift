@@ -50,6 +50,7 @@ struct SessionView: View {
 
     @State private var composerHeight: CGFloat = 0
     @State private var composerTop: CGFloat = 0
+    @State private var paneWidth: CGFloat = 0
     /// Whether the empty-chat landing is drawn: the question with the composer
     /// right under it, both centred in the pane. It trails `isLanding` so the
     /// change can be animated (or not) depending on what caused it.
@@ -70,17 +71,33 @@ struct SessionView: View {
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    private var responsiveHorizontalPadding: CGFloat {
+        ConversationLayout.responsiveHorizontalPadding(
+            forPaneWidth: paneWidth,
+            isSidecar: role == .sidecar
+        )
+    }
+
+    private var responsiveComposerTier: ComposerLayoutTier {
+        let effectiveWidth = paneWidth > 0 ? max(0, paneWidth - responsiveHorizontalPadding * 2) : (role == .sidecar ? 406 : 680)
+        return ComposerLayoutTier.resolve(availableWidth: effectiveWidth, isSidecar: role == .sidecar)
+    }
+
+    private var composerBottomPadding: CGFloat {
+        (role == .sidecar || (paneWidth > 0 && paneWidth < 460)) ? 12 : 16
+    }
+
     var body: some View {
         let _ = locale
         return VStack(spacing: 0) {
             if showsConnectionBanner {
                 connectionBanner
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, responsiveHorizontalPadding)
                     .padding(.top, 10)
             }
 
             ConversationView(state: state, controller: controller,
-                             bottomInset: composerHeight + 16,
+                             bottomInset: composerHeight + composerBottomPadding,
                              role: role)
                 .id(ObjectIdentifier(controller))
                 // Hidden, not removed, while the landing shows and while the
@@ -92,6 +109,15 @@ struct SessionView: View {
                 .overlay { composerLayer }
                 .overlay(alignment: .top) { promptFlight }
                 .coordinateSpace(name: Self.paneSpace)
+        }
+        .environment(\.conversationHorizontalPadding, responsiveHorizontalPadding)
+        .environment(\.composerLayoutTier, responsiveComposerTier)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            if newWidth > 0, abs(newWidth - paneWidth) > 0.5 {
+                paneWidth = newWidth
+            }
         }
         // Notifications no longer float over the transcript: the content header's
         // bell opens them in the right panel, where the list has the full height
@@ -222,7 +248,7 @@ struct SessionView: View {
             )
         }
         .padding(.top, 8)
-        .padding(.bottom, 16)
+        .padding(.bottom, composerBottomPadding)
         .background(GeometryReader { proxy in
             Color.clear
                 .preference(key: ComposerHeightKey.self, value: proxy.size.height)

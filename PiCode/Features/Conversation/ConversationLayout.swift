@@ -32,6 +32,21 @@ enum ConversationLayout {
     /// padding goes *inside* the cap (see `ConversationColumn`).
     static var maxColumnWidth: CGFloat { maxContentWidth + horizontalPadding * 2 }
 
+    /// Elastic horizontal gutter that tightens smoothly in narrow panes and the
+    /// floating Sidecar panel so transcript and composer stay aligned without crowding.
+    static func responsiveHorizontalPadding(
+        forPaneWidth paneWidth: CGFloat,
+        isSidecar: Bool
+    ) -> CGFloat {
+        if paneWidth > 0 && paneWidth < 400 {
+            return 10
+        }
+        if isSidecar || (paneWidth > 0 && paneWidth < 520) {
+            return 12
+        }
+        return horizontalPadding
+    }
+
     /// How far a step's *content* sits inside the line that owns it: a call's
     /// output under its own summary, reasoning under its `Thinking` line. One
     /// number, so the transcript never spends two steps' worth of width on
@@ -44,6 +59,40 @@ enum ConversationLayout {
     static let nestedIndent: CGFloat = 15
 }
 
+/// Responsive density tier for `ComposerView` and its control row so long model
+/// names and control chips never overflow narrow panes or the floating Sidecar.
+enum ComposerLayoutTier: Equatable, Sendable {
+    case regular
+    case compact
+    case tight
+
+    static func resolve(availableWidth: CGFloat, isSidecar: Bool = false) -> ComposerLayoutTier {
+        if availableWidth < 380 { return .tight }
+        if availableWidth < 500 || (isSidecar && availableWidth < 540) { return .compact }
+        return .regular
+    }
+}
+
+private struct ConversationHorizontalPaddingKey: EnvironmentKey {
+    static let defaultValue: CGFloat = ConversationLayout.horizontalPadding
+}
+
+private struct ComposerLayoutTierKey: EnvironmentKey {
+    static let defaultValue: ComposerLayoutTier = .regular
+}
+
+extension EnvironmentValues {
+    var conversationHorizontalPadding: CGFloat {
+        get { self[ConversationHorizontalPaddingKey.self] }
+        set { self[ConversationHorizontalPaddingKey.self] = newValue }
+    }
+
+    var composerLayoutTier: ComposerLayoutTier {
+        get { self[ComposerLayoutTierKey.self] }
+        set { self[ComposerLayoutTierKey.self] = newValue }
+    }
+}
+
 /// The content column: apply this to anything that must line up with the
 /// transcript's rows. `ConversationView` wraps the transcript in it, and the
 /// composer box's container uses it too, so one number decides both.
@@ -53,11 +102,12 @@ enum ConversationLayout {
 /// `maxColumnWidth` with `maxContentWidth` of text; reversing the two would make
 /// the box 44pt wider than the text at every size.
 struct ConversationColumn<Content: View>: View {
+    @Environment(\.conversationHorizontalPadding) private var horizontalPadding
     @ViewBuilder var content: Content
 
     var body: some View {
         content
-            .padding(.horizontal, ConversationLayout.horizontalPadding)
+            .padding(.horizontal, horizontalPadding)
             .frame(maxWidth: ConversationLayout.maxColumnWidth)
     }
 }
