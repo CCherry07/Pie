@@ -94,32 +94,37 @@ enum PiSessionJSONLDecoder {
         let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
         let modified = (attributes?[.modificationDate] as? Date) ?? Date.distantPast
         let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+        guard size > 0 else { return nil }
 
-        let head = read(url: fileURL, from: 0, length: min(size, headBytes))
-        guard !head.isEmpty else { return nil }
-
-        var headLines = head.split(separator: newline, omittingEmptySubsequences: true)
-        if size > head.count, head.last != newline, !headLines.isEmpty {
-            headLines.removeLast()
-        }
-
+        let headLines: [Data.SubSequence]
         var tailLines: [Data.SubSequence] = []
-        if size > head.count, tailBytes > 0 {
-            let tailStart = max(head.count, size - tailBytes)
-            let tailLength = size - tailStart
-            if tailLength > 0 {
-                let startsAtLineBoundary: Bool
-                if tailStart == head.count {
-                    startsAtLineBoundary = head.last == newline
-                } else {
-                    startsAtLineBoundary = read(url: fileURL, from: tailStart - 1, length: 1).first == newline
-                }
-                let tail = read(url: fileURL, from: tailStart, length: tailLength)
+        if size <= max(0, headBytes) + max(0, tailBytes) {
+            // Reads are contiguous with no middle gap; read once so no line spanning
+            // `headBytes` gets trimmed from both sides.
+            let whole = read(url: fileURL, from: 0, length: size)
+            guard !whole.isEmpty else { return nil }
+            headLines = whole.split(separator: newline, omittingEmptySubsequences: true)
+        } else {
+            let headLength = min(size, max(0, headBytes))
+            let head = read(url: fileURL, from: 0, length: headLength)
+            var lines = head.split(separator: newline, omittingEmptySubsequences: true)
+            if headLength > 0, head.last != newline, !lines.isEmpty {
+                lines.removeLast()
+            }
+            headLines = lines
+
+            if tailBytes > 0 {
+                let tailStart = size - tailBytes
+                let startsAtLineBoundary = tailStart == 0
+                    || read(url: fileURL, from: tailStart - 1, length: 1).first == newline
+                let tail = read(url: fileURL, from: tailStart, length: tailBytes)
                 tailLines = tail.split(separator: newline, omittingEmptySubsequences: true)
                 if !startsAtLineBoundary, !tailLines.isEmpty {
                     tailLines.removeFirst()
                 }
             }
+
+            if headLines.isEmpty && tailLines.isEmpty { return nil }
         }
 
         var formatVersion: SessionFormatVersion = .unknown

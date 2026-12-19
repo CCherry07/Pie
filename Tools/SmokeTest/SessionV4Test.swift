@@ -123,7 +123,7 @@ private func run() -> Int32 {
         check("v4 message inherits entry timestamp when absent on message", false, "missing entry")
     }
 
-    // Exercise the head < size <= head + tail boundary so middle bytes are never dropped.
+    // Exercise the head < size <= head + tail boundary so a line crossing headBytes is never dropped.
     let paddingText = String(repeating: "x", count: 400)
     let gapURL = write("v4-gap.jsonl", lines: [
         #"{"kind":"header","version":4,"id":"v4-gap","createdAt":1700000000000,"cwd":"/tmp/proj-gap"}"#,
@@ -131,8 +131,34 @@ private func run() -> Int32 {
         #"{"kind":"fact","seq":2,"fact":"name","name":"Tail Title After Head"}"#
     ])
     let gapRef = PiSessionJSONLDecoder.parseMetadata(fileURL: gapURL, headBytes: 256, tailBytes: 1024)
-    check("v4 metadata reads tail when size is between headBytes and headBytes + tailBytes",
+    check("v4 contiguous head+tail preserves formatVersion", gapRef?.formatVersion == .v4)
+    check("v4 contiguous head+tail preserves boundary-spanning messageCount",
+          gapRef?.messageCount == 1, "\(gapRef?.messageCount ?? -1)")
+    check("v4 contiguous head+tail preserves boundary-spanning firstUserMessage",
+          gapRef?.firstUserMessage == paddingText, "len=\(gapRef?.firstUserMessage?.count ?? -1)")
+    check("v4 contiguous head+tail reads tail name",
           gapRef?.name == "Tail Title After Head", gapRef?.name ?? "nil")
+
+    // Exercise a true middle gap where size > headBytes + tailBytes and tailStart lands mid-line.
+    let middlePad = String(repeating: "m", count: 600)
+    let trueGapURL = write("v4-true-gap.jsonl", lines: [
+        #"{"kind":"header","version":4,"id":"v4-true-gap","createdAt":1700000000000,"cwd":"/tmp/proj-true-gap"}"#,
+        #"{"kind":"entry","lane":"main","id":"tg1","seq":1,"parentId":null,"timestamp":"2023-11-14T22:13:20.123Z","type":"message","message":{"role":"user","content":"First gap prompt","timestamp":1700000000123}}"#,
+        #"{"kind":"entry","lane":"main","id":"tg-mid","seq":2,"parentId":"tg1","timestamp":"2023-11-14T22:13:21.000Z","type":"message","message":{"role":"assistant","content":[{"type":"text","text":"\#(middlePad)"}],"timestamp":1700000001000}}"#,
+        #"{"kind":"entry","lane":"main","id":"tg-end","seq":3,"parentId":"tg-mid","timestamp":"2023-11-14T22:13:22.000Z","type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Final reply"}],"timestamp":1700000002000}}"#,
+        #"{"kind":"fact","seq":4,"fact":"name","name":"True Gap Tail Name"}"#
+    ])
+    let trueGapSize = (try? FileManager.default.attributesOfItem(atPath: trueGapURL.path)[.size] as? NSNumber)?.intValue ?? 0
+    check("v4 true-gap fixture exceeds headBytes + tailBytes", trueGapSize > 320 + 400, "size=\(trueGapSize)")
+    let trueGapRef = PiSessionJSONLDecoder.parseMetadata(fileURL: trueGapURL, headBytes: 320, tailBytes: 400)
+    check("v4 true-gap preserves formatVersion & sessionId",
+          trueGapRef?.formatVersion == .v4 && trueGapRef?.sessionId == "v4-true-gap")
+    check("v4 true-gap preserves head firstUserMessage",
+          trueGapRef?.firstUserMessage == "First gap prompt", trueGapRef?.firstUserMessage ?? "nil")
+    check("v4 true-gap reads tail name",
+          trueGapRef?.name == "True Gap Tail Name", trueGapRef?.name ?? "nil")
+    check("v4 true-gap counts head + tail messages cleanly",
+          trueGapRef?.messageCount == 2, "\(trueGapRef?.messageCount ?? -1)")
 
     print("\n== legacy v3 JSONL detection & non-mutation ==")
     let v3URL = write("v3-session.jsonl", lines: [
