@@ -294,6 +294,13 @@ enum RPCCommand {
     /// that stall blocks Pi's request queue. Kept because it is part of the RPC
     /// surface and the smoke tests verify Pi still answers it.
     case getTree
+    case navigateTree(
+        entryId: String,
+        summarize: Bool,
+        customInstructions: String?,
+        replaceInstructions: Bool,
+        label: String?
+    )
     case getForkMessages
     case getLastAssistantText
     case setModel(provider: String, modelId: String)
@@ -335,6 +342,7 @@ enum RPCCommand {
         case .getSessionStats: return "get_session_stats"
         case .getEntries: return "get_entries"
         case .getTree: return "get_tree"
+        case .navigateTree: return "navigate_tree"
         case .getForkMessages: return "get_fork_messages"
         case .getLastAssistantText: return "get_last_assistant_text"
         case .setModel: return "set_model"
@@ -392,6 +400,12 @@ enum RPCCommand {
             object["sessionPath"] = .string(path)
         case .fork(let entryId):
             object["entryId"] = .string(entryId)
+        case .navigateTree(let entryId, let summarize, let customInstructions, let replaceInstructions, let label):
+            object["entryId"] = .string(entryId)
+            object["summarize"] = .bool(summarize)
+            if let customInstructions { object["customInstructions"] = .string(customInstructions) }
+            object["replaceInstructions"] = .bool(replaceInstructions)
+            if let label { object["label"] = .string(label) }
         case .compact(let instructions):
             if let instructions { object["customInstructions"] = .string(instructions) }
         case .exportHTML(let outputPath):
@@ -676,6 +690,18 @@ struct PiTreeNode: Identifiable, Equatable {
             }
         }
         return result
+    }
+}
+
+struct PiNavigateTreeResult: Equatable, Sendable {
+    let cancelled: Bool
+
+    init(cancelled: Bool = false) {
+        self.cancelled = cancelled
+    }
+
+    init(json: JSONValue?) {
+        cancelled = json?.bool("cancelled") ?? false
     }
 }
 

@@ -17,29 +17,7 @@ enum InspectorToolContent {
     case empty(message: String, isFailure: Bool)
 }
 
-struct GitDiffLine: Identifiable {
-    enum Kind {
-        case metadata
-        case hunk
-        case context
-        case addition
-        case deletion
-    }
-
-    let id: Int
-    let kind: Kind
-    let text: String
-    let oldLine: Int?
-    let newLine: Int?
-
-    var marker: String {
-        switch kind {
-        case .addition: return "+"
-        case .deletion: return "−"
-        default: return ""
-        }
-    }
-
+extension GitDiffLine {
     var foreground: Color {
         switch kind {
         case .metadata: return .secondary

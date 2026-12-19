@@ -269,9 +269,34 @@ struct GitFileChange: Identifiable, Equatable, Hashable {
     var path: String
     var oldPath: String?
     var status: Status
-    var isStaged: Bool
+    var hasStagedChanges: Bool
+    var hasUnstagedChanges: Bool
     var additions: Int?
     var deletions: Int?
+
+    /// Compatibility view indicating whether the file has staged index changes.
+    var isStaged: Bool { hasStagedChanges }
+
+    init(
+        path: String,
+        oldPath: String? = nil,
+        status: Status,
+        isStaged: Bool = false,
+        hasStagedChanges: Bool? = nil,
+        hasUnstagedChanges: Bool? = nil,
+        additions: Int? = nil,
+        deletions: Int? = nil
+    ) {
+        self.path = path
+        self.oldPath = oldPath
+        self.status = status
+        let staged = hasStagedChanges ?? isStaged
+        let unstaged = hasUnstagedChanges ?? !isStaged
+        self.hasStagedChanges = staged
+        self.hasUnstagedChanges = unstaged
+        self.additions = additions
+        self.deletions = deletions
+    }
 }
 
 struct GitRepositoryState: Equatable {
@@ -351,6 +376,18 @@ enum AgentRuntimeState: Equatable {
         case .idle, .disconnected, .starting: return true
         default: return false
         }
+    }
+}
+
+/// Attention priority for a session row in the sidebar, ordered from lowest to highest urgency.
+enum SessionAttention: Int, Comparable, Sendable {
+    case none
+    case unreadDone
+    case failed
+    case needsInput
+
+    static func < (lhs: SessionAttention, rhs: SessionAttention) -> Bool {
+        lhs.rawValue < rhs.rawValue
     }
 }
 

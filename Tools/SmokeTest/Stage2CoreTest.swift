@@ -1,0 +1,511 @@
+//
+//  Stage2CoreTest.swift
+//  PiCode Smoke Tests
+//
+//  Standalone Foundation-only test covering Stage 2 core models, navigate_tree
+//  RPC encoding, dual-state git status & synthetic untracked diffs, diff review
+//  comment anchoring/formatting, multi-tab inspector workspace, shared document
+//  buffer store, and safe notification policy.
+//
+
+import Foundation
+
+@MainActor private var failures = 0
+@MainActor private var assertions = 0
+
+@MainActor
+private func expect(_ condition: @autoclosure () -> Bool, _ message: String, line: Int = #line) {
+    assertions += 1
+    if !condition() {
+        failures += 1
+        print("FAIL [line \(line)]: \(message)")
+    }
+}
+
+@MainActor
+private func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: String, line: Int = #line) {
+    assertions += 1
+    if actual != expected {
+        failures += 1
+        print("FAIL [line \(line)]: \(message) — expected \(expected), got \(actual)")
+    }
+}
+
+private func makeTempDir() throws -> URL {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("picode-stage2-core-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
+}
+
+@main
+struct Stage2CoreTest {
+    @MainActor
+    static func main() async {
+        print("Running Stage 2 core tests...")
+
+        testPorcelainDualState()
+        await testSyntheticUntrackedDiff()
+        testSessionWriteDiffBuilder()
+        testDiffCommentPartition()
+        testDiffCommentFormat()
+        testInspectorWorkspace()
+        await testSharedDocumentStore()
+        testNotificationPolicyAndAttention()
+        await testSystemNotificationServiceNoBundle()
+        testNavigateTreeRPC()
+
+        if failures > 0 {
+            print("FAILED: \(failures) failure(s) out of \(assertions) assertion(s)")
+            exit(1)
+        }
+        print("PASS: \(assertions) assertion(s) passed")
+    }
+
+    // 1. Dual-state git porcelain parsing
+    @MainActor private static func testPorcelainDualState() {
+        let changes = GitStatusService.parsePorcelain("MM foo.swift\0?? new.txt\0A  staged.swift\0 M unstaged.swift\0")
+        let byPath = Dictionary(uniqueKeysWithValues: changes.map { ($0.path, $0) })
+
+        expectEqual(changes.count, 4, "parsePorcelain should return 4 entries")
+
+        if let foo = byPath["foo.swift"] {
+            expectEqual(foo.status, .modified, "MM foo.swift should be .modified")
+            expect(foo.hasStagedChanges, "MM foo.swift should have staged changes")
+            expect(foo.hasUnstagedChanges, "MM foo.swift should have unstaged changes")
+            expect(foo.isStaged, "MM foo.swift should preserve isStaged == true")
+        } else {
+            expect(false, "Missing foo.swift from parsePorcelain output")
+        }
+
+        if let untracked = byPath["new.txt"] {
+            expectEqual(untracked.status, .untracked, "?? new.txt should be .untracked")
+            expect(!untracked.hasStagedChanges, "?? new.txt should not have staged changes")
+            expect(untracked.hasUnstagedChanges, "?? new.txt should have unstaged changes")
+            expect(!untracked.isStaged, "?? new.txt should have isStaged == false")
+        } else {
+            expect(false, "Missing new.txt from parsePorcelain output")
+        }
+
+        if let staged = byPath["staged.swift"] {
+            expectEqual(staged.status, .added, "A  staged.swift should be .added")
+            expect(staged.hasStagedChanges, "A  staged.swift should have staged changes")
+            expect(!staged.hasUnstagedChanges, "A  staged.swift should not have unstaged changes")
+        } else {
+            expect(false, "Missing staged.swift from parsePorcelain output")
+        }
+
+        if let unstaged = byPath["unstaged.swift"] {
+            expectEqual(unstaged.status, .modified, " M unstaged.swift should be .modified")
+            expect(!unstaged.hasStagedChanges, " M unstaged.swift should not have staged changes")
+            expect(unstaged.hasUnstagedChanges, " M unstaged.swift should have unstaged changes")
+        } else {
+            expect(false, "Missing unstaged.swift from parsePorcelain output")
+        }
+
+        // Legacy initializer compatibility
+        let legacy = GitFileChange(path: "old.swift", oldPath: nil, status: .modified, isStaged: false, additions: 1, deletions: 2)
+        expect(!legacy.hasStagedChanges, "legacy isStaged: false sets hasStagedChanges false")
+        expect(legacy.hasUnstagedChanges, "legacy isStaged: false sets hasUnstagedChanges true")
+        let legacyStaged = GitFileChange(path: "old2.swift", oldPath: nil, status: .added, isStaged: true, additions: 3, deletions: 0)
+        expect(legacyStaged.hasStagedChanges, "legacy isStaged: true sets hasStagedChanges true")
+        expect(!legacyStaged.hasUnstagedChanges, "legacy isStaged: true sets hasUnstagedChanges false")
+    }
+
+    // 2. Synthetic untracked diff
+    @MainActor private static func testSyntheticUntrackedDiff() async {
+        let diff = GitStatusService.syntheticUntrackedDiff(content: "a\nb\n", path: "new.txt")
+        expect(diff != nil, "UTF-8 text should synthesize a diff")
+        if let diff {
+            expect(diff.contains("@@ -0,0 +1,2 @@"), "Synthetic diff should include @@ -0,0 +1,2 @@")
+            expect(diff.contains("\n+a\n+b"), "Synthetic diff should prefix lines with +")
+            expect(diff.contains("--- /dev/null"), "Synthetic diff should reference /dev/null")
+            expect(diff.contains("+++ b/new.txt"), "Synthetic diff should reference +++ b/new.txt")
+        }
+
+        let noNewline = GitStatusService.syntheticUntrackedDiff(content: "solo", path: "solo.txt")
+        expect(noNewline?.contains("@@ -0,0 +1,1 @@") == true, "Single-line diff header")
+        expect(noNewline?.contains("+solo") == true, "Single-line diff body")
+        expect(noNewline?.contains("\\ No newline at end of file") == true, "Missing trailing newline marker")
+
+        expect(GitStatusService.syntheticUntrackedDiff(content: "abc\0def", path: "bin.dat") == nil,
+               "NUL-containing content should return nil")
+        expect(GitStatusService.syntheticUntrackedDiff(data: Data([0xFF, 0xFE, 0x80]), path: "bad.bin") == nil,
+               "Invalid UTF-8 data should return nil")
+        expect(GitStatusService.syntheticUntrackedDiff(content: String(repeating: "x", count: 64), path: "big.txt", maxBytes: 64) == nil,
+               "Content equal to or larger than maxBytes should return nil")
+
+        // Verify GitStatusService.diff(directory:path:source:status:) handles .untracked
+        if let dir = try? makeTempDir() {
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let fileURL = dir.appendingPathComponent("hello.txt")
+            try? Data("a\nb\n".utf8).write(to: fileURL)
+            let service = GitStatusService()
+            let result = await service.diff(directory: dir.path, path: "hello.txt", source: .workingTree, status: .untracked)
+            expect(result.contains("@@ -0,0 +1,2 @@"), "GitStatusService.diff should synthesize untracked diff")
+            expect(result.contains("+a") && result.contains("+b"), "GitStatusService.diff should include added lines")
+        } else {
+            expect(false, "Failed to create temp directory for untracked diff test")
+        }
+    }
+
+    // 3. SessionWriteDiffBuilder
+    @MainActor private static func testSessionWriteDiffBuilder() {
+        let first = TranscriptItem(
+            id: "t1",
+            kind: .toolCall,
+            toolName: "write",
+            toolArguments: .object([
+                "file_path": .string("Sources/App.swift"),
+                "content": .string("let value = 1\n")
+            ]),
+            toolStatus: .success
+        )
+        let unrelated = TranscriptItem(
+            id: "t2",
+            kind: .toolCall,
+            toolName: "edit",
+            toolArguments: .object([
+                "file_path": .string("Sources/Other.swift"),
+                "oldText": .string("old"),
+                "newText": .string("new")
+            ]),
+            toolStatus: .success
+        )
+        let second = TranscriptItem(
+            id: "t3",
+            kind: .toolCall,
+            toolName: "edit",
+            toolArguments: .object([
+                "file_path": .string("Sources/App.swift"),
+                "oldText": .string("let value = 1"),
+                "newText": .string("let value = 2")
+            ]),
+            toolStatus: .success,
+            toolDetails: .object([
+                "patch": .string("--- a/Sources/App.swift\n+++ b/Sources/App.swift\n@@ -1,1 +1,1 @@\n-let value = 1\n+let value = 2\n")
+            ])
+        )
+        let failed = TranscriptItem(
+            id: "t4",
+            kind: .toolCall,
+            toolName: "edit",
+            toolArguments: .object([
+                "file_path": .string("Sources/App.swift"),
+                "oldText": .string("let value = 2"),
+                "newText": .string("let value = 999")
+            ]),
+            toolStatus: .failure
+        )
+
+        let combined = SessionWriteDiffBuilder.combinedDiff(
+            for: "Sources/App.swift",
+            in: [first, unrelated, second, failed]
+        )
+
+        expect(combined.contains("#1"), "Combined diff should contain modification sequence #1")
+        expect(combined.contains("#2"), "Combined diff should contain modification sequence #2")
+        expect(!combined.contains("#3"), "Failed edit should not be included in combined diff")
+        expect(combined.contains("let value = 1"), "Combined diff should include first write content")
+        expect(combined.contains("let value = 2"), "Combined diff should include second edit content")
+        expect(!combined.contains("Sources/Other.swift"), "Combined diff should exclude unrelated files")
+        if let firstIdx = combined.range(of: "#1")?.lowerBound,
+           let secondIdx = combined.range(of: "#2")?.lowerBound {
+            expect(firstIdx < secondIdx, "Combined diff should preserve chronological order")
+        } else {
+            expect(false, "Missing #1 or #2 headers in combined diff")
+        }
+    }
+
+    // 4. DiffCommentFormatter.partition
+    @MainActor private static func testDiffCommentPartition() {
+        let wtAnchored = DiffReviewComment(
+            filePath: "Foo.swift",
+            source: .workingTree,
+            side: .new,
+            lineNumber: 10,
+            linePreview: "let a = 1",
+            body: "Keep this"
+        )
+        let wtStale = DiffReviewComment(
+            filePath: "Foo.swift",
+            source: .workingTree,
+            side: .new,
+            lineNumber: 99,
+            linePreview: "let gone = true",
+            body: "Line vanished"
+        )
+        let stagedOther = DiffReviewComment(
+            filePath: "Foo.swift",
+            source: .staged,
+            side: .new,
+            lineNumber: 10,
+            linePreview: "let staged = 1",
+            body: "Staged comment"
+        )
+        let otherFile = DiffReviewComment(
+            filePath: "Bar.swift",
+            source: .workingTree,
+            side: .new,
+            lineNumber: 10,
+            linePreview: "let other = 1",
+            body: "Other file"
+        )
+
+        let lines: [GitDiffLine] = [
+            GitDiffLine(id: 0, kind: .hunk, text: "@@ -10,1 +10,1 @@", oldLine: nil, newLine: nil),
+            GitDiffLine(id: 1, kind: .deletion, text: "let a = 0", oldLine: 10, newLine: nil),
+            GitDiffLine(id: 2, kind: .addition, text: "let a = 1", oldLine: nil, newLine: 10)
+        ]
+
+        let all = [wtAnchored, wtStale, stagedOther, otherFile]
+        let wtPartition = DiffCommentFormatter.partition(
+            comments: all,
+            diffLines: lines,
+            filePath: "Foo.swift",
+            source: .workingTree
+        )
+        expectEqual(wtPartition.anchored, [wtAnchored], "Working tree should anchor matching line")
+        expectEqual(wtPartition.stale, [wtStale], "Working tree should mark missing line stale")
+
+        let stagedPartition = DiffCommentFormatter.partition(
+            comments: [wtAnchored],
+            diffLines: lines,
+            filePath: "Foo.swift",
+            source: .staged
+        )
+        expect(stagedPartition.anchored.isEmpty, "Working tree comment must not anchor in staged view")
+        expect(stagedPartition.stale.isEmpty, "Working tree comment must not appear stale in staged view")
+    }
+
+    // 5. DiffCommentFormatter.format
+    @MainActor private static func testDiffCommentFormat() {
+        let longLine = String(repeating: "x", count: 200)
+        let comment = DiffReviewComment(
+            filePath: "Sources/Demo.swift",
+            source: .workingTree,
+            side: .new,
+            lineNumber: 42,
+            linePreview: longLine,
+            body: "Please simplify this condition."
+        )
+        expect(comment.linePreview.count <= 120, "linePreview should be truncated to <= 120 chars")
+
+        let formatted = DiffCommentFormatter.format([comment])
+        expect(formatted.contains("Sources/Demo.swift"), "Formatted markdown should include file path")
+        expect(formatted.contains("Working Tree"), "Formatted markdown should include source")
+        expect(formatted.contains("42"), "Formatted markdown should include line number")
+        expect(formatted.contains(comment.linePreview), "Formatted markdown should include truncated preview")
+        expect(formatted.contains("Please simplify this condition."), "Formatted markdown should include body")
+        expectEqual(DiffCommentFormatter.format([]), "", "Empty comments format to empty string")
+    }
+
+    // 6. InspectorWorkspace state machine
+    @MainActor private static func testInspectorWorkspace() {
+        var workspace = InspectorWorkspace()
+        expectEqual(workspace.activeTab, .changes, "Default active tab is .changes")
+        expectEqual(workspace.openTabs.filter(\.isPinned).count, 3, "Should start with 3 pinned tabs")
+
+        // Closing pinned tabs is a no-op
+        workspace.close(.changes)
+        workspace.close(.context)
+        workspace.close(.tree)
+        expect(workspace.openTabs.contains(.changes), ".changes stays open")
+        expect(workspace.openTabs.contains(.context), ".context stays open")
+        expect(workspace.openTabs.contains(.tree), ".tree stays open")
+
+        // Remember most recent pinned tab
+        workspace.revealPinned(.tree)
+        expectEqual(workspace.activeTab, .tree, "revealPinned should activate .tree")
+
+        let fileA = InspectorTab.file(path: "/repo/A.swift")
+        let diffA = InspectorTab.diff(path: "A.swift", source: .workingTree)
+        let fileB = InspectorTab.file(path: "/repo/B.swift")
+
+        workspace.open(fileA, highlightLine: 12)
+        expectEqual(workspace.activeTab, fileA, "Should activate fileA")
+        expectEqual(workspace.pendingHighlightLine, 12, "Should set pendingHighlightLine to 12")
+
+        workspace.open(diffA)
+        workspace.open(fileB)
+        let countBeforeDup = workspace.openTabs.count
+
+        // Duplicate open deduplicates and updates pendingHighlightLine
+        workspace.open(fileA, highlightLine: 88)
+        expectEqual(workspace.openTabs.count, countBeforeDup, "Re-opening fileA should not duplicate tab")
+        expectEqual(workspace.activeTab, fileA, "Re-opening fileA should focus it")
+        expectEqual(workspace.pendingHighlightLine, 88, "Re-opening fileA should update pendingHighlightLine")
+
+        workspace.open(diffA, highlightLine: 5)
+        expectEqual(workspace.openTabs.count, countBeforeDup, "Re-opening diffA should not duplicate tab")
+        expectEqual(workspace.pendingHighlightLine, 5, "Re-opening diffA should update pendingHighlightLine")
+
+        // Close active dynamic tab -> adjacent dynamic tab (right neighbor: fileB)
+        workspace.close(diffA)
+        expectEqual(workspace.activeTab, fileB, "Closing diffA should fall back to adjacent dynamic tab fileB")
+
+        // Close fileB -> left neighbor fileA
+        workspace.close(fileB)
+        expectEqual(workspace.activeTab, fileA, "Closing last dynamic tab on right should fall back to fileA")
+
+        // Close remaining dynamic tab -> fall back to most recent pinned tab (.tree)
+        workspace.close(fileA)
+        expectEqual(workspace.activeTab, .tree, "When dynamic tabs are empty, fall back to most recent pinned tab")
+
+        // closeOthers keeps pinned tabs + target
+        workspace.open(fileA)
+        workspace.open(fileB)
+        workspace.closeOthers(except: fileA)
+        expect(workspace.openTabs.contains(.changes), "closeOthers retains .changes")
+        expect(workspace.openTabs.contains(.context), "closeOthers retains .context")
+        expect(workspace.openTabs.contains(.tree), "closeOthers retains .tree")
+        expect(workspace.openTabs.contains(fileA), "closeOthers retains target fileA")
+        expect(!workspace.openTabs.contains(fileB), "closeOthers removes fileB")
+        expectEqual(workspace.activeTab, fileA, "closeOthers activates target fileA")
+    }
+
+    // 7. SharedDocumentStore
+    @MainActor
+    private static func testSharedDocumentStore() async {
+        guard let dir = try? makeTempDir() else {
+            expect(false, "Failed to create temp directory for SharedDocumentStore test")
+            return
+        }
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("note.swift")
+        try? Data("let v = 1\n".utf8).write(to: fileURL)
+
+        let store = SharedDocumentStore()
+        do {
+            let b1 = try store.open(path: fileURL.path, referrerKey: "session:1")
+            expectEqual(b1.text, "let v = 1\n", "Initial buffer text matches disk")
+            expect(!b1.isDirty, "Freshly opened buffer is clean")
+
+            let b2 = try store.open(path: fileURL.path, referrerKey: "session:2")
+            expectEqual(b2.referrerKeys, Set(["session:1", "session:2"]), "Both referrers share one buffer")
+
+            // Clean external change -> auto hot reload
+            try Data("let v = 2\n".utf8).write(to: fileURL)
+            store.checkExternalChange(path: fileURL.path)
+            expectEqual(store.buffer(for: fileURL.path)?.text, "let v = 2\n", "Clean buffer auto-reloads on disk change")
+            expectEqual(store.buffer(for: fileURL.path)?.isDirty, false, "Auto-reloaded buffer stays clean")
+            expectEqual(store.buffer(for: fileURL.path)?.hasExternalConflict, false, "Clean auto-reload has no conflict")
+
+            // Dirty edit + external change -> conflict flagged, local edits preserved
+            store.updateText(path: fileURL.path, text: "let v = 999\n")
+            expectEqual(store.buffer(for: fileURL.path)?.isDirty, true, "Edited buffer becomes dirty")
+            expectEqual(store.dirtyBuffers(forReferrer: "session:1").count, 1, "Dirty buffer visible to session:1")
+            expectEqual(store.dirtyBuffers(forReferrer: "session:2").count, 1, "Dirty buffer visible to session:2")
+            expectEqual(store.allDirtyBuffers().count, 1, "allDirtyBuffers reports single shared buffer")
+
+            try Data("let v = 3\n".utf8).write(to: fileURL)
+            store.checkExternalChange(path: fileURL.path)
+            expectEqual(store.buffer(for: fileURL.path)?.hasExternalConflict, true, "Dirty buffer flags external conflict")
+            expectEqual(store.buffer(for: fileURL.path)?.text, "let v = 999\n", "Dirty buffer preserves local edits")
+
+            // Save atomically clears dirty and conflict
+            try store.save(path: fileURL.path)
+            expectEqual(store.buffer(for: fileURL.path)?.isDirty, false, "Saved buffer clears isDirty")
+            expectEqual(store.buffer(for: fileURL.path)?.hasExternalConflict, false, "Saved buffer clears conflict")
+            let diskAfterSave = try String(contentsOf: fileURL, encoding: .utf8)
+            expectEqual(diskAfterSave, "let v = 999\n", "Atomic save persists buffer text")
+
+            // Releasing one referrer retains buffer; releasing both clean referrers drops buffer
+            store.release(path: fileURL.path, referrerKey: "session:1")
+            expect(store.buffer(for: fileURL.path) != nil, "Buffer remains while session:2 still references it")
+            store.release(path: fileURL.path, referrerKey: "session:2")
+            expect(store.buffer(for: fileURL.path) == nil, "Clean buffer is removed after all referrers release")
+        } catch {
+            expect(false, "Unexpected SharedDocumentStore error: \(error)")
+        }
+    }
+
+    // 8. NotificationPolicy & SessionAttention
+    @MainActor private static func testNotificationPolicyAndAttention() {
+        expect(SessionAttention.none < .unreadDone, "none < unreadDone")
+        expect(SessionAttention.unreadDone < .failed, "unreadDone < failed")
+        expect(SessionAttention.failed < .needsInput, "failed < needsInput")
+
+        // Active + selected session suppresses everything
+        for event in [NotificationEventKind.completion, .failure, .extensionDialog] {
+            expect(!NotificationPolicy.shouldDeliver(event: event, enabled: true, isAppActive: true, isSelectedSession: true, turnDuration: 60),
+                   "Active selected session must suppress \(event)")
+            expect(!NotificationPolicy.shouldDeliver(event: event, enabled: false, isAppActive: false, isSelectedSession: false, turnDuration: 60),
+                   "Disabled setting must suppress \(event)")
+        }
+
+        // Completion requires duration >= 5.0 AND (background OR non-selected)
+        expect(!NotificationPolicy.shouldDeliver(event: .completion, enabled: true, isAppActive: false, isSelectedSession: true, turnDuration: 4.9),
+               "Completion under 5s must be suppressed")
+        expect(!NotificationPolicy.shouldDeliver(event: .completion, enabled: true, isAppActive: false, isSelectedSession: false, turnDuration: nil),
+               "Completion with nil duration must be suppressed")
+        expect(NotificationPolicy.shouldDeliver(event: .completion, enabled: true, isAppActive: false, isSelectedSession: true, turnDuration: 5.0),
+               "Completion >= 5s in background must deliver")
+        expect(NotificationPolicy.shouldDeliver(event: .completion, enabled: true, isAppActive: true, isSelectedSession: false, turnDuration: 5.0),
+               "Completion >= 5s for non-selected session must deliver")
+
+        // Failure & extensionDialog deliver immediately when background OR non-selected
+        expect(NotificationPolicy.shouldDeliver(event: .failure, enabled: true, isAppActive: false, isSelectedSession: true, turnDuration: nil),
+               "Failure in background delivers immediately")
+        expect(NotificationPolicy.shouldDeliver(event: .failure, enabled: true, isAppActive: true, isSelectedSession: false, turnDuration: 0.2),
+               "Failure in non-selected session delivers immediately")
+        expect(NotificationPolicy.shouldDeliver(event: .extensionDialog, enabled: true, isAppActive: false, isSelectedSession: true, turnDuration: nil),
+               "Extension dialog in background delivers immediately")
+        expect(NotificationPolicy.shouldDeliver(event: .extensionDialog, enabled: true, isAppActive: true, isSelectedSession: false, turnDuration: nil),
+               "Extension dialog in non-selected session delivers immediately")
+    }
+
+    // 9. SystemNotificationService safe no-op without .app bundle
+    @MainActor
+    private static func testSystemNotificationServiceNoBundle() async {
+        expect(!SystemNotificationService.isNotificationCenterAvailable,
+               "Standalone swiftc binary should not report .app notification center availability")
+        let service = SystemNotificationService()
+        let authorized = await service.requestAuthorizationIfNeeded()
+        expect(!authorized, "requestAuthorizationIfNeeded should safely return false without .app bundle")
+        let delivered = await service.deliver(
+            event: .failure,
+            title: "Test",
+            body: "No crash",
+            sessionKey: "session:test",
+            enabled: true,
+            isAppActive: false,
+            isSelectedSession: false,
+            turnDuration: 10
+        )
+        expect(!delivered, "deliver should safely return false without .app bundle")
+    }
+
+    // 10. RPCCommand.navigateTree JSON encoding & PiNavigateTreeResult decoding
+    @MainActor private static func testNavigateTreeRPC() {
+        let command = RPCCommand.navigateTree(
+            entryId: "entry-42",
+            summarize: true,
+            customInstructions: "Keep summary concise",
+            replaceInstructions: true,
+            label: "checkpoint"
+        )
+        expectEqual(command.name, "navigate_tree", "navigateTree command name")
+        let json = command.json(id: "req-7")
+        expectEqual(json.string("id"), "req-7", "navigateTree id")
+        expectEqual(json.string("type"), "navigate_tree", "navigateTree type")
+        expectEqual(json.string("entryId"), "entry-42", "navigateTree entryId")
+        expectEqual(json.bool("summarize"), true, "navigateTree summarize")
+        expectEqual(json.string("customInstructions"), "Keep summary concise", "navigateTree customInstructions")
+        expectEqual(json.bool("replaceInstructions"), true, "navigateTree replaceInstructions")
+        expectEqual(json.string("label"), "checkpoint", "navigateTree label")
+
+        let expectedKeys: Set<String> = ["id", "type", "entryId", "summarize", "customInstructions", "replaceInstructions", "label"]
+        if case .object(let dict) = json {
+            expectEqual(Set(dict.keys), expectedKeys, "navigateTree JSON keys must match exact contract")
+        } else {
+            expect(false, "navigateTree JSON must be an object")
+        }
+
+        let resultFalse = PiNavigateTreeResult(json: .object(["cancelled": .bool(false)]))
+        expect(!resultFalse.cancelled, "PiNavigateTreeResult decodes cancelled: false")
+        let resultTrue = PiNavigateTreeResult(json: .object(["cancelled": .bool(true)]))
+        expect(resultTrue.cancelled, "PiNavigateTreeResult decodes cancelled: true")
+    }
+}

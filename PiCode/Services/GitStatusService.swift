@@ -47,10 +47,12 @@ struct GitStatusService {
 
         var changes = Self.parsePorcelain(status.stdout)
         for index in changes.indices {
-            let stats = changes[index].isStaged ? stagedStats : unstagedStats
-            if let stat = stats[changes[index].path] {
-                changes[index].additions = stat.additions
-                changes[index].deletions = stat.deletions
+            let path = changes[index].path
+            let stagedStat = changes[index].hasStagedChanges ? stagedStats[path] : nil
+            let unstagedStat = changes[index].hasUnstagedChanges ? unstagedStats[path] : nil
+            if stagedStat != nil || unstagedStat != nil {
+                changes[index].additions = (stagedStat?.additions ?? 0) + (unstagedStat?.additions ?? 0)
+                changes[index].deletions = (stagedStat?.deletions ?? 0) + (unstagedStat?.deletions ?? 0)
             }
         }
 
@@ -94,6 +96,86 @@ struct GitStatusService {
             return L10n.string("Could not read the diff for \(path):\n\(result.stderr)")
         }
         return truncate(result.stdout)
+    }
+
+    func diff(
+        directory: String,
+        path: String,
+        source: DiffSource,
+        status: GitFileChange.Status
+    ) async -> String {
+        switch source {
+        case .staged:
+            return await diff(directory: directory, path: path, staged: true)
+        case .workingTree:
+            if status == .untracked {
+                return untrackedDiff(directory: directory, path: path)
+            }
+            return await diff(directory: directory, path: path, staged: false)
+        case .sessionWrite:
+            return ""
+        }
+    }
+
+    /// Synthesizes an all-addition unified diff for an untracked UTF-8 text file.
+    /// Returns `nil` for binary data, invalid UTF-8, or content >= `maxBytes`.
+    static func syntheticUntrackedDiff(
+        content: String,
+        path: String,
+        maxBytes: Int = 2 * 1024 * 1024
+    ) -> String? {
+        syntheticUntrackedDiff(data: Data(content.utf8), path: path, maxBytes: maxBytes)
+    }
+
+    static func syntheticUntrackedDiff(
+        data: Data,
+        path: String,
+        maxBytes: Int = 2 * 1024 * 1024
+    ) -> String? {
+        guard data.count < maxBytes else { return nil }
+        guard !data.contains(0) else { return nil }
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+
+        var header: [String] = [
+            "diff --git a/\(path) b/\(path)",
+            "new file mode 100644",
+            "--- /dev/null",
+            "+++ b/\(path)"
+        ]
+        guard !text.isEmpty else {
+            return header.joined(separator: "\n")
+        }
+
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let hasTrailingNewline = text.hasSuffix("\n")
+        if hasTrailingNewline {
+            lines.removeLast()
+        }
+        header.append("@@ -0,0 +1,\(lines.count) @@")
+        for line in lines {
+            header.append("+\(line)")
+        }
+        if !hasTrailingNewline {
+            header.append("\\ No newline at end of file")
+        }
+        return header.joined(separator: "\n")
+    }
+
+    private func untrackedDiff(directory: String, path: String) -> String {
+        let fullPath = path.isAbsolutePath
+            ? path
+            : (directory as NSString).appendingPathComponent(path)
+        let attributes = try? FileManager.default.attributesOfItem(atPath: fullPath)
+        if let size = (attributes?[.size] as? NSNumber)?.intValue, size >= maxDiffBytes {
+            return L10n.string("Untracked file is too large to preview as a diff (\(size / 1024) KB).")
+        }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: fullPath)) else {
+            return L10n.string("Could not read the diff for \(path).")
+        }
+        guard let synthesized = Self.syntheticUntrackedDiff(data: data, path: path, maxBytes: maxDiffBytes) else {
+            return L10n.string("Untracked binary or non-UTF-8 file cannot be previewed as a diff.")
+        }
+        return synthesized
     }
 
     func fullDiff(directory: String) async -> String {
@@ -146,14 +228,18 @@ struct GitStatusService {
 
             let indexStatus = statusField.first.map(String.init) ?? " "
             let worktreeStatus = statusField.last.map(String.init) ?? " "
-            let isStaged = indexStatus != " " && indexStatus != "?"
-            let code = isStaged ? indexStatus : worktreeStatus
+            let isUntracked = indexStatus == "?" && worktreeStatus == "?"
+            let hasStagedChanges = indexStatus != " " && indexStatus != "?"
+            let hasUnstagedChanges = worktreeStatus != " "
+            let code = isUntracked ? "?" : (hasStagedChanges ? indexStatus : worktreeStatus)
 
             changes.append(GitFileChange(
                 path: path,
                 oldPath: oldPath,
                 status: Self.status(from: code),
-                isStaged: isStaged
+                isStaged: hasStagedChanges,
+                hasStagedChanges: hasStagedChanges,
+                hasUnstagedChanges: hasUnstagedChanges
             ))
         }
         return changes.sorted { $0.path < $1.path }
