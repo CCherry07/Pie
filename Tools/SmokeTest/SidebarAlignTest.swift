@@ -378,7 +378,7 @@ final class SidebarAlignDelegate: NSObject, NSApplicationDelegate {
         print(failures == 0
               ? "\nRESULT: all checks passed"
               : "\nRESULT: \(failures) check(s) failed")
-        NSApp.terminate(nil)
+        fflush(stdout)
         exit(failures == 0 ? 0 : 1)
     }
 }

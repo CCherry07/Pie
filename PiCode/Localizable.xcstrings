@@ -2573,6 +2573,16 @@
         }
       }
     },
+    "Could not read the diff for %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取 %@ 的差异。"
+          }
+        }
+      }
+    },
     "Could not read the diff for %@:\n%@": {
       "localizations": {
         "zh-Hans": {
@@ -9075,6 +9085,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "未跟踪"
+          }
+        }
+      }
+    },
+    "Untracked binary or non-UTF-8 file cannot be previewed as a diff.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法以差异视图预览未跟踪的二进制或非 UTF-8 文件。"
+          }
+        }
+      }
+    },
+    "Untracked file is too large to preview as a diff (%lld KB).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未跟踪文件过大，无法以差异视图预览（%lld KB）。"
           }
         }
       }

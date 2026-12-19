@@ -118,17 +118,11 @@ enum SidebarStyle {
     static var titleIndent: CGFloat { projectIconSize + iconTextSpacing }
 
     /// The window's titlebar row — where macOS draws the traffic lights and the
-    /// toolbar's own buttons, and therefore where the sidebar's search icon now
-    /// lives. The unified toolbar configured by `PiCodeApp` is 52pt tall, so its
-    /// centre is 26pt below the window's top edge; that strip is *above* the safe
-    /// area the sidebar's own
-    /// content starts in, which is why the button has to `ignoresSafeArea` to be
-    /// drawn there. The toolbar's buttons (traffic lights included) are centred on
-    /// the same 26pt, so the icon reads as one row with them instead of as the top
-    /// of the list. Measured against the running window; a compact toolbar would
-    /// put the lights at 19pt instead. `run-sidebar-align.sh` checks the wiring
-    /// that puts a button here.
-    static let titlebarRowCenter: CGFloat = 26
+    /// toolbar's own buttons. The compact unified toolbar configured by
+    /// `PiCodeApp` (`.windowToolbarStyle(.unifiedCompact)`) puts the traffic
+    /// lights' vertical centre at 19pt (matching `WindowChromeMetrics.titlebarRowCenter`).
+    /// `run-sidebar-align.sh` verifies this mark against a live compact-toolbar window.
+    static let titlebarRowCenter: CGFloat = 19
     /// The square a top-bar icon button draws in. Fixed so the row's geometry is
     /// known and the icon cannot change the row it shares with the traffic lights.
     static let topBarButtonSize: CGFloat = 22
