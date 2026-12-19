@@ -17,6 +17,7 @@
 //  source of truth. Trust is an input-loading guard, not a sandbox.
 //
 
+import Darwin
 import Foundation
 
 struct ProjectTrustService {
@@ -171,43 +172,78 @@ struct ProjectTrustService {
 
     // MARK: - Locking
 
-    /// `proper-lockfile` (used by Pi) creates `<file>.lock` as a directory.
-    /// PiCode uses the same lock path and mkdir strategy so concurrent writers
-    /// do not interleave, with stale-lock recovery for crashed writers.
+    /// Calls libc `flock(2)` directly because `Darwin.flock` resolves to the
+    /// `struct flock` type in Swift on macOS.
+    @_silgen_name("flock")
+    private static func posixFlock(_ fd: Int32, _ operation: Int32) -> Int32
+
+    /// Matches `pi-rs`'s `ProjectTrustStore::with_lock`: holds an exclusive
+    /// POSIX `flock()` on `<agent>/trust.json.lock` as a regular file and never
+    /// unlinks it. Pre-Stage-1 Pie created `trust.json.lock` as a directory
+    /// (`proper-lockfile` style), so empty legacy directories are removed via
+    /// `rmdir` before opening the regular lock file. Non-empty directories fail
+    /// loudly instead of deleting unknown files.
     private func withTrustLock<T>(_ body: () throws -> T) throws -> T {
         let lockURL = URL(fileURLWithPath: PiPaths.trustFile.path + ".lock")
+        let lockPath = lockURL.path
         try FileManager.default.createDirectory(
             at: lockURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
 
-        var acquired = false
-        for _ in 0..<40 {
-            if (try? FileManager.default.createDirectory(
-                at: lockURL,
-                withIntermediateDirectories: false
-            )) != nil {
-                acquired = true
-                break
-            }
-            // Recover from a stale lock left by a crashed process.
-            if let attributes = try? FileManager.default.attributesOfItem(atPath: lockURL.path),
-               let modified = attributes[.modificationDate] as? Date,
-               Date().timeIntervalSince(modified) > 15 {
-                try? FileManager.default.removeItem(at: lockURL)
-                continue
-            }
-            Thread.sleep(forTimeInterval: 0.02)
-        }
+        try removeLegacyLockDirectoryIfEmpty(atPath: lockPath)
 
-        defer { if acquired { try? FileManager.default.removeItem(at: lockURL) } }
-        guard acquired else {
+        let fd = Darwin.open(lockPath, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else {
+            let code = errno
+            let message = String(cString: strerror(code))
             throw NSError(
                 domain: "PiCode.Trust",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Could not lock Pi's trust store. Try again."]
+                code: Int(code),
+                userInfo: [NSLocalizedDescriptionKey: L10n.string("Could not open Pi's trust lock file at \(lockPath): \(message)")]
             )
         }
+
+        while Self.posixFlock(fd, LOCK_EX) != 0 {
+            let code = errno
+            if code == EINTR { continue }
+            _ = Darwin.close(fd)
+            let message = String(cString: strerror(code))
+            throw NSError(
+                domain: "PiCode.Trust",
+                code: Int(code),
+                userInfo: [NSLocalizedDescriptionKey: L10n.string("Could not lock Pi's trust store: \(message)")]
+            )
+        }
+
+        defer {
+            _ = Self.posixFlock(fd, LOCK_UN)
+            _ = Darwin.close(fd)
+        }
         return try body()
+    }
+
+    private func removeLegacyLockDirectoryIfEmpty(atPath lockPath: String) throws {
+        var info = stat()
+        guard Darwin.lstat(lockPath, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFDIR
+        else { return }
+
+        if Darwin.rmdir(lockPath) == 0 { return }
+        let code = errno
+        if code == ENOENT { return }
+        if code == ENOTEMPTY || code == EEXIST {
+            throw NSError(
+                domain: "PiCode.Trust",
+                code: Int(code),
+                userInfo: [NSLocalizedDescriptionKey: L10n.string("The legacy trust lock directory at \(lockPath) is not empty. Move its contents before trying again.")]
+            )
+        }
+        let message = String(cString: strerror(code))
+        throw NSError(
+            domain: "PiCode.Trust",
+            code: Int(code),
+            userInfo: [NSLocalizedDescriptionKey: L10n.string("Could not remove the legacy trust lock directory at \(lockPath): \(message)")]
+        )
     }
 }

@@ -15,27 +15,27 @@ import Foundation
 /// are read only to detect whether authentication exists; secrets are never
 /// copied into PiCode storage or logs.
 ///
-/// Pi can be relocated, so these paths **must** resolve the way Pi's own
-/// `config.js` resolves them (`getAgentDir`, `getSessionsDir`):
+/// `pi-rs` can be relocated, so these paths **must** resolve the way `pi-rs`
+/// resolves them (`default_agent_dir`, `resolve_configured_session_dir`):
 ///
-/// 1. `PI_CODING_AGENT_DIR` (tilde-expanded) replaces `~/.pi/agent`.
-/// 2. The session directory is `PI_CODING_AGENT_SESSION_DIR`, else Pi's own
-///    `settings.json` `sessionDir`, else `<agent>/sessions`.
+/// 1. `PI_AGENT_DIR` (tilde-expanded or `file://`) replaces `~/.pi/agent`.
+/// 2. The session directory is `settings.json` `sessionDir` (when absolute),
+///    else `<agent>/sessions`.
 ///
 /// Getting this wrong is not cosmetic: PiCode writes trust decisions into
-/// `trust.json`, so if Pi reads a different file the user's answer is silently
-/// ignored while PiCode claims the project is trusted. PiCode also launches `pi`
-/// with the inherited environment, so these variables apply to the child too.
+/// `trust.json`, so if `pi-rs` reads a different file the user's answer is
+/// silently ignored while PiCode claims the project is trusted. PiCode also
+/// launches `pi` with the inherited environment, so `PI_AGENT_DIR` applies to
+/// the child too.
 enum PiPaths {
     static var home: URL { URL(fileURLWithPath: NSHomeDirectory()) }
 
     static var agentDirectory: URL {
-        if let override = directory(fromEnvironment: "PI_CODING_AGENT_DIR") { return override }
+        if let override = directory(fromEnvironment: "PI_AGENT_DIR") { return override }
         return home.appendingPathComponent(".pi/agent")
     }
 
     static var sessionsDirectory: URL {
-        if let override = directory(fromEnvironment: "PI_CODING_AGENT_SESSION_DIR") { return override }
         if let configured = configuredSessionDirectory { return configured }
         return agentDirectory.appendingPathComponent("sessions")
     }

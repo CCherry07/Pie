@@ -44,8 +44,10 @@ struct PiDiscoveryService {
         return [
             "/opt/homebrew/bin/pi",
             "/usr/local/bin/pi",
-            "\(home)/.bun/bin/pi",
             "\(home)/.local/bin/pi",
+            "\(home)/.local/bin/pi-rs",
+            "\(home)/.cargo/bin/pi",
+            "\(home)/.bun/bin/pi",
             "\(home)/.npm-global/bin/pi",
             "\(home)/.volta/bin/pi",
             "/usr/bin/pi"
@@ -101,8 +103,14 @@ struct PiDiscoveryService {
         let url = URL(fileURLWithPath: path)
         guard FileManager.default.isExecutableFile(atPath: path) else { return nil }
         guard let version = await version(at: url, shellPath: shellPath) else { return nil }
+        let resolvedURL = url.resolvingSymlinksInPath()
         return PiInstallation(
             executableURL: url,
+            resolvedExecutableURL: resolvedURL,
+            installSource: HarnessInstallation.classifyInstallSource(
+                executableURL: url,
+                resolvedURL: resolvedURL
+            ),
             version: version.trimmingCharacters(in: .whitespacesAndNewlines),
             shellPath: shellPath,
             shell: shell,

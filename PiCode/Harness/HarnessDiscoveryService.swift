@@ -88,9 +88,15 @@ struct HarnessDiscoveryService {
         // launcher, for example, can be executable while failing immediately at
         // import time.  Keep scanning until a candidate answers `--version`.
         guard let version = await version(at: url, shellPath: shellPath) else { return nil }
+        let resolvedURL = url.resolvingSymlinksInPath()
         return HarnessInstallation(
             harnessID: descriptor.id,
             executableURL: url,
+            resolvedExecutableURL: resolvedURL,
+            installSource: HarnessInstallation.classifyInstallSource(
+                executableURL: url,
+                resolvedURL: resolvedURL
+            ),
             version: version.trimmingCharacters(in: .whitespacesAndNewlines),
             shellPath: shellPath,
             shell: shell,
@@ -148,8 +154,9 @@ struct HarnessDiscoveryService {
     private func fallbackCandidates(shellPath: String?) -> [String] {
         let home = NSHomeDirectory()
         let userBinDirectories = [
-            "\(home)/.bun/bin",
             "\(home)/.local/bin",
+            "\(home)/.cargo/bin",
+            "\(home)/.bun/bin",
             "\(home)/.npm-global/bin",
             "\(home)/.volta/bin",
             "\(home)/.yarn/bin",
@@ -159,9 +166,12 @@ struct HarnessDiscoveryService {
         let shellBinDirectories = (shellPath ?? "")
             .split(separator: ":")
             .map(String.init)
+        let extraPiCandidates = descriptor.id == .pi
+            ? ["\(home)/.local/bin/pi", "\(home)/.local/bin/pi-rs", "\(home)/.cargo/bin/pi"]
+            : []
         let discovered = (userBinDirectories + shellBinDirectories)
             .map { URL(fileURLWithPath: $0).appendingPathComponent(descriptor.binaryName).path }
-        return (descriptor.fallbackBinaries + discovered + nvmCandidates())
+        return (descriptor.fallbackBinaries + extraPiCandidates + discovered + nvmCandidates())
             .reduce(into: []) { paths, path in
                 if !paths.contains(path) { paths.append(path) }
             }

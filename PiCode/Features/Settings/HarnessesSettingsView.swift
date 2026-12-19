@@ -148,6 +148,8 @@ struct HarnessesSettingsView: View {
                 .foregroundStyle(.orange)
         case .upToDate:
             Text("Up to date").font(.caption).foregroundStyle(.secondary)
+        case .localInstall:
+            Text("Local install").font(.caption).foregroundStyle(.secondary)
         case .unknown, nil:
             EmptyView()
         }
@@ -280,7 +282,7 @@ extension AppState {
         if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return }
         #endif
         let entries = harnesses.descriptors.compactMap { descriptor in
-            harnesses.installation(for: descriptor.id).map { (descriptor: descriptor, installed: $0.version) }
+            harnesses.installation(for: descriptor.id).map { (descriptor: descriptor, installation: $0) }
         }
         await harnessUpdates.check(entries)
     }

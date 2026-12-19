@@ -16,6 +16,7 @@ final class HarnessUpdateChecker {
         case checking
         case upToDate
         case available(String)
+        case localInstall
         case unknown
     }
 
@@ -23,11 +24,21 @@ final class HarnessUpdateChecker {
 
     func status(for id: HarnessID) -> Status? { statuses[id] }
 
-    /// Checks every descriptor in `entries` (id, descriptor, installed version).
-    func check(_ entries: [(descriptor: HarnessDescriptor, installed: String)]) async {
-        for entry in entries { statuses[entry.descriptor.id] = .checking }
+    /// Checks every installed descriptor in `entries`. Local binary installs
+    /// skip the npm registry check and are marked `.localInstall`.
+    func check(_ entries: [(descriptor: HarnessDescriptor, installation: HarnessInstallation)]) async {
+        var remoteEntries: [(descriptor: HarnessDescriptor, installed: String)] = []
+        for entry in entries {
+            if entry.installation.supportsInAppUpdate {
+                statuses[entry.descriptor.id] = .checking
+                remoteEntries.append((descriptor: entry.descriptor, installed: entry.installation.version))
+            } else {
+                statuses[entry.descriptor.id] = .localInstall
+                tags[entry.descriptor.id] = nil
+            }
+        }
         await withTaskGroup(of: (HarnessID, Status, String?).self) { group in
-            for entry in entries {
+            for entry in remoteEntries {
                 group.addTask {
                     let status = await Self.lookup(entry.descriptor, installed: entry.installed)
                     return (entry.descriptor.id, status.0, status.1)
@@ -95,22 +106,24 @@ final class HarnessUpdateChecker {
     }
 
     /// The command that updates the copy PiCode actually launches, in the package
-    /// manager that installed it. Falls back to the descriptor's npm install.
+    /// manager that installed it. Returns `nil` for local binary installs that
+    /// should not be updated via npm/bun.
     static func updateMethod(for descriptor: HarnessDescriptor,
                              installation: HarnessInstallation?,
                              tag: String?) -> HarnessInstallMethod? {
-        let real = installation.map { $0.executableURL.resolvingSymlinksInPath().path } ?? ""
-        let linked = installation?.executableURL.path ?? ""
+        if let installation, !installation.supportsInAppUpdate {
+            return nil
+        }
         guard let npm = descriptor.installMethods.first(where: { $0.kind == .npm }),
               let package = npmPackage(of: descriptor) else {
             return descriptor.installMethods.first
         }
         let target = tag.map { "\(package)@\($0)" } ?? "\(package)@latest"
-        if real.contains("/.bun/") || linked.contains("/.bun/") {
+        if installation?.installSource == .bun {
             return HarnessInstallMethod(kind: .bun, label: "bun", command: "bun install -g \(target)")
         }
         let flags = npm.command.contains("--ignore-scripts") ? " --ignore-scripts" : ""
-        return HarnessInstallMethod(kind: .npm, label: "npm", command: "npm install -g\(flags) \(target)")
+        return HarnessInstallMethod(kind: .npm, label: "npm", command: "npm install --global\(flags) \(target)")
     }
 
     nonisolated static func npmPackage(of descriptor: HarnessDescriptor) -> String? {

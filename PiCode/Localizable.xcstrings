@@ -9038,6 +9038,66 @@
     },
     "•": {
       "shouldTranslate": false
+    },
+    "Could not lock Pi's trust store: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法锁定 Pi 的信任存储：%@"
+          }
+        }
+      }
+    },
+    "Could not open Pi's trust lock file at %@: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开 Pi 的信任锁文件 %1$@：%2$@"
+          }
+        }
+      }
+    },
+    "Could not remove the legacy trust lock directory at %@: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法移除旧版信任锁目录 %1$@：%2$@"
+          }
+        }
+      }
+    },
+    "JavaScript/TypeScript extensions require the `@pi-rs/cli` npm launcher. This standalone Rust `pi` binary is native-only; switch to `@pi-rs/cli` or pass `--no-extensions` in launch arguments.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JavaScript/TypeScript 扩展需要通过 `@pi-rs/cli` npm 启动器运行。当前独立 Rust `pi` 二进制仅支持原生扩展；请改用 `@pi-rs/cli`，或在启动参数中添加 `--no-extensions`。"
+          }
+        }
+      }
+    },
+    "Local install": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地安装"
+          }
+        }
+      }
+    },
+    "The legacy trust lock directory at %@ is not empty. Move its contents before trying again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版信任锁目录 %@ 非空，请先移走其中的内容后再重试。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

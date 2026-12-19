@@ -75,6 +75,8 @@ final class PiSessionController {
     private(set) var protocolWarnings: [String] = []
     private var client: (any AgentRuntime)?
     private var exitReason: String?
+    private var stderrBuffer = ""
+    private var stderrDiagnostic: String?
 
     // MARK: - Transcript
 
@@ -316,6 +318,8 @@ final class PiSessionController {
         runtime = .starting
         lastError = nil
         exitReason = nil
+        stderrBuffer = ""
+        stderrDiagnostic = nil
         let isNewSession = sessionFile == nil
 
         let client = AgentRuntimeFactory.make(
@@ -1291,12 +1295,28 @@ final class PiSessionController {
         liveCompaction = false
         recomposeItems()
         record(kind: .connection, title: L10n.string("\(harness.displayName) stopped (\(reasonText))"),
-               detail: exitReason, isError: code != 0)
+               detail: stderrDiagnostic ?? exitReason, isError: code != 0)
+    }
+
+    static func diagnosticHint(forStderr stderr: String) -> String? {
+        PiRuntimeDiagnostics.diagnosticHint(forStderr: stderr)
     }
 
     private func handleStderr(_ line: String) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if !stderrBuffer.isEmpty { stderrBuffer.append("\n") }
+        stderrBuffer.append(trimmed)
+        if stderrBuffer.count > 4096 {
+            stderrBuffer = String(stderrBuffer.suffix(4096))
+        }
+        if stderrDiagnostic == nil, let hint = Self.diagnosticHint(forStderr: stderrBuffer) {
+            stderrDiagnostic = hint
+            exitReason = hint
+            lastError = hint
+            return
+        }
+        guard stderrDiagnostic == nil else { return }
         if trimmed.localizedCaseInsensitiveContains("error") || trimmed.localizedCaseInsensitiveContains("fatal") {
             exitReason = trimmed
             lastError = trimmed.oneLinePreview(limit: 300)

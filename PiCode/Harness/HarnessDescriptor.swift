@@ -70,17 +70,24 @@ struct HarnessDescriptor: Identifiable, Sendable, Hashable {
                 HarnessInstallMethod(
                     kind: .npm,
                     label: "npm",
-                    command: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent"
+                    command: "npm install --global @pi-rs/cli"
                 ),
                 HarnessInstallMethod(
-                    kind: .script,
-                    label: "curl",
-                    command: "curl -fsSL https://pi.dev/install.sh | sh"
+                    kind: .bun,
+                    label: "bun",
+                    command: "bun install -g @pi-rs/cli"
                 )
             ],
             capabilities: .piFamily,
             documentationURL: URL(string: "https://pi.dev/docs/latest"),
-            fallbackBinaries: ["/opt/homebrew/bin/pi", "/usr/local/bin/pi", "/usr/bin/pi"],
+            fallbackBinaries: [
+                "/opt/homebrew/bin/pi",
+                "/usr/local/bin/pi",
+                "\(NSHomeDirectory())/.local/bin/pi",
+                "\(NSHomeDirectory())/.local/bin/pi-rs",
+                "\(NSHomeDirectory())/.cargo/bin/pi",
+                "/usr/bin/pi"
+            ],
             hasAdapter: true
         )
     ]

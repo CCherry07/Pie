@@ -104,8 +104,8 @@ struct PiSetupView: View {
                     systemImage: "arrow-down-01"
                 ) {
                     VStack(alignment: .leading, spacing: 8) {
-                        CommandLineRow(command: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent")
-                        CommandLineRow(command: "curl -fsSL https://pi.dev/install.sh | sh")
+                        CommandLineRow(command: "npm install --global @pi-rs/cli")
+                        CommandLineRow(command: "bun install -g @pi-rs/cli")
                     }
                 }
 

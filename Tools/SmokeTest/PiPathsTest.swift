@@ -1,18 +1,18 @@
 //
 //  PiCode path-resolution smoke test.
 //
-//  Pi can be relocated: `PI_CODING_AGENT_DIR` moves `~/.pi/agent`,
-//  `PI_CODING_AGENT_SESSION_DIR` (or `sessionDir` in Pi's settings.json) moves
-//  the session directory. PiCode must resolve those exactly like Pi's own
-//  `config.js`, because PiCode writes trust decisions into `trust.json` — if Pi
-//  reads a different file, the user's answer is silently ignored while PiCode
-//  reports the project as trusted.
+//  `pi-rs` relocates `~/.pi/agent` via `PI_AGENT_DIR` (not legacy
+//  `PI_CODING_AGENT_DIR`), and moves the session directory via `sessionDir` in
+//  `<agent>/settings.json`. PiCode must resolve those exactly like `pi-rs`,
+//  because PiCode writes trust decisions into `trust.json` — if `pi-rs` reads a
+//  different file, the user's answer is silently ignored while PiCode reports
+//  the project as trusted.
 //
 //  This harness checks both sides of that contract:
 //
-//    1. `PiPaths` resolution, in a child process (environment variables are read
-//       once per process, so each case needs a fresh one).
-//    2. What Pi itself does, by launching a throwaway `pi --mode rpc` against
+//    1. `PiPaths` resolution, in a child process (environment variables and
+//       `settings.json` are evaluated per process, so each case needs a fresh one).
+//    2. What `pi-rs` itself does, by launching a throwaway `pi --mode rpc` against
 //       temp directories and watching where it actually writes.
 //
 //  Nothing outside the temporary directory is created or modified, and no model
@@ -81,15 +81,16 @@ func run() async -> Int32 {
         return (lines[0], lines[1])
     }
 
-    /// Reads `sessionDir` from a settings file the way Pi's `SettingsManager`
-    /// does, so the expected value is derived independently of `PiPaths`.
+    /// Reads absolute `sessionDir` from a settings file independently of `PiPaths`.
     func sessionDirInSettings(at url: URL) -> String? {
         guard let data = try? Data(contentsOf: url),
               let value = try? JSONCoding.decode(data),
               let raw = value["sessionDir"]?.stringValue,
               !raw.isEmpty
         else { return nil }
-        return URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL.path
+        let expanded = (raw as NSString).expandingTildeInPath
+        guard expanded.isAbsolutePath else { return nil }
+        return URL(fileURLWithPath: expanded).standardizedFileURL.path
     }
 
     print("== default resolution (no overrides) ==")
@@ -98,28 +99,35 @@ func run() async -> Int32 {
         check("agent directory is ~/.pi/agent", resolved.agent == defaultAgent.path, resolved.agent.abbreviatingHomeDirectory)
         let expectedSessions = sessionDirInSettings(at: defaultAgent.appendingPathComponent("settings.json"))
             ?? defaultAgent.appendingPathComponent("sessions").path
-        check("session directory matches Pi's rules", resolved.sessions == expectedSessions,
+        check("session directory matches pi-rs rules", resolved.sessions == expectedSessions,
               resolved.sessions.abbreviatingHomeDirectory)
     } else {
         check("default resolution available", false)
     }
 
-    print("== PI_CODING_AGENT_DIR ==")
+    print("== PI_AGENT_DIR ==")
     let agentOnly = root.appendingPathComponent("agent-only", isDirectory: true)
     try? FileManager.default.createDirectory(at: agentOnly, withIntermediateDirectories: true)
-    if let resolved = resolve(["PI_CODING_AGENT_DIR": agentOnly.path]) {
-        check("agent directory follows the override", resolved.agent == agentOnly.standardizedFileURL.path, resolved.agent)
-        check("session directory follows the agent directory",
+    if let resolved = resolve(["PI_AGENT_DIR": agentOnly.path]) {
+        check("agent directory follows PI_AGENT_DIR", resolved.agent == agentOnly.standardizedFileURL.path, resolved.agent)
+        check("session directory follows PI_AGENT_DIR",
               resolved.sessions == agentOnly.appendingPathComponent("sessions").path, resolved.sessions)
+    } else {
+        check("PI_AGENT_DIR resolution available", false)
     }
 
-    print("== PI_CODING_AGENT_SESSION_DIR ==")
-    let sessionOverride = root.appendingPathComponent("env-sessions", isDirectory: true)
+    print("== legacy env vars ignored ==")
+    let legacyAgent = root.appendingPathComponent("legacy-agent", isDirectory: true)
+    let legacySessions = root.appendingPathComponent("legacy-sessions", isDirectory: true)
     if let resolved = resolve([
-        "PI_CODING_AGENT_DIR": agentOnly.path,
-        "PI_CODING_AGENT_SESSION_DIR": sessionOverride.path
+        "PI_CODING_AGENT_DIR": legacyAgent.path,
+        "PI_CODING_AGENT_SESSION_DIR": legacySessions.path
     ]) {
-        check("session directory follows the override", resolved.sessions == sessionOverride.standardizedFileURL.path, resolved.sessions)
+        check("PI_CODING_AGENT_DIR is ignored", resolved.agent == defaultAgent.path, resolved.agent.abbreviatingHomeDirectory)
+        let expectedSessions = sessionDirInSettings(at: defaultAgent.appendingPathComponent("settings.json"))
+            ?? defaultAgent.appendingPathComponent("sessions").path
+        check("PI_CODING_AGENT_SESSION_DIR is ignored", resolved.sessions == expectedSessions,
+              resolved.sessions.abbreviatingHomeDirectory)
     }
 
     print("== settings.json sessionDir ==")
@@ -128,112 +136,132 @@ func run() async -> Int32 {
     try? FileManager.default.createDirectory(at: settingsAgent, withIntermediateDirectories: true)
     let settingsJSON = "{\n  \"sessionDir\": \"\(configured.path)\"\n}\n"
     try? settingsJSON.data(using: .utf8)?.write(to: settingsAgent.appendingPathComponent("settings.json"))
-    if let resolved = resolve(["PI_CODING_AGENT_DIR": settingsAgent.path]) {
+    if let resolved = resolve(["PI_AGENT_DIR": settingsAgent.path]) {
         check("session directory follows settings.json",
               resolved.sessions == configured.standardizedFileURL.path, resolved.sessions)
     }
-    if let resolved = resolve([
-        "PI_CODING_AGENT_DIR": settingsAgent.path,
-        "PI_CODING_AGENT_SESSION_DIR": sessionOverride.path
-    ]) {
-        check("environment beats settings.json", resolved.sessions == sessionOverride.standardizedFileURL.path, resolved.sessions)
+
+    let relativeSettingsAgent = root.appendingPathComponent("agent-relative-settings", isDirectory: true)
+    try? FileManager.default.createDirectory(at: relativeSettingsAgent, withIntermediateDirectories: true)
+    try? "{\n  \"sessionDir\": \"relative/sessions\"\n}\n".data(using: .utf8)?
+        .write(to: relativeSettingsAgent.appendingPathComponent("settings.json"))
+    if let resolved = resolve(["PI_AGENT_DIR": relativeSettingsAgent.path]) {
+        check("relative sessionDir in settings.json is ignored",
+              resolved.sessions == relativeSettingsAgent.appendingPathComponent("sessions").path,
+              resolved.sessions)
     }
 
     print("== input sanitizing ==")
-    if let resolved = resolve(["PI_CODING_AGENT_DIR": "~/picode-paths-tilde"]) {
+    if let resolved = resolve(["PI_AGENT_DIR": "~/picode-paths-tilde"]) {
         let expected = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("picode-paths-tilde").path
-        check("tilde is expanded", resolved.agent == expected, resolved.agent.abbreviatingHomeDirectory)
+        check("tilde is expanded in PI_AGENT_DIR", resolved.agent == expected, resolved.agent.abbreviatingHomeDirectory)
     }
-    if let resolved = resolve(["PI_CODING_AGENT_SESSION_DIR": "relative/sessions"]) {
-        check("relative session directory is ignored, not guessed",
-              resolved.sessions == defaultAgent.appendingPathComponent("sessions").path
-                || resolved.sessions == (sessionDirInSettings(at: defaultAgent.appendingPathComponent("settings.json")) ?? ""),
-              resolved.sessions.abbreviatingHomeDirectory)
+    let fileURLAgent = root.appendingPathComponent("file-url-agent", isDirectory: true)
+    if let resolved = resolve(["PI_AGENT_DIR": fileURLAgent.absoluteString]) {
+        check("file:// URL is accepted in PI_AGENT_DIR",
+              resolved.agent == fileURLAgent.standardizedFileURL.path, resolved.agent)
+    }
+    if let resolved = resolve(["PI_AGENT_DIR": "relative/agent"]) {
+        check("relative PI_AGENT_DIR is ignored",
+              resolved.agent == defaultAgent.path, resolved.agent.abbreviatingHomeDirectory)
     }
 
-    // Pi may be absent or unauthenticated on a bare machine; the resolution
-    // checks above still stand, so treat this as a skip rather than a failure.
-    print("== Pi agrees (throwaway config directory) ==")
-    let discovery = PiDiscoveryService()
-    guard case .found(let installation) = await discovery.discover() else {
-        print("  skip pi not installed")
-        return failures == 0 ? 0 : 1
+    // pi-rs may be absent on a bare machine; the resolution checks above still
+    // stand, so treat absence as a skip rather than a failure.
+    print("== pi-rs agrees (throwaway config directory) ==")
+    let installation: HarnessInstallation
+    if let overridePath = ProcessInfo.processInfo.environment["PI_TEST_BINARY"], !overridePath.isEmpty {
+        let url = URL(fileURLWithPath: overridePath)
+        installation = HarnessInstallation(
+            harnessID: .pi,
+            executableURL: url,
+            version: "override",
+            origin: "PI_TEST_BINARY"
+        )
+    } else {
+        let discovery = HarnessDiscoveryService(descriptor: .descriptor(for: .pi))
+        guard case .found(let discovered) = await discovery.discover() else {
+            print("  skip pi not installed")
+            return failures == 0 ? 0 : 1
+        }
+        installation = discovered
     }
 
     /// Launches `pi --mode rpc` in a throwaway config directory and asks where it
     /// intends to write this session.
-    func piSessionFile(environment: [String: String], cwd: URL) async -> String? {
+    func piSessionFile(environment: [String: String], cwd: URL) async -> (sessionFile: String?, stderr: String) {
+        final class StderrCapture: @unchecked Sendable {
+            private let lock = NSLock()
+            private var lines: [String] = []
+            func append(_ line: String) {
+                lock.lock()
+                lines.append(line)
+                lock.unlock()
+            }
+            var text: String {
+                lock.lock()
+                defer { lock.unlock() }
+                return lines.joined(separator: "\n")
+            }
+        }
+        let stderrCapture = StderrCapture()
         let client = PiRPCClient(
             executableURL: installation.executableURL,
             workingDirectory: cwd,
             arguments: ["--mode", "rpc", "--approve"],
-            environment: PiDiscoveryService.launchEnvironment(
+            environment: HarnessDiscoveryService.launchEnvironment(
                 executable: installation.executableURL,
                 shellPath: installation.shellPath
             ).merging(environment) { _, override in override }
         )
         client.recordsPayloads = false
         client.onEvent = { _, _ in }
+        client.onStderr = { line in stderrCapture.append(line) }
         do {
             try client.start()
         } catch {
-            return nil
+            return (nil, error.localizedDescription)
         }
         defer { client.stop() }
         try? await Task.sleep(nanoseconds: 500_000_000)
-        guard let response = try? await client.send(.getState, timeout: 30), response.success else { return nil }
-        return response.data?.string("sessionFile")
+        guard let response = try? await client.send(.getState, timeout: 30), response.success else {
+            return (nil, stderrCapture.text)
+        }
+        return (response.data?.string("sessionFile"), stderrCapture.text)
     }
 
     let project = root.appendingPathComponent("project", isDirectory: true)
     try? FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
 
-    // (a) The agent directory override must be real: Pi writes its model cache
-    //     and credential stub into whatever `getAgentDir()` returns.
+    // (a) PI_AGENT_DIR must match where pi-rs writes its session file.
     let liveAgent = root.appendingPathComponent("live-agent", isDirectory: true)
-    let liveSessionFile = await piSessionFile(environment: ["PI_CODING_AGENT_DIR": liveAgent.path], cwd: project)
-    let wroteIntoAgentDir = FileManager.default.fileExists(atPath: liveAgent.appendingPathComponent("models-store.json").path)
-    check("Pi writes into the overridden agent directory", wroteIntoAgentDir,
-          liveAgent.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-    if let file = liveSessionFile, let resolved = resolve(["PI_CODING_AGENT_DIR": liveAgent.path]) {
-        check("Pi's session file lands under PiCode's session directory",
+    let liveResult = await piSessionFile(environment: ["PI_AGENT_DIR": liveAgent.path], cwd: project)
+    if let file = liveResult.sessionFile, let resolved = resolve(["PI_AGENT_DIR": liveAgent.path]) {
+        check("pi-rs writes sessions under PiPaths.sessionsDirectory",
               file.hasPrefix(resolved.sessions + "/"),
               file.replacingOccurrences(of: root.path, with: "<temp>"))
     } else {
-        check("Pi reported a session file", false)
+        check("pi-rs reported a session file for PI_AGENT_DIR", false,
+              liveResult.stderr.split(separator: "\n").prefix(5).joined(separator: " | "))
     }
 
-    // (b) The environment session override must be real.
-    let liveEnvSessions = root.appendingPathComponent("live-env-sessions", isDirectory: true)
-    let envSessionFile = await piSessionFile(
-        environment: [
-            "PI_CODING_AGENT_DIR": liveAgent.path,
-            "PI_CODING_AGENT_SESSION_DIR": liveEnvSessions.path
-        ],
-        cwd: project
-    )
-    if let file = envSessionFile {
-        check("Pi writes sessions to PI_CODING_AGENT_SESSION_DIR",
-              file.hasPrefix(liveEnvSessions.standardizedFileURL.path + "/"),
-              file.replacingOccurrences(of: root.path, with: "<temp>"))
-    } else {
-        check("Pi reported a session file for the env override", false)
-    }
-
-    // (c) And so must `sessionDir` in Pi's settings.json.
+    // (b) `sessionDir` in settings.json must match between pi-rs and PiPaths.
     let liveSettingsAgent = root.appendingPathComponent("live-agent-settings", isDirectory: true)
     let liveConfigured = root.appendingPathComponent("live-configured-sessions", isDirectory: true)
     try? FileManager.default.createDirectory(at: liveSettingsAgent, withIntermediateDirectories: true)
     let liveSettings = "{\n  \"sessionDir\": \"\(liveConfigured.path)\"\n}\n"
     try? liveSettings.data(using: .utf8)?.write(to: liveSettingsAgent.appendingPathComponent("settings.json"))
-    let settingsSessionFile = await piSessionFile(environment: ["PI_CODING_AGENT_DIR": liveSettingsAgent.path], cwd: project)
-    if let file = settingsSessionFile, let resolved = resolve(["PI_CODING_AGENT_DIR": liveSettingsAgent.path]) {
-        check("Pi honours settings.json sessionDir", file.hasPrefix(liveConfigured.standardizedFileURL.path + "/"),
+    let settingsResult = await piSessionFile(environment: ["PI_AGENT_DIR": liveSettingsAgent.path], cwd: project)
+    if let file = settingsResult.sessionFile, let resolved = resolve(["PI_AGENT_DIR": liveSettingsAgent.path]) {
+        check("pi-rs honours settings.json sessionDir",
+              file.hasPrefix(liveConfigured.standardizedFileURL.path + "/"),
               file.replacingOccurrences(of: root.path, with: "<temp>"))
-        check("PiCode agrees with Pi on the configured directory",
-              resolved.sessions == liveConfigured.standardizedFileURL.path, resolved.sessions)
+        check("PiPaths agrees with pi-rs on settings.json sessionDir",
+              resolved.sessions == liveConfigured.standardizedFileURL.path,
+              resolved.sessions)
     } else {
-        check("Pi reported a session file for settings.json sessionDir", false)
+        check("pi-rs reported a session file for settings.json sessionDir", false,
+              settingsResult.stderr.split(separator: "\n").prefix(5).joined(separator: " | "))
     }
 
     print(failures == 0 ? "RESULT: all checks passed" : "RESULT: \(failures) check(s) failed")
