@@ -309,13 +309,6 @@ struct ComposerTextView: NSViewRepresentable {
     /// mutating `textContainer.size` during SwiftUI's layout pass.
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         guard let textView = nsView.documentView as? STTextView else { return nil }
-        let targetWidth = proposal.width ?? nsView.frame.width
-        if targetWidth > 0 {
-            let contentWidth = max(1, targetWidth - Self.textInset.width * 2)
-            if abs(textView.frame.width - contentWidth) > 0.5 {
-                textView.setFrameSize(NSSize(width: contentWidth, height: max(textView.frame.height, Self.lineHeight)))
-            }
-        }
         let tlm = textView.textLayoutManager
         let docRange = tlm.documentRange
         let utf16Count = ((textView.text ?? "") as NSString).length

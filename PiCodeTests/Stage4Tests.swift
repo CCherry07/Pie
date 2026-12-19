@@ -477,6 +477,36 @@ final class Stage4Tests: XCTestCase {
         }
     }
 
+    func testSidecarSessionViewLiveWindowResizeDoesNotCrashOrRecurse() {
+        let (state, _, sidecar, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 430, height: 560),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let host = NSHostingView(
+            rootView: SessionView(
+                state: state,
+                controller: sidecar,
+                composerFocusTick: 0,
+                role: .sidecar
+            )
+        )
+        window.contentView = host
+        window.layoutIfNeeded()
+
+        // Resize across tight, compact, and regular breakpoints inside a live NSWindow
+        for width in [CGFloat(360), CGFloat(430), CGFloat(580)] {
+            window.setContentSize(NSSize(width: width, height: 520))
+            window.layoutIfNeeded()
+            XCTAssertLessThanOrEqual(host.frame.width, width + 1.0)
+        }
+        window.contentView = nil
+    }
+
     // MARK: - Dual-Controller Isolation
 
     func testDualControllerDraftKeysAndComposerInsertionAreIsolated() {

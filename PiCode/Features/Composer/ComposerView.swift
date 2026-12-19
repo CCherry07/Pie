@@ -158,7 +158,7 @@ struct ComposerView: View {
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newWidth in
-            if newWidth > 0, abs(newWidth - measuredWidth) > 0.5 {
+            if newWidth.isFinite, newWidth > 0, abs(newWidth - measuredWidth) > 0.5 {
                 measuredWidth = newWidth
             }
         }
