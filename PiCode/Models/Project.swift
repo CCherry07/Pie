@@ -67,6 +67,13 @@ struct ProjectSettings: Codable, Equatable {
     }
 }
 
+/// Durable JSONL schema format for a Pi session file.
+enum SessionFormatVersion: String, Codable, Equatable, Sendable {
+    case v4
+    case legacyV3
+    case unknown
+}
+
 /// A Pi session file discovered on disk or created through the app.
 struct SessionRef: Identifiable, Equatable {
     var id: String
@@ -83,6 +90,7 @@ struct SessionRef: Identifiable, Equatable {
     var isPinned: Bool = false
     var isEphemeral: Bool = false
     var harnessID: HarnessID = .pi
+    var formatVersion: SessionFormatVersion = .unknown
 
     var resumeIdentifier: String? {
         harnessID == .pi ? filePath : sessionId

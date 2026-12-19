@@ -161,6 +161,26 @@ struct RootView: View {
         .overlay(alignment: .bottom) { toast }
         .overlay(alignment: .top) { errorBanner.padding(.top, WindowChromeMetrics.titlebarHeight) }
         .overlay { ExtensionDialogHost(state: state) }
+        .alert(
+            "Legacy v3 session",
+            isPresented: Binding(
+                get: { state.legacyV3Notice != nil },
+                set: { if !$0 { state.legacyV3Notice = nil } }
+            ),
+            presenting: state.legacyV3Notice
+        ) { notice in
+            Button("New v4 session") {
+                let projectPath = notice.session.cwd
+                state.legacyV3Notice = nil
+                Task { await state.startNewSession(projectPath: projectPath) }
+            }
+            .keyboardShortcut(.defaultAction)
+            Button("Dismiss", role: .cancel) {
+                state.legacyV3Notice = nil
+            }
+        } message: { notice in
+            Text("“\(notice.session.displayName)” uses the legacy v3 format, which pi-rs cannot resume. The file remains untouched on disk. Start a new v4 session to continue working in this project.")
+        }
     }
 
     private func openPalette() {

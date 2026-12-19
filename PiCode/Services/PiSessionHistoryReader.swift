@@ -8,9 +8,7 @@ struct PiSessionHistoryReader: Sendable {
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else {
                 return [JSONValue]()
             }
-            return data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true)
-                .compactMap { try? JSONCoding.decode(Data($0)) }
-                .filter { $0.string("type") != "session" }
+            return PiSessionJSONLDecoder.decodeEntries(from: data).entries
         }.value
     }
 }

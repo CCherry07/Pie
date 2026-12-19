@@ -819,6 +819,10 @@ enum PiCodeISO8601 {
     static func date(from string: String) -> Date? {
         (try? fractional.parse(string)) ?? (try? wholeSeconds.parse(string))
     }
+
+    static func string(from date: Date) -> String {
+        fractional.format(date)
+    }
 }
 
 extension String {

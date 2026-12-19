@@ -1,0 +1,316 @@
+//
+//  PiSessionJSONLDecoder.swift
+//  PiCode
+//
+//  Read-only decoder for `pi-rs` durable v4 JSONL session journals and legacy v3
+//  JSONL session files. Keeps zero third-party dependencies and never modifies
+//  session files on disk.
+//
+//  Wire shapes match `pi-rs`:
+//   - Header: `{"kind":"header","version":4,"id":...,"createdAt":<epoch_ms>,"cwd":...,"parentSessionId":...}`
+//   - Entry:  `{"kind":"entry","lane":"main","id":...,"seq":...,"parentId":...,"timestamp":<iso|ms>,"type":...}`
+//   - Fact:   `{"kind":"fact","seq":...,"fact":"name","name"?:...}`
+//   - Legacy: `{"type":"session","id":...,"timestamp":<iso>,"cwd":...,"parentSession":...}`
+//
+
+import Foundation
+
+enum PiSessionJSONLDecoder {
+    private static let newline: UInt8 = 0x0A
+    private static let formatProbeChunkBytes = 4 * 1024
+    private static let maxFormatProbeBytes = 1024 * 1024
+    private static let mainLane = "main"
+
+    // MARK: - Format detection
+
+    /// Synchronously inspects the first non-empty JSONL line of `fileURL` without
+    /// reading the full file.
+    static func detectFormat(fileURL: URL) -> SessionFormatVersion {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return .unknown }
+        defer { try? handle.close() }
+
+        var buffer = Data()
+        while buffer.count < maxFormatProbeBytes {
+            guard let chunk = try? handle.read(upToCount: formatProbeChunkBytes), !chunk.isEmpty else {
+                break
+            }
+            buffer.append(chunk)
+            if let line = firstNonEmptyLine(in: buffer, isEOF: chunk.count < formatProbeChunkBytes) {
+                return detectFormat(firstLine: line)
+            }
+        }
+        guard let line = firstNonEmptyLine(in: buffer, isEOF: true) else { return .unknown }
+        return detectFormat(firstLine: line)
+    }
+
+    static func detectFormat(firstLine data: Data) -> SessionFormatVersion {
+        guard let value = try? JSONCoding.decode(data) else { return .unknown }
+        return formatVersion(for: value)
+    }
+
+    private static func formatVersion(for value: JSONValue) -> SessionFormatVersion {
+        if value.string("kind") == "header", value.int("version") == 4 {
+            return .v4
+        }
+        if value.string("type") == "session" {
+            return .legacyV3
+        }
+        return .unknown
+    }
+
+    private static func firstNonEmptyLine(in data: Data, isEOF: Bool) -> Data? {
+        var searchStart = data.startIndex
+        while searchStart < data.endIndex {
+            let lineEnd = data[searchStart...].firstIndex(of: newline)
+            guard let end = lineEnd else {
+                guard isEOF else { return nil }
+                let slice = data[searchStart..<data.endIndex]
+                return isBlank(slice) ? nil : Data(slice)
+            }
+            let slice = data[searchStart..<end]
+            if !isBlank(slice) {
+                return Data(slice)
+            }
+            searchStart = data.index(after: end)
+        }
+        return nil
+    }
+
+    private static func isBlank(_ slice: Data.SubSequence) -> Bool {
+        slice.allSatisfy { byte in
+            byte == 0x20 || byte == 0x09 || byte == 0x0D || byte == 0x0A
+        }
+    }
+
+    // MARK: - Streaming metadata parsing
+
+    /// Extracts sidebar metadata from the head and tail of a session file without
+    /// loading the entire transcript.
+    static func parseMetadata(
+        fileURL: URL,
+        headBytes: Int = 512 * 1024,
+        tailBytes: Int = 128 * 1024
+    ) -> SessionRef? {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let modified = (attributes?[.modificationDate] as? Date) ?? Date.distantPast
+        let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+
+        let head = read(url: fileURL, from: 0, length: min(size, headBytes))
+        guard !head.isEmpty else { return nil }
+
+        var headLines = head.split(separator: newline, omittingEmptySubsequences: true)
+        if size > head.count, head.last != newline, !headLines.isEmpty {
+            headLines.removeLast()
+        }
+
+        var tailLines: [Data.SubSequence] = []
+        if size > head.count, tailBytes > 0 {
+            let tailStart = max(head.count, size - tailBytes)
+            let tailLength = size - tailStart
+            if tailLength > 0 {
+                let startsAtLineBoundary: Bool
+                if tailStart == head.count {
+                    startsAtLineBoundary = head.last == newline
+                } else {
+                    startsAtLineBoundary = read(url: fileURL, from: tailStart - 1, length: 1).first == newline
+                }
+                let tail = read(url: fileURL, from: tailStart, length: tailLength)
+                tailLines = tail.split(separator: newline, omittingEmptySubsequences: true)
+                if !startsAtLineBoundary, !tailLines.isEmpty {
+                    tailLines.removeFirst()
+                }
+            }
+        }
+
+        var formatVersion: SessionFormatVersion = .unknown
+        var sawHeader = false
+        var sessionId: String?
+        var cwd: String?
+        var createdAt = modified
+        var parentSession: String?
+        var name: String?
+        var firstUserMessage: String?
+        var messageCount = 0
+
+        func ingest(_ line: Data.SubSequence) {
+            guard let value = try? JSONCoding.decode(Data(line)) else { return }
+
+            if !sawHeader {
+                let detected = Self.formatVersion(for: value)
+                if detected != .unknown {
+                    formatVersion = detected
+                    sawHeader = true
+                }
+            }
+
+            if formatVersion == .v4 || value.string("kind") != nil {
+                switch value.string("kind") {
+                case "header":
+                    guard sessionId == nil, value.int("version") == 4 else { return }
+                    formatVersion = .v4
+                    sawHeader = true
+                    sessionId = value.string("id")
+                    cwd = value.string("cwd")
+                    parentSession = value.string("parentSessionId")
+                    if let date = decodeTimestamp(value["createdAt"]) {
+                        createdAt = date
+                    }
+                case "entry":
+                    guard value.string("type") == "message" else { return }
+                    messageCount += 1
+                    let isMainLane = value.string("lane").map { $0 == mainLane } ?? true
+                    if firstUserMessage == nil, isMainLane,
+                       let messageJSON = value.object("message"),
+                       messageJSON.string("role") == "user" {
+                        let text = PiMessage(raw: messageJSON).textContent
+                        if !text.isEmpty { firstUserMessage = text }
+                    }
+                case "fact":
+                    if value.string("fact") == "name" {
+                        name = value.string("name")
+                    }
+                default:
+                    break
+                }
+                return
+            }
+
+            switch value.string("type") {
+            case "session":
+                if sessionId == nil {
+                    formatVersion = .legacyV3
+                    sawHeader = true
+                    sessionId = value.string("id")
+                    cwd = value.string("cwd")
+                    parentSession = value.string("parentSession")
+                    if let date = decodeTimestamp(value["timestamp"]) {
+                        createdAt = date
+                    }
+                }
+            case "message":
+                messageCount += 1
+                if firstUserMessage == nil, value.object("message")?.string("role") == "user" {
+                    let message = PiMessage(raw: value.object("message") ?? .null)
+                    let text = message.textContent
+                    if !text.isEmpty { firstUserMessage = text }
+                }
+            case "session_info":
+                if let candidate = value.string("name") { name = candidate }
+            default:
+                break
+            }
+        }
+
+        headLines.forEach(ingest)
+        tailLines.forEach(ingest)
+
+        if cwd == nil {
+            let directoryName = fileURL.deletingLastPathComponent().lastPathComponent
+            cwd = SessionIndex.decodeDirectoryName(directoryName)
+        }
+        guard let cwd else { return nil }
+
+        return SessionRef(
+            id: sessionId ?? fileURL.deletingPathExtension().lastPathComponent,
+            sessionId: sessionId,
+            filePath: fileURL.path,
+            name: name,
+            cwd: cwd,
+            createdAt: createdAt,
+            updatedAt: modified,
+            messageCount: messageCount,
+            firstUserMessage: firstUserMessage,
+            parentSession: parentSession,
+            formatVersion: formatVersion
+        )
+    }
+
+    // MARK: - Full history projection
+
+    /// Decodes a session JSONL buffer into entries compatible with `PiSessionEntry.init(json:)`.
+    /// For v4 files, header, lane, record, fact, and non-main-lane lines are filtered out
+    /// and timestamps are normalized so both `PiSessionEntry` and `PiMessage` consume them.
+    static func decodeEntries(from data: Data) -> (format: SessionFormatVersion, entries: [JSONValue]) {
+        let lines = data.split(separator: newline, omittingEmptySubsequences: true)
+        var format: SessionFormatVersion = .unknown
+        var sawFirstRecord = false
+        var entries: [JSONValue] = []
+        entries.reserveCapacity(lines.count)
+
+        for line in lines {
+            guard let value = try? JSONCoding.decode(Data(line)) else { continue }
+            if !sawFirstRecord {
+                sawFirstRecord = true
+                format = formatVersion(for: value)
+                if format == .v4 || format == .legacyV3 {
+                    continue
+                }
+            }
+
+            switch format {
+            case .v4:
+                guard value.string("kind") == "entry" else { continue }
+                if let lane = value.string("lane"), lane != mainLane { continue }
+                entries.append(projectV4Entry(value))
+            case .legacyV3:
+                if value.string("type") == "session" { continue }
+                entries.append(value)
+            case .unknown:
+                let kind = value.string("kind")
+                if kind == "header" || kind == "record" || kind == "lane" || kind == "fact" {
+                    continue
+                }
+                if value.string("type") == "session" { continue }
+                entries.append(value)
+            }
+        }
+
+        return (format: format, entries: entries)
+    }
+
+    private static func projectV4Entry(_ value: JSONValue) -> JSONValue {
+        guard var object = value.objectValue else { return value }
+        object.removeValue(forKey: "kind")
+        object.removeValue(forKey: "lane")
+
+        let originalTimestamp = object["timestamp"]
+        if let originalTimestamp,
+           let date = decodeTimestamp(originalTimestamp),
+           originalTimestamp.stringValue == nil {
+            object["timestamp"] = .string(PiCodeISO8601.string(from: date))
+        }
+
+        if object["type"]?.stringValue == "message",
+           var message = object["message"]?.objectValue {
+            if message["timestamp"] == nil || message["timestamp"]?.isNull == true,
+               let originalTimestamp {
+                message["timestamp"] = originalTimestamp
+            }
+            object["message"] = .object(message)
+        }
+
+        return .object(object)
+    }
+
+    private static func decodeTimestamp(_ value: JSONValue?) -> Date? {
+        guard let value else { return nil }
+        if case .number(let millis) = value {
+            return Date(timeIntervalSince1970: millis / 1000.0)
+        }
+        if case .string(let iso) = value {
+            return PiCodeISO8601.date(from: iso)
+        }
+        return nil
+    }
+
+    private static func read(url: URL, from offset: Int, length: Int) -> Data {
+        guard length > 0, let handle = try? FileHandle(forReadingFrom: url) else { return Data() }
+        defer { try? handle.close() }
+        do {
+            try handle.seek(toOffset: UInt64(offset))
+            return try handle.read(upToCount: length) ?? Data()
+        } catch {
+            return Data()
+        }
+    }
+}

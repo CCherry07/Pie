@@ -14,6 +14,12 @@ import AppKit
 import Foundation
 import Observation
 
+/// Intercepted open request for a legacy v3 session that `pi-rs` cannot resume.
+struct LegacyV3Notice: Identifiable, Equatable {
+    var session: SessionRef
+    var id: String { session.controllerKey }
+}
+
 @Observable
 @MainActor
 final class AppState {
@@ -341,6 +347,7 @@ final class AppState {
     var isRenameSheetPresented = false
     var isDeleteConfirmationPresented = false
     var sessionPendingDeletion: SessionRef?
+    var legacyV3Notice: LegacyV3Notice?
     var errorBanner: String?
     var toast: String?
     private var toastTask: Task<Void, Never>?
@@ -579,6 +586,10 @@ final class AppState {
 
     func open(session: SessionRef) async {
         if session.isEphemeral, activeController?.harness.id == session.harnessID { return }
+        if isLegacyV3Session(session) {
+            presentLegacyV3Notice(for: session)
+            return
+        }
         let harness = HarnessDescriptor.descriptor(for: session.harnessID)
         guard harnesses.isInstalled(harness.id) else {
             present(error: L10n.string("Install \(harness.displayName) to resume this session."))
@@ -671,6 +682,9 @@ final class AppState {
                           harness: HarnessDescriptor) async {
         if let existing = controllers[key] {
             existing.onAgentCompleted = { [weak self] in self?.noteAssistantResponseCompleted() }
+            existing.onLegacyV3Blocked = { [weak self] path in
+                self?.presentLegacyV3Notice(forFilePath: path, fallbackProjectPath: projectPath, harnessID: harness.id)
+            }
             lastAccess[key] = Date()
             await existing.refreshAll()
             pruneControllers()
@@ -706,6 +720,9 @@ final class AppState {
             if wasSelected { self.selectedSessionKey = newKey }
             self.showToast(L10n.string("Branched — you are now in the new chat"))
             Task { await self.refreshIndex() }
+        }
+        controller.onLegacyV3Blocked = { [weak self] path in
+            self?.presentLegacyV3Notice(forFilePath: path, fallbackProjectPath: projectPath, harnessID: harness.id)
         }
         lastAccess[key] = Date()
         await controller.start()
@@ -768,6 +785,10 @@ final class AppState {
             await refreshIndex()
             return
         }
+        if isLegacyV3Session(session) {
+            presentLegacyV3Notice(for: session)
+            return
+        }
         let harness = HarnessDescriptor.descriptor(for: session.harnessID)
         guard !trimmed.isEmpty, harnesses.isInstalled(harness.id) else { return }
 
@@ -791,6 +812,40 @@ final class AppState {
         }
         await controller?.setSessionName(trimmed)
         await refreshIndex()
+    }
+
+    private func isLegacyV3Session(_ session: SessionRef) -> Bool {
+        if session.formatVersion == .legacyV3 { return true }
+        guard session.formatVersion == .unknown,
+              session.harnessID == .pi,
+              let filePath = session.filePath else { return false }
+        return PiSessionJSONLDecoder.detectFormat(fileURL: URL(fileURLWithPath: filePath)) == .legacyV3
+    }
+
+    private func presentLegacyV3Notice(for session: SessionRef) {
+        var flagged = session
+        flagged.formatVersion = .legacyV3
+        legacyV3Notice = LegacyV3Notice(session: flagged)
+    }
+
+    private func presentLegacyV3Notice(forFilePath path: String, fallbackProjectPath: String, harnessID: HarnessID) {
+        let existing = projects.lazy.flatMap(\.sessions).first(where: { $0.filePath == path })
+            ?? PiSessionJSONLDecoder.parseMetadata(fileURL: URL(fileURLWithPath: path))
+            ?? SessionRef(
+                id: path,
+                sessionId: nil,
+                filePath: path,
+                name: nil,
+                cwd: fallbackProjectPath,
+                createdAt: Date(),
+                updatedAt: Date(),
+                messageCount: 0,
+                firstUserMessage: nil,
+                parentSession: nil,
+                harnessID: harnessID,
+                formatVersion: .legacyV3
+            )
+        presentLegacyV3Notice(for: existing)
     }
 
     /// Keeps at most `limit` child processes alive so idle sessions do not

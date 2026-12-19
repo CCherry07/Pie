@@ -51,6 +51,7 @@ final class PiSessionController {
     /// decides whether the badge is warranted.
     var onAgentCompleted: (() -> Void)?
     var onSessionForked: (() -> Void)?
+    var onLegacyV3Blocked: ((String) -> Void)?
     var isChangingBranch = false
 
     /// The background title run and the one-shot latch that keeps it to the first
@@ -314,6 +315,15 @@ final class PiSessionController {
         if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return }
         #endif
         guard !connection.isConnected else { return }
+        if harness.id == .pi,
+           let sessionFile,
+           PiSessionJSONLDecoder.detectFormat(fileURL: URL(fileURLWithPath: sessionFile)) == .legacyV3 {
+            record(kind: .sessionChange,
+                   title: L10n.string("Skipped opening a legacy v3 session"),
+                   detail: L10n.string("Session format v3 is unsupported by pi-rs"))
+            onLegacyV3Blocked?(sessionFile)
+            return
+        }
         connection = .starting
         runtime = .starting
         lastError = nil
@@ -744,6 +754,14 @@ final class PiSessionController {
     }
 
     func switchSession(to path: String) async {
+        if harness.id == .pi,
+           PiSessionJSONLDecoder.detectFormat(fileURL: URL(fileURLWithPath: path)) == .legacyV3 {
+            record(kind: .sessionChange,
+                   title: L10n.string("Skipped opening a legacy v3 session"),
+                   detail: L10n.string("Session format v3 is unsupported by pi-rs"))
+            onLegacyV3Blocked?(path)
+            return
+        }
         do {
             let response = try await request(.switchSession(path: path))
             if response.data?.bool("cancelled") == true {

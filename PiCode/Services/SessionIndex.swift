@@ -174,77 +174,7 @@ struct SessionIndex: @unchecked Sendable {
     /// Parses only the metadata the sidebar needs. The full transcript is always
     /// loaded from Pi over RPC, never from the file.
     func parse(fileURL: URL) -> SessionRef? {
-        let attributes = try? fileManager.attributesOfItem(atPath: fileURL.path)
-        let modified = (attributes?[.modificationDate] as? Date) ?? Date.distantPast
-        let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
-
-        let head = read(url: fileURL, from: 0, length: min(size, headBytes))
-        guard !head.isEmpty else { return nil }
-
-        let lines = head.split(separator: UInt8(0x0A), omittingEmptySubsequences: true)
-        var tailLines: [Data.SubSequence] = []
-        if size > headBytes + tailBytes {
-            let tail = read(url: fileURL, from: size - tailBytes, length: tailBytes)
-            tailLines = tail.split(separator: UInt8(0x0A), omittingEmptySubsequences: true)
-        }
-
-        var sessionId: String?
-        var cwd: String?
-        var createdAt = modified
-        var parentSession: String?
-        var name: String?
-        var firstUserMessage: String?
-        var messageCount = 0
-
-        func ingest(_ line: Data.SubSequence) {
-            guard let value = try? JSONCoding.decode(Data(line)) else { return }
-            switch value.string("type") {
-            case "session":
-                if sessionId == nil {
-                    sessionId = value.string("id")
-                    cwd = value.string("cwd")
-                    parentSession = value.string("parentSession")
-                    if let iso = value.string("timestamp"),
-                       let date = PiCodeISO8601.date(from: iso) {
-                        createdAt = date
-                    }
-                }
-            case "message":
-                messageCount += 1
-                if firstUserMessage == nil, value.object("message")?.string("role") == "user" {
-                    let message = PiMessage(raw: value.object("message") ?? .null)
-                    let text = message.textContent
-                    if !text.isEmpty { firstUserMessage = text }
-                }
-            case "session_info":
-                if let candidate = value.string("name") { name = candidate }
-            default:
-                break
-            }
-        }
-
-        lines.forEach(ingest)
-        tailLines.forEach(ingest)
-
-        // Fall back to decoding the directory name when the header is unreadable.
-        if cwd == nil {
-            let directoryName = fileURL.deletingLastPathComponent().lastPathComponent
-            cwd = Self.decodeDirectoryName(directoryName)
-        }
-        guard let cwd else { return nil }
-
-        return SessionRef(
-            id: sessionId ?? fileURL.deletingPathExtension().lastPathComponent,
-            sessionId: sessionId,
-            filePath: fileURL.path,
-            name: name,
-            cwd: cwd,
-            createdAt: createdAt,
-            updatedAt: modified,
-            messageCount: messageCount,
-            firstUserMessage: firstUserMessage,
-            parentSession: parentSession
-        )
+        PiSessionJSONLDecoder.parseMetadata(fileURL: fileURL, headBytes: headBytes, tailBytes: tailBytes)
     }
 
     /// Reconstructs an absolute path from Pi's session directory naming scheme
@@ -257,17 +187,6 @@ struct SessionIndex: @unchecked Sendable {
         guard !trimmed.isEmpty else { return "/" }
         let path = "/" + trimmed.replacingOccurrences(of: "-", with: "/")
         return path
-    }
-
-    private func read(url: URL, from offset: Int, length: Int) -> Data {
-        guard length > 0, let handle = try? FileHandle(forReadingFrom: url) else { return Data() }
-        defer { try? handle.close() }
-        do {
-            try handle.seek(toOffset: UInt64(offset))
-            return try handle.read(upToCount: length) ?? Data()
-        } catch {
-            return Data()
-        }
     }
 
     // MARK: - Search

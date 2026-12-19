@@ -9089,6 +9089,56 @@
         }
       }
     },
+    "Legacy v3 session": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版 v3 会话"
+          }
+        }
+      }
+    },
+    "New v4 session": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建 v4 会话"
+          }
+        }
+      }
+    },
+    "Session format v3 is unsupported by pi-rs": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pi-rs 不支持旧版 v3 会话格式"
+          }
+        }
+      }
+    },
+    "Skipped opening a legacy v3 session": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拦截打开旧版 v3 会话"
+          }
+        }
+      }
+    },
+    "“%@” uses the legacy v3 format, which pi-rs cannot resume. The file remains untouched on disk. Start a new v4 session to continue working in this project.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” 使用旧版 v3 格式，pi-rs 无法继续对话。原文件已原样保留在磁盘上，你可以新建 v4 会话继续在此项目中工作。"
+          }
+        }
+      }
+    },
     "The legacy trust lock directory at %@ is not empty. Move its contents before trying again.": {
       "localizations": {
         "zh-Hans": {

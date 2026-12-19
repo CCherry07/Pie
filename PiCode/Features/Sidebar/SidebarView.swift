@@ -782,6 +782,16 @@ struct SessionRow: View {
                     .opacity(SidebarStyle.rowTextOpacity)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
+                if session.formatVersion == .legacyV3 {
+                    Text(verbatim: "v3")
+                        .font(SidebarStyle.captionFont)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(.quaternary, in: Capsule())
+                        .accessibilityLabel("Legacy v3 session")
+                }
+
                 if session.isPinned {
                     HugeIcon(name: "bookmark-02")
                         .imageScale(.small)

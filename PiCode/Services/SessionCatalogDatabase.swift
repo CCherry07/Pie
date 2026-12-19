@@ -56,6 +56,8 @@ final class SessionCatalogDatabase: @unchecked Sendable {
 
     // MARK: - Connection
 
+    private static let schemaVersion: Int32 = 2
+
     private func open() {
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
@@ -70,12 +72,104 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         database = handle
         execute("PRAGMA journal_mode=WAL;")
         execute("PRAGMA synchronous=NORMAL;")
+        migrateIfNeeded()
         execute(Self.schema)
+    }
+
+    private func migrateIfNeeded() {
+        let currentVersion = queryUserVersion()
+        let sessionsExists = tableExists("sessions")
+        let hasFormatColumn = sessionsExists && tableHasColumn("format_version", in: "sessions")
+        guard currentVersion < Self.schemaVersion || (sessionsExists && !hasFormatColumn) else { return }
+
+        if sessionsExists {
+            rebuildSessionsTable()
+        }
+        execute("PRAGMA user_version = \(Self.schemaVersion);")
+    }
+
+    private func rebuildSessionsTable() {
+        let requiredLegacyColumns: Set<String> = [
+            "id", "session_id", "file_path", "name", "cwd", "created_at", "updated_at",
+            "message_count", "first_user_message", "parent_session", "harness_id", "is_pinned"
+        ]
+        let existingColumns = tableColumns("sessions")
+        if requiredLegacyColumns.isSubset(of: existingColumns) {
+            let formatExpr = existingColumns.contains("format_version")
+                ? "COALESCE(NULLIF(format_version, ''), 'unknown')"
+                : "'unknown'"
+            let rebuildSQL = """
+                BEGIN IMMEDIATE;
+                ALTER TABLE sessions RENAME TO sessions_legacy;
+                \(Self.sessionsTableSQL)
+                INSERT INTO sessions
+                (id, session_id, file_path, name, cwd, created_at, updated_at, message_count,
+                 first_user_message, parent_session, harness_id, is_pinned, format_version)
+                SELECT id, session_id, file_path, name, cwd, created_at, updated_at, message_count,
+                       first_user_message, parent_session, COALESCE(NULLIF(harness_id, ''), 'pi'),
+                       is_pinned, \(formatExpr)
+                FROM sessions_legacy;
+                DROP TABLE sessions_legacy;
+                COMMIT;
+                """
+            if executeOK(rebuildSQL) {
+                return
+            }
+            execute("ROLLBACK;")
+        }
+        execute("DROP TABLE IF EXISTS sessions_legacy;")
+        execute("DROP TABLE IF EXISTS sessions;")
+        execute("DROP TABLE IF EXISTS projects;")
     }
 
     private func execute(_ sql: String) {
         guard let database else { return }
         sqlite3_exec(database, sql, nil, nil, nil)
+    }
+
+    private func executeOK(_ sql: String) -> Bool {
+        guard let database else { return false }
+        return sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK
+    }
+
+    private func queryUserVersion() -> Int32 {
+        guard let database else { return 0 }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "PRAGMA user_version;", -1, &statement, nil) == SQLITE_OK else {
+            return 0
+        }
+        defer { sqlite3_finalize(statement) }
+        return sqlite3_step(statement) == SQLITE_ROW ? sqlite3_column_int(statement, 0) : 0
+    }
+
+    private func tableExists(_ name: String) -> Bool {
+        guard let database else { return false }
+        let sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1;"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, name)
+        return sqlite3_step(statement) == SQLITE_ROW
+    }
+
+    private func tableHasColumn(_ column: String, in table: String) -> Bool {
+        tableColumns(table).contains(column)
+    }
+
+    private func tableColumns(_ table: String) -> Set<String> {
+        guard let database else { return [] }
+        var columns = Set<String>()
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "PRAGMA table_info(\(table));", -1, &statement, nil) == SQLITE_OK else {
+            return []
+        }
+        defer { sqlite3_finalize(statement) }
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let name = text(statement, 1) {
+                columns.insert(name)
+            }
+        }
+        return columns
     }
 
     // MARK: - Loading
@@ -85,7 +179,8 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         var refs: [SessionRef] = []
         let sql = """
             SELECT id, session_id, file_path, name, cwd, created_at, updated_at,
-                   message_count, first_user_message, parent_session, harness_id, is_pinned
+                   message_count, first_user_message, parent_session, harness_id, is_pinned,
+                   format_version
             FROM sessions;
             """
         var statement: OpaquePointer?
@@ -105,6 +200,7 @@ final class SessionCatalogDatabase: @unchecked Sendable {
             } else {
                 resolvedHarness = .pi
             }
+            let formatVersion = text(statement, 12).flatMap(SessionFormatVersion.init(rawValue:)) ?? .unknown
             refs.append(SessionRef(
                 id: id,
                 sessionId: text(statement, 1),
@@ -117,7 +213,8 @@ final class SessionCatalogDatabase: @unchecked Sendable {
                 firstUserMessage: text(statement, 8),
                 parentSession: text(statement, 9),
                 isPinned: sqlite3_column_int(statement, 11) != 0,
-                harnessID: resolvedHarness
+                harnessID: resolvedHarness,
+                formatVersion: formatVersion
             ))
         }
 
@@ -186,8 +283,8 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         let sql = """
             INSERT OR REPLACE INTO sessions
             (id, session_id, file_path, name, cwd, created_at, updated_at, message_count,
-             first_user_message, parent_session, harness_id, is_pinned)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+             first_user_message, parent_session, harness_id, is_pinned, format_version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return }
@@ -209,6 +306,7 @@ final class SessionCatalogDatabase: @unchecked Sendable {
                 bind(statement, 10, session.parentSession)
                 bind(statement, 11, session.harnessID.rawValue)
                 bind(statement, 12, session.isPinned ? 1 : 0)
+                bind(statement, 13, session.formatVersion.rawValue)
                 sqlite3_step(statement)
             }
         }
@@ -260,7 +358,7 @@ final class SessionCatalogDatabase: @unchecked Sendable {
 
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    private static let schema = """
+    private static let sessionsTableSQL = """
         CREATE TABLE IF NOT EXISTS sessions (
             id TEXT PRIMARY KEY,
             session_id TEXT,
@@ -273,8 +371,13 @@ final class SessionCatalogDatabase: @unchecked Sendable {
             first_user_message TEXT,
             parent_session TEXT,
             harness_id TEXT NOT NULL,
-            is_pinned INTEGER NOT NULL DEFAULT 0
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            format_version TEXT NOT NULL DEFAULT 'unknown'
         );
+        """
+
+    private static let schema = """
+        \(sessionsTableSQL)
         CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
         CREATE TABLE IF NOT EXISTS projects (
             path TEXT PRIMARY KEY,
