@@ -2,29 +2,77 @@
 //  ComposerTextView.swift
 //  PiCode
 //
-//  AppKit-backed plain-text editor for the composer.
+//  AppKit STTextView-backed plain-text editor for the composer.
 //
-//  AppKit is used instead of SwiftUI's TextField/TextEditor because the send key,
-//  suggestion navigation, and Escape behavior must be decided before the text
-//  system inserts anything — exactly what `doCommandBy` provides.
+//  STTextView (TextKit 2) provides modern viewport layout, plugin hooks, and
+//  exact NSTextInputClient control while letting us arbitrate IME composition,
+//  suggestions, send chords, paste payloads, and programmatic range replacement
+//  before the text system mutates text.
 //
 
 import AppKit
+import STTextView
 import SwiftUI
 
+/// Snapshot of the composer text and caret screen geometry for floating overlays.
+@MainActor
+struct ComposerCaretContext: @MainActor Equatable {
+    var text: String
+    var utf16Offset: Int
+    var caretScreenRect: NSRect
+    weak var window: NSWindow?
+
+    static func == (lhs: ComposerCaretContext, rhs: ComposerCaretContext) -> Bool {
+        lhs.text == rhs.text
+            && lhs.utf16Offset == rhs.utf16Offset
+            && lhs.caretScreenRect == rhs.caretScreenRect
+            && lhs.window === rhs.window
+    }
+}
+
+/// Request to replace a UTF-16 range inside the editor while keeping undo coherent.
+struct ComposerRangeReplacement: Equatable, Sendable {
+    var id: UUID
+    var utf16Range: NSRange
+    var insertion: String
+
+    init(id: UUID = UUID(), utf16Range: NSRange, insertion: String) {
+        self.id = id
+        self.utf16Range = utf16Range
+        self.insertion = insertion
+    }
+}
+
+/// Structured representation of a pasteboard operation intercepted by the editor.
+struct ComposerPastePayload: Equatable, Sendable {
+    var fileURLs: [URL]
+    var imageData: Data?
+    var plainText: String?
+    var forcePlainText: Bool
+
+    init(
+        fileURLs: [URL] = [],
+        imageData: Data? = nil,
+        plainText: String? = nil,
+        forcePlainText: Bool = false
+    ) {
+        self.fileURLs = fileURLs
+        self.imageData = imageData
+        self.plainText = plainText
+        self.forcePlainText = forcePlainText
+    }
+}
+
 struct ComposerTextView: NSViewRepresentable {
-    /// Where the text actually starts inside the view, exposed so the placeholder
-    /// overlay can put itself on exactly the same spot without a magic number.
+    /// Insets around the scrollable text view content so the placeholder and
+    /// real text share the exact same coordinate origin.
     static let textInset = NSSize(width: 2, height: 2)
 
     /// Same size as the transcript content and the sidebar menu — the app's one
-    /// reading size (`Typography.baseSize`), so the box you type into and the words
-    /// you are answering are set at the same scale.
+    /// reading size (`Typography.baseSize`).
     static let fontSize: CGFloat = Typography.baseSize
 
-    /// The composer box follows the appearance (`AppTheme.composerFill`): a dark
-    /// grey box in the dark one, a white box in the light one. The text, caret
-    /// and placeholder resolve per appearance to match it.
+    /// Adaptive colors matching `AppTheme.composerFill` in light and dark mode.
     static let textColor = adaptive(
         dark: NSColor(red: 0.92, green: 0.92, blue: 0.93, alpha: 1),
         light: NSColor(white: 0.1, alpha: 1)
@@ -41,21 +89,14 @@ struct ComposerTextView: NSViewRepresentable {
         }
     }
 
-    /// How many lines the box always shows, and how many it shows before it
-    /// scrolls instead of growing any further. The composer floats over the
-    /// transcript (§6), so its ceiling is deliberately low: two lines is the
-    /// floor that keeps the box from collapsing to a sliver, six is the most of
-    /// the conversation it may cover as a prompt grows.
+    /// Two lines always visible, six before scrolling takes over.
     static let minimumLines = 2
     static let maximumLines = 6
 
-    /// One line of this view's own font, as AppKit lays it out. Derived rather
-    /// than hardcoded: the font is what decides it, and a metric that silently
-    /// stops matching the font is how a "two line" box ends up showing one and a
-    /// half lines.
+    /// Single-line height derived from the editor font itself.
     static let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: .systemFont(ofSize: fontSize)))
 
-    /// The height this view needs to show `lines` lines, insets included.
+    /// Height required to display `lines` lines including vertical insets.
     static func height(forLines lines: Int) -> CGFloat {
         CGFloat(lines) * lineHeight + textInset.height * 2
     }
@@ -70,178 +111,317 @@ struct ComposerTextView: NSViewRepresentable {
     var onSend: () -> Void
     var onFollowUp: () -> Void
     var onEscape: () -> Void
+    var onDismissSuggestions: (() -> Void)? = nil
     var onMoveSuggestion: (Int) -> Void
     var onAcceptSuggestion: () -> Void
 
-    @MainActor
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        /// Command-Return does not reach a text view as a newline command at all
-        /// — measured, it arrives as `noop:`, a selector AppKit does not declare
-        /// in its headers. It is matched by name, and if a future macOS stops
-        /// sending it we simply fall through and do nothing, which is what
-        /// `noop:` means anyway.
-        private static let noopSelector = Selector(("noop:"))
+    var onCaretContextChange: ((ComposerCaretContext) -> Void)? = nil
+    var onPastePayload: ((ComposerPastePayload) -> Bool)? = nil
+    var pendingReplacement: Binding<ComposerRangeReplacement?> = .constant(nil)
+    var plugins: [any STPlugin] = []
 
+    @MainActor
+    final class Coordinator: NSObject, STTextViewDelegate {
         var parent: ComposerTextView
-        weak var textView: NSTextView?
+        weak var textView: ComposerSTTextView?
         var lastFocusTick = 0
+        var lastAppliedReplacementID: UUID?
+        var pendingTextSync: String?
         var isProgrammaticChange = false
 
         init(parent: ComposerTextView) {
             self.parent = parent
         }
 
-        func textDidChange(_ notification: Notification) {
-            guard !isProgrammaticChange, let textView else { return }
-            parent.text = textView.string
-        }
-
-        /// Which modifiers are down *now*. The selector alone cannot answer this:
-        /// a plain text view reports Shift-Return as plain `insertNewline:` and
-        /// Command-Return as `noop:`, so the modifiers are the only reliable
-        /// signal. `Tools/SmokeTest/run-composer.sh` pins this table down.
-        private var currentModifiers: NSEvent.ModifierFlags {
-            (NSApp.currentEvent?.modifierFlags ?? []).intersection(.deviceIndependentFlagsMask)
-        }
-
-        func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            switch selector {
-            case #selector(NSResponder.insertNewline(_:)),
-                 #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)),
-                 Coordinator.noopSelector:
-                if parent.suggestionsActive {
-                    parent.onAcceptSuggestion()
-                    return true
+        nonisolated func textViewDidChangeText(_ notification: Notification) {
+            MainActor.assumeIsolated {
+                guard let textView else { return }
+                textView.updatePlaceholderVisibility()
+                guard !isProgrammaticChange else { return }
+                pendingTextSync = nil
+                let updatedText = textView.text ?? ""
+                if parent.text != updatedText {
+                    parent.text = updatedText
                 }
-
-                let modifiers = currentModifiers
-                if modifiers.contains(.option) {
-                    parent.onFollowUp()
-                    return true
-                }
-                // Shift always means "add a line", in both send-key modes.
-                if modifiers.contains(.shift) { return false }
-
-                switch parent.sendKey {
-                case .returnKey where !modifiers.contains(.command):
-                    parent.onSend()
-                    return true
-                case .commandReturn where modifiers.contains(.command):
-                    parent.onSend()
-                    return true
-                default:
-                    // The chord that does not send adds a line. Command-Return
-                    // reaches us as `noop:`, which would otherwise do nothing.
-                    if selector == Coordinator.noopSelector {
-                        textView.insertNewline(nil)
-                        return true
-                    }
-                    return false
-                }
-
-            case #selector(NSResponder.cancelOperation(_:)):
-                parent.onEscape()
-                return true
-
-            case #selector(NSResponder.moveUp(_:)):
-                guard parent.suggestionsActive else { return false }
-                parent.onMoveSuggestion(-1)
-                return true
-
-            case #selector(NSResponder.moveDown(_:)):
-                guard parent.suggestionsActive else { return false }
-                parent.onMoveSuggestion(1)
-                return true
-
-            case #selector(NSResponder.deleteBackward(_:)):
-                return false
-
-            default:
-                return false
+                emitCaretContext(for: textView)
             }
         }
 
+        nonisolated func textViewDidChangeSelection(_ notification: Notification) {
+            MainActor.assumeIsolated {
+                guard let textView else { return }
+                textView.updatePlaceholderVisibility()
+                guard !isProgrammaticChange else { return }
+                emitCaretContext(for: textView)
+            }
+        }
+
+        func handleAction(_ action: ComposerKeyAction) {
+            switch action {
+            case .send:
+                parent.onSend()
+            case .followUp:
+                parent.onFollowUp()
+            case .acceptSuggestion:
+                parent.onAcceptSuggestion()
+            case .moveSuggestion(let delta):
+                parent.onMoveSuggestion(delta)
+            case .dismissSuggestions:
+                if let onDismissSuggestions = parent.onDismissSuggestions {
+                    onDismissSuggestions()
+                } else {
+                    parent.onEscape()
+                }
+            case .escape:
+                parent.onEscape()
+            case .passThrough, .insertNewline:
+                break
+            }
+        }
+
+        func handlePastePayload(_ payload: ComposerPastePayload) -> Bool {
+            parent.onPastePayload?(payload) ?? false
+        }
+
+        func applyPendingReplacement(_ replacement: ComposerRangeReplacement, to textView: ComposerSTTextView) {
+            lastAppliedReplacementID = replacement.id
+
+            let current = textView.text ?? ""
+            let utf16Length = (current as NSString).length
+            let start = max(0, min(replacement.utf16Range.location, utf16Length))
+            let end = max(start, min(replacement.utf16Range.location + max(0, replacement.utf16Range.length), utf16Length))
+            let clampedRange = NSRange(location: start, length: end - start)
+
+            guard let textRange = NSTextRange(clampedRange, in: textView.textContentManager) else {
+                clearPendingReplacement(id: replacement.id)
+                return
+            }
+
+            isProgrammaticChange = true
+            textView.breakUndoCoalescing()
+            textView.replaceCharacters(in: textRange, with: replacement.insertion)
+            textView.breakUndoCoalescing()
+
+            let updatedText = textView.text ?? ""
+            let updatedLength = (updatedText as NSString).length
+            let newCaret = min(clampedRange.location + (replacement.insertion as NSString).length, updatedLength)
+            textView.textSelection = NSRange(location: newCaret, length: 0)
+            textView.updatePlaceholderVisibility()
+            isProgrammaticChange = false
+            pendingTextSync = updatedText
+
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self else { return }
+                if self.pendingTextSync == updatedText {
+                    if self.parent.text != updatedText {
+                        self.parent.text = updatedText
+                    }
+                    self.pendingTextSync = nil
+                }
+                if self.parent.pendingReplacement.wrappedValue?.id == replacement.id {
+                    self.parent.pendingReplacement.wrappedValue = nil
+                }
+                if let textView {
+                    self.emitCaretContext(for: textView)
+                }
+            }
+        }
+
+        private func clearPendingReplacement(id: UUID) {
+            if parent.pendingReplacement.wrappedValue?.id == id {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.parent.pendingReplacement.wrappedValue?.id == id else { return }
+                    self.parent.pendingReplacement.wrappedValue = nil
+                }
+            }
+        }
+
+        func emitCaretContext(for textView: ComposerSTTextView) {
+            guard let callback = parent.onCaretContextChange else { return }
+            let currentText = textView.text ?? ""
+            let utf16Length = (currentText as NSString).length
+            let selected = textView.selectedRange()
+            let rawOffset = selected.location == NSNotFound ? 0 : selected.location
+            let clampedOffset = max(0, min(rawOffset, utf16Length))
+            let rect = Self.caretScreenRect(for: textView, utf16Offset: clampedOffset, utf16Length: utf16Length)
+            callback(ComposerCaretContext(
+                text: currentText,
+                utf16Offset: clampedOffset,
+                caretScreenRect: rect,
+                window: textView.window
+            ))
+        }
+
+        private static func caretScreenRect(
+            for textView: STTextView,
+            utf16Offset: Int,
+            utf16Length: Int
+        ) -> NSRect {
+            guard let window = textView.window else { return .zero }
+            let tlm = textView.textLayoutManager
+            let tcm = textView.textContentManager
+            let clamped = max(0, min(utf16Offset, utf16Length))
+            let fallbackLocal = NSRect(
+                x: textView.textContainer.lineFragmentPadding,
+                y: 0,
+                width: 1,
+                height: ComposerTextView.lineHeight
+            )
+
+            guard let location = tcm.location(tcm.documentRange.location, offsetBy: clamped)
+                    ?? tlm.documentRange.location as (any NSTextLocation)? else {
+                return window.convertToScreen(textView.convert(fallbackLocal, to: nil))
+            }
+            let textRange = NSTextRange(location: location)
+
+            tlm.ensureLayout(for: textRange)
+            var segmentRect: NSRect = .zero
+            tlm.enumerateTextSegments(in: textRange, type: .standard, options: .rangeNotRequired) { _, rect, _, _ in
+                segmentRect = rect
+                return false
+            }
+
+            if segmentRect == .zero {
+                segmentRect = fallbackLocal
+            } else if segmentRect.height <= 0 {
+                segmentRect.size.height = ComposerTextView.lineHeight
+            }
+            return window.convertToScreen(textView.convert(segmentRect, to: nil))
+        }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
 
-    /// The height the editor actually wants: as many lines as are in it, held
-    /// between `minimumLines` and `maximumLines`.
-    ///
-    /// Without this the view reports no size of its own and SwiftUI hands it the
-    /// largest height allowed, so the box was always as tall as `maxHeight` —
-    /// measured, a one-line prompt sat in a 220pt box (see §10).
-    ///
-    /// The text container is deliberately left alone here. Setting its size inside
-    /// this call (to "make sure" the width is current) invalidates layout while
-    /// SwiftUI is asking, and the heights come back stale: measured, a three-line
-    /// prompt reported its one-line height and the box collapsed as you typed.
-    /// `widthTracksTextView` already keeps the container the right width.
+    /// Computes the desired editor height from TextKit 2 layout fragments without
+    /// mutating `textContainer.size` during SwiftUI's layout pass.
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
-        guard let textView = nsView.documentView as? NSTextView,
-              let container = textView.textContainer,
-              let layout = textView.layoutManager else { return nil }
-        layout.ensureLayout(for: container)
-        let used = layout.usedRect(for: container).height
-        let height = min(max(used + Self.textInset.height * 2, Self.height(forLines: Self.minimumLines)),
-                         Self.height(forLines: Self.maximumLines))
+        guard let textView = nsView.documentView as? STTextView else { return nil }
+        let tlm = textView.textLayoutManager
+        let docRange = tlm.documentRange
+        let utf16Count = ((textView.text ?? "") as NSString).length
+
+        var usedHeight: CGFloat = 0
+        if utf16Count == 0 {
+            usedHeight = Self.lineHeight
+        } else if utf16Count <= 20_000 {
+            tlm.ensureLayout(for: docRange)
+            tlm.enumerateTextLayoutFragments(
+                from: docRange.location,
+                options: [.ensuresLayout, .ensuresExtraLineFragment]
+            ) { fragment in
+                usedHeight = max(usedHeight, fragment.layoutFragmentFrame.maxY)
+                return true
+            }
+        } else {
+            let endRange = NSTextRange(location: docRange.endLocation)
+            tlm.ensureLayout(for: endRange)
+            usedHeight = tlm.usageBoundsForTextContainer.maxY
+        }
+
+        let minHeight = Self.height(forLines: Self.minimumLines)
+        let maxHeight = Self.height(forLines: Self.maximumLines)
+        let height = min(max(usedHeight + Self.textInset.height * 2, minHeight), maxHeight)
         return CGSize(width: proposal.width ?? nsView.frame.width, height: height)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = ComposerSTTextView.scrollableTextView()
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets(
+            top: Self.textInset.height,
+            left: Self.textInset.width,
+            bottom: Self.textInset.height,
+            right: Self.textInset.width
+        )
 
-        let textView = PlaceholderTextView()
+        guard let textView = scrollView.documentView as? ComposerSTTextView else {
+            return scrollView
+        }
+
+        textView.textDelegate = context.coordinator
         textView.placeholder = placeholder
         textView.placeholderColor = Self.placeholderColor
-        textView.delegate = context.coordinator
-        textView.isRichText = false
+        textView.sendKey = sendKey
+        textView.isSuggestionsActive = suggestionsActive
+        textView.onKeyAction = { [weak coordinator = context.coordinator] action in
+            coordinator?.handleAction(action)
+        }
+        textView.onPastePayload = { [weak coordinator = context.coordinator] payload in
+            coordinator?.handlePastePayload(payload) ?? false
+        }
+
+        textView.backgroundColor = nil
         textView.allowsUndo = true
+        textView.usesFontPanel = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isAutomaticTextCompletionEnabled = false
         textView.isContinuousSpellCheckingEnabled = false
+        textView.isGrammarCheckingEnabled = false
         textView.font = .systemFont(ofSize: Self.fontSize)
+        textView.syncPlaceholderAppearance()
         textView.textColor = Self.textColor
         textView.insertionPointColor = Self.caretColor
-        textView.textContainerInset = Self.textInset
-        textView.drawsBackground = false
-        textView.string = text
         textView.isEditable = isEnabled
         textView.isSelectable = true
-        textView.usesFindBar = false
 
-        // Pi's composer accepts plain text; newlines and paths are literal.
-        textView.textContainer?.widthTracksTextView = true
+        // Plain-text composer: wrap horizontally to the clip view width and grow vertically.
         textView.isHorizontallyResizable = false
         textView.isVerticallyResizable = true
-        textView.autoresizingMask = [.width]
 
-        scrollView.documentView = textView
+        context.coordinator.isProgrammaticChange = true
+        textView.text = text
+        let initialLength = (text as NSString).length
+        textView.textSelection = NSRange(location: initialLength, length: 0)
+        textView.updatePlaceholderVisibility()
+        context.coordinator.isProgrammaticChange = false
+
+        for plugin in plugins {
+            textView.addPlugin(plugin)
+        }
+
         context.coordinator.textView = textView
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
-        guard let textView = scrollView.documentView as? NSTextView else { return }
+        guard let textView = scrollView.documentView as? ComposerSTTextView else { return }
 
-        (textView as? PlaceholderTextView)?.placeholder = placeholder
+        textView.placeholder = placeholder
+        textView.placeholderColor = Self.placeholderColor
+        textView.sendKey = sendKey
+        textView.isSuggestionsActive = suggestionsActive
         textView.isEditable = isEnabled
 
-        if textView.string != text {
+        if let replacement = pendingReplacement.wrappedValue,
+           replacement.id != context.coordinator.lastAppliedReplacementID {
+            context.coordinator.applyPendingReplacement(replacement, to: textView)
+        } else if let pendingTextSync = context.coordinator.pendingTextSync {
+            if text == pendingTextSync {
+                context.coordinator.pendingTextSync = nil
+            }
+            textView.updatePlaceholderVisibility()
+        } else if (textView.text ?? "") != text {
             context.coordinator.isProgrammaticChange = true
             let selected = textView.selectedRange()
-            textView.string = text
+            let previousLocation = selected.location == NSNotFound ? 0 : selected.location
+            textView.text = text
             let limit = (text as NSString).length
-            textView.setSelectedRange(NSRange(location: min(selected.location, limit), length: 0))
+            textView.textSelection = NSRange(location: min(previousLocation, limit), length: 0)
+            textView.updatePlaceholderVisibility()
             context.coordinator.isProgrammaticChange = false
+            context.coordinator.emitCaretContext(for: textView)
+        } else {
+            textView.updatePlaceholderVisibility()
         }
 
         if context.coordinator.lastFocusTick != focusTick {
@@ -253,26 +433,293 @@ struct ComposerTextView: NSViewRepresentable {
     }
 }
 
-/// The composer's text view, with the placeholder drawn in the text system's own
-/// coordinates. A SwiftUI `Text` overlaid on the editor lays its first line out
-/// separately from the text view, so the two never quite shared a baseline; this
-/// draws from the same container origin the real text uses, which makes them the
-/// same line by construction.
-private final class PlaceholderTextView: NSTextView {
-    var placeholder: String = ""
-    var placeholderColor: NSColor = ComposerTextView.placeholderColor
+/// Custom `STTextView` subclass enforcing IME-first key arbitration, plain-text
+/// paste interception, and baseline-aligned placeholder rendering.
+@MainActor
+final class ComposerSTTextView: STTextView {
+    private static let noopSelector = Selector(("noop:"))
+
+    var placeholder: String = "" {
+        didSet {
+            placeholderView.text = placeholder
+            updatePlaceholderVisibility()
+        }
+    }
+
+    var placeholderColor: NSColor = ComposerTextView.placeholderColor {
+        didSet {
+            placeholderView.color = placeholderColor
+        }
+    }
+
+    var sendKey: PreferencesStore.SendKey = .returnKey
+    var isSuggestionsActive: Bool = false
+    var onKeyAction: ((ComposerKeyAction) -> Void)?
+    var onPastePayload: ((ComposerPastePayload) -> Bool)?
+
+    private let placeholderView = PlaceholderOverlayView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupPlaceholder()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupPlaceholder() {
+        syncPlaceholderAppearance()
+        placeholderView.text = placeholder
+        addSubview(placeholderView)
+        updatePlaceholderVisibility()
+    }
+
+    func syncPlaceholderAppearance() {
+        placeholderView.font = font
+        placeholderView.color = placeholderColor
+    }
+
+    override func layout() {
+        super.layout()
+        let padding = textContainer.lineFragmentPadding
+        placeholderView.frame = NSRect(
+            x: padding,
+            y: 0,
+            width: max(0, bounds.width - padding * 2),
+            height: ComposerTextView.lineHeight
+        )
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        placeholderView.needsDisplay = true
+        needsDisplay = true
+    }
+
+    func updatePlaceholderVisibility() {
+        let isEmpty = (text ?? "").isEmpty
+        placeholderView.isHidden = !isEmpty || hasMarkedText() || placeholder.isEmpty
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        updatePlaceholderVisibility()
+    }
+
+    // MARK: - Keyboard & IME arbitration
+
+    override func keyDown(with event: NSEvent) {
+        guard isEditable else {
+            super.keyDown(with: event)
+            return
+        }
+
+        // Strict IME priority: never intercept while composition is active.
+        if hasMarkedText() {
+            super.keyDown(with: event)
+            return
+        }
+
+        let action = ComposerKeyArbitrator.resolve(
+            key: Self.composerKeyEvent(from: event),
+            hasMarkedText: false,
+            suggestionsActive: isSuggestionsActive,
+            sendKey: sendKey
+        )
+
+        switch action {
+        case .passThrough:
+            super.keyDown(with: event)
+        case .insertNewline:
+            insertNewline(nil)
+        case .send, .followUp, .acceptSuggestion, .moveSuggestion, .dismissSuggestions, .escape:
+            onKeyAction?(action)
+        }
+    }
+
+    override func doCommand(by selector: Selector) {
+        guard isEditable else {
+            super.doCommand(by: selector)
+            return
+        }
+
+        if hasMarkedText() {
+            super.doCommand(by: selector)
+            return
+        }
+
+        guard let key = Self.composerKey(from: selector) else {
+            super.doCommand(by: selector)
+            return
+        }
+
+        let modifiers = Self.composerModifiers(from: NSApp.currentEvent?.modifierFlags ?? [])
+        let action = ComposerKeyArbitrator.resolve(
+            key: ComposerKeyEvent(key: key, modifiers: modifiers),
+            hasMarkedText: false,
+            suggestionsActive: isSuggestionsActive,
+            sendKey: sendKey
+        )
+
+        switch action {
+        case .passThrough:
+            super.doCommand(by: selector)
+        case .insertNewline:
+            insertNewline(nil)
+        case .send, .followUp, .acceptSuggestion, .moveSuggestion, .dismissSuggestions, .escape:
+            onKeyAction?(action)
+        }
+    }
+
+    private static func composerKeyEvent(from event: NSEvent) -> ComposerKeyEvent {
+        let key: ComposerKeyEvent.Key
+        switch event.keyCode {
+        case 36, 76:
+            key = .returnKey
+        case 48:
+            key = .tab
+        case 53:
+            key = .escape
+        case 126:
+            key = .upArrow
+        case 125:
+            key = .downArrow
+        default:
+            key = .other
+        }
+        return ComposerKeyEvent(key: key, modifiers: composerModifiers(from: event.modifierFlags))
+    }
+
+    private static func composerKey(from selector: Selector) -> ComposerKeyEvent.Key? {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)),
+             #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            return .returnKey
+        case noopSelector:
+            guard let code = NSApp.currentEvent?.keyCode, code == 36 || code == 76 else {
+                return nil
+            }
+            return .returnKey
+        case #selector(NSResponder.insertTab(_:)),
+             #selector(NSResponder.insertTabIgnoringFieldEditor(_:)):
+            return .tab
+        case #selector(NSResponder.cancelOperation(_:)):
+            return .escape
+        case #selector(NSResponder.moveUp(_:)):
+            return .upArrow
+        case #selector(NSResponder.moveDown(_:)):
+            return .downArrow
+        default:
+            return nil
+        }
+    }
+
+    private static func composerModifiers(from flags: NSEvent.ModifierFlags) -> ComposerKeyEvent.Modifiers {
+        let deviceFlags = flags.intersection(.deviceIndependentFlagsMask)
+        var modifiers: ComposerKeyEvent.Modifiers = []
+        if deviceFlags.contains(.shift) { modifiers.insert(.shift) }
+        if deviceFlags.contains(.option) { modifiers.insert(.option) }
+        if deviceFlags.contains(.command) { modifiers.insert(.command) }
+        return modifiers
+    }
+
+    // MARK: - Paste interception
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isEditable,
+              event.type == .keyDown,
+              event.charactersIgnoringModifiers?.lowercased() == "v" else {
+            return super.performKeyEquivalent(with: event)
+        }
+
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if modifiers == [.command] {
+            if handlePaste(forcePlainText: false) {
+                return true
+            }
+        } else if modifiers == [.command, .option, .shift] {
+            if handlePaste(forcePlainText: true) {
+                return true
+            }
+        }
+
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func paste(_ sender: Any?) {
+        guard isEditable else { return }
+        if handlePaste(forcePlainText: false) { return }
+        super.pasteAsPlainText(sender)
+    }
+
+    override func pasteAsPlainText(_ sender: Any?) {
+        guard isEditable else { return }
+        if handlePaste(forcePlainText: true) { return }
+        super.pasteAsPlainText(sender)
+    }
+
+    override func pasteAsRichText(_ sender: Any?) {
+        pasteAsPlainText(sender)
+    }
+
+    private func handlePaste(forcePlainText: Bool) -> Bool {
+        guard let onPastePayload else { return false }
+        let payload = Self.makePastePayload(from: NSPasteboard.general, forcePlainText: forcePlainText)
+        return onPastePayload(payload)
+    }
+
+    private static func makePastePayload(from pasteboard: NSPasteboard, forcePlainText: Bool) -> ComposerPastePayload {
+        let fileURLs = (pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL]) ?? []
+
+        let imageData: Data?
+        if fileURLs.isEmpty && !forcePlainText {
+            imageData = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff)
+        } else {
+            imageData = nil
+        }
+
+        let plainText = pasteboard.string(forType: .string)
+        return ComposerPastePayload(
+            fileURLs: fileURLs,
+            imageData: imageData,
+            plainText: plainText,
+            forcePlainText: forcePlainText
+        )
+    }
+}
+
+/// Non-hit-testable overlay drawing the placeholder at the exact origin where
+/// TextKit 2 renders the first line fragment.
+private final class PlaceholderOverlayView: NSView {
+    var text: String = "" {
+        didSet { needsDisplay = true }
+    }
+
+    var font: NSFont = .systemFont(ofSize: ComposerTextView.fontSize) {
+        didSet { needsDisplay = true }
+    }
+
+    var color: NSColor = ComposerTextView.placeholderColor {
+        didSet { needsDisplay = true }
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
 
     override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        guard string.isEmpty, !placeholder.isEmpty else { return }
+        guard !text.isEmpty else { return }
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: font ?? NSFont.systemFont(ofSize: ComposerTextView.fontSize),
-            .foregroundColor: placeholderColor
+            .font: font,
+            .foregroundColor: color
         ]
-        let origin = textContainerOrigin
-        // Real glyphs start one `lineFragmentPadding` inside the container, so the
-        // placeholder has to as well or it hangs left of the text it stands in for.
-        let x = origin.x + (textContainer?.lineFragmentPadding ?? 0)
-        (placeholder as NSString).draw(at: NSPoint(x: x, y: origin.y), withAttributes: attributes)
+        (text as NSString).draw(at: .zero, withAttributes: attributes)
     }
 }

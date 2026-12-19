@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		04C124823057E23900CFC5C2 /* STTextView in Frameworks */ = {isa = PBXBuildFile; productRef = 04C124813057E23900CFC5C2 /* STTextView */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		04C124633057E23700CFC5C2 /* Pie.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pie.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -23,6 +27,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				04C124823057E23900CFC5C2 /* STTextView in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -65,6 +70,7 @@
 			);
 			name = PiCode;
 			packageProductDependencies = (
+				04C124813057E23900CFC5C2 /* STTextView */,
 			);
 			productName = PiCode;
 			productReference = 04C124633057E23700CFC5C2 /* Pie.app */;
@@ -95,6 +101,9 @@
 			);
 			mainGroup = 04C1245A3057E23600CFC5C2;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				04C124803057E23900CFC5C2 /* XCRemoteSwiftPackageReference "STTextView" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 04C124643057E23700CFC5C2 /* Products */;
 			projectDirPath = "";
@@ -331,6 +340,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		04C124803057E23900CFC5C2 /* XCRemoteSwiftPackageReference "STTextView" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/krzyzanowskim/STTextView";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.4.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		04C124813057E23900CFC5C2 /* STTextView */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 04C124803057E23900CFC5C2 /* XCRemoteSwiftPackageReference "STTextView" */;
+			productName = STTextView;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 04C1245B3057E23600CFC5C2 /* Project object */;
 }

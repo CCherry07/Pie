@@ -168,6 +168,7 @@ struct ComposerView: View {
                 onSend: { send() },
                 onFollowUp: { send(delivery: .followUp) },
                 onEscape: handleEscape,
+                onDismissSuggestions: dismissSuggestions,
                 onMoveSuggestion: moveSuggestion,
                 onAcceptSuggestion: acceptCurrentSuggestion
             )
@@ -417,8 +418,7 @@ struct ComposerView: View {
 
     private func handleEscape() {
         if !suggestions.isEmpty {
-            text = suggestionContextCleared()
-            fileMatches = []
+            dismissSuggestions()
             return
         }
         if controller.hasPendingWork {
@@ -427,6 +427,12 @@ struct ComposerView: View {
                 text = controller.drafts.text(for: controller.draftKey)
             }
         }
+    }
+
+    private func dismissSuggestions() {
+        text = suggestionContextCleared()
+        fileMatches = []
+        suggestionIndex = 0
     }
 
     private func loadDraft() {
