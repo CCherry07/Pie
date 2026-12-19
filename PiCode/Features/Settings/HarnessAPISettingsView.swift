@@ -24,7 +24,7 @@ final class PiHarnessAPIModel {
         do {
             try PiProviderService.setAPIKey(key, for: provider)
             reload()
-            statusMessage = "Saved \(provider) for Pi."
+            statusMessage = L10n.string("Saved \(provider) for Pi.")
         } catch {
             lastError = error.localizedDescription
         }
@@ -34,7 +34,7 @@ final class PiHarnessAPIModel {
         do {
             try PiProviderService.removeCredential(for: provider)
             reload()
-            statusMessage = "Removed \(provider) from Pi."
+            statusMessage = L10n.string("Removed \(provider) from Pi.")
         } catch {
             lastError = error.localizedDescription
         }
@@ -44,7 +44,9 @@ final class PiHarnessAPIModel {
         do {
             let removed = try PiProviderService.removeUnreadableEntries()
             reload()
-            statusMessage = removed.isEmpty ? "Nothing to repair." : "Removed: \(removed.joined(separator: ", "))."
+            statusMessage = removed.isEmpty
+                ? L10n.string("Nothing to repair.")
+                : L10n.string("Removed: \(removed.joined(separator: ", ")).")
         } catch {
             lastError = error.localizedDescription
         }
@@ -69,7 +71,7 @@ struct HarnessAPISettingsView: View {
                 HStack(spacing: 8) {
                     Button("Open Terminal") {
                         _ = WorkspaceLauncher.openTerminal(at: NSHomeDirectory())
-                        state.showToast("Run `omp`, then `/login` to configure Oh My Pi accounts.")
+                        state.showToast(L10n.string("Run `omp`, then `/login` to configure Oh My Pi accounts."))
                     }
                     .buttonStyle(.settingsPill)
                     CopyButton(text: "omp", help: "Copy the Oh My Pi command")
@@ -88,7 +90,7 @@ struct HarnessAPISettingsView: View {
                 HStack(spacing: 8) {
                     Button("Open Terminal") {
                         _ = WorkspaceLauncher.openTerminal(at: NSHomeDirectory())
-                        state.showToast("Run `muse login` to sign in to Muse Code.")
+                        state.showToast(L10n.string("Run `muse login` to sign in to Muse Code."))
                     }
                     .buttonStyle(.settingsPill)
                     CopyButton(text: "muse login", help: "Copy the Muse Code login command")
@@ -129,7 +131,10 @@ private struct PiHarnessAPISettingsView: View {
                 }
             }
             if !model.problems.isEmpty {
-                Label("Pi cannot read \(model.problems.count) credential entr\(model.problems.count == 1 ? "y" : "ies").", huge: "alert-01")
+                let problemKey: LocalizedStringKey = model.problems.count == 1
+                    ? "Pi cannot read 1 credential entry."
+                    : "Pi cannot read \(model.problems.count) credential entries."
+                Label(problemKey, huge: "alert-01")
                     .font(.caption)
                     .foregroundStyle(.orange)
                 HStack {

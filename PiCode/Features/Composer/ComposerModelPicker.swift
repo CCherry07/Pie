@@ -58,9 +58,9 @@ struct ComposerModelPicker: View {
     private func content(for level: ComposerModelPickerLevel) -> some View {
         switch level {
         case .root: rootList
-        case .harness: submenu(title: "Harness") { harnessList }
-        case .provider: submenu(title: "Provider") { providerList }
-        case .model: submenu(title: providerFilter?.pickerCapitalized ?? "Model") { modelList }
+        case .harness: submenu(title: L10n.string("Harness")) { harnessList }
+        case .provider: submenu(title: L10n.string("Provider")) { providerList }
+        case .model: submenu(title: providerFilter?.pickerCapitalized ?? L10n.string("Model")) { modelList }
         }
     }
 
@@ -83,14 +83,14 @@ struct ComposerModelPicker: View {
                 }
 
                 pickerRow(title: "Provider",
-                          value: currentProvider?.pickerCapitalized ?? "Any",
+                          value: currentProvider?.pickerCapitalized ?? L10n.string("Any"),
                           systemImage: "building") {
                     providerFilter = nil
                     navigate(to: .provider)
                 }
 
                 pickerRow(title: "Model",
-                          value: controller.model?.displayName ?? "Default",
+                          value: controller.model?.displayName ?? L10n.string("Default"),
                           systemImage: "cpu") {
                     providerFilter = currentProvider
                     navigate(to: .model)
@@ -115,7 +115,9 @@ struct ComposerModelPicker: View {
                     let isCurrent = descriptor.id == controller.harness.id
                     selectionRow(
                         title: descriptor.displayName,
-                        subtitle: isCurrent ? "Current chat" : "Start a new chat on \(descriptor.displayName)",
+                        subtitle: isCurrent
+                            ? L10n.string("Current chat")
+                            : L10n.string("Start a new chat on \(descriptor.displayName)"),
                         isSelected: isCurrent
                     ) {
                         selectHarness(descriptor)
@@ -183,10 +185,11 @@ struct ComposerModelPicker: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                     if filteredModels.isEmpty {
+                        let unavailableTitle: LocalizedStringKey = query.isEmpty ? "No models available" : "No matching models"
                         ContentUnavailableView(
-                            query.isEmpty ? "No models available" : "No matching models",
+                            unavailableTitle,
                             systemImage: "search-01",
-                            description: Text(emptyDescription)
+                            description: Text(verbatim: emptyDescription)
                         )
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 24)
@@ -242,7 +245,7 @@ struct ComposerModelPicker: View {
         .foregroundStyle(.secondary)
     }
 
-    private func pickerRow(title: String,
+    private func pickerRow(title: LocalizedStringKey,
                            value: String,
                            systemImage: String,
                            action: @escaping () -> Void) -> some View {
@@ -313,7 +316,7 @@ struct ComposerModelPicker: View {
         )
     }
 
-    private func footnote(_ text: String) -> some View {
+    private func footnote(_ text: LocalizedStringKey) -> some View {
         Text(text)
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -323,7 +326,7 @@ struct ComposerModelPicker: View {
             .background(.bar)
     }
 
-    private func note(_ text: String) -> some View {
+    private func note(_ text: LocalizedStringKey) -> some View {
         Text(text)
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -440,9 +443,9 @@ struct ComposerModelPicker: View {
 
     private var emptyDescription: String {
         if query.isEmpty {
-            return "\(controller.harness.displayName) did not return any compatible models."
+            return L10n.string("\(controller.harness.displayName) did not return any compatible models.")
         }
-        return "Try a provider, model name, or qualified model ID."
+        return L10n.string("Try a provider, model name, or qualified model ID.")
     }
 
     private func isSelected(_ model: PiModel) -> Bool {

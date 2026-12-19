@@ -324,14 +324,14 @@ final class PiSessionController {
             connection = .failed(message: error.localizedDescription)
             runtime = .disconnected
             lastError = error.localizedDescription
-            record(kind: .connection, title: "Could not start \(harness.displayName)",
+            record(kind: .connection, title: L10n.string("Could not start \(harness.displayName)"),
                    detail: error.localizedDescription, isError: true)
             return
         }
 
         connection = .connected
         runtime = .idle
-        record(kind: .connection, title: "Connected to \(harness.displayName) \(piVersion)")
+        record(kind: .connection, title: L10n.string("Connected to \(harness.displayName) \(piVersion)"))
         beginLocalHistoryLoad()
         await refreshAll()
         if isNewSession { await applyDefaultThinkingLevel() }
@@ -354,7 +354,7 @@ final class PiSessionController {
         gitRefreshTask?.cancel()
         client?.stop()
         client = nil
-        connection = .disconnected(reason: "Stopped")
+        connection = .disconnected(reason: L10n.string("Stopped"))
         runtime = .disconnected
     }
 
@@ -389,17 +389,17 @@ final class PiSessionController {
                 try trustService.setDecision(cwd: projectPath, decision: decision)
                 trustState = trustService.state(for: projectPath)
                 record(kind: .sessionChange,
-                       title: decision ? "Project trusted" : "Project not trusted",
-                       detail: "Saved to Pi's trust store")
+                       title: decision ? L10n.string("Project trusted") : L10n.string("Project not trusted"),
+                       detail: L10n.string("Saved to Pi's trust store"))
             } catch {
-                lastError = "Could not update Pi's trust store: \(error.localizedDescription)"
-                record(kind: .error, title: "Trust store not updated",
+                lastError = L10n.string("Could not update Pi's trust store: \(error.localizedDescription)")
+                record(kind: .error, title: L10n.string("Trust store not updated"),
                        detail: error.localizedDescription, isError: true)
             }
         } else {
             trustState = decision ? .trusted : .untrusted
             record(kind: .sessionChange,
-                   title: decision ? "Trusted for this session" : "Not trusted for this session")
+                   title: decision ? L10n.string("Trusted for this session") : L10n.string("Not trusted for this session"))
         }
         Task { await self.restart() }
     }
@@ -409,9 +409,9 @@ final class PiSessionController {
             try trustService.trustParentFolder(of: projectPath)
             trustState = trustService.state(for: projectPath)
             trustOverride = nil
-            record(kind: .sessionChange, title: "Parent folder trusted")
+            record(kind: .sessionChange, title: L10n.string("Parent folder trusted"))
         } catch {
-            lastError = "Could not update Pi's trust store: \(error.localizedDescription)"
+            lastError = L10n.string("Could not update Pi's trust store: \(error.localizedDescription)")
             return
         }
         Task { await self.restart() }
@@ -426,9 +426,9 @@ final class PiSessionController {
 
         var label: String {
             switch self {
-            case .automatic: return "Send"
-            case .steer: return "Queue as steering"
-            case .followUp: return "Queue as follow-up"
+            case .automatic: return L10n.string("Send")
+            case .steer: return L10n.string("Queue as steering")
+            case .followUp: return L10n.string("Queue as follow-up")
             }
         }
     }
@@ -1442,12 +1442,12 @@ final class PiSessionController {
         case .autoRetryStart(let attempt, let maxAttempts, let delayMs, let errorMessage):
             let until = Date().addingTimeInterval(Double(delayMs) / 1000)
             runtime = .retrying(attempt: attempt, maxAttempts: maxAttempts, until: until)
-            retryDescription = "Attempt \(attempt) of \(maxAttempts) in \(Format.duration(Double(delayMs) / 1000))"
-            record(kind: .retry, title: "Retrying after a transient error",
+            retryDescription = L10n.string("Attempt \(attempt) of \(maxAttempts) in \(Format.duration(Double(delayMs) / 1000))")
+            record(kind: .retry, title: L10n.string("Retrying after a transient error"),
                    detail: errorMessage?.oneLinePreview(limit: 240))
             if let errorMessage {
                 notifications.append(ExtensionNotification(
-                    message: "Retrying (\(attempt)/\(maxAttempts)): \(errorMessage.oneLinePreview(limit: 160))",
+                    message: L10n.string("Retrying (\(attempt)/\(maxAttempts)): \(errorMessage.oneLinePreview(limit: 160))"),
                     level: .warning
                 ))
             }
@@ -1456,28 +1456,33 @@ final class PiSessionController {
             retryDescription = nil
             if success {
                 runtime = .working
-                record(kind: .retry, title: "Retry succeeded", detail: "Attempt \(attempt)")
+                record(kind: .retry, title: L10n.string("Retry succeeded"), detail: L10n.string("Attempt \(attempt)"))
             } else {
                 runtime = .idle
                 isStreaming = false
-                let detail = finalError ?? "Pi stopped retrying."
-                record(kind: .error, title: "Retry failed", detail: detail, isError: true)
+                let detail = finalError ?? L10n.string("Pi stopped retrying.")
+                record(kind: .error, title: L10n.string("Retry failed"), detail: detail, isError: true)
                 notifications.append(ExtensionNotification(message: detail, level: .error))
             }
 
         case .summarizationRetryScheduled(let attempt, let maxAttempts, let delayMs, let errorMessage):
-            summarizationNote = "Summarization retry \(attempt)/\(maxAttempts) in \(Format.duration(Double(delayMs) / 1000))"
-            record(kind: .summarizationRetry, title: "Summarization retry scheduled",
+            summarizationNote = L10n.string("Summarization retry \(attempt)/\(maxAttempts) in \(Format.duration(Double(delayMs) / 1000))")
+            record(kind: .summarizationRetry, title: L10n.string("Summarization retry scheduled"),
                    detail: errorMessage?.oneLinePreview(limit: 240))
 
         case .summarizationRetryAttemptStart(let source, let reason):
-            summarizationNote = "Retrying \(source ?? "summarization")\(reason.map { " (\($0))" } ?? "")"
-            record(kind: .summarizationRetry, title: "Summarization retry started",
+            let target = source ?? L10n.string("summarization")
+            if let reason {
+                summarizationNote = L10n.string("Retrying \(target) (\(reason))")
+            } else {
+                summarizationNote = L10n.string("Retrying \(target)")
+            }
+            record(kind: .summarizationRetry, title: L10n.string("Summarization retry started"),
                    detail: [source, reason].compactMap { $0 }.joined(separator: " • "))
 
         case .summarizationRetryFinished:
             summarizationNote = nil
-            record(kind: .summarizationRetry, title: "Summarization retry finished")
+            record(kind: .summarizationRetry, title: L10n.string("Summarization retry finished"))
 
         case .extensionError(let extensionPath, let event, let error):
             let name = extensionPath.map { ($0 as NSString).lastPathComponent } ?? "extension"

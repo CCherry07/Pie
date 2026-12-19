@@ -17,11 +17,11 @@ enum ToolStatus: Equatable {
 
     var label: String {
         switch self {
-        case .pending: return "Queued"
-        case .running: return "Running"
-        case .success: return "Done"
-        case .failure: return "Failed"
-        case .cancelled: return "Cancelled"
+        case .pending: return L10n.string("Queued")
+        case .running: return L10n.string("Running")
+        case .success: return L10n.string("Done")
+        case .failure: return L10n.string("Failed")
+        case .cancelled: return L10n.string("Cancelled")
         }
     }
 
@@ -48,8 +48,8 @@ enum SummaryKind: String, Equatable {
 
     var label: String {
         switch self {
-        case .compaction: return "Compact context"
-        case .branch: return "Branch summary"
+        case .compaction: return L10n.string("Compact context")
+        case .branch: return L10n.string("Branch summary")
         }
     }
 
@@ -71,10 +71,10 @@ struct FileChange: Identifiable, Equatable, Hashable {
 
         var label: String {
             switch self {
-            case .created: return "created"
-            case .modified: return "modified"
-            case .deleted: return "deleted"
-            case .read: return "read"
+            case .created: return L10n.string("created")
+            case .modified: return L10n.string("modified")
+            case .deleted: return L10n.string("deleted")
+            case .read: return L10n.string("read")
             }
         }
 

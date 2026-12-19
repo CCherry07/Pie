@@ -148,14 +148,14 @@ enum TranscriptBuilder {
                         kind: .system,
                         text: "[Unsupported content block: \(type)]",
                         timestamp: message.timestamp,
-                        badge: "Unsupported"
+                        badge: L10n.string("Unsupported")
                     ))
                 }
             }
 
             let failed = message.stopReason == "error" || (message.errorMessage?.isEmpty == false)
             guard failed else { return }
-            let text = message.errorMessage ?? "The response ended with stop reason `\(message.stopReason ?? "error")`."
+            let text = message.errorMessage ?? L10n.string("The response ended with stop reason `\(message.stopReason ?? "error")`.")
             append(TranscriptItem(
                 id: wroteAnyBlock ? "msg-\(index)-error-note" : "msg-\(index)-error",
                 kind: .error,
@@ -266,7 +266,7 @@ enum TranscriptBuilder {
                 kind: .system,
                 text: text,
                 timestamp: message.timestamp,
-                badge: message.customType ?? "Extension"
+                badge: message.customType ?? L10n.string("Extension")
             ))
         }
 

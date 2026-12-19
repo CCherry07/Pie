@@ -64,4 +64,20 @@ extension String {
             .map { String($0).localizedCapitalized }
             .joined(separator: " ")
     }
+
+    /// Localized display label for a model's reasoning effort level.
+    var localizedReasoningEffort: String {
+        switch lowercased() {
+        case "off": return L10n.string("Off")
+        case "none": return L10n.string("None")
+        case "minimal": return L10n.string("Minimal")
+        case "low": return L10n.string("Low")
+        case "medium": return L10n.string("Medium")
+        case "high": return L10n.string("High")
+        case "xhigh": return L10n.string("XHigh")
+        case "max": return L10n.string("Max")
+        case "ultra": return L10n.string("Ultra")
+        default: return pickerCapitalized
+        }
+    }
 }

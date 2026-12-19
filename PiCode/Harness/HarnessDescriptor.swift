@@ -224,4 +224,42 @@ struct HarnessDescriptor: Identifiable, Sendable, Hashable {
     static func descriptor(for id: HarnessID) -> HarnessDescriptor {
         all.first { $0.id == id } ?? all[0]
     }
+
+    var localizedTagline: String {
+        switch id {
+        case .pi:
+            return L10n.string("The agent runtime PiCode was built around.")
+        case .ohMyPi:
+            return L10n.string("A Pi fork with IDE tooling; speaks the same RPC shape.")
+        case .deepseekHarness:
+            return L10n.string("DeepSeek's plugin-composed harness; drives over JSON-RPC stdio.")
+        case .claudeCode:
+            return L10n.string("Anthropic's CLI, driven over its stream-json control protocol.")
+        case .codex:
+            return L10n.string("OpenAI's Codex CLI, driven over `codex exec --json`.")
+        case .opencode:
+            return L10n.string("Multi-provider coding agent using your local OpenCode accounts.")
+        case .museCode:
+            return L10n.string("Meta's terminal coding agent, driven over `muse exec --json`.")
+        }
+    }
+
+    var localizedSupportNote: String? {
+        switch id {
+        case .pi:
+            return nil
+        case .ohMyPi:
+            return L10n.string("Runs over the Pi-family RPC transport. Session indexing and a few command/event names differ from Pi; a protocol profile is the next step.")
+        case .deepseekHarness:
+            return L10n.string("Drives the SDK profile's newline-delimited JSON-RPC server. Streams whole-agent status and durable session events; there is no per-token stream.")
+        case .claudeCode:
+            return L10n.string("Runs `claude --print` with stream-json input and output. Tools stream as content blocks; session tree, fork, and extension dialogs are Pi-only and hidden.")
+        case .codex:
+            return L10n.string("`codex exec --json` completes each message as a whole, so assistant text appears per item rather than token by token. Follow-ups resume the same thread id.")
+        case .opencode:
+            return L10n.string("Runs `opencode run --format json` and reuses providers connected with `opencode auth login`. Models come from the installed OpenCode catalog.")
+        case .museCode:
+            return L10n.string("Runs one `muse exec --json` process per turn and translates its event stream. Install Muse Code from Meta, then sign in with `muse login`.")
+        }
+    }
 }

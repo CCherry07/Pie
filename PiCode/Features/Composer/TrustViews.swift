@@ -166,11 +166,11 @@ struct ComposerAccessControl: View {
 
     private var title: String {
         switch controller.trustState {
-        case .trusted: return "This project is trusted"
-        case .notRequired: return "This project has nothing to load"
-        case .asked: return "Waiting for your decision"
-        case .untrusted: return "This project is not trusted"
-        case .unknown: return "Trust state unknown"
+        case .trusted: return L10n.string("This project is trusted")
+        case .notRequired: return L10n.string("This project has nothing to load")
+        case .asked: return L10n.string("Waiting for your decision")
+        case .untrusted: return L10n.string("This project is not trusted")
+        case .unknown: return L10n.string("Trust state unknown")
         }
     }
 
@@ -179,19 +179,19 @@ struct ComposerAccessControl: View {
     /// states name what is still pending.
     private var accessLabel: String {
         switch controller.trustState {
-        case .trusted, .notRequired, .unknown: return "Full access"
-        case .asked: return "Trust project?"
-        case .untrusted: return "Not trusted"
+        case .trusted, .notRequired, .unknown: return L10n.string("Full access")
+        case .asked: return L10n.string("Trust project?")
+        case .untrusted: return L10n.string("Not trusted")
         }
     }
 
     private var shortLabel: String {
         switch controller.trustState {
-        case .trusted: return "trusted"
-        case .notRequired: return "no project resources"
-        case .asked: return "waiting for you"
-        case .untrusted: return "not trusted"
-        case .unknown: return "unknown"
+        case .trusted: return L10n.string("trusted")
+        case .notRequired: return L10n.string("no project resources")
+        case .asked: return L10n.string("waiting for you")
+        case .untrusted: return L10n.string("not trusted")
+        case .unknown: return L10n.string("unknown")
         }
     }
 
@@ -218,9 +218,9 @@ struct ComposerAccessControl: View {
         case .trusted, .notRequired, .unknown:
             return nil
         case .asked:
-            return "PiCode asked Pi for the resources this project declares and has not had an answer yet."
+            return L10n.string("PiCode asked Pi for the resources this project declares and has not had an answer yet.")
         case .untrusted:
-            return "Pi is running with `--no-approve`, so this project's resources are ignored."
+            return L10n.string("Pi is running with `--no-approve`, so this project's resources are ignored.")
         }
     }
 }

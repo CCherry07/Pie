@@ -38,11 +38,12 @@ struct HarnessesSettingsView: View {
             }
 
             SettingsSection("Add a harness") {
+                let addDetail: LocalizedStringKey = availableDescriptors.isEmpty
+                    ? "All supported harnesses are installed."
+                    : "Add another supported harness without showing uninstalled runtimes in the main list."
                 SettingsRow(
                     "Add Harness",
-                    detail: availableDescriptors.isEmpty
-                        ? "All supported harnesses are installed."
-                        : "Add another supported harness without showing uninstalled runtimes in the main list."
+                    detail: addDetail
                 ) {
                     Button("Add Harness…") { isAddingHarness = true }
                         .buttonStyle(.settingsPill)
@@ -66,9 +67,9 @@ struct HarnessesSettingsView: View {
     private func row(_ descriptor: HarnessDescriptor) -> some View {
         let installation = state.harnesses.installation(for: descriptor.id)
         let isDefault = state.preferences.defaultHarnessID == descriptor.id
-        let note = descriptor.supportNote.flatMap { descriptor.isBuiltIn ? nil : $0 }
+        let note = descriptor.localizedSupportNote.flatMap { descriptor.isBuiltIn ? nil : $0 }
 
-        SettingsRow(descriptor.displayName, detail: [descriptor.tagline, note].compactMap { $0 }.joined(separator: "\n")) {
+        SettingsRow(descriptor.displayName, detail: [descriptor.localizedTagline, note].compactMap { $0 }.joined(separator: "\n")) {
             HStack(spacing: 6) {
                 if descriptor.isBuiltIn { badge("Built-in") }
                 if isDefault && descriptor.hasAdapter { badge("Default") }
@@ -83,11 +84,13 @@ struct HarnessesSettingsView: View {
                     updateStatus(for: descriptor.id)
                     Text(installation.version).foregroundStyle(.secondary)
                     if case .available = updates.status(for: descriptor.id) {
-                        Button(state.updatingHarnesses.contains(descriptor.id) || state.installs.isInstalling(descriptor.id) ? "Updating…" : "Update") {
+                        let isUpdating = state.updatingHarnesses.contains(descriptor.id) || state.installs.isInstalling(descriptor.id)
+                        let updateLabel: LocalizedStringKey = isUpdating ? "Updating…" : "Update"
+                        Button(updateLabel) {
                             Task { await state.updateHarness(descriptor) }
                         }
                         .buttonStyle(.settingsPillProminent)
-                        .disabled(state.updatingHarnesses.contains(descriptor.id) || state.installs.isInstalling(descriptor.id))
+                        .disabled(isUpdating)
                     }
                 }
             }
@@ -96,7 +99,8 @@ struct HarnessesSettingsView: View {
         SettingsRow("Actions") {
             HStack(spacing: 8) {
                 if descriptor.hasAdapter {
-                    Button(isDefault ? "Default Harness" : "Set as Default") {
+                    let defaultLabel: LocalizedStringKey = isDefault ? "Default Harness" : "Set as Default"
+                    Button(defaultLabel) {
                         state.preferences.defaultHarnessID = descriptor.id
                         state.preferences.persist()
                     }
@@ -162,7 +166,7 @@ struct HarnessesSettingsView: View {
         }
     }
 
-    private func badge(_ text: String) -> some View {
+    private func badge(_ text: LocalizedStringKey) -> some View {
         Text(text)
             .font(.caption2.weight(.medium))
             .padding(.horizontal, 6)
@@ -200,8 +204,8 @@ private struct AddHarnessSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(descriptors) { descriptor in
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(descriptor.displayName).fontWeight(.medium)
-                            Text(descriptor.tagline)
+                            Text(verbatim: descriptor.displayName).fontWeight(.medium)
+                            Text(verbatim: descriptor.localizedTagline)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             HStack(spacing: 8) {
@@ -248,7 +252,13 @@ private struct InstallLogSheet: View {
             .padding(12)
             Divider()
             ScrollView {
-                Text(run?.output.isEmpty == false ? run!.output : "Waiting for output…")
+                Group {
+                    if let output = run?.output, !output.isEmpty {
+                        Text(verbatim: output)
+                    } else {
+                        Text("Waiting for output…")
+                    }
+                }
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -335,7 +345,7 @@ extension AppState {
             }
             try ProviderRegistry.save(all)
             synchronizeProviders()
-            showToast("\(providerID): \(added.count) new model(s). Restart a session to use them.")
+            showToast(L10n.string("\(providerID): \(added.count) new model(s). Restart a session to use them."))
             return true
         } catch {
             // Offline or unsupported endpoint: keep the saved list, retry next selection.
@@ -363,7 +373,8 @@ struct UpdateAllHarnessesButton: View {
         let pending = state.harnessesWithUpdates
         let isUpdating = pending.contains { state.updatingHarnesses.contains($0.id) || state.installs.isInstalling($0.id) }
         if !pending.isEmpty {
-            Button(isUpdating ? "Updating…" : "Update all (\(pending.count))") {
+            let label: LocalizedStringKey = isUpdating ? "Updating…" : "Update all (\(pending.count))"
+            Button(label) {
                 Task { await state.updateAllHarnesses() }
             }
             .buttonStyle(.settingsPillProminent)

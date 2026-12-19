@@ -312,13 +312,13 @@ struct ConversationView: View {
     private var statusFooter: some View {
         VStack(alignment: .leading, spacing: 8) {
             if controller.isCompacting {
-                statusRow(icon: "shrink", text: "Compacting conversation context…", showsSpinner: true)
+                statusRow(icon: "shrink", text: .localized("Compacting conversation context…"), showsSpinner: true)
             }
             if let retry = controller.retryDescription {
-                statusRow(icon: "refresh", text: "Retrying: \(retry)", showsSpinner: true)
+                statusRow(icon: "refresh", text: .localized("Retrying: \(retry)"), showsSpinner: true)
             }
             if let note = controller.summarizationNote {
-                statusRow(icon: "clock-01", text: note, showsSpinner: true)
+                statusRow(icon: "clock-01", text: .verbatim(note), showsSpinner: true)
             }
         }
     }
@@ -354,14 +354,14 @@ struct ConversationView: View {
         }
     }
 
-    private func statusRow(icon: String, text: String, showsSpinner: Bool) -> some View {
+    private func statusRow(icon: String, text: DisplayText, showsSpinner: Bool) -> some View {
         HStack(spacing: 8) {
             if showsSpinner {
                 ProgressView().controlSize(.small)
             } else {
                 HugeIcon(name: icon).foregroundStyle(.secondary)
             }
-            Text(text)
+            text.text
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }

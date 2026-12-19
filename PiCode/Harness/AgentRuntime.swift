@@ -57,9 +57,9 @@ enum AgentRuntimeError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .notRunning:
-            return "The agent process is not running."
+            return L10n.string("The agent process is not running.")
         case .unsupported(let command, let harness):
-            return "\(harness) does not support `\(command)`."
+            return L10n.string("\(harness) does not support `\(command)`.")
         case .failed(let message):
             return message
         }

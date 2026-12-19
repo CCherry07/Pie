@@ -148,9 +148,9 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .personal: return "Personal"
-            case .integrations: return "Integrations"
-            case .coding: return "Coding"
+            case .personal: return L10n.string("Personal")
+            case .integrations: return L10n.string("Integrations")
+            case .coding: return L10n.string("Coding")
             }
         }
     }
@@ -165,12 +165,12 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 
     var title: String {
         switch self {
-        case .general: return "General"
-        case .harnesses: return "Harnesses"
-        case .providers: return "Providers"
-        case .composer: return "Composer"
-        case .sessions: return "Sessions"
-        case .pi: return "Diagnostics"
+        case .general: return L10n.string("General")
+        case .harnesses: return L10n.string("Harnesses")
+        case .providers: return L10n.string("Providers")
+        case .composer: return L10n.string("Composer")
+        case .sessions: return L10n.string("Sessions")
+        case .pi: return L10n.string("Diagnostics")
         }
     }
 
@@ -232,7 +232,7 @@ struct GeneralSettings: View {
                             set: { state.preferences.transcriptOffscreenScreens = $0; state.preferences.persist() }
                         ),
                         values: PreferencesStore.transcriptOffscreenScreenChoices,
-                        label: { "\($0) screens" }
+                        label: { L10n.string("\($0) screens") }
                     )
                 }
                 SettingsRow("Notify when a long turn finishes") {
@@ -256,7 +256,7 @@ struct GeneralSettings: View {
                 }
                 SettingsRow(
                     "Project folder",
-                    detail: state.selectedProjectPath?.abbreviatingHomeDirectory ?? "No project is selected."
+                    detail: state.selectedProjectPath?.abbreviatingHomeDirectory ?? L10n.string("No project is selected.")
                 ) {
                     HStack(spacing: 8) {
                         if let path = state.selectedProjectPath {
@@ -299,7 +299,16 @@ struct ComposerSettings: View {
                             set: { state.preferences.defaultThinkingLevel = $0.isEmpty ? nil : $0; state.preferences.persist() }
                         ),
                         values: ["", "off", "low", "medium", "high"],
-                        label: { $0.isEmpty ? "Pi's default" : $0 }
+                        label: { level in
+                            switch level {
+                            case "": return L10n.string("Pi's default")
+                            case "off": return L10n.string("Off")
+                            case "low": return L10n.string("Low")
+                            case "medium": return L10n.string("Medium")
+                            case "high": return L10n.string("High")
+                            default: return level
+                            }
+                        }
                     )
                 }
                 if let controller = state.activeController, !controller.availableModels.isEmpty {
@@ -315,7 +324,7 @@ struct ComposerSettings: View {
                                     state.preferences.persist()
                                 }
                             ),
-                            options: [.init(label: "\(controller.harness.displayName)'s default", value: "")]
+                            options: [.init(label: L10n.string("\(controller.harness.displayName)'s default"), value: "")]
                                 + controller.availableModels.map {
                                     .init(label: "\($0.provider)/\($0.id)", value: $0.qualifiedID)
                                 }
@@ -403,7 +412,7 @@ struct PiSettingsTab: View {
                     }
                     SettingsRow("Path", detail: installation.displayPath)
                 } else {
-                    SettingsRow("Not found", detail: state.discoveryDetail ?? "No harness was found yet.") {
+                    SettingsRow("Not found", detail: state.discoveryDetail ?? L10n.string("No harness was found yet.")) {
                         Button("Search Again") { Task { await state.retryDiscovery() } }
                             .buttonStyle(.settingsPill)
                     }
@@ -491,7 +500,13 @@ struct PayloadLogView: View {
             .padding(12)
             Divider()
             ScrollView {
-                Text(text.isEmpty ? "Nothing recorded. Enable “Record RPC payloads” first." : text)
+                Group {
+                    if text.isEmpty {
+                        Text("Nothing recorded. Enable “Record RPC payloads” first.")
+                    } else {
+                        Text(verbatim: text)
+                    }
+                }
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)

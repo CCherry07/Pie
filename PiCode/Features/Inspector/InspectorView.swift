@@ -227,11 +227,11 @@ struct ArtifactHeader: View {
         case .file(let path, _), .change(let path):
             return (path as NSString).lastPathComponent
         case .tool(let id):
-            guard let item = item(id) else { return "Tool" }
+            guard let item = item(id) else { return L10n.string("Tool") }
             if item.kind == .toolCall {
-                return item.commandText == nil ? (item.toolName ?? "Tool") : "Command"
+                return item.commandText == nil ? (item.toolName ?? L10n.string("Tool")) : L10n.string("Command")
             }
-            return item.toolName ?? "Tool result"
+            return item.toolName ?? L10n.string("Tool result")
         }
     }
 
@@ -425,12 +425,14 @@ struct ChangesPane: View {
     @ViewBuilder
     private var content: some View {
         if changes.isEmpty {
+            let emptyTitle: LocalizedStringKey = showsSessionChanges ? "No files touched yet" : "Working tree clean"
+            let emptyMessage: LocalizedStringKey = showsSessionChanges
+                ? "Files Pi edits during this session appear here."
+                : "Nothing to commit in this project."
             EmptyStateView(
-                systemImage: showsSessionChanges ? "checkmark-circle-01" : "checkmark-circle-01",
-                title: showsSessionChanges ? "No files touched yet" : "Working tree clean",
-                message: showsSessionChanges
-                    ? "Files Pi edits during this session appear here."
-                    : "Nothing to commit in this project."
+                systemImage: "checkmark-circle-01",
+                title: emptyTitle,
+                message: emptyMessage
             )
         } else {
             VStack(spacing: 0) {

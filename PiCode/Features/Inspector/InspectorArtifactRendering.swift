@@ -121,7 +121,7 @@ struct InspectorGenericToolView: View {
 }
 
 private struct InspectorGenericSection: View {
-    var title: String
+    var title: LocalizedStringKey
     var text: String?
     var language: SyntaxLanguage
     var wrapsText: Bool

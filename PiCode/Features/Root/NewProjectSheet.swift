@@ -57,7 +57,7 @@ struct NewProjectSheet: View {
                                 options: state.harnesses.usableHarnesses.map { .init(label: $0.displayName, value: $0.id) }
                             )
                         }
-                        Text(verbatim: selectedDescriptor?.tagline ?? "")
+                        Text(verbatim: selectedDescriptor?.localizedTagline ?? "")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

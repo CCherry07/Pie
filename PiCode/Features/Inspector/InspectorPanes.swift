@@ -406,7 +406,8 @@ struct TerminalPane: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button(isExpanded ? "Show less" : "Show all") {
+            let expandLabel: LocalizedStringKey = isExpanded ? "Show less" : "Show all"
+            Button(expandLabel) {
                 if isExpanded { expandedIds.remove(id) } else { expandedIds.insert(id) }
             }
             .buttonStyle(.link)
@@ -723,7 +724,7 @@ struct ContextPane: View {
                     .buttonStyle(.borderless)
                 }
             } else {
-                KeyValueRow(key: "Session file", value: "not written yet")
+                KeyValueRow(key: "Session file", value: L10n.string("not written yet"))
             }
         }
     }
@@ -737,13 +738,13 @@ struct ContextPane: View {
                     }
                 }
             } label: {
-                KeyValueRow(key: "Model", value: controller.model?.displayName ?? "default")
+                KeyValueRow(key: "Model", value: controller.model?.displayName ?? L10n.string("default"))
             }
             .menuStyle(.borderlessButton)
             KeyValueRow(key: "Provider", value: controller.model?.provider ?? "—")
-            KeyValueRow(key: "Thinking", value: controller.thinkingLevel ?? "—")
+            KeyValueRow(key: "Thinking", value: controller.thinkingLevel?.localizedReasoningEffort ?? "—")
             if let window = controller.model?.contextWindow {
-                KeyValueRow(key: "Context window", value: Format.tokens(window) + " tokens")
+                KeyValueRow(key: "Context window", value: L10n.string("\(Format.tokens(window)) tokens"))
             }
         }
     }
@@ -827,7 +828,7 @@ struct ContextPane: View {
                         get: { controller.state?.steeringMode ?? "one-at-a-time" },
                         set: { value in Task { await controller.setSteeringMode(value) } }
                     ),
-                    options: [.init(label: "One at a time", value: "one-at-a-time"), .init(label: "All", value: "all")]
+                    options: [.init(label: L10n.string("One at a time"), value: "one-at-a-time"), .init(label: L10n.string("All"), value: "all")]
                 )
             }
             LabeledContent("Follow-up") {
@@ -836,7 +837,7 @@ struct ContextPane: View {
                         get: { controller.state?.followUpMode ?? "one-at-a-time" },
                         set: { value in Task { await controller.setFollowUpMode(value) } }
                     ),
-                    options: [.init(label: "One at a time", value: "one-at-a-time"), .init(label: "All", value: "all")]
+                    options: [.init(label: L10n.string("One at a time"), value: "one-at-a-time"), .init(label: L10n.string("All"), value: "all")]
                 )
             }
             Toggle("Auto-compaction", isOn: Binding(
@@ -894,17 +895,29 @@ struct ContextPane: View {
 // MARK: - Shared rows
 
 struct KeyValueRow: View {
-    var key: String
+    var key: DisplayText
     var value: String
     var isMonospaced = false
 
+    init(key: LocalizedStringKey, value: String, isMonospaced: Bool = false) {
+        self.key = .localized(key)
+        self.value = value
+        self.isMonospaced = isMonospaced
+    }
+
+    init<S: StringProtocol>(key: S, value: String, isMonospaced: Bool = false) {
+        self.key = .verbatim(String(key))
+        self.value = value
+        self.isMonospaced = isMonospaced
+    }
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(key)
+            key.text
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 8)
-            Text(value.isEmpty ? "—" : value)
+            Text(verbatim: value.isEmpty ? "—" : value)
                 .font(isMonospaced ? .caption.monospaced() : .caption)
                 .multilineTextAlignment(.trailing)
                 .textSelection(.enabled)

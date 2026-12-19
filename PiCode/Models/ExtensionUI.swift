@@ -27,11 +27,11 @@ struct ExtensionDialog: Identifiable, Equatable {
 
     var defaultTitle: String {
         switch request.method {
-        case .select: return "Choose an option"
-        case .confirm: return "Confirm"
-        case .input: return "Enter a value"
-        case .editor: return "Edit text"
-        default: return "Extension request"
+        case .select: return L10n.string("Choose an option")
+        case .confirm: return L10n.string("Confirm")
+        case .input: return L10n.string("Enter a value")
+        case .editor: return L10n.string("Edit text")
+        default: return L10n.string("Extension request")
         }
     }
 
@@ -124,6 +124,6 @@ enum WidgetPlacement: String, CaseIterable {
     case belowEditor
 
     var label: String {
-        self == .aboveEditor ? "Above composer" : "Below composer"
+        self == .aboveEditor ? L10n.string("Above composer") : L10n.string("Below composer")
     }
 }

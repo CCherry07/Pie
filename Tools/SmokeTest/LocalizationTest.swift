@@ -123,6 +123,18 @@ private func run() async -> Int32 {
           PaletteCommand.compactContext.englishTitle == "Compact Context")
     AppLocalization.setLanguage(.english)
 
+    print("\n== HarnessDescriptor & LocalizedError dynamic localization ==")
+    AppLocalization.setLanguage(.english)
+    let piDescriptor = HarnessDescriptor.descriptor(for: .pi)
+    check("HarnessDescriptor.localizedTagline returns non-empty copy",
+          !piDescriptor.localizedTagline.isEmpty, piDescriptor.localizedTagline)
+    check("HarnessDescriptor.localizedSupportNote returns copy for ohMyPi",
+          HarnessDescriptor.descriptor(for: .ohMyPi).localizedSupportNote != nil)
+    check("AgentRuntimeError.notRunning localized description",
+          AgentRuntimeError.notRunning.errorDescription == "The agent process is not running.")
+    check("PiRPCError.notRunning localized description",
+          PiRPCError.notRunning.errorDescription == "The Pi process is not running.")
+
     print("\n== Concurrent reads and writes under Swift 6 ==")
     let iterations = 400
     let ok = await withTaskGroup(of: Bool.self) { group in

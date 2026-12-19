@@ -19,7 +19,7 @@ struct LocalHarnessAccountSettingsView: View {
             HStack {
                 SettingsLabel(
                     "Subscription & local account",
-                    detail: status?.detail ?? "Checking the account owned by \(descriptor.displayName)…"
+                    detail: status?.detail ?? L10n.string("Checking the account owned by \(descriptor.displayName)…")
                 )
                 .textSelection(.enabled)
                 Spacer(minLength: 12)
@@ -32,10 +32,11 @@ struct LocalHarnessAccountSettingsView: View {
             }
 
             HStack(spacing: 8) {
-                Button(status?.kind == .signedOut ? "Sign In…" : "Manage Account…") {
+                let accountAction: LocalizedStringKey = status?.kind == .signedOut ? "Sign In…" : "Manage Account…"
+                Button(accountAction) {
                     let command = LocalHarnessAccountService.loginCommand(for: descriptor.id)
                     _ = WorkspaceLauncher.openTerminal(at: NSHomeDirectory())
-                    state.showToast("Run `\(command)` in the terminal.")
+                    state.showToast(L10n.string("Run `\(command)` in the terminal."))
                 }
                 .buttonStyle(.settingsPillProminent)
 
@@ -65,8 +66,8 @@ struct LocalHarnessAccountSettingsView: View {
         guard let installation else {
             status = LocalHarnessAccountStatus(
                 kind: .unavailable,
-                title: "Not installed",
-                detail: "Install \(descriptor.displayName) before connecting an account."
+                title: L10n.string("Not installed"),
+                detail: L10n.string("Install \(descriptor.displayName) before connecting an account.")
             )
             return
         }

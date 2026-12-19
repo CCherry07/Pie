@@ -53,9 +53,9 @@ enum PiProviderService {
 
         var kindLabel: String {
             switch kind {
-            case .apiKey: return "API key"
-            case .apiKeyWithEnvironment: return "API key + environment"
-            case .reference: return "Key reference"
+            case .apiKey: return L10n.string("API key")
+            case .apiKeyWithEnvironment: return L10n.string("API key + environment")
+            case .reference: return L10n.string("Key reference")
             case .oauth: return "OAuth"
             }
         }
@@ -79,11 +79,11 @@ enum PiProviderService {
         var errorDescription: String? {
             switch self {
             case .unreadableFile(let detail):
-                return "Pi's auth.json could not be parsed: \(detail). Fix or remove the entry first; PiCode will not overwrite a file it cannot read."
+                return L10n.string("Pi's auth.json could not be parsed: \(detail). Fix or remove the entry first; PiCode will not overwrite a file it cannot read.")
             case .providerMissing(let provider):
-                return "There is no credential for “\(provider)” to remove."
+                return L10n.string("There is no credential for “\(provider)” to remove.")
             case .emptyKey:
-                return "The API key was empty."
+                return L10n.string("The API key was empty.")
             }
         }
     }

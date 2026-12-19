@@ -162,7 +162,8 @@ struct TranscriptRowView: View {
                 Button {
                     isShowingFullUserText.toggle()
                 } label: {
-                    Label(isShowingFullUserText ? "Show less" : "Show full message",
+                    let toggleKey: LocalizedStringKey = isShowingFullUserText ? "Show less" : "Show full message"
+                    Label(toggleKey,
                           huge: isShowingFullUserText ? "arrow-up-01" : "arrow-down-01")
                         .font(Typography.body)
                         .foregroundStyle(Color.accentColor)
@@ -252,9 +253,15 @@ struct TranscriptRowView: View {
                 HugeIcon(name: "wrench-01")
                     .font(Typography.notice)
                     .foregroundStyle(.secondary)
-                Text("Tool result\(item.toolName.map { ": \($0)" } ?? "")")
-                    .font(Typography.noticeSemibold)
-                    .foregroundStyle(.secondary)
+                if let toolName = item.toolName {
+                    Text("Tool result: \(toolName)")
+                        .font(Typography.noticeSemibold)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Tool result")
+                        .font(Typography.noticeSemibold)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer(minLength: 0)
                 rowActions
             }

@@ -68,7 +68,7 @@ struct ToolCallCard: View {
                 .imageScale(.medium)
                 .foregroundStyle(statusTint)
 
-            Text(item.toolName ?? "tool")
+            Text(verbatim: item.toolName ?? L10n.string("tool"))
                 .font(Typography.bodySemibold)
 
             statusPill
@@ -90,7 +90,7 @@ struct ToolCallCard: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.light)
-                .help(isInputExpanded ? "Hide arguments" : "Show arguments")
+                .help(isInputExpanded ? LocalizedStringKey("Hide arguments") : LocalizedStringKey("Show arguments"))
             }
 
             if item.toolDetails != nil, !(item.toolDetails?.isNull ?? true) {
@@ -102,7 +102,7 @@ struct ToolCallCard: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.light)
-                .help(isDetailsExpanded ? "Hide structured result" : "Show structured result")
+                .help(isDetailsExpanded ? LocalizedStringKey("Hide structured result") : LocalizedStringKey("Show structured result"))
             }
 
             CopyButton(text: copyText, help: "Copy tool output")

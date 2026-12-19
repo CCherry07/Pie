@@ -205,9 +205,9 @@ struct ComposerView: View {
     }
 
     private var placeholder: String {
-        if !controller.connection.isConnected { return "Pi is not running…" }
-        if controller.runtime.isBusy { return "Steer Pi, or queue a follow-up…" }
-        return "Do anything"
+        if !controller.connection.isConnected { return L10n.string("Pi is not running…") }
+        if controller.runtime.isBusy { return L10n.string("Steer Pi, or queue a follow-up…") }
+        return L10n.string("Do anything")
     }
 
     private var attachmentRow: some View {
@@ -285,7 +285,7 @@ struct ComposerView: View {
         }
     }
 
-    private func iconButton(_ systemImage: String, size: CGFloat = 12.5, help: String, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ systemImage: String, size: CGFloat = 12.5, help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HugeIcon(name: systemImage)
                 .font(.system(size: size, weight: .regular))
@@ -345,11 +345,11 @@ struct ComposerView: View {
             isModelPickerPresented.toggle()
         } label: {
             HStack(spacing: 4) {
-                Text(controller.model?.displayName ?? "Model")
+                Text(verbatim: controller.model?.displayName ?? L10n.string("Model"))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 if let effort {
-                    Text(effort.capitalized)
+                    Text(verbatim: effort.localizedReasoningEffort)
                         .foregroundStyle(.secondary)
                 }
                 HugeIcon(name: "arrow-down-01")
@@ -440,7 +440,7 @@ struct ComposerView: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
-        panel.message = "Images are sent to Pi as image content. Text files are inlined as @path references."
+        panel.message = L10n.string("Images are sent to Pi as image content. Text files are inlined as @path references.")
         guard panel.runModal() == .OK else { return }
         addAttachments(panel.urls)
     }
@@ -458,7 +458,7 @@ struct ComposerView: View {
             }
         }
         if !failures.isEmpty {
-            attachmentError = failures.joined(separator: "\n") + " (AppleScript-based and binary formats are not attached.)"
+            attachmentError = L10n.string("\(failures.joined(separator: "\n")) (AppleScript-based and binary formats are not attached.)")
         }
     }
 

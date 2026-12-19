@@ -94,14 +94,14 @@ enum WorkspaceLauncher {
     }
 
     @MainActor
-    static func chooseDirectory(prompt: String = "Choose a project folder") -> String? {
+    static func chooseDirectory(prompt: String? = nil) -> String? {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.prompt = prompt
-        panel.message = "PiCode runs `pi` in the folder you choose."
+        panel.prompt = prompt ?? L10n.string("Choose a project folder")
+        panel.message = L10n.string("PiCode runs `pi` in the folder you choose.")
         return panel.runModal() == .OK ? panel.url?.path : nil
     }
 

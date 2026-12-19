@@ -32,15 +32,15 @@ enum PiPackageService {
 
         var label: String {
             switch self {
-            case .user: return "This Mac"
-            case .project: return "This project"
+            case .user: return L10n.string("This Mac")
+            case .project: return L10n.string("This project")
             }
         }
 
         var detail: String {
             switch self {
-            case .user: return "Pi's user settings (~/.pi/agent/settings.json)"
-            case .project: return "The project's .pi/settings.json"
+            case .user: return L10n.string("Pi's user settings (~/.pi/agent/settings.json)")
+            case .project: return L10n.string("The project's .pi/settings.json")
             }
         }
     }
@@ -87,12 +87,12 @@ enum PiPackageService {
         var errorDescription: String? {
             switch self {
             case .piMissing:
-                return "Pi was not found, so packages cannot be installed or removed."
+                return L10n.string("Pi was not found, so packages cannot be installed or removed.")
             case .commandFailed(let command, let output):
                 let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
                 return detail.isEmpty
-                    ? "`pi \(command)` failed."
-                    : "`pi \(command)` failed:\n\(detail)"
+                    ? L10n.string("`pi \(command)` failed.")
+                    : L10n.string("`pi \(command)` failed:\n\(detail)")
             case .network(let message):
                 return message
             }

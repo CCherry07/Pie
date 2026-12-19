@@ -25,7 +25,7 @@ struct ComposerContextStrip: View {
             .popover(isPresented: $showsProjects, arrowEdge: .top) { projectPicker }
 
             if controller.git.isRepository, let branch = controller.git.branch {
-                chip("git-branch", branch, help: "Current git branch") {
+                chip("git-branch", branch, help: L10n.string("Current git branch")) {
                     showsBranches.toggle()
                 }
                 .popover(isPresented: $showsBranches, arrowEdge: .top) { branchPicker(current: branch) }
@@ -51,10 +51,10 @@ struct ComposerContextStrip: View {
 
     private var projectPicker: some View {
         ContextPickerPopover(
-            searchPrompt: "Search projects",
+            searchPrompt: L10n.string("Search projects"),
             heading: nil,
             items: projectItems,
-            actions: [ContextPickerAction(title: "New project", systemImage: "add-01") {
+            actions: [ContextPickerAction(title: L10n.string("New project"), systemImage: "add-01") {
                 Task { await state.addProject() }
             }],
             onSelect: { item in
@@ -70,21 +70,28 @@ struct ComposerContextStrip: View {
     private func branchPicker(current: String) -> some View {
         let dirty = controller.git.changes.count
         let items = branches.map { name in
-            ContextPickerItem(
+            let dirtySubtitle: String? = if name == current && dirty > 0 {
+                dirty == 1
+                    ? L10n.string("Uncommitted: 1 file")
+                    : L10n.string("Uncommitted: \(dirty) files")
+            } else {
+                nil
+            }
+            return ContextPickerItem(
                 id: name, title: name,
-                subtitle: name == current && dirty > 0 ? "Uncommitted: \(dirty) file\(dirty == 1 ? "" : "s")" : nil,
+                subtitle: dirtySubtitle,
                 systemImage: "git-branch",
                 isSelected: name == current)
         }
         return ContextPickerPopover(
-            searchPrompt: "Search \(controller.projectName) branches",
-            heading: "Branches",
+            searchPrompt: L10n.string("Search \(controller.projectName) branches"),
+            heading: L10n.string("Branches"),
             items: items,
             onSelect: { item in
                 guard item.id != current else { return }
                 Task {
                     if let error = await controller.switchBranch(to: item.id) {
-                        state.present(error: "Could not switch to \(item.id): \(error)")
+                        state.present(error: L10n.string("Could not switch to \(item.id): \(error)"))
                     }
                 }
             },

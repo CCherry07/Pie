@@ -83,10 +83,10 @@ enum QuietFamily: String, CaseIterable {
     /// `pluralLabel`.
     var label: String {
         switch self {
-        case .command: return "Ran command"
-        case .edit: return "Edited file"
-        case .read: return "Read file"
-        case .thinking: return "Thinking"
+        case .command: return L10n.string("Ran command")
+        case .edit: return L10n.string("Edited file")
+        case .read: return L10n.string("Read file")
+        case .thinking: return L10n.string("Thinking")
         }
     }
 
@@ -97,10 +97,10 @@ enum QuietFamily: String, CaseIterable {
     /// family with what it touched.
     var stepLabel: String {
         switch self {
-        case .command: return "Ran command"
-        case .edit: return "Edited file"
-        case .read: return "Read file"
-        case .thinking: return "Thinking"
+        case .command: return L10n.string("Ran command")
+        case .edit: return L10n.string("Edited file")
+        case .read: return L10n.string("Read file")
+        case .thinking: return L10n.string("Thinking")
         }
     }
 
@@ -108,10 +108,10 @@ enum QuietFamily: String, CaseIterable {
     /// singular, and reasoning reads the same however much of it there is.
     var pluralLabel: String {
         switch self {
-        case .command: return "Ran commands"
-        case .edit: return "Edited files"
-        case .read: return "Read files"
-        case .thinking: return "Thinking"
+        case .command: return L10n.string("Ran commands")
+        case .edit: return L10n.string("Edited files")
+        case .read: return L10n.string("Read files")
+        case .thinking: return L10n.string("Thinking")
         }
     }
 
@@ -120,10 +120,10 @@ enum QuietFamily: String, CaseIterable {
     /// decides the noun, so a group holding one command says so.
     func listed(count: Int) -> String {
         switch self {
-        case .command: return count == 1 ? "ran command" : "ran commands"
-        case .edit: return count == 1 ? "edited file" : "edited files"
-        case .read: return count == 1 ? "read file" : "read files"
-        case .thinking: return "thinking"
+        case .command: return count == 1 ? L10n.string("ran command") : L10n.string("ran commands")
+        case .edit: return count == 1 ? L10n.string("edited file") : L10n.string("edited files")
+        case .read: return count == 1 ? L10n.string("read file") : L10n.string("read files")
+        case .thinking: return L10n.string("thinking")
         }
     }
 }
@@ -207,14 +207,15 @@ enum TranscriptRow: Identifiable, Equatable {
             if counts[family] == nil { order.append(family) }
             counts[family, default: 0] += 1
         }
-        guard let first = order.first else { return "Actions" }
+        guard let first = order.first else { return L10n.string("Actions") }
         if order.count == 1 { return counts[first] == 1 ? first.label : first.pluralLabel }
+        let separator = L10n.string(", ")
         return order.enumerated()
             .map { index, family in
                 let words = family.listed(count: counts[family] ?? 1)
                 return index == 0 ? words.capitalizedFirst : words
             }
-            .joined(separator: ", ")
+            .joined(separator: separator)
     }
 
     /// The icon on the folded line: the first family that appears, because the
@@ -267,7 +268,7 @@ enum TranscriptRow: Identifiable, Equatable {
     /// finished turn's earlier runs, which are tasks rather than the response.
     var headline: String {
         if !isLiveTurn, let duration = workedFor {
-            return "Worked for \(Format.duration(duration))"
+            return L10n.string("Worked for \(Format.duration(duration))")
         }
         return groupTitle
     }

@@ -27,7 +27,8 @@ struct UserMessageEditor: View {
                 Button("Cancel", action: onCancel)
                     .buttonStyle(.settingsPill)
                     .disabled(isSending)
-                Button(isSending ? "Sending…" : "Send") {
+                let sendLabel: LocalizedStringKey = isSending ? "Sending…" : "Send"
+                Button(sendLabel) {
                     isSending = true
                     error = nil
                     Task {
@@ -36,7 +37,7 @@ struct UserMessageEditor: View {
                         if sent {
                             onCancel()
                         } else {
-                            error = controller.lastError ?? "The edit was not sent. Your text has been kept."
+                            error = controller.lastError ?? L10n.string("The edit was not sent. Your text has been kept.")
                         }
                     }
                 }

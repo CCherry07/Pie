@@ -23,15 +23,15 @@ enum PiRPCError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .notRunning:
-            return "The Pi process is not running."
+            return L10n.string("The Pi process is not running.")
         case .encodingFailed(let detail):
-            return "Could not encode the RPC command: \(detail)"
+            return L10n.string("Could not encode the RPC command: \(detail)")
         case .timeout(let command):
-            return "Pi did not answer `\(command)` in time."
+            return L10n.string("Pi did not answer `\(command)` in time.")
         case .processExited(let code):
-            return "Pi exited with status \(code)."
+            return L10n.string("Pi exited with status \(code).")
         case .commandFailed(let command, let message):
-            return "`\(command)` failed: \(message)"
+            return L10n.string("`\(command)` failed: \(message)")
         }
     }
 }

@@ -101,7 +101,7 @@ struct SessionRef: Identifiable, Equatable {
         if let firstUserMessage, !firstUserMessage.isEmpty {
             return firstUserMessage.oneLinePreview(limit: 48)
         }
-        return "New session"
+        return L10n.string("New session")
     }
 
     var isNamed: Bool {
@@ -177,14 +177,14 @@ struct GitFileChange: Identifiable, Equatable, Hashable {
 
         var label: String {
             switch self {
-            case .modified: return "Modified"
-            case .added: return "Added"
-            case .deleted: return "Deleted"
-            case .renamed: return "Renamed"
-            case .copied: return "Copied"
-            case .untracked: return "Untracked"
-            case .conflicted: return "Conflicted"
-            case .typeChanged: return "Type changed"
+            case .modified: return L10n.string("Modified")
+            case .added: return L10n.string("Added")
+            case .deleted: return L10n.string("Deleted")
+            case .renamed: return L10n.string("Renamed")
+            case .copied: return L10n.string("Copied")
+            case .untracked: return L10n.string("Untracked")
+            case .conflicted: return L10n.string("Conflicted")
+            case .typeChanged: return L10n.string("Type changed")
             }
         }
 
@@ -235,11 +235,11 @@ enum ConnectionState: Equatable {
 
     var label: String {
         switch self {
-        case .idle: return "Not started"
-        case .starting: return "Starting"
-        case .connected: return "Connected"
-        case .disconnected: return "Disconnected"
-        case .failed: return "Failed"
+        case .idle: return L10n.string("Not started")
+        case .starting: return L10n.string("Starting")
+        case .connected: return L10n.string("Connected")
+        case .disconnected: return L10n.string("Disconnected")
+        case .failed: return L10n.string("Failed")
         }
     }
 
@@ -263,13 +263,13 @@ enum AgentRuntimeState: Equatable {
 
     var label: String {
         switch self {
-        case .starting: return "Starting"
-        case .idle: return "Idle"
-        case .working: return "Working"
-        case .compacting: return "Compacting"
-        case .retrying(let attempt, let maxAttempts, _): return "Retrying \(attempt)/\(maxAttempts)"
-        case .stopping: return "Stopping"
-        case .disconnected: return "Disconnected"
+        case .starting: return L10n.string("Starting")
+        case .idle: return L10n.string("Idle")
+        case .working: return L10n.string("Working")
+        case .compacting: return L10n.string("Compacting")
+        case .retrying(let attempt, let maxAttempts, _): return L10n.string("Retrying \(attempt)/\(maxAttempts)")
+        case .stopping: return L10n.string("Stopping")
+        case .disconnected: return L10n.string("Disconnected")
         }
     }
 
@@ -300,11 +300,11 @@ enum ProjectTrustState: Equatable {
 
     var label: String {
         switch self {
-        case .notRequired: return "No project resources"
-        case .unknown: return "Not evaluated"
-        case .trusted: return "Trusted"
-        case .untrusted: return "Not trusted"
-        case .asked: return "Needs decision"
+        case .notRequired: return L10n.string("No project resources")
+        case .unknown: return L10n.string("Not evaluated")
+        case .trusted: return L10n.string("Trusted")
+        case .untrusted: return L10n.string("Not trusted")
+        case .asked: return L10n.string("Needs decision")
         }
     }
 

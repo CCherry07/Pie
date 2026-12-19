@@ -35,7 +35,7 @@ struct ComposerReasoningSlider: View {
                         .frame(width: 16)
                     Text("Reasoning effort")
                     Spacer(minLength: 8)
-                    Text(selectedLevel?.pickerCapitalized ?? "Default")
+                    Text(selectedLevel?.localizedReasoningEffort ?? L10n.string("Default"))
                         .foregroundStyle(.secondary)
                 }
 
@@ -99,7 +99,7 @@ struct ComposerReasoningSlider: View {
 
                 HStack(spacing: 0) {
                     ForEach(levels.indices, id: \.self) { index in
-                        Text(levels[index].pickerCapitalized)
+                        Text(levels[index].localizedReasoningEffort)
                             .font(.caption2.weight(index == displayedIndex ? .semibold : .regular))
                             .foregroundStyle(index == displayedIndex ? .primary : .tertiary)
                             .frame(maxWidth: .infinity)
@@ -115,7 +115,7 @@ struct ComposerReasoningSlider: View {
         .onChange(of: selectedLevel) { _, _ in synchronizeSelection() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Reasoning effort")
-        .accessibilityValue(selectedLevel?.pickerCapitalized ?? "Default")
+        .accessibilityValue(selectedLevel?.localizedReasoningEffort ?? L10n.string("Default"))
         .accessibilityAdjustableAction { direction in
             guard !levels.isEmpty else { return }
             let delta = direction == .increment ? 1 : -1

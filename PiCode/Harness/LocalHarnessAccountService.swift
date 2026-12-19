@@ -22,8 +22,8 @@ enum LocalHarnessAccountService {
         default:
             return LocalHarnessAccountStatus(
                 kind: .unavailable,
-                title: "Managed by \(descriptor.displayName)",
-                detail: "This harness does not expose a local account-status command."
+                title: L10n.string("Managed by \(descriptor.displayName)"),
+                detail: L10n.string("This harness does not expose a local account-status command.")
             )
         }
 
@@ -53,9 +53,9 @@ enum LocalHarnessAccountService {
         guard result.exitCode == 0 else {
             return LocalHarnessAccountStatus(
                 kind: .signedOut,
-                title: "Not signed in",
+                title: L10n.string("Not signed in"),
                 detail: result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .nonEmpty ?? "Sign in with \(descriptor.displayName) to use a local subscription."
+                    .nonEmpty ?? L10n.string("Sign in with \(descriptor.displayName) to use a local subscription.")
             )
         }
 
@@ -64,8 +64,8 @@ enum LocalHarnessAccountService {
             let usesSubscription = output.localizedCaseInsensitiveContains("chatgpt")
             return LocalHarnessAccountStatus(
                 kind: usesSubscription ? .subscription : .apiKey,
-                title: usesSubscription ? "ChatGPT subscription" : "Local Codex credentials",
-                detail: output.nonEmpty ?? "Codex is signed in."
+                title: usesSubscription ? L10n.string("ChatGPT subscription") : L10n.string("Local Codex credentials"),
+                detail: output.nonEmpty ?? L10n.string("Codex is signed in.")
             )
 
         case .claudeCode:
@@ -75,15 +75,15 @@ enum LocalHarnessAccountService {
             guard loggedIn else {
                 return LocalHarnessAccountStatus(
                     kind: .signedOut,
-                    title: "Not signed in",
-                    detail: "Run `claude auth login` and choose your Claude subscription."
+                    title: L10n.string("Not signed in"),
+                    detail: L10n.string("Run `claude auth login` and choose your Claude subscription.")
                 )
             }
             let usesSubscription = method.localizedCaseInsensitiveContains("oauth")
             return LocalHarnessAccountStatus(
                 kind: usesSubscription ? .subscription : .apiKey,
-                title: usesSubscription ? "Claude subscription" : "Local Claude credentials",
-                detail: usesSubscription ? "Claude Code OAuth is ready." : "Claude Code is using its saved account."
+                title: usesSubscription ? L10n.string("Claude subscription") : L10n.string("Local Claude credentials"),
+                detail: usesSubscription ? L10n.string("Claude Code OAuth is ready.") : L10n.string("Claude Code is using its saved account.")
             )
 
         case .opencode:
@@ -95,16 +95,16 @@ enum LocalHarnessAccountService {
                 && !normalized.contains("not logged in")
             return LocalHarnessAccountStatus(
                 kind: hasCredentials ? .localCredentials : .signedOut,
-                title: hasCredentials ? "Local accounts ready" : "No local accounts",
+                title: hasCredentials ? L10n.string("Local accounts ready") : L10n.string("No local accounts"),
                 detail: hasCredentials
-                    ? "OpenCode will use the providers and subscriptions in its local credential store."
-                    : "Run `opencode auth login` to connect an OpenCode or supported provider subscription."
+                    ? L10n.string("OpenCode will use the providers and subscriptions in its local credential store.")
+                    : L10n.string("Run `opencode auth login` to connect an OpenCode or supported provider subscription.")
             )
 
         default:
             return LocalHarnessAccountStatus(kind: .unavailable,
-                                             title: "Unavailable",
-                                             detail: "Account status is unavailable.")
+                                             title: L10n.string("Unavailable"),
+                                             detail: L10n.string("Account status is unavailable."))
         }
     }
 

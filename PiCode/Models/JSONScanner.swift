@@ -22,7 +22,7 @@ enum JSONScanner {
         var message: String
         var offset: Int
 
-        var errorDescription: String? { "\(message) at byte \(offset)" }
+        var errorDescription: String? { L10n.string("\(message) at byte \(offset)") }
     }
 
     // MARK: - Reading

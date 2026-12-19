@@ -30,7 +30,7 @@ final class ProvidersModel {
             try ProviderRegistry.save(providers)
             try onProvidersChanged?(providers)
             reload()
-            statusMessage = "Saved \(providers.count) provider(s)."
+            statusMessage = L10n.string("Saved \(providers.count) provider(s).")
         } catch {
             lastError = error.localizedDescription
         }
@@ -38,7 +38,7 @@ final class ProvidersModel {
 
     func removeCustomProvider(id: String) {
         saveCustomProviders(customProviders.filter { $0.id != id })
-        statusMessage = "Removed the custom provider “\(id)”."
+        statusMessage = L10n.string("Removed the custom provider “\(id)”.")
     }
 }
 
@@ -129,7 +129,7 @@ struct ProvidersSettingsView: View {
                                     .background(.quaternary, in: Capsule())
                             }
                         }
-                        Text([provider.api, provider.baseURL, "\(provider.models.count) model(s)"]
+                        Text(verbatim: [provider.api, provider.baseURL, L10n.string("\(provider.models.count) model(s)")]
                             .compactMap { $0 }
                             .joined(separator: " · "))
                             .font(.caption)
@@ -190,7 +190,10 @@ struct CustomProviderSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(provider == nil ? "Add a provider" : "Edit \(provider?.id ?? "")")
+            let sheetTitle: LocalizedStringKey = provider == nil
+                ? "Add a provider"
+                : "Edit \(provider?.id ?? "")"
+            Text(sheetTitle)
                 .font(.headline)
             Form {
                 if provider == nil {
@@ -316,7 +319,8 @@ struct CustomProviderSheet: View {
                 reasoning = first.reasoning
                 acceptsImages = first.acceptsImages
             }
-            loadMessage = "Loaded \(result.models.count) model(s) through \(result.endpoint.host() ?? "the endpoint")."
+            let host = result.endpoint.host() ?? L10n.string("the endpoint")
+            loadMessage = L10n.string("Loaded \(result.models.count) model(s) through \(host).")
         } catch {
             loadError = error.localizedDescription
         }

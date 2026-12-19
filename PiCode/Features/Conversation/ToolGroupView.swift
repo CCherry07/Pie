@@ -43,23 +43,23 @@ struct ToolGroupView: View {
     var controller: PiSessionController
 
     @Environment(\.piCodeOpenTool) private var openTool
+    @Environment(\.locale) private var locale
     @State private var isExpanded = false
     @State private var isHovering = false
 
     /// The steps the run draws. Reasoning is part of `items` — the run keeps its
     /// duration and its live state from it — but it is not one of them.
-    ///
-    /// Derived once per row value, with the headline: both walk every item of
-    /// the run (a turn can be a hundred steps), and the body asks for them
-    /// several times and again on every hover.
     private let steps: [TranscriptItem]
-    private let headline: String
 
     init(row: TranscriptRow, controller: PiSessionController) {
         self.row = row
         self.controller = controller
         self.steps = row.visibleSteps
-        self.headline = row.headline
+    }
+
+    private var headline: String {
+        _ = locale
+        return row.headline
     }
 
     private var items: [TranscriptItem] { row.items }
@@ -130,9 +130,11 @@ struct ToolGroupView: View {
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
         .help(singleStep == nil
-            ? (isExpanded ? "Hide the details of these steps" : "Show the details of these steps")
-            : "Show this in the inspector")
-        .accessibilityLabel("\(headline), \(steps.count) step\(steps.count == 1 ? "" : "s")")
+            ? (isExpanded ? LocalizedStringKey("Hide the details of these steps") : LocalizedStringKey("Show the details of these steps"))
+            : LocalizedStringKey("Show this in the inspector"))
+        .accessibilityLabel(steps.count == 1
+            ? LocalizedStringKey("\(headline), 1 step")
+            : LocalizedStringKey("\(headline), \(steps.count) steps"))
     }
 
     /// The step that opens directly when the run is a single task. A lone call has
@@ -258,7 +260,7 @@ struct ToolActionRow: View {
     /// "Thinking". Every action row carries a label, so an opened run reads as a
     /// list of actions rather than a list of bare file names.
     private var stepLabel: String {
-        family?.stepLabel ?? "Action"
+        family?.stepLabel ?? L10n.string("Action")
     }
 
     /// What the step names, beside its label. A command names itself; a read or an

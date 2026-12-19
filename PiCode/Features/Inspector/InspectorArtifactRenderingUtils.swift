@@ -44,8 +44,8 @@ enum InspectorArtifactRendering {
         if item.isStreaming { return .running }
         return .empty(
             message: item.toolStatus == .failure || item.toolStatus == .cancelled
-                ? "This tool reported a failure without output."
-                : "This tool did not return any displayable content.",
+                ? L10n.string("This tool reported a failure without output.")
+                : L10n.string("This tool did not return any displayable content."),
             isFailure: item.toolStatus == .failure || item.toolStatus == .cancelled
         )
     }
