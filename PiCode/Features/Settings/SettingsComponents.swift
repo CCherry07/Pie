@@ -8,23 +8,18 @@
 
 import SwiftUI
 
-enum SettingsMetrics {
-    /// The pinned title band; pages leave this much room above their content.
-    static let headerHeight: CGFloat = 96
-}
-
 /// A page's scrolling column of sections.
 struct SettingsPage<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
+            VStack(alignment: .leading, spacing: 26) {
                 content
             }
-            .padding(.horizontal, 18)
-            .padding(.top, SettingsMetrics.headerHeight)
-            .padding(.bottom, 40)
+            .padding(.horizontal, 24)
+            .padding(.top, 20)
+            .padding(.bottom, 32)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -64,10 +59,10 @@ struct SettingsSection<Content: View>: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous).fill(AppTheme.settingsCard)
+                RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AppTheme.settingsCard)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(AppTheme.cardStroke, lineWidth: 1)
             )
         }

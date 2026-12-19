@@ -188,4 +188,19 @@ final class Stage3Tests: XCTestCase {
         XCTAssertEqual(openedIDs, [MainWindowScene.id, MainWindowScene.id])
         XCTAssertFalse(state.pendingComposerFocus, "quickNewChat respects phase.isReady guard")
     }
+
+    func testSettingsTabsIncludeShortcutsInPersonalGroup() {
+        XCTAssertTrue(SettingsTab.allCases.contains(.shortcuts))
+        XCTAssertEqual(SettingsTab.shortcuts.group, .personal)
+        XCTAssertEqual(SettingsTab.shortcuts.systemImage, "command")
+
+        let commands = ShortcutsSettingsView.inAppShortcutCommands
+        XCTAssertTrue(commands.contains(.newSession))
+        XCTAssertTrue(commands.contains(.focusComposer))
+        XCTAssertTrue(commands.contains(.toggleInspector))
+        XCTAssertTrue(commands.contains(.toggleSidebar))
+        XCTAssertTrue(commands.contains(.toggleTerminal))
+        XCTAssertTrue(commands.contains(.openSettings))
+        XCTAssertTrue(commands.allSatisfy { $0.shortcutHint != nil })
+    }
 }

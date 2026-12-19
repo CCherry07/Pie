@@ -13,123 +13,65 @@ import UserNotifications
 struct SettingsView: View {
     @Bindable var state: AppState
     @Environment(\.locale) private var locale
+    @Environment(\.openWindow) private var openWindow
+
+    private var sidebarSelection: Binding<SettingsTab?> {
+        Binding(
+            get: { state.settingsTab },
+            set: { newValue in
+                if let newValue { state.settingsTab = newValue }
+            }
+        )
+    }
 
     var body: some View {
         let _ = locale
-        return HStack(spacing: 0) {
-            menu
-            Rectangle().fill(AppTheme.cardStroke).frame(width: 1)
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(AppTheme.background)
-        }
-    }
-
-    // MARK: - Left menu
-
-    private var menu: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
-                Color.clear.frame(height: 8)
-
+        NavigationSplitView {
+            List(selection: sidebarSelection) {
                 ForEach(SettingsTab.Group.allCases) { group in
                     let tabs = SettingsTab.allCases.filter { $0.group == group }
                     if !tabs.isEmpty {
-                        Text(group.title)
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.top, 14)
-                            .padding(.bottom, 4)
-                        ForEach(tabs) { settingsMenuRow($0) }
+                        Section(group.title) {
+                            ForEach(tabs) { tab in
+                                Label(verbatim: tab.title, huge: tab.systemImage)
+                                    .tag(tab)
+                            }
+                        }
                     }
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 16)
-        }
-        .frame(width: 256)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(AppTheme.elevated)
-    }
-
-    private func settingsMenuRow(_ tab: SettingsTab) -> some View {
-        let isSelected = state.settingsTab == tab
-        return Button {
-            state.settingsTab = tab
-        } label: {
-            HStack(spacing: 10) {
-                HugeIcon(name: tab.systemImage)
-                    .font(.system(size: 13, weight: .regular))
-                    .frame(width: 18)
-                Text(tab.title)
-                    .font(Typography.body)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .contentShape(Rectangle())
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(isSelected ? AppTheme.railSelection : .clear)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Content
-
-    private var content: some View {
-        ZStack(alignment: .top) {
-            Group {
-                switch state.settingsTab {
-                case .general: GeneralSettings(state: state)
-                case .composer: ComposerSettings(state: state)
-                case .pi: PiSettingsTab(state: state)
-                case .providers: ProvidersSettingsView(state: state)
-                case .sessions: SessionSettings(state: state)
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
+        } detail: {
+            detailContent
+                .frame(maxWidth: 760, alignment: .topLeading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(AppTheme.background)
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .navigationTitle(state.settingsTab.title)
+                .toolbar {
+                    if state.settingsTab == .pi && state.harnesses.descriptors.count > 1 {
+                        ToolbarItem(placement: .primaryAction) {
+                            UpdateAllHarnessesButton(state: state)
+                        }
+                    }
                 }
-            }
-            .scrollContentBackground(.hidden)
-            .padding(.horizontal, 22)
-
-            header
         }
-        .frame(maxWidth: 860, alignment: .topLeading)
-        .frame(maxWidth: .infinity, alignment: .top)
-        .background(AppTheme.background)
+        .onAppear {
+            state.sceneRouter.registerOpenWindow(openWindow)
+        }
     }
 
-    /// The page title, pinned over the scrolling content. Equal space above and
-    /// below the text; the background fades out so rows slide under it softly.
-    private var header: some View {
-        HStack(alignment: .center) {
-            Text(state.settingsTab.title)
-                .font(.system(size: 30, weight: .semibold))
-            Spacer(minLength: 12)
-            if state.settingsTab == .pi && state.harnesses.descriptors.count > 1 {
-                UpdateAllHarnessesButton(state: state)
-            }
+    @ViewBuilder
+    private var detailContent: some View {
+        switch state.settingsTab {
+        case .general: GeneralSettings(state: state)
+        case .composer: ComposerSettings(state: state)
+        case .shortcuts: ShortcutsSettingsView()
+        case .pi: PiSettingsTab(state: state)
+        case .providers: ProvidersSettingsView(state: state)
+        case .sessions: SessionSettings(state: state)
         }
-        .padding(.horizontal, 40)
-        .frame(height: SettingsMetrics.headerHeight)
-        .frame(maxWidth: .infinity)
-        .background(
-            LinearGradient(
-                stops: [
-                    .init(color: AppTheme.background, location: 0),
-                    .init(color: AppTheme.background, location: 0.55),
-                    .init(color: AppTheme.background.opacity(0), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: SettingsMetrics.headerHeight + 24)
-            .frame(maxHeight: SettingsMetrics.headerHeight, alignment: .top)
-            .allowsHitTesting(false),
-            alignment: .top
-        )
     }
 }
 
@@ -138,6 +80,7 @@ struct SettingsView: View {
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
     case composer
+    case shortcuts
     case pi
     case providers
     case sessions
@@ -160,7 +103,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 
     var group: Group {
         switch self {
-        case .general, .composer: return .personal
+        case .general, .composer, .shortcuts: return .personal
         case .pi, .providers: return .integrations
         case .sessions: return .coding
         }
@@ -170,6 +113,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return L10n.string("General")
         case .composer: return L10n.string("Composer")
+        case .shortcuts: return L10n.string("Shortcuts")
         case .pi: return L10n.string("Pi")
         case .providers: return L10n.string("Providers")
         case .sessions: return L10n.string("Sessions")
@@ -180,6 +124,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "settings-02"
         case .composer: return "edit-02"
+        case .shortcuts: return "command"
         case .pi: return "package"
         case .providers: return "key-01"
         case .sessions: return "message-multiple-01"
@@ -272,6 +217,23 @@ struct GeneralSettings: View {
                         .padding(.horizontal, 16)
                         .padding(.bottom, 12)
                     }
+                }
+            }
+
+            SettingsSection("Menu Bar") {
+                SettingsRow(
+                    "Show PiCode in Menu Bar",
+                    detail: "Keep a compact status icon in the menu bar to monitor background sessions and jump back quickly."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { state.preferences.showMenuBarExtra },
+                        set: { enabled in
+                            state.preferences.showMenuBarExtra = enabled
+                            state.preferences.persist()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
                 }
             }
 
