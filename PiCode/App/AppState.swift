@@ -466,8 +466,10 @@ final class AppState {
         return controller.projectName
     }
 
-    /// Presentation mode of the floating/popped-out companion Sidecar chat.
+    /// Presentation mode of the companion Sidecar chat (defaults to right-inspector dynamic tabs when opened).
     var sidecarPresentation: SidecarPresentation = .hidden
+    /// Expanded presentation restored when clicking the minimized capsule (defaults to `.inspectorTab`).
+    private(set) var lastExpandedSidecarPresentation: SidecarPresentation = .inspectorTab
     /// Whether the popped-out standalone Sidecar window floats above normal windows.
     var isSidecarAlwaysOnTop = false
     /// In-window floating Sidecar panel dimensions (clamped to main window bounds).
@@ -719,6 +721,7 @@ final class AppState {
                 }
                 sidecarPresentation = .inspectorTab
             }
+            lastExpandedSidecarPresentation = .inspectorTab
             sidecarControllersByID[threadID]?.markAttentionRead()
         }
         workspace.open(normalizedTab, highlightLine: line)
@@ -990,6 +993,7 @@ final class AppState {
                     activeSidecarIDByMainKey[key] = remainingID
                 } else {
                     sidecarPresentation = .hidden
+                    lastExpandedSidecarPresentation = .inspectorTab
                 }
             }
         }
@@ -1988,7 +1992,23 @@ final class AppState {
     }
 
     private func shouldOpenNewSidecarInInspectorTab() -> Bool {
-        sidecarPresentation == .inspectorTab || hasOpenSidecarTabInActiveInspector
+        switch sidecarPresentation {
+        case .hidden, .minimizedPill, .inspectorTab:
+            return true
+        case .dockedFloating, .poppedOutWindow:
+            return false
+        }
+    }
+
+    private func reopenSidecarTabsInInspector() {
+        let threads = activeSidecarThreads
+        guard !threads.isEmpty else { return }
+        for thread in threads {
+            openInspectorTab(.sidecar(id: thread.id), line: nil)
+        }
+        if let activeID = activeSidecarID {
+            openInspectorTab(.sidecar(id: activeID), line: nil)
+        }
     }
 
     private func makeAndStartSidecarController(
@@ -2076,10 +2096,9 @@ final class AppState {
     }
 
     /// Creates and activates a brand-new parallel Sidecar thread (never reusing an
-    /// existing thread). Follows the active presentation mode: if Sidecar is currently
-    /// docked in the right Inspector (or any Sidecar tab is open there), adds a new
-    /// Sidecar tab in the Inspector; otherwise presents in the floating panel (or
-    /// focuses the popped-out companion window).
+    /// existing thread). Opens as a new dynamic tab in the right Inspector by default
+    /// (unless the user currently has Sidecar actively detached in a floating panel or
+    /// popped-out window, or an explicit `preferredPresentation` is specified).
     @discardableResult
     func startNewSidecarThread(
         title: String? = nil,
@@ -2113,6 +2132,7 @@ final class AppState {
         if openInInspector {
             let wasPoppedOut = sidecarPresentation == .poppedOutWindow
             sidecarPresentation = .inspectorTab
+            lastExpandedSidecarPresentation = .inspectorTab
             if wasPoppedOut {
                 sceneRouter.closeSidecarWindow()
                 sceneRouter.showMainWindow()
@@ -2123,6 +2143,7 @@ final class AppState {
             sceneRouter.openSidecarWindow()
         } else {
             sidecarPresentation = .dockedFloating
+            lastExpandedSidecarPresentation = .dockedFloating
         }
 
         let controller = await makeAndStartSidecarController(
@@ -2230,11 +2251,22 @@ final class AppState {
     func openSidecar(focusComposer: Bool = true) {
         guard activeController != nil else { return }
         switch sidecarPresentation {
-        case .hidden, .minimizedPill:
-            sidecarPresentation = .dockedFloating
+        case .hidden:
+            sidecarPresentation = .inspectorTab
+            lastExpandedSidecarPresentation = .inspectorTab
+            reopenSidecarTabsInInspector()
+        case .minimizedPill:
+            let target: SidecarPresentation = lastExpandedSidecarPresentation == .dockedFloating
+                ? .dockedFloating
+                : .inspectorTab
+            sidecarPresentation = target
+            if target == .inspectorTab {
+                reopenSidecarTabsInInspector()
+            }
         case .dockedFloating:
-            break
+            lastExpandedSidecarPresentation = .dockedFloating
         case .inspectorTab:
+            lastExpandedSidecarPresentation = .inspectorTab
             if let activeID = activeSidecarID {
                 openInspectorTab(.sidecar(id: activeID), line: nil)
             }
@@ -2263,6 +2295,7 @@ final class AppState {
         guard let mainKey = selectedSessionKey, activeController != nil else { return }
         let wasPoppedOut = sidecarPresentation == .poppedOutWindow
         sidecarPresentation = .inspectorTab
+        lastExpandedSidecarPresentation = .inspectorTab
         if wasPoppedOut {
             sceneRouter.closeSidecarWindow()
             sceneRouter.showMainWindow()
@@ -2294,6 +2327,9 @@ final class AppState {
     func minimizeSidecar() {
         guard activeController != nil else { return }
         let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+        if sidecarPresentation == .dockedFloating || sidecarPresentation == .inspectorTab {
+            lastExpandedSidecarPresentation = sidecarPresentation
+        }
         if sidecarPresentation == .inspectorTab {
             removeSidecarTabFromActiveInspector()
         }
@@ -2328,6 +2364,7 @@ final class AppState {
             removeSidecarTabFromActiveInspector()
         }
         sidecarPresentation = .hidden
+        lastExpandedSidecarPresentation = .inspectorTab
         if wasPoppedOut {
             sceneRouter.closeSidecarWindow()
         }
@@ -2352,7 +2389,7 @@ final class AppState {
         }
     }
 
-    /// Docks the popped-out window or right-inspector Sidecar tab back into the
+    /// Docks the popped-out window or right-inspector Sidecar tab into the
     /// main window's floating Liquid Glass panel without interrupting any running turn.
     func dockSidecar(threadID: UUID? = nil) {
         let wasPoppedOut = sidecarPresentation == .poppedOutWindow
@@ -2363,6 +2400,7 @@ final class AppState {
             removeSidecarTabFromActiveInspector(threadID: threadID ?? activeSidecarID)
         }
         sidecarPresentation = .dockedFloating
+        lastExpandedSidecarPresentation = .dockedFloating
         if wasPoppedOut {
             sceneRouter.closeSidecarWindow()
         }
@@ -2373,6 +2411,7 @@ final class AppState {
     func handleSidecarWindowDidClose() {
         if sidecarPresentation == .poppedOutWindow {
             sidecarPresentation = hasOpenSidecarTabInActiveInspector ? .inspectorTab : .hidden
+            lastExpandedSidecarPresentation = .inspectorTab
         }
     }
 

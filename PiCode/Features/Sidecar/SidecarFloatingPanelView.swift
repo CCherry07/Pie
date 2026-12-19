@@ -348,13 +348,28 @@ private struct SidecarMinimizedPillView: View {
                             }
                         }
 
-                        DiffCircularIconButton(
-                            iconName: "sidebar-right",
-                            iconSize: 11.5,
-                            diameter: 22,
-                            help: "Dock in right tab"
-                        ) {
-                            state.dockSidecarInInspector()
+                        if state.lastExpandedSidecarPresentation == .inspectorTab {
+                            Button {
+                                state.dockSidecar()
+                            } label: {
+                                Image(systemName: "rectangle.inset.bottomright.filled")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 22, height: 22)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Float as panel")
+                            .accessibilityLabel("Float as panel")
+                        } else {
+                            DiffCircularIconButton(
+                                iconName: "sidebar-right",
+                                iconSize: 11.5,
+                                diameter: 22,
+                                help: "Dock in right tab"
+                            ) {
+                                state.dockSidecarInInspector()
+                            }
                         }
 
                         DiffCircularIconButton(

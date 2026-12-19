@@ -178,14 +178,16 @@ final class Stage4Tests: XCTestCase {
         router.registerOpenWindowHandler { id in
             openedIDs.append(id)
         }
-        let (state, _, sidecar, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar(sceneRouter: router)
+        let (state, _, sidecar, sidecarID, _, cleanup) = makeIsolatedStateWithMainAndSidecar(sceneRouter: router)
         defer { cleanup() }
 
         let initialID = ObjectIdentifier(sidecar)
         XCTAssertEqual(state.sidecarPresentation, .hidden)
 
+        // Default Sidecar presentation is right-inspector dynamic tab
         state.openSidecar()
-        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sidecar(id: sidecarID))
         XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
 
         state.popOutSidecar()
@@ -203,7 +205,7 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(
             state.activeSidecarController.map(ObjectIdentifier.init),
             initialID,
-            "Docking back must preserve the same live Sidecar controller"
+            "Floating back inside main window must preserve the same live Sidecar controller"
         )
 
         state.popOutSidecar()
@@ -214,15 +216,17 @@ final class Stage4Tests: XCTestCase {
 
     func testSidecarToggleAlternatesBetweenExpandedAndMinimizedCapsuleWhileCloseDismisses() {
         let router = AppSceneRouter(windowsProvider: { [] })
-        let (state, _, sidecar, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar(sceneRouter: router)
+        let (state, _, sidecar, sidecarID, _, cleanup) = makeIsolatedStateWithMainAndSidecar(sceneRouter: router)
         defer { cleanup() }
 
         let initialID = ObjectIdentifier(sidecar)
+        let sidecarTab = InspectorTab.sidecar(id: sidecarID)
         XCTAssertEqual(state.sidecarPresentation, .hidden)
 
-        // First ⌥⌘L opens expanded floating panel
+        // First ⌥⌘L opens default right-inspector Sidecar tab
         state.toggleSidecar()
-        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, sidecarTab)
         XCTAssertTrue(state.sidecarPresentation.isExpanded)
 
         // Second ⌥⌘L collapses into minimized Liquid Glass capsule (preserving live controller)
@@ -233,7 +237,17 @@ final class Stage4Tests: XCTestCase {
         XCTAssertTrue(state.sidecarPresentation.isInMainWindowOverlay)
         XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
 
-        // Third ⌥⌘L expands smoothly back from capsule
+        // Third ⌥⌘L expands smoothly back into the right-inspector tab
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, sidecarTab)
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        // Explicit floating mode -> minimize -> toggle restores floating panel
+        state.dockSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
         state.toggleSidecar()
         XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
         XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
@@ -245,9 +259,10 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
         XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
 
-        // Explicit close dismisses completely to .hidden
+        // Explicit close dismisses completely to .hidden and resets default to .inspectorTab
         state.closeSidecar()
         XCTAssertEqual(state.sidecarPresentation, .hidden)
+        XCTAssertEqual(state.lastExpandedSidecarPresentation, .inspectorTab)
     }
 
     func testSidecarDockInInspectorTabPreservesControllerAndSyncsTabLifecycle() {
@@ -401,11 +416,15 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tab1, tab3])
         XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
 
-        // Toggling Sidecar (⌥⌘L) collapses without spawning a 4th thread
+        // Toggling Sidecar (⌥⌘L) collapses without spawning a 4th thread, then restores both tabs cleanly
         state.openInspectorTab(tab3, line: nil)
         state.toggleSidecar()
         XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
         XCTAssertEqual(state.activeSidecarThreads.count, 2)
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tab1, tab3])
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, tab3)
     }
 
     func testSidecarMinimizedCapsuleTracksAttentionAndExpandsOnSendSelection() async {
@@ -428,7 +447,7 @@ final class Stage4Tests: XCTestCase {
         )
         XCTAssertEqual(state.activePendingAnnotationCount, 1)
 
-        // Sending a selection to Sidecar spawns a new Sidecar thread, expands from capsule, and activates the fresh thread
+        // Sending a selection to Sidecar spawns a new Sidecar thread as a right-inspector tab (default)
         let snapshot = TextSelectionSnapshot(
             source: .terminal(workingDirectory: "/tmp/repo"),
             selectedText: "exit status 1",
@@ -436,7 +455,7 @@ final class Stage4Tests: XCTestCase {
             windowNumber: 0
         )
         await state.sendSelection(snapshot, note: nil, to: .sidecar)
-        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
         XCTAssertEqual(state.activeSidecarThreads.count, 2)
         XCTAssertNotEqual(state.activeSidecarID, initialSidecarID)
         XCTAssertEqual(state.activeSidecarPillStatus, .idle)
@@ -729,12 +748,13 @@ final class Stage4Tests: XCTestCase {
 
         let routedCount = await state.routePendingAnnotations(to: .sidecar, from: main)
         XCTAssertEqual(routedCount, 2)
-        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab, "Sidecar opens as a right-inspector tab by default")
         XCTAssertEqual(state.activeSidecarThreads.count, 2, "Routing annotations creates a new Sidecar thread")
-        guard let routedSidecar = state.activeSidecarController else {
+        guard let routedID = state.activeSidecarID, let routedSidecar = state.activeSidecarController else {
             XCTFail("Expected newly spawned Sidecar controller")
             return
         }
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sidecar(id: routedID))
         XCTAssertNotEqual(ObjectIdentifier(routedSidecar), ObjectIdentifier(initialSidecar))
         XCTAssertNil(initialSidecar.composerPrefill, "Existing Sidecar thread must not be overwritten")
         XCTAssertTrue(main.reviewAnnotations.isEmpty, "Consuming pool clears pending annotations")
@@ -760,12 +780,13 @@ final class Stage4Tests: XCTestCase {
         )
 
         await state.sendSelection(snapshot, note: "Why did this happen?", to: .sidecar)
-        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab, "Triggering Sidecar opens a new right-inspector tab by default")
         XCTAssertEqual(state.activeSidecarThreads.count, 2)
-        guard let newSidecar = state.activeSidecarController else {
+        guard let newID = state.activeSidecarID, let newSidecar = state.activeSidecarController else {
             XCTFail("Expected new Sidecar thread")
             return
         }
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sidecar(id: newID))
         XCTAssertNotEqual(ObjectIdentifier(newSidecar), ObjectIdentifier(initialSidecar))
         XCTAssertNil(initialSidecar.composerPrefill, "Previous Sidecar thread must remain untouched")
         XCTAssertTrue(newSidecar.composerPrefill?.contains("bash") == true)
