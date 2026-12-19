@@ -138,13 +138,52 @@ struct InspectorView: View {
                     )
                 }
             }
-        case .browser:
-            EmptyStateView(
-                systemImage: "globe",
-                title: "Browser",
-                message: "Open a local dev server or web page here."
-            )
+        case .browser(let id):
+            if let tab = state.browserSessions.tab(id: id) {
+                if state.poppedOutBrowserTabID == id {
+                    browserPoppedOutPlaceholder(tab: tab)
+                } else {
+                    BrowserTabView(tab: tab, state: state, isPoppedOutWindow: false)
+                        .id(tab.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                EmptyStateView(
+                    systemImage: "globe",
+                    title: "Browser",
+                    message: "This browser tab is no longer available."
+                )
+            }
         }
+    }
+
+    private func browserPoppedOutPlaceholder(tab: ManagedBrowserTab) -> some View {
+        VStack(spacing: 12) {
+            HugeIcon(name: "globe", size: 28)
+                .foregroundStyle(.secondary)
+            Text("Showing in standalone Browser window")
+                .font(.headline)
+            Text(verbatim: tab.currentURL?.absoluteString ?? tab.displayTabTitle)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 320)
+            HStack(spacing: 8) {
+                Button("Bring Back Here") {
+                    state.dockBackBrowserTab()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button("Focus Window") {
+                    state.sceneRouter.openBrowserWindow()
+                }
+                .controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppTheme.background)
     }
 }
 
@@ -284,12 +323,15 @@ struct InspectorTabBar: View {
                                     tab: tab,
                                     isActive: workspace.activeTab == tab,
                                     isDirty: isDirty(tab),
+                                    isLoading: isLoading(tab),
+                                    errorBadgeCount: errorBadgeCount(tab),
                                     title: tabTitle(tab),
                                     subtitleTag: tabSubtitleTag(tab),
                                     tooltip: tabTooltip(tab),
                                     systemImage: tabIcon(tab),
                                     fileIconPath: tabFileIconPath(tab),
                                     canReveal: absolutePath(for: tab) != nil,
+                                    browserTabID: browserTabID(tab),
                                     onSelect: { state.openInspectorTab(tab, line: nil) },
                                     onClose: { state.closeInspectorTab(tab) },
                                     onCloseOthers: { state.closeOtherInspectorTabs(except: tab) },
@@ -303,6 +345,24 @@ struct InspectorTabBar: View {
                                             state.copyToPasteboard(
                                                 InspectorPathHelper.relativePath(of: path, from: controller.projectPath)
                                             )
+                                        }
+                                    },
+                                    onPopOutBrowser: { id in
+                                        state.popOutBrowserTab(id)
+                                    },
+                                    onDuplicateBrowser: { id in
+                                        if let source = state.browserSessions.tab(id: id) {
+                                            _ = state.openBrowserTab(url: source.currentURL, profileMode: source.profileMode)
+                                        }
+                                    },
+                                    onCopyBrowserURL: { id in
+                                        if let url = state.browserSessions.tab(id: id)?.currentURL {
+                                            state.copyToPasteboard(url.absoluteString)
+                                        }
+                                    },
+                                    onOpenBrowserExternal: { id in
+                                        if let url = state.browserSessions.tab(id: id)?.currentURL {
+                                            WorkspaceLauncher.openWebURL(url.absoluteString)
                                         }
                                     }
                                 )
@@ -321,6 +381,19 @@ struct InspectorTabBar: View {
             } else {
                 Spacer(minLength: 0)
             }
+
+            Button {
+                _ = state.openBrowserTab()
+            } label: {
+                HugeIcon(name: "globe", size: 12)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 6)
+            .help("New Browser Tab (⌥⌘B)")
+            .accessibilityLabel("New Browser Tab")
         }
         .frame(height: 38)
         .background(AppTheme.background)
@@ -351,6 +424,21 @@ struct InspectorTabBar: View {
         return state.sharedDocuments.buffer(for: path)?.isDirty == true
     }
 
+    private func isLoading(_ tab: InspectorTab) -> Bool {
+        guard case .browser(let id) = tab else { return false }
+        return state.browserSessions.tab(id: id)?.isLoading == true
+    }
+
+    private func errorBadgeCount(_ tab: InspectorTab) -> Int {
+        guard case .browser(let id) = tab else { return 0 }
+        return state.browserSessions.tab(id: id)?.errorCount ?? 0
+    }
+
+    private func browserTabID(_ tab: InspectorTab) -> UUID? {
+        guard case .browser(let id) = tab else { return nil }
+        return id
+    }
+
     private func tabTitle(_ tab: InspectorTab) -> String {
         switch tab {
         case .changes: return L10n.string("Changes")
@@ -365,12 +453,21 @@ struct InspectorTabBar: View {
                 return item.commandText == nil ? (item.toolName ?? L10n.string("Tool")) : L10n.string("Command")
             }
             return item.toolName ?? L10n.string("Tool result")
-        case .browser:
-            return L10n.string("Browser")
+        case .browser(let id):
+            return state.browserSessions.tab(id: id)?.displayTabTitle ?? L10n.string("Browser")
         }
     }
 
     private func tabSubtitleTag(_ tab: InspectorTab) -> String? {
+        if case .browser(let id) = tab {
+            if state.poppedOutBrowserTabID == id {
+                return L10n.string("Window")
+            }
+            if state.browserSessions.tab(id: id)?.profileMode == .ephemeral {
+                return L10n.string("Temp")
+            }
+            return nil
+        }
         guard case .diff(_, let source) = tab else { return nil }
         switch source {
         case .workingTree: return nil
@@ -385,7 +482,12 @@ struct InspectorTabBar: View {
             return "\(InspectorPathHelper.relativePath(of: path, from: controller.projectPath)) · \(source.label)"
         case .file(let path):
             return InspectorPathHelper.relativePath(of: path, from: controller.projectPath)
-        case .tool, .browser:
+        case .browser(let id):
+            if let url = state.browserSessions.tab(id: id)?.currentURL?.absoluteString, url != "about:blank" {
+                return url
+            }
+            return tabTitle(tab)
+        case .tool:
             return tabTitle(tab)
         case .changes, .context:
             return tabTitle(tab)
@@ -488,17 +590,24 @@ private struct InspectorDynamicTabChip: View {
     var tab: InspectorTab
     var isActive: Bool
     var isDirty: Bool
+    var isLoading: Bool = false
+    var errorBadgeCount: Int = 0
     var title: String
     var subtitleTag: String?
     var tooltip: String
     var systemImage: String
     var fileIconPath: String?
     var canReveal: Bool
+    var browserTabID: UUID? = nil
     var onSelect: () -> Void
     var onClose: () -> Void
     var onCloseOthers: () -> Void
     var onReveal: () -> Void
     var onCopyRelativePath: () -> Void
+    var onPopOutBrowser: ((UUID) -> Void)? = nil
+    var onDuplicateBrowser: ((UUID) -> Void)? = nil
+    var onCopyBrowserURL: ((UUID) -> Void)? = nil
+    var onOpenBrowserExternal: ((UUID) -> Void)? = nil
 
     @State private var isHovering = false
 
@@ -506,7 +615,12 @@ private struct InspectorDynamicTabChip: View {
         HStack(spacing: 5) {
             Button(action: onSelect) {
                 HStack(spacing: 5) {
-                    if let fileIconPath {
+                    if isLoading {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.7)
+                            .frame(width: 12, height: 12)
+                    } else if let fileIconPath {
                         FileTypeIcon(path: fileIconPath, size: 14)
                     } else {
                         HugeIcon(name: systemImage, size: 12)
@@ -515,6 +629,12 @@ private struct InspectorDynamicTabChip: View {
                     Text(verbatim: title)
                         .font(.system(size: 12, weight: isActive ? .medium : .regular))
                         .lineLimit(1)
+                        .frame(maxWidth: browserTabID != nil ? 140 : nil, alignment: .leading)
+                    if errorBadgeCount > 0 {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 5, height: 5)
+                    }
                     if let subtitleTag {
                         Text(verbatim: subtitleTag)
                             .font(.system(size: 10))
@@ -572,6 +692,13 @@ private struct InspectorDynamicTabChip: View {
                 Divider()
                 Button("Reveal in Finder", action: onReveal)
                 Button("Copy Relative Path", action: onCopyRelativePath)
+            }
+            if let browserTabID {
+                Divider()
+                Button("Pop Out to Window") { onPopOutBrowser?(browserTabID) }
+                Button("Duplicate Tab") { onDuplicateBrowser?(browserTabID) }
+                Button("Copy Page URL") { onCopyBrowserURL?(browserTabID) }
+                Button("Open in Default Browser") { onOpenBrowserExternal?(browserTabID) }
             }
         }
         .accessibilityElement(children: .contain)

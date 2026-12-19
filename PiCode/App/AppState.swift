@@ -62,6 +62,12 @@ final class AppState {
     let sharedDocuments = SharedDocumentStore(maxEditableBytes: 2 * 1024 * 1024)
     /// Independent per-session interactive PTY shells (never pruned with RPC controllers).
     let terminalSessions = TerminalSessionManager()
+    /// Independent per-session keep-alive embedded browser tabs (`WKWebView`).
+    let browserSessions = BrowserSessionManager()
+    /// Tab ID currently popped out into the standalone `BrowserWindowScene`, or `nil` when docked.
+    var poppedOutBrowserTabID: UUID?
+    /// Whether the popped-out standalone Browser window floats above other windows.
+    var isBrowserAlwaysOnTop: Bool = false
     /// Bundle-guarded macOS system notification delivery service.
     let systemNotifications = SystemNotificationService()
     /// Single-channel scene router for main, standalone Settings, and popped-out Sidecar windows.
@@ -209,18 +215,38 @@ final class AppState {
 
     static let minInspectorWidth: CGFloat = 300
     static let maxInspectorWidthCap: CGFloat = 720
+    static let maxBrowserInspectorWidthCap: CGFloat = 1400
     static let minCenterColumnWidth: CGFloat = 320
     static let minSplitDiffInspectorWidth: CGFloat = 560
+    static let idealBrowserInspectorWidth: CGFloat = 560
+
+    var isBrowserTabActiveInInspector: Bool {
+        if case .browser = activeInspectorWorkspace.activeTab {
+            return isInspectorVisible && !isNotificationsVisible
+        }
+        return false
+    }
+
+    var currentInspectorMaxWidthCap: CGFloat {
+        Self.maxInspectorWidth(
+            windowWidth: windowWidth,
+            sidebarVisible: isSidebarVisible,
+            sidebarWidth: sidebarWidth,
+            isBrowserActive: isBrowserTabActiveInInspector
+        )
+    }
 
     static func maxInspectorWidth(
         windowWidth: CGFloat,
         sidebarVisible: Bool,
-        sidebarWidth: CGFloat
+        sidebarWidth: CGFloat,
+        isBrowserActive: Bool = false
     ) -> CGFloat {
         let sidebarAllowance: CGFloat = sidebarVisible ? sidebarWidth : 0
+        let cap = isBrowserActive ? maxBrowserInspectorWidthCap : maxInspectorWidthCap
         return max(
             minInspectorWidth,
-            min(maxInspectorWidthCap, windowWidth - sidebarAllowance - minCenterColumnWidth)
+            min(cap, windowWidth - sidebarAllowance - minCenterColumnWidth)
         )
     }
 
@@ -241,7 +267,8 @@ final class AppState {
         let maxAllowed = Self.maxInspectorWidth(
             windowWidth: windowWidth,
             sidebarVisible: isSidebarVisible,
-            sidebarWidth: sidebarWidth
+            sidebarWidth: sidebarWidth,
+            isBrowserActive: isBrowserTabActiveInInspector
         )
         let clamped = min(max(inspectorWidth, Self.minInspectorWidth), maxAllowed)
         if clamped != inspectorWidth {
@@ -798,6 +825,18 @@ final class AppState {
         if case .file(let activePath) = workspace.activeTab {
             sharedDocuments.checkExternalChange(path: activePath)
         }
+        if case .browser(let tabID) = tab {
+            if poppedOutBrowserTabID == tabID {
+                let remaining = browserSessions.tabs(forSessionKey: key).filter { $0.id != tabID }
+                if let nextTab = remaining.last {
+                    poppedOutBrowserTabID = nextTab.id
+                } else {
+                    poppedOutBrowserTabID = nil
+                    sceneRouter.closeBrowserWindow()
+                }
+            }
+            browserSessions.closeTab(id: tabID)
+        }
     }
 
     private func fileTabReferenceCount(for path: String) -> Int {
@@ -1075,7 +1114,9 @@ final class AppState {
         self.sceneRouter = sceneRouter
         self.sidecarStore = sidecarStore
         self.isSidecarAlwaysOnTop = preferences.sidecarAlwaysOnTop
+        self.isBrowserAlwaysOnTop = preferences.browserAlwaysOnTop
         expandedProjects = preferences.expandedProjects
+        installBrowserCallbacks()
         activationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
@@ -1221,6 +1262,7 @@ final class AppState {
             lastAccess[session.controllerKey] = lastAccess.removeValue(forKey: oldKey)
             migrateInspectorWorkspace(from: oldKey, to: session.controllerKey)
             terminalSessions.migrate(from: oldKey, to: session.controllerKey)
+            browserSessions.migrate(from: oldKey, to: session.controllerKey)
             migrateSidecar(from: oldKey, to: session.controllerKey)
             recordControllerKeyMigration(from: oldKey, to: session.controllerKey)
             if selectedSessionKey == oldKey { selectedSessionKey = session.controllerKey }
@@ -1503,6 +1545,7 @@ final class AppState {
                 self.lastAccess.removeValue(forKey: oldKey)
                 self.migrateInspectorWorkspace(from: oldKey, to: newKey)
                 self.terminalSessions.migrate(from: oldKey, to: newKey)
+                self.browserSessions.migrate(from: oldKey, to: newKey)
                 self.migrateSidecar(from: oldKey, to: newKey)
                 self.recordControllerKeyMigration(from: oldKey, to: newKey)
             }
@@ -1707,6 +1750,11 @@ final class AppState {
         teardownSidecar(for: key, deleteBinding: false)
         releaseInspectorWorkspace(for: key)
         terminalSessions.terminate(key: key)
+        if let poppedID = poppedOutBrowserTabID, browserSessions.tab(id: poppedID)?.sessionKey == key {
+            poppedOutBrowserTabID = nil
+            sceneRouter.closeBrowserWindow()
+        }
+        browserSessions.closeTabs(forSessionKey: key)
         if selectedSessionKey == key {
             selectedSessionKey = nil
         }
@@ -2076,8 +2124,16 @@ final class AppState {
             if !isTerminalVisible {
                 toggleTerminal()
             }
-        case .browser(let tabID, _, _, _):
-            openInspectorTab(.browser(id: tabID), line: nil)
+        case .browser(let tabID, let urlString, _, _):
+            if let existing = browserSessions.tab(id: tabID) {
+                if poppedOutBrowserTabID == existing.id {
+                    sceneRouter.openBrowserWindow()
+                } else {
+                    openInspectorTab(.browser(id: existing.id), line: nil)
+                }
+            } else if let url = URL(string: urlString) {
+                _ = openBrowserTab(url: url)
+            }
         case .selection:
             break
         }
@@ -2214,6 +2270,7 @@ final class AppState {
             if session.isEphemeral, session.controllerKey != key {
                 releaseInspectorWorkspace(for: session.controllerKey)
                 terminalSessions.terminate(key: session.controllerKey)
+                browserSessions.closeTabs(forSessionKey: session.controllerKey)
             }
             preferences.hiddenSessions.insert(session.id)
             preferences.persist()
@@ -2634,6 +2691,323 @@ final class AppState {
     func openTerminal(at path: String) {
         if WorkspaceLauncher.openTerminal(at: path) == nil {
             present(error: L10n.string("Could not open Terminal. Check that Terminal.app is available."))
+        }
+    }
+
+    // MARK: - Embedded Browser Panel Lifecycle & Standalone Window
+
+    private func installBrowserCallbacks() {
+        browserSessions.onTabRequestedOpenInInspector = { [weak self] tab in
+            guard let self else { return }
+            var workspace = self.inspectorWorkspace(for: tab.sessionKey)
+            workspace.open(.browser(id: tab.id), highlightLine: nil)
+            self.inspectorWorkspaces[tab.sessionKey] = workspace
+            if self.poppedOutBrowserTabID != nil {
+                self.poppedOutBrowserTabID = tab.id
+                self.sceneRouter.openBrowserWindow()
+            } else if tab.sessionKey == self.currentWorkspaceKey {
+                self.isNotificationsVisible = false
+                self.isInspectorVisible = true
+                self.requestBrowserInspectorRoom()
+            }
+        }
+        browserSessions.onTabClosedByPage = { [weak self] tabID, sessionKey in
+            guard let self else { return }
+            var workspace = self.inspectorWorkspace(for: sessionKey)
+            workspace.close(.browser(id: tabID))
+            self.inspectorWorkspaces[sessionKey] = workspace
+            if self.poppedOutBrowserTabID == tabID {
+                if let fallback = self.browserSessions.tabs(forSessionKey: sessionKey).last {
+                    self.poppedOutBrowserTabID = fallback.id
+                } else {
+                    self.poppedOutBrowserTabID = nil
+                    self.sceneRouter.closeBrowserWindow()
+                }
+            }
+        }
+        browserSessions.onContextMenuAction = { [weak self] tabID, action in
+            self?.handleBrowserContextMenuAction(tabID: tabID, action: action)
+        }
+    }
+
+    @discardableResult
+    func openBrowserTab(
+        url: URL? = nil,
+        profileMode: BrowserProfileMode? = nil,
+        activateInInspector: Bool = true
+    ) -> ManagedBrowserTab? {
+        guard let key = currentWorkspaceKey else { return nil }
+        let projectPath = activeController?.projectPath ?? selectedProjectPath ?? NSHomeDirectory()
+        let resolvedProfile = profileMode ?? preferences.browserDefaultProfileMode
+
+        let tab = browserSessions.createTab(
+            forSessionKey: key,
+            projectPath: projectPath,
+            initialURL: url,
+            profileMode: resolvedProfile
+        )
+        var workspace = inspectorWorkspace(for: key)
+        workspace.open(.browser(id: tab.id), highlightLine: nil)
+        inspectorWorkspaces[key] = workspace
+
+        if activateInInspector {
+            isNotificationsVisible = false
+            isInspectorVisible = true
+            requestBrowserInspectorRoom()
+        }
+        return tab
+    }
+
+    /// Toggles or reveals the embedded browser for the active session (`⌥⌘B`).
+    func toggleBrowser() {
+        guard let key = currentWorkspaceKey else { return }
+        if let poppedID = poppedOutBrowserTabID, browserSessions.tab(id: poppedID) != nil {
+            if sceneRouter.isBrowserWindowVisible {
+                dockBackBrowserTab()
+            } else {
+                sceneRouter.openBrowserWindow()
+            }
+            return
+        }
+        if isBrowserTabActiveInInspector {
+            isInspectorVisible = false
+            return
+        }
+        if let existing = browserSessions.tabs(forSessionKey: key).last {
+            openInspectorTab(.browser(id: existing.id), line: nil)
+            requestBrowserInspectorRoom()
+        } else {
+            _ = openBrowserTab()
+        }
+    }
+
+    /// Widens the Inspector column to a comfortable preview width when a browser
+    /// tab opens in a narrow column, without locking the user from dragging back.
+    func requestBrowserInspectorRoom() {
+        guard inspectorWidth < Self.idealBrowserInspectorWidth else { return }
+        let allowed = Self.maxInspectorWidth(
+            windowWidth: windowWidth,
+            sidebarVisible: isSidebarVisible,
+            sidebarWidth: sidebarWidth,
+            isBrowserActive: true
+        )
+        let target = min(allowed, Self.idealBrowserInspectorWidth)
+        guard target > inspectorWidth + 8 else { return }
+        inspectorPreferredWidth = max(inspectorPreferredWidth, target)
+        splitDiffExpandRevision += 1
+    }
+
+    /// Pops out `tabID` into the single-instance standalone `BrowserWindowScene`
+    /// without reloading or recreating its underlying `PiWebView`.
+    func popOutBrowserTab(_ tabID: UUID) {
+        guard browserSessions.tab(id: tabID) != nil else { return }
+        poppedOutBrowserTabID = tabID
+        sceneRouter.openBrowserWindow()
+    }
+
+    /// Returns the popped-out browser tab back into the main window Inspector with zero reload.
+    func dockBackBrowserTab() {
+        let returningID = poppedOutBrowserTabID
+        poppedOutBrowserTabID = nil
+        sceneRouter.closeBrowserWindow()
+        if let returningID, browserSessions.tab(id: returningID) != nil {
+            openInspectorTab(.browser(id: returningID), line: nil)
+            requestBrowserInspectorRoom()
+            sceneRouter.showMainWindow()
+        }
+    }
+
+    /// Invoked when the user closes the standalone Browser window via its red traffic light.
+    /// Docks the tab back cleanly without tearing down the live `WKWebView`.
+    func handleBrowserWindowDidClose() {
+        guard poppedOutBrowserTabID != nil else { return }
+        poppedOutBrowserTabID = nil
+    }
+
+    func setBrowserAlwaysOnTop(_ enabled: Bool) {
+        isBrowserAlwaysOnTop = enabled
+        preferences.browserAlwaysOnTop = enabled
+        preferences.persist()
+    }
+
+    /// Routes an http(s) link clicked in conversation Markdown or Terminal according
+    /// to `preferences.browserLinkRoutingPolicy` (or forces built-in when explicitly requested).
+    func openWebURL(_ url: URL, forceBuiltIn: Bool = false) {
+        guard BrowserURLNormalizer.isAllowedScheme(url.scheme),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return
+        }
+        guard forceBuiltIn || preferences.browserLinkRoutingPolicy.shouldOpenInBuiltInBrowser(url) else {
+            WorkspaceLauncher.openWebURL(url.absoluteString)
+            return
+        }
+        guard let key = currentWorkspaceKey else {
+            WorkspaceLauncher.openWebURL(url.absoluteString)
+            return
+        }
+
+        let sessionTabs = browserSessions.tabs(forSessionKey: key)
+        if let matching = sessionTabs.first(where: { $0.currentURL?.absoluteString == url.absoluteString }) {
+            focusBrowserTab(matching)
+            return
+        }
+        if let blank = sessionTabs.first(where: { $0.currentURL == nil }) {
+            blank.load(url)
+            focusBrowserTab(blank)
+            return
+        }
+        if let created = openBrowserTab(url: url, activateInInspector: poppedOutBrowserTabID == nil) {
+            if poppedOutBrowserTabID != nil {
+                poppedOutBrowserTabID = created.id
+                sceneRouter.openBrowserWindow()
+            }
+        }
+    }
+
+    private func focusBrowserTab(_ tab: ManagedBrowserTab) {
+        if poppedOutBrowserTabID != nil {
+            poppedOutBrowserTabID = tab.id
+            sceneRouter.openBrowserWindow()
+        } else {
+            openInspectorTab(.browser(id: tab.id), line: nil)
+            requestBrowserInspectorRoom()
+        }
+    }
+
+    func sendBrowserDiagnostics(
+        tabID: UUID,
+        markdown: String,
+        to target: AnnotationRouteTarget
+    ) async {
+        let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        switch target {
+        case .main:
+            guard let mainController = activeController else { return }
+            let undo = mainController.appendBlockToComposerDraft(trimmed)
+            run(.focusComposer)
+            showToast(
+                L10n.string("Inserted browser context into main composer"),
+                actionTitle: L10n.string("Undo"),
+                duration: 4.5
+            ) {
+                undo?()
+            }
+        case .sidecar:
+            openSidecar(focusComposer: true)
+            guard let sidecar = await ensureSidecarController() else { return }
+            let undo = sidecar.appendBlockToComposerDraft(trimmed)
+            sidecarComposerFocusTick += 1
+            showToast(
+                L10n.string("Inserted browser context into Sidecar"),
+                actionTitle: L10n.string("Undo"),
+                duration: 4.5
+            ) {
+                undo?()
+            }
+        }
+    }
+
+    func copyBrowserScreenshotToPasteboard(tabID: UUID) async {
+        do {
+            let pngData = try await browserSessions.captureSnapshotPNG(tabID: tabID, clipRect: nil)
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setData(pngData, forType: .png)
+            showToast(L10n.string("Copied screenshot PNG"))
+        } catch {
+            present(error: error.localizedDescription)
+        }
+    }
+
+    func sendBrowserScreenshot(
+        tabID: UUID,
+        clipRect: CGRect?,
+        promptBlock: String?,
+        to target: AnnotationRouteTarget
+    ) async {
+        do {
+            let pngData = try await browserSessions.captureSnapshotPNG(tabID: tabID, clipRect: clipRect)
+            let attachment = Attachment(
+                kind: .image,
+                fileName: "browser-screenshot-\(Int(Date().timeIntervalSince1970)).png",
+                mimeType: "image/png",
+                byteSize: pngData.count,
+                path: nil,
+                imageData: pngData.base64EncodedString(),
+                textContent: nil,
+                error: nil
+            )
+            await attachBrowserPayload(attachment: attachment, promptBlock: promptBlock, to: target)
+        } catch {
+            present(error: error.localizedDescription)
+        }
+    }
+
+    private func attachBrowserPayload(
+        attachment: Attachment?,
+        promptBlock: String?,
+        to target: AnnotationRouteTarget
+    ) async {
+        // Task 6 wires programmatic Attachment injection into PiSessionController/ComposerView;
+        // until then, keep the clipboard and optional markdown text path functional.
+        if let attachment, let b64 = attachment.imageData, let data = Data(base64Encoded: b64) {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setData(data, forType: .png)
+        }
+        if let promptBlock, !promptBlock.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            await sendBrowserDiagnostics(tabID: UUID(), markdown: promptBlock, to: target)
+        } else {
+            showToast(L10n.string("Copied screenshot PNG"))
+        }
+    }
+
+    private func handleBrowserContextMenuAction(tabID: UUID, action: PiWebViewContextMenuAction) {
+        guard let tab = browserSessions.tab(id: tabID) else { return }
+        switch action {
+        case .annotateSelection, .askSidecar, .quoteInMain:
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let captured = await tab.captureCurrentSelection() else { return }
+                let source = AnnotationSource.browser(
+                    tabID: tab.id,
+                    url: tab.currentURL?.absoluteString ?? tab.addressText,
+                    title: tab.displayTabTitle,
+                    selector: nil
+                )
+                let snapshot = TextSelectionSnapshot(
+                    source: source,
+                    selectedText: captured.text,
+                    screenRect: captured.screenRect,
+                    windowNumber: tab.webView.window?.windowNumber ?? 0
+                )
+                switch action {
+                case .annotateSelection:
+                    self.presentQuickAnnotation(for: snapshot)
+                case .askSidecar:
+                    await self.sendSelection(snapshot, note: nil, to: .sidecar)
+                case .quoteInMain:
+                    await self.sendSelection(snapshot, note: nil, to: .main)
+                default:
+                    break
+                }
+            }
+        case .toggleElementPicker:
+            tab.setElementPickerActive(!tab.isElementPickerActive)
+        case .sendScreenshotToMain:
+            Task { await sendBrowserScreenshot(tabID: tabID, clipRect: nil, promptBlock: nil, to: .main) }
+        case .sendScreenshotToSidecar:
+            Task { await sendBrowserScreenshot(tabID: tabID, clipRect: nil, promptBlock: nil, to: .sidecar) }
+        case .copyPageURL:
+            if let url = tab.currentURL?.absoluteString {
+                copyToPasteboard(url)
+            }
+        case .openInExternalBrowser:
+            if let url = tab.currentURL?.absoluteString {
+                WorkspaceLauncher.openWebURL(url)
+            }
         }
     }
 }

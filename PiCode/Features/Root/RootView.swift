@@ -58,13 +58,15 @@ struct RootView: View {
                         .background(
                             InspectorSplitWidthSync(
                                 expandRevision: state.splitDiffExpandRevision,
-                                targetWidth: AppState.minSplitDiffInspectorWidth
+                                targetWidth: state.isBrowserTabActiveInInspector
+                                    ? AppState.idealBrowserInspectorWidth
+                                    : AppState.minSplitDiffInspectorWidth
                             )
                         )
                         .inspectorColumnWidth(
                             min: AppState.minInspectorWidth,
                             ideal: state.inspectorPreferredWidth,
-                            max: AppState.maxInspectorWidthCap
+                            max: max(AppState.maxInspectorWidthCap, state.currentInspectorMaxWidthCap)
                         )
                 }
                 .overlay {
@@ -386,6 +388,15 @@ struct RootView: View {
 
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
+                    state.toggleBrowser()
+                } label: {
+                    HugeIcon(name: "globe", size: 15)
+                        .foregroundStyle((state.isBrowserTabActiveInInspector || state.poppedOutBrowserTabID != nil) ? Color.accentColor : Color.primary)
+                }
+                .help(LocalizedStringKey("Toggle Browser (⌥⌘B)"))
+                .accessibilityLabel(LocalizedStringKey("Toggle Browser (⌥⌘B)"))
+
+                Button {
                     state.toggleSidecar()
                 } label: {
                     HugeIcon(name: "message-multiple-01", size: 15)
@@ -591,6 +602,12 @@ struct RootView: View {
 
         case .toggleTerminal:
             state.toggleTerminal()
+
+        case .toggleBrowser:
+            state.toggleBrowser()
+
+        case .newBrowserTab:
+            _ = state.openBrowserTab()
 
         case .toggleSidebar:
             toggleSidebar()
