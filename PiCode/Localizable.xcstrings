@@ -2219,6 +2219,22 @@
         }
       }
     },
+    "Close This Sidecar" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close This Sidecar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭此旁路对话"
+          }
+        }
+      }
+    },
     "Close search" : {
       "localizations" : {
         "zh-Hans" : {

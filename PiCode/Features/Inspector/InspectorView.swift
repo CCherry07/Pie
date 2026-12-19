@@ -54,8 +54,9 @@ struct InspectorView: View {
             ChangesPane(state: state, controller: controller)
         case .context:
             ContextPane(state: state, controller: controller)
-        case .sidecar:
-            SidecarChatView(state: state, mode: .inspectorTab)
+        case .sidecar(let threadID):
+            SidecarChatView(state: state, mode: .inspectorTab, threadID: threadID)
+                .id(threadID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .file(let path):
             CodeEditorTabView(
@@ -303,9 +304,9 @@ struct InspectorTabBar: View {
                                     onCloseOthers: { state.closeOtherInspectorTabs(except: tab) },
                                     onCloseToRight: { state.closeInspectorTabsToRight(of: tab) },
                                     onCloseAll: { state.closeAllDynamicInspectorTabs() },
-                                    onFloatSidecar: tab == .sidecar ? { state.dockSidecar() } : nil,
-                                    onMinimizeSidecar: tab == .sidecar ? { state.minimizeSidecar() } : nil,
-                                    onPopOutSidecar: tab == .sidecar ? { state.popOutSidecar() } : nil,
+                                    onFloatSidecar: tab.sidecarThreadID.map { id in { state.dockSidecar(threadID: id) } },
+                                    onMinimizeSidecar: tab.sidecarThreadID != nil ? { state.minimizeSidecar() } : nil,
+                                    onPopOutSidecar: tab.sidecarThreadID.map { id in { state.popOutSidecar(threadID: id) } },
                                     onReveal: {
                                         if let path = absolutePath(for: tab) {
                                             WorkspaceLauncher.reveal(path)
@@ -447,8 +448,8 @@ struct InspectorTabBar: View {
     }
 
     private func statusDotColor(for tab: InspectorTab) -> Color? {
-        guard tab == .sidecar else { return nil }
-        switch state.activeSidecarPillStatus {
+        guard case .sidecar(let threadID) = tab else { return nil }
+        switch state.sidecarPillStatus(for: threadID) {
         case .thinking: return Color.accentColor
         case .replyReady: return AppTheme.diffAddedAccent
         case .needsInput: return Color.orange
@@ -461,7 +462,7 @@ struct InspectorTabBar: View {
         switch tab {
         case .changes: return L10n.string("Changes")
         case .context: return L10n.string("Context")
-        case .sidecar: return L10n.string("Sidecar")
+        case .sidecar(let threadID): return state.sidecarTitle(for: threadID)
         case .file(let path): return (path as NSString).lastPathComponent
         case .diff(let path, _): return (path as NSString).lastPathComponent
         case .tool(let itemId):

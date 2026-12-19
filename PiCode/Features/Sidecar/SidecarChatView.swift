@@ -19,6 +19,7 @@ struct SidecarChatView: View {
 
     @Bindable var state: AppState
     var mode: Mode
+    var threadID: UUID? = nil
     var onHeaderDragChanged: ((CGSize) -> Void)? = nil
     var onHeaderDragEnded: ((CGSize) -> Void)? = nil
 
@@ -26,6 +27,25 @@ struct SidecarChatView: View {
     @State private var isPinHovered = false
     @State private var isMinimizeHovered = false
     @State private var isFloatHovered = false
+
+    private var resolvedThreadID: UUID? {
+        threadID ?? state.activeSidecarID
+    }
+
+    private var resolvedController: PiSessionController? {
+        if let id = resolvedThreadID {
+            return state.sidecarController(for: id)
+        }
+        return state.activeSidecarController
+    }
+
+    private var isResolvedBusy: Bool {
+        resolvedController?.hasPendingWork == true
+    }
+
+    private var isResolvedLinked: Bool {
+        state.isSidecarLinkedToMain(for: resolvedThreadID)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -41,14 +61,14 @@ struct SidecarChatView: View {
         }
         .task(id: sidecarAttachKey) {
             if state.activeController != nil {
-                _ = await state.ensureSidecarController()
-                state.activeSidecarController?.markAttentionRead()
+                _ = await state.ensureSidecarController(for: threadID)
+                resolvedController?.markAttentionRead()
             }
         }
     }
 
     private var sidecarAttachKey: String {
-        "\(state.selectedSessionKey ?? "none")::\(state.sidecarPresentation.rawValue)"
+        "\(state.selectedSessionKey ?? "none")::\(resolvedThreadID?.uuidString ?? "active")::\(state.sidecarPresentation.rawValue)"
     }
 
     // MARK: - Header bar
@@ -59,7 +79,7 @@ struct SidecarChatView: View {
                 HStack(spacing: 6) {
                     linkedContextTogglePill
 
-                    if state.isActiveSidecarBusy {
+                    if isResolvedBusy {
                         Circle()
                             .fill(Color.accentColor)
                             .frame(width: 6, height: 6)
@@ -72,13 +92,17 @@ struct SidecarChatView: View {
                     HugeIcon(name: "message-multiple-01", size: 14)
                         .foregroundStyle(.secondary)
 
-                    Text("Sidecar")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .fixedSize()
+                    if state.activeSidecarThreads.count > 1 {
+                        threadSwitcherMenu
+                    } else {
+                        Text(verbatim: resolvedThreadID.map { state.sidecarTitle(for: $0) } ?? L10n.string("Sidecar"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
 
-                    if state.isActiveSidecarBusy {
+                    if isResolvedBusy {
                         Circle()
                             .fill(Color.accentColor)
                             .frame(width: 6, height: 6)
@@ -105,10 +129,10 @@ struct SidecarChatView: View {
                 iconName: "arrow-left-02",
                 iconSize: 13,
                 diameter: 24,
-                isDisabled: state.activeSidecarLatestConclusion == nil,
+                isDisabled: state.sidecarLatestConclusion(for: resolvedThreadID) == nil,
                 help: "Send latest reply to main composer"
             ) {
-                state.sendSidecarConclusionToMain()
+                state.sendSidecarConclusionToMain(from: resolvedThreadID)
             }
 
             moreMenu
@@ -123,7 +147,7 @@ struct SidecarChatView: View {
                     diameter: 24,
                     help: "Dock in right tab"
                 ) {
-                    state.dockSidecarInInspector()
+                    state.dockSidecarInInspector(threadID: resolvedThreadID)
                 }
 
                 DiffCircularIconButton(
@@ -132,7 +156,7 @@ struct SidecarChatView: View {
                     diameter: 24,
                     help: "Dock inside main window"
                 ) {
-                    state.dockSidecar()
+                    state.dockSidecar(threadID: resolvedThreadID)
                 }
 
             case .inspectorTab:
@@ -146,7 +170,7 @@ struct SidecarChatView: View {
                     diameter: 24,
                     help: "Pop out Sidecar window"
                 ) {
-                    state.popOutSidecar()
+                    state.popOutSidecar(threadID: resolvedThreadID)
                 }
 
             case .dockedFloating:
@@ -156,7 +180,7 @@ struct SidecarChatView: View {
                     diameter: 24,
                     help: "Dock in right tab"
                 ) {
-                    state.dockSidecarInInspector()
+                    state.dockSidecarInInspector(threadID: resolvedThreadID)
                 }
 
                 minimizeButton
@@ -167,7 +191,7 @@ struct SidecarChatView: View {
                     diameter: 24,
                     help: "Pop out Sidecar window"
                 ) {
-                    state.popOutSidecar()
+                    state.popOutSidecar(threadID: resolvedThreadID)
                 }
 
                 DiffCircularIconButton(
@@ -195,10 +219,57 @@ struct SidecarChatView: View {
             }
     }
 
+    private var threadSwitcherMenu: some View {
+        let currentTitle = resolvedThreadID.map { state.sidecarTitle(for: $0) } ?? L10n.string("Sidecar")
+        return Menu {
+            ForEach(state.activeSidecarThreads) { thread in
+                let isSelected = thread.id == resolvedThreadID
+                Button {
+                    state.selectSidecarThread(thread.id)
+                } label: {
+                    let status = state.sidecarPillStatus(for: thread.id)
+                    let suffix: String = {
+                        switch status {
+                        case .thinking: return " · …"
+                        case .replyReady: return " · ●"
+                        case .needsInput, .failed: return " · !"
+                        case .idle: return ""
+                        }
+                    }()
+                    Text(verbatim: (isSelected ? "✓ " : "") + state.sidecarTitle(for: thread.id) + suffix)
+                }
+            }
+
+            Divider()
+
+            Button("New Sidecar Thread") {
+                Task { _ = await state.startNewSidecarThread(focusComposer: true) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(verbatim: currentTitle)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(verbatim: "(\(state.activeSidecarThreads.count))")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                HugeIcon(name: "arrow-down-01", size: 9)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+    }
+
     private var linkedContextTogglePill: some View {
-        let isLinked = state.isActiveSidecarLinkedToMain
+        let isLinked = isResolvedLinked
         return Button {
-            state.toggleSidecarLinkedContext()
+            state.toggleSidecarLinkedContext(for: resolvedThreadID)
         } label: {
             HStack(spacing: 4) {
                 Circle()
@@ -233,19 +304,26 @@ struct SidecarChatView: View {
 
     private var moreMenu: some View {
         Menu {
-            Button("Sync Main Context Now") {
-                state.syncMainContextToSidecar()
+            Button("New Sidecar Thread") {
+                Task { _ = await state.startNewSidecarThread(focusComposer: true) }
             }
-            .disabled(state.activeSidecarController == nil || state.activeController == nil)
+            .disabled(state.activeController == nil)
+
+            Button("Sync Main Context Now") {
+                state.syncMainContextToSidecar(for: resolvedThreadID)
+            }
+            .disabled(resolvedController == nil || state.activeController == nil)
+
+            Divider()
 
             if mode != .inspectorTab {
                 Button("Dock in Right Tab") {
-                    state.dockSidecarInInspector()
+                    state.dockSidecarInInspector(threadID: resolvedThreadID)
                 }
                 .disabled(state.activeController == nil)
             } else {
                 Button("Float as Panel") {
-                    state.dockSidecar()
+                    state.dockSidecar(threadID: resolvedThreadID)
                 }
                 .disabled(state.activeController == nil)
             }
@@ -256,16 +334,16 @@ struct SidecarChatView: View {
             .disabled(state.activeController == nil)
 
             Button("Promote to Regular Session") {
-                Task { await state.promoteActiveSidecarToMainSession() }
+                Task { await state.promoteActiveSidecarToMainSession(threadID: resolvedThreadID) }
             }
-            .disabled(!state.canPromoteActiveSidecar || state.isActiveSidecarBusy)
+            .disabled(!state.canPromoteSidecar(for: resolvedThreadID) || isResolvedBusy)
 
-            Divider()
-
-            Button("New Sidecar Thread", role: .destructive) {
-                Task { await state.resetActiveSidecar() }
+            if let id = resolvedThreadID, state.activeSidecarThreads.count > 1 {
+                Divider()
+                Button("Close This Sidecar", role: .destructive) {
+                    state.closeSidecarThread(id)
+                }
             }
-            .disabled(state.activeController == nil)
         } label: {
             HugeIcon(name: "more-horizontal", size: 13)
                 .foregroundStyle(isMoreHovered ? Color.primary : Color.secondary)
@@ -287,7 +365,7 @@ struct SidecarChatView: View {
 
     private var floatPanelButton: some View {
         Button {
-            state.dockSidecar()
+            state.dockSidecar(threadID: resolvedThreadID)
         } label: {
             Image(systemName: "rectangle.inset.bottomright.filled")
                 .font(.system(size: 12, weight: .medium))
@@ -360,7 +438,7 @@ struct SidecarChatView: View {
 
     @ViewBuilder
     private var chatBody: some View {
-        if let sidecar = state.activeSidecarController {
+        if let sidecar = resolvedController {
             SessionView(
                 state: state,
                 controller: sidecar,

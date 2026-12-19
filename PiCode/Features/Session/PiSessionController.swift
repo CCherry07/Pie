@@ -36,6 +36,9 @@ final class PiSessionController {
     private let sessionDirectory: String?
     /// Whether this controller backs a companion Sidecar chat rather than a main session.
     let isSidecar: Bool
+    /// Unique identifier for a parallel Sidecar thread so multiple unsaved Sidecar
+    /// threads inside the same workspace keep strictly isolated composer drafts.
+    let sidecarThreadID: UUID?
     /// The harness this session runs on. Pi and Oh My Pi share the Pi-family RPC
     /// transport; the descriptor carries the argv differences.
     let harness: HarnessDescriptor
@@ -86,8 +89,13 @@ final class PiSessionController {
     /// project-scoped key so a draft survives process start. Sidecar drafts live
     /// in their own namespace so they never collide with Main drafts.
     var draftKey: String {
-        let base = sessionFile ?? "new:\(projectPath)"
-        let scoped = isSidecar ? "sidecar:\(base)" : base
+        let scoped: String
+        if isSidecar {
+            let suffix = sessionFile ?? sidecarThreadID?.uuidString ?? "new:\(projectPath)"
+            scoped = "sidecar:\(suffix)"
+        } else {
+            scoped = sessionFile ?? "new:\(projectPath)"
+        }
         return harness.id == .pi ? scoped : "\(harness.id.rawValue):\(scoped)"
     }
 
@@ -369,6 +377,7 @@ final class PiSessionController {
          sessionFile: String?,
          sessionDirectory: String? = nil,
          isSidecar: Bool = false,
+         sidecarThreadID: UUID? = nil,
          installation: PiInstallation,
          preferences: PreferencesStore,
          drafts: DraftStore,
@@ -380,6 +389,7 @@ final class PiSessionController {
         self.sessionFile = sessionFile
         self.sessionDirectory = sessionDirectory
         self.isSidecar = isSidecar
+        self.sidecarThreadID = sidecarThreadID
         self.harness = harness
         self.installation = installation
         self.preferences = preferences

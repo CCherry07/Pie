@@ -109,8 +109,14 @@ final class AppState {
     private(set) var isIndexing = false
     private(set) var lastIndexedAt: Date?
     private var controllers: [String: PiSessionController] = [:]
-    /// Per-main-session bound Sidecar controllers, keyed by parent main controller key.
-    private var sidecarControllers: [String: PiSessionController] = [:]
+    /// Per-main-session parallel Sidecar threads (ordered oldest -> newest).
+    private(set) var sidecarThreadsByMainKey: [String: [SidecarThread]] = [:]
+    /// Most recently focused Sidecar thread ID per main session.
+    private(set) var activeSidecarIDByMainKey: [String: UUID] = [:]
+    /// Live Sidecar controllers keyed by unique `SidecarThread.id`.
+    private var sidecarControllersByID: [UUID: PiSessionController] = [:]
+    /// Monotonic per-main-session counter for clean default Sidecar numbering.
+    private var sidecarSequenceByMainKey: [String: Int] = [:]
     private var lastAccess: [String: Date] = [:]
     /// Redirects retired controller keys (ephemeral or pre-fork) to their latest key
     /// so clicks on previously delivered notifications still resolve after migration.
@@ -497,14 +503,67 @@ final class AppState {
         )
     }
 
+    /// All live Sidecar threads belonging to the currently selected main session.
+    var activeSidecarThreads: [SidecarThread] {
+        guard let key = selectedSessionKey else { return [] }
+        return sidecarThreadsByMainKey[key] ?? []
+    }
+
+    /// Currently active Sidecar thread ID for the selected main session.
+    var activeSidecarID: UUID? {
+        guard let key = selectedSessionKey else { return nil }
+        if let active = activeSidecarIDByMainKey[key],
+           (sidecarThreadsByMainKey[key] ?? []).contains(where: { $0.id == active }) {
+            return active
+        }
+        return sidecarThreadsByMainKey[key]?.last?.id
+    }
+
+    var activeSidecarThread: SidecarThread? {
+        guard let id = activeSidecarID else { return nil }
+        return sidecarThread(for: id)
+    }
+
+    func sidecarThread(for id: UUID) -> SidecarThread? {
+        if let key = selectedSessionKey,
+           let match = sidecarThreadsByMainKey[key]?.first(where: { $0.id == id }) {
+            return match
+        }
+        for threads in sidecarThreadsByMainKey.values {
+            if let match = threads.first(where: { $0.id == id }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    func sidecarController(for id: UUID) -> PiSessionController? {
+        sidecarControllersByID[id]
+    }
+
+    func sidecarTitle(for id: UUID) -> String {
+        if let name = sidecarControllersByID[id]?.sessionName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !name.isEmpty {
+            return name
+        }
+        if let title = sidecarThread(for: id)?.title, !title.isEmpty {
+            return title
+        }
+        return L10n.string("Sidecar")
+    }
+
     /// Active Sidecar controller bound to the current main session, if already spawned.
     var activeSidecarController: PiSessionController? {
-        guard let key = selectedSessionKey else { return nil }
-        return sidecarControllers[key]
+        guard let id = activeSidecarID else { return nil }
+        return sidecarControllersByID[id]
     }
 
     var isActiveSidecarBusy: Bool {
         activeSidecarController?.hasPendingWork == true
+    }
+
+    var anySidecarBusyForActiveSession: Bool {
+        activeSidecarThreads.contains { sidecarControllersByID[$0.id]?.hasPendingWork == true }
     }
 
     var activeSidecarHasAttention: Bool {
@@ -512,29 +571,44 @@ final class AppState {
         return sidecar.sessionAttention != .none
     }
 
-    /// True when the active Sidecar chat is actually visible to the user on screen
-    /// right now (accounting for inspector visibility and active tab when docked).
-    var isActiveSidecarDisplayedOnScreen: Bool {
+    var anySidecarAttentionForActiveSession: Bool {
+        activeSidecarThreads.contains { (sidecarControllersByID[$0.id]?.sessionAttention ?? .none) != .none }
+    }
+
+    /// True when the specific Sidecar thread is currently visible to the user on screen.
+    func isSidecarDisplayedOnScreen(_ id: UUID) -> Bool {
         switch sidecarPresentation {
         case .hidden, .minimizedPill:
             return false
         case .dockedFloating, .poppedOutWindow:
-            return true
+            return activeSidecarID == id
         case .inspectorTab:
             return isInspectorPresentedInDetail
                 && !isNotificationsVisible
-                && activeInspectorWorkspace.activeTab == .sidecar
+                && activeInspectorWorkspace.activeTab == .sidecar(id: id)
         }
     }
 
-    var activeSidecarPillStatus: SidecarPillStatus {
-        let attention = activeSidecarController?.sessionAttention ?? .none
+    /// True when the active Sidecar chat is actually visible to the user on screen
+    /// right now (accounting for inspector visibility and active tab when docked).
+    var isActiveSidecarDisplayedOnScreen: Bool {
+        guard let id = activeSidecarID else { return false }
+        return isSidecarDisplayedOnScreen(id)
+    }
+
+    func sidecarPillStatus(for id: UUID?) -> SidecarPillStatus {
+        guard let id, let sidecar = sidecarControllersByID[id] else { return .idle }
+        let attention = sidecar.sessionAttention
         return SidecarPillStatus.resolve(
-            isBusy: isActiveSidecarBusy,
+            isBusy: sidecar.hasPendingWork,
             isFailed: attention == .failed,
             needsInput: attention == .needsInput,
             hasUnreadReply: attention == .unreadDone
         )
+    }
+
+    var activeSidecarPillStatus: SidecarPillStatus {
+        sidecarPillStatus(for: activeSidecarID)
     }
 
     /// Live snapshot tying the minimized Sidecar capsule to the underlying session's
@@ -564,18 +638,34 @@ final class AppState {
         activeController?.reviewAnnotations.count ?? 0
     }
 
-    var isActiveSidecarLinkedToMain: Bool {
+    func isSidecarLinkedToMain(for id: UUID?) -> Bool {
+        if let id, let thread = sidecarThread(for: id) {
+            return thread.includeMainContextSummary
+        }
         guard let key = selectedSessionKey else { return preferences.sidecarLinkMainContext }
         return sidecarStore.binding(for: key)?.includeMainContextSummary ?? preferences.sidecarLinkMainContext
     }
 
-    var canPromoteActiveSidecar: Bool {
-        guard let path = activeSidecarController?.sessionFile, !path.isEmpty else { return false }
+    var isActiveSidecarLinkedToMain: Bool {
+        isSidecarLinkedToMain(for: activeSidecarID)
+    }
+
+    func canPromoteSidecar(for id: UUID?) -> Bool {
+        guard let id, let path = sidecarControllersByID[id]?.sessionFile, !path.isEmpty else { return false }
         return FileManager.default.fileExists(atPath: path)
     }
 
+    var canPromoteActiveSidecar: Bool {
+        canPromoteSidecar(for: activeSidecarID)
+    }
+
+    func sidecarLatestConclusion(for id: UUID?) -> String? {
+        guard let id else { return nil }
+        return sidecarControllersByID[id]?.latestAssistantResponseText
+    }
+
     var activeSidecarLatestConclusion: String? {
-        activeSidecarController?.latestAssistantResponseText
+        sidecarLatestConclusion(for: activeSidecarID)
     }
 
     private var currentWorkspaceKey: String? {
@@ -618,15 +708,18 @@ final class AppState {
             selectedChangePath = normalizedPath
         case .changes, .context, .tool:
             normalizedTab = tab
-        case .sidecar:
-            normalizedTab = .sidecar
+        case .sidecar(let threadID):
+            normalizedTab = .sidecar(id: threadID)
+            if let mainKey = selectedSessionKey {
+                activeSidecarIDByMainKey[mainKey] = threadID
+            }
             if sidecarPresentation != .inspectorTab {
                 if sidecarPresentation == .poppedOutWindow {
                     sceneRouter.closeSidecarWindow()
                 }
                 sidecarPresentation = .inspectorTab
             }
-            activeSidecarController?.markAttentionRead()
+            sidecarControllersByID[threadID]?.markAttentionRead()
         }
         workspace.open(normalizedTab, highlightLine: line)
         inspectorWorkspaces[key] = workspace
@@ -888,8 +981,17 @@ final class AppState {
         workspace.close(tab)
         inspectorWorkspaces[key] = workspace
 
-        if tab == .sidecar, key == currentWorkspaceKey, sidecarPresentation == .inspectorTab {
-            sidecarPresentation = .hidden
+        if case .sidecar(let threadID) = tab {
+            teardownSidecarThread(id: threadID, in: key, deleteFile: false)
+            if key == currentWorkspaceKey, sidecarPresentation == .inspectorTab {
+                if let activeSidecarTabID = workspace.activeTab.sidecarThreadID {
+                    activeSidecarIDByMainKey[key] = activeSidecarTabID
+                } else if let remainingID = workspace.openTabs.compactMap(\.sidecarThreadID).last {
+                    activeSidecarIDByMainKey[key] = remainingID
+                } else {
+                    sidecarPresentation = .hidden
+                }
+            }
         }
 
         if case .file(let path) = tab {
@@ -1824,8 +1926,11 @@ final class AppState {
     func stopAllSessions() {
         for controller in controllers.values { controller.stop() }
         controllers.removeAll()
-        for sidecar in sidecarControllers.values { sidecar.stop() }
-        sidecarControllers.removeAll()
+        for sidecar in sidecarControllersByID.values { sidecar.stop() }
+        sidecarControllersByID.removeAll()
+        sidecarThreadsByMainKey.removeAll()
+        activeSidecarIDByMainKey.removeAll()
+        sidecarSequenceByMainKey.removeAll()
         lastAccess.removeAll()
         for key in Array(inspectorWorkspaces.keys) {
             releaseInspectorWorkspace(for: key)
@@ -1835,23 +1940,74 @@ final class AppState {
     // MARK: - Sidecar Companion Chat Lifecycle & Dual Annotation Routing
 
     #if DEBUG
-    func registerSidecarControllerForTesting(_ controller: PiSessionController, forMainKey key: String) {
-        sidecarControllers[key] = controller
+    /// Optional test hook allowing deterministic multi-Sidecar thread creation without
+    /// launching live `pi` subprocesses.
+    var sidecarControllerFactoryForTesting: ((_ mainKey: String, _ threadID: UUID) -> PiSessionController)?
+
+    @discardableResult
+    func registerSidecarControllerForTesting(
+        _ controller: PiSessionController,
+        forMainKey key: String,
+        threadID: UUID? = nil,
+        title: String? = nil
+    ) -> UUID {
+        let id = threadID ?? controller.sidecarThreadID ?? UUID()
+        let nextIndex = (sidecarSequenceByMainKey[key] ?? 0) + 1
+        sidecarSequenceByMainKey[key] = nextIndex
+        let thread = SidecarThread(
+            id: id,
+            title: title ?? SidecarThread.fallbackTitle(index: nextIndex),
+            includeMainContextSummary: preferences.sidecarLinkMainContext,
+            sessionFile: controller.sessionFile
+        )
+        var list = sidecarThreadsByMainKey[key] ?? []
+        list.removeAll { $0.id == id }
+        list.append(thread)
+        sidecarThreadsByMainKey[key] = list
+        activeSidecarIDByMainKey[key] = id
+        sidecarControllersByID[id] = controller
+        return id
     }
     #endif
 
-    /// Lazily creates and starts the Sidecar `PiSessionController` bound to the
-    /// active main session, persisting its isolated `.jsonl` file under
-    /// `PiPaths.sidecarSessionsDirectory` so the left sidebar remains uncluttered.
-    @discardableResult
-    func ensureSidecarController() async -> PiSessionController? {
-        guard let mainKey = selectedSessionKey, let mainController = activeController else { return nil }
-        if let existing = sidecarControllers[mainKey] {
-            if !existing.connection.isConnected && existing.connection != .starting {
-                await existing.start()
-            }
-            return existing
+    private func nextSidecarSequence(for mainKey: String) -> Int {
+        let next = (sidecarSequenceByMainKey[mainKey] ?? 0) + 1
+        sidecarSequenceByMainKey[mainKey] = next
+        return next
+    }
+
+    private func owningMainKey(for threadID: UUID) -> String? {
+        for (mainKey, threads) in sidecarThreadsByMainKey where threads.contains(where: { $0.id == threadID }) {
+            return mainKey
         }
+        return nil
+    }
+
+    private var hasOpenSidecarTabInActiveInspector: Bool {
+        activeInspectorWorkspace.openTabs.contains { $0.sidecarThreadID != nil }
+    }
+
+    private func shouldOpenNewSidecarInInspectorTab() -> Bool {
+        sidecarPresentation == .inspectorTab || hasOpenSidecarTabInActiveInspector
+    }
+
+    private func makeAndStartSidecarController(
+        for thread: SidecarThread,
+        mainKey: String,
+        mainController: PiSessionController,
+        resumeSessionFile: String?
+    ) async -> PiSessionController? {
+        #if DEBUG
+        if let factory = sidecarControllerFactoryForTesting {
+            let sidecar = factory(mainKey, thread.id)
+            attachSidecarCallbacks(sidecar, threadID: thread.id)
+            if resumeSessionFile == nil, thread.includeMainContextSummary {
+                sidecar.pendingSidecarContextPrefix = buildMainContextSummary(for: mainController)
+            }
+            sidecarControllersByID[thread.id] = sidecar
+            return sidecar
+        }
+        #endif
 
         let harness = mainController.harness
         guard let installation = harnesses.installation(for: harness.id) else {
@@ -1860,18 +2016,15 @@ final class AppState {
         }
 
         let projectPath = mainController.projectPath
-        let binding = sidecarStore.binding(for: mainKey)
-        let savedPath: String? = binding?.sidecarSessionFile.flatMap { path in
-            FileManager.default.fileExists(atPath: path) ? path : nil
-        }
         let sidecarDirURL = PiPaths.sidecarSessionDirectory(for: projectPath)
         try? FileManager.default.createDirectory(at: sidecarDirURL, withIntermediateDirectories: true)
 
         let sidecar = PiSessionController(
             projectPath: projectPath,
-            sessionFile: savedPath,
-            sessionDirectory: savedPath == nil ? sidecarDirURL.path : nil,
+            sessionFile: resumeSessionFile,
+            sessionDirectory: resumeSessionFile == nil ? sidecarDirURL.path : nil,
             isSidecar: true,
+            sidecarThreadID: thread.id,
             installation: installation,
             preferences: preferences,
             drafts: drafts,
@@ -1881,45 +2034,196 @@ final class AppState {
             harness: harness
         )
 
-        sidecar.onSessionFileDiscovered = { [weak self, weak sidecar] path in
-            guard let self, let sidecar else { return }
-            if let owningMainKey = self.sidecarControllers.first(where: { $0.value === sidecar })?.key {
+        attachSidecarCallbacks(sidecar, threadID: thread.id)
+
+        if resumeSessionFile == nil, thread.includeMainContextSummary {
+            sidecar.pendingSidecarContextPrefix = buildMainContextSummary(for: mainController)
+        }
+
+        sidecarControllersByID[thread.id] = sidecar
+        await sidecar.start()
+        return sidecar
+    }
+
+    private func attachSidecarCallbacks(_ sidecar: PiSessionController, threadID: UUID) {
+        sidecar.onSessionFileDiscovered = { [weak self] path in
+            guard let self else { return }
+            if let owningKey = self.owningMainKey(for: threadID) {
+                if var list = self.sidecarThreadsByMainKey[owningKey],
+                   let idx = list.firstIndex(where: { $0.id == threadID }) {
+                    list[idx].sessionFile = path
+                    self.sidecarThreadsByMainKey[owningKey] = list
+                }
                 self.sidecarStore.updateSessionFile(
                     path,
-                    for: owningMainKey,
+                    for: owningKey,
                     defaultLinkedContext: self.preferences.sidecarLinkMainContext
                 )
             }
         }
         sidecar.onAgentCompleted = { [weak self, weak sidecar] in
             guard let self, let sidecar else { return }
-            let isDisplayedNow = self.isActiveSidecarDisplayedOnScreen && self.activeSidecarController === sidecar
-            if !isDisplayedNow {
+            if !self.isSidecarDisplayedOnScreen(threadID) {
                 sidecar.recordAttention(.unreadDone)
             }
         }
         sidecar.onAgentFailed = { [weak self, weak sidecar] _ in
             guard let self, let sidecar else { return }
-            let isDisplayedNow = self.isActiveSidecarDisplayedOnScreen && self.activeSidecarController === sidecar
-            if !isDisplayedNow {
+            if !self.isSidecarDisplayedOnScreen(threadID) {
                 sidecar.recordAttention(.failed)
             }
         }
-
-        if savedPath == nil, (binding?.includeMainContextSummary ?? preferences.sidecarLinkMainContext) {
-            sidecar.pendingSidecarContextPrefix = buildMainContextSummary(for: mainController)
-        }
-
-        sidecarControllers[mainKey] = sidecar
-        await sidecar.start()
-        return sidecar
     }
 
-    private func removeSidecarTabFromActiveInspector() {
+    /// Creates and activates a brand-new parallel Sidecar thread (never reusing an
+    /// existing thread). Follows the active presentation mode: if Sidecar is currently
+    /// docked in the right Inspector (or any Sidecar tab is open there), adds a new
+    /// Sidecar tab in the Inspector; otherwise presents in the floating panel (or
+    /// focuses the popped-out companion window).
+    @discardableResult
+    func startNewSidecarThread(
+        title: String? = nil,
+        preferredPresentation: SidecarPresentation? = nil,
+        focusComposer: Bool = true
+    ) async -> PiSessionController? {
+        guard let mainKey = selectedSessionKey, let mainController = activeController else { return nil }
+        let seq = nextSidecarSequence(for: mainKey)
+        let resolvedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let threadTitle = (resolvedTitle?.isEmpty == false)
+            ? resolvedTitle!
+            : SidecarThread.fallbackTitle(index: seq)
+        let thread = SidecarThread(
+            id: UUID(),
+            title: threadTitle,
+            includeMainContextSummary: preferences.sidecarLinkMainContext
+        )
+
+        var list = sidecarThreadsByMainKey[mainKey] ?? []
+        list.append(thread)
+        sidecarThreadsByMainKey[mainKey] = list
+        activeSidecarIDByMainKey[mainKey] = thread.id
+
+        let openInInspector: Bool
+        if let preferredPresentation {
+            openInInspector = preferredPresentation == .inspectorTab
+        } else {
+            openInInspector = shouldOpenNewSidecarInInspectorTab()
+        }
+
+        if openInInspector {
+            let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+            sidecarPresentation = .inspectorTab
+            if wasPoppedOut {
+                sceneRouter.closeSidecarWindow()
+                sceneRouter.showMainWindow()
+            }
+            openInspectorTab(.sidecar(id: thread.id), line: nil)
+        } else if preferredPresentation == .poppedOutWindow || sidecarPresentation == .poppedOutWindow {
+            sidecarPresentation = .poppedOutWindow
+            sceneRouter.openSidecarWindow()
+        } else {
+            sidecarPresentation = .dockedFloating
+        }
+
+        let controller = await makeAndStartSidecarController(
+            for: thread,
+            mainKey: mainKey,
+            mainController: mainController,
+            resumeSessionFile: nil
+        )
+        guard let controller else {
+            // Roll back thread metadata if harness isn't installed
+            sidecarThreadsByMainKey[mainKey]?.removeAll { $0.id == thread.id }
+            if openInInspector {
+                removeSidecarTabFromActiveInspector(threadID: thread.id)
+            }
+            return nil
+        }
+
+        if focusComposer {
+            sidecarComposerFocusTick += 1
+        }
+        return controller
+    }
+
+    /// Lazily ensures the specified (or currently active) Sidecar thread has a live
+    /// `PiSessionController`, restoring the main session's latest saved Sidecar file
+    /// only when creating the very first thread for a session.
+    @discardableResult
+    func ensureSidecarController(for explicitThreadID: UUID? = nil) async -> PiSessionController? {
+        guard let mainKey = selectedSessionKey, let mainController = activeController else { return nil }
+
+        if let targetID = explicitThreadID ?? activeSidecarID {
+            if let existing = sidecarControllersByID[targetID] {
+                if !existing.connection.isConnected && existing.connection != .starting {
+                    await existing.start()
+                }
+                return existing
+            }
+            if let thread = sidecarThread(for: targetID) {
+                return await makeAndStartSidecarController(
+                    for: thread,
+                    mainKey: mainKey,
+                    mainController: mainController,
+                    resumeSessionFile: thread.sessionFile
+                )
+            }
+        }
+
+        // First Sidecar thread for this main session: restore saved binding if present.
+        let binding = sidecarStore.binding(for: mainKey)
+        let savedPath: String? = binding?.sidecarSessionFile.flatMap { path in
+            FileManager.default.fileExists(atPath: path) ? path : nil
+        }
+        let seq = nextSidecarSequence(for: mainKey)
+        let thread = SidecarThread(
+            id: UUID(),
+            title: SidecarThread.fallbackTitle(index: seq),
+            includeMainContextSummary: binding?.includeMainContextSummary ?? preferences.sidecarLinkMainContext,
+            sessionFile: savedPath
+        )
+        sidecarThreadsByMainKey[mainKey] = [thread]
+        activeSidecarIDByMainKey[mainKey] = thread.id
+
+        if sidecarPresentation == .inspectorTab {
+            openInspectorTab(.sidecar(id: thread.id), line: nil)
+        }
+
+        return await makeAndStartSidecarController(
+            for: thread,
+            mainKey: mainKey,
+            mainController: mainController,
+            resumeSessionFile: savedPath
+        )
+    }
+
+    func selectSidecarThread(_ threadID: UUID, focusComposer: Bool = true) {
+        guard let mainKey = selectedSessionKey,
+              sidecarThreadsByMainKey[mainKey]?.contains(where: { $0.id == threadID }) == true else { return }
+        activeSidecarIDByMainKey[mainKey] = threadID
+        sidecarControllersByID[threadID]?.markAttentionRead()
+        if sidecarPresentation == .inspectorTab {
+            openInspectorTab(.sidecar(id: threadID), line: nil)
+        }
+        if focusComposer {
+            sidecarComposerFocusTick += 1
+        }
+    }
+
+    private func removeSidecarTabFromActiveInspector(threadID: UUID? = nil) {
         guard let key = currentWorkspaceKey else { return }
         var workspace = inspectorWorkspace(for: key)
-        guard workspace.openTabs.contains(.sidecar) else { return }
-        workspace.close(.sidecar)
+        if let threadID {
+            let target = InspectorTab.sidecar(id: threadID)
+            guard workspace.openTabs.contains(target) else { return }
+            workspace.close(target)
+        } else {
+            let sidecarTabs = workspace.openTabs.filter { $0.sidecarThreadID != nil }
+            guard !sidecarTabs.isEmpty else { return }
+            for tab in sidecarTabs {
+                workspace.close(tab)
+            }
+        }
         inspectorWorkspaces[key] = workspace
     }
 
@@ -1931,7 +2235,9 @@ final class AppState {
         case .dockedFloating:
             break
         case .inspectorTab:
-            openInspectorTab(.sidecar, line: nil)
+            if let activeID = activeSidecarID {
+                openInspectorTab(.sidecar(id: activeID), line: nil)
+            }
         case .poppedOutWindow:
             sceneRouter.openSidecarWindow()
         }
@@ -1940,38 +2246,51 @@ final class AppState {
             sidecarComposerFocusTick += 1
         }
         Task { [weak self] in
-            _ = await self?.ensureSidecarController()
+            guard let self else { return }
+            _ = await self.ensureSidecarController()
+            if self.sidecarPresentation == .inspectorTab, let id = self.activeSidecarID {
+                self.openInspectorTab(.sidecar(id: id), line: nil)
+            }
             if focusComposer {
-                self?.sidecarComposerFocusTick += 1
+                self.sidecarComposerFocusTick += 1
             }
         }
     }
 
-    /// Docks the live Sidecar session as an on-demand dynamic tab inside the right
-    /// Inspector panel without restarting its underlying `PiSessionController`.
-    func dockSidecarInInspector(focusComposer: Bool = true) {
-        guard activeController != nil else { return }
+    /// Docks the specified (or active) live Sidecar thread as an on-demand dynamic
+    /// tab inside the right Inspector panel without restarting its controller.
+    func dockSidecarInInspector(threadID: UUID? = nil, focusComposer: Bool = true) {
+        guard let mainKey = selectedSessionKey, activeController != nil else { return }
         let wasPoppedOut = sidecarPresentation == .poppedOutWindow
         sidecarPresentation = .inspectorTab
         if wasPoppedOut {
             sceneRouter.closeSidecarWindow()
             sceneRouter.showMainWindow()
         }
-        openInspectorTab(.sidecar, line: nil)
-        activeSidecarController?.markAttentionRead()
+
+        if let id = threadID ?? activeSidecarID {
+            activeSidecarIDByMainKey[mainKey] = id
+            openInspectorTab(.sidecar(id: id), line: nil)
+            sidecarControllersByID[id]?.markAttentionRead()
+        }
+
         if focusComposer {
             sidecarComposerFocusTick += 1
         }
         Task { [weak self] in
-            _ = await self?.ensureSidecarController()
+            guard let self else { return }
+            _ = await self.ensureSidecarController(for: threadID)
+            if let id = threadID ?? self.activeSidecarID {
+                self.openInspectorTab(.sidecar(id: id), line: nil)
+            }
             if focusComposer {
-                self?.sidecarComposerFocusTick += 1
+                self.sidecarComposerFocusTick += 1
             }
         }
     }
 
     /// Collapses Sidecar into a compact draggable macOS 27 Liquid Glass capsule in
-    /// the main window without interrupting any active turn or restarting the controller.
+    /// the main window without interrupting any active turn or restarting controllers.
     func minimizeSidecar() {
         guard activeController != nil else { return }
         let wasPoppedOut = sidecarPresentation == .poppedOutWindow
@@ -2014,28 +2333,34 @@ final class AppState {
         }
     }
 
-    /// Transitions the live Sidecar session into a standalone companion window
-    /// without restarting its underlying `PiSessionController`.
-    func popOutSidecar() {
-        guard activeController != nil else { return }
+    /// Transitions the specified (or active) Sidecar thread into a standalone
+    /// companion window without restarting its underlying `PiSessionController`.
+    func popOutSidecar(threadID: UUID? = nil) {
+        guard let mainKey = selectedSessionKey, activeController != nil else { return }
+        if let threadID {
+            activeSidecarIDByMainKey[mainKey] = threadID
+        }
         if sidecarPresentation == .inspectorTab {
-            removeSidecarTabFromActiveInspector()
+            removeSidecarTabFromActiveInspector(threadID: threadID ?? activeSidecarID)
         }
         sidecarPresentation = .poppedOutWindow
         activeSidecarController?.markAttentionRead()
         sceneRouter.openSidecarWindow()
         Task { [weak self] in
-            _ = await self?.ensureSidecarController()
+            _ = await self?.ensureSidecarController(for: threadID)
             self?.sidecarComposerFocusTick += 1
         }
     }
 
     /// Docks the popped-out window or right-inspector Sidecar tab back into the
     /// main window's floating Liquid Glass panel without interrupting any running turn.
-    func dockSidecar() {
+    func dockSidecar(threadID: UUID? = nil) {
         let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+        if let mainKey = selectedSessionKey, let threadID {
+            activeSidecarIDByMainKey[mainKey] = threadID
+        }
         if sidecarPresentation == .inspectorTab {
-            removeSidecarTabFromActiveInspector()
+            removeSidecarTabFromActiveInspector(threadID: threadID ?? activeSidecarID)
         }
         sidecarPresentation = .dockedFloating
         if wasPoppedOut {
@@ -2047,7 +2372,7 @@ final class AppState {
 
     func handleSidecarWindowDidClose() {
         if sidecarPresentation == .poppedOutWindow {
-            sidecarPresentation = .hidden
+            sidecarPresentation = hasOpenSidecarTabInActiveInspector ? .inspectorTab : .hidden
         }
     }
 
@@ -2057,68 +2382,78 @@ final class AppState {
         preferences.persist()
     }
 
-    func toggleSidecarLinkedContext() {
+    func toggleSidecarLinkedContext(for threadID: UUID? = nil) {
         guard let mainKey = selectedSessionKey else { return }
-        let next = !isActiveSidecarLinkedToMain
+        let targetID = threadID ?? activeSidecarID
+        let next = !isSidecarLinkedToMain(for: targetID)
         sidecarStore.setIncludeMainContext(next, for: mainKey)
-        if let sidecar = sidecarControllers[mainKey] {
-            if next, !sidecar.didInjectSidecarContext, let mainController = activeController {
-                sidecar.pendingSidecarContextPrefix = buildMainContextSummary(for: mainController)
-            } else if !next {
-                sidecar.pendingSidecarContextPrefix = nil
+        if let targetID {
+            if var list = sidecarThreadsByMainKey[mainKey],
+               let idx = list.firstIndex(where: { $0.id == targetID }) {
+                list[idx].includeMainContextSummary = next
+                sidecarThreadsByMainKey[mainKey] = list
+            }
+            if let sidecar = sidecarControllersByID[targetID] {
+                if next, !sidecar.didInjectSidecarContext, let mainController = activeController {
+                    sidecar.pendingSidecarContextPrefix = buildMainContextSummary(for: mainController)
+                } else if !next {
+                    sidecar.pendingSidecarContextPrefix = nil
+                }
             }
         }
     }
 
-    func syncMainContextToSidecar() {
-        guard let mainController = activeController, let sidecar = activeSidecarController else { return }
+    func syncMainContextToSidecar(for threadID: UUID? = nil) {
+        guard let mainController = activeController,
+              let targetID = threadID ?? activeSidecarID,
+              let sidecar = sidecarControllersByID[targetID] else { return }
         if let summary = buildMainContextSummary(for: mainController) {
             sidecar.pendingSidecarContextPrefix = summary
             showToast(L10n.string("Main chat context queued for next Sidecar message"), duration: 2.5)
         }
     }
 
-    /// Stops and clears the active Sidecar thread, deletes its isolated `.jsonl`,
-    /// and starts a clean fresh Sidecar bound to the current main session.
+    /// Starts an additional fresh parallel Sidecar thread while keeping existing threads intact.
     func resetActiveSidecar() async {
-        guard let mainKey = selectedSessionKey else { return }
-        let keepLinked = isActiveSidecarLinkedToMain
-        if let existing = sidecarControllers.removeValue(forKey: mainKey) {
-            let fileToRemove = existing.sessionFile
-            existing.stop()
-            if let fileToRemove {
-                sidecarStore.deleteSidecarFile(at: fileToRemove)
-            }
-        }
-        if let removed = sidecarStore.removeBinding(for: mainKey), let file = removed.sidecarSessionFile {
-            sidecarStore.deleteSidecarFile(at: file)
-        }
-        sidecarStore.setIncludeMainContext(keepLinked, for: mainKey)
-        _ = await ensureSidecarController()
-        sidecarComposerFocusTick += 1
+        _ = await startNewSidecarThread(focusComposer: true)
         showToast(L10n.string("Started a fresh Sidecar thread"), duration: 2.2)
     }
 
-    /// Promotes the active Sidecar `.jsonl` into Pi's main sessions directory and
-    /// opens it as a regular sidebar session.
-    func promoteActiveSidecarToMainSession() async {
+    /// Closes and stops a specific Sidecar thread.
+    func closeSidecarThread(_ threadID: UUID) {
+        guard let mainKey = owningMainKey(for: threadID) else { return }
+        removeSidecarTabFromActiveInspector(threadID: threadID)
+        teardownSidecarThread(id: threadID, in: mainKey, deleteFile: false)
+        if mainKey == selectedSessionKey, (sidecarThreadsByMainKey[mainKey] ?? []).isEmpty {
+            closeSidecar()
+        }
+    }
+
+    /// Promotes the specified (or active) Sidecar `.jsonl` into Pi's main sessions
+    /// directory and opens it as a regular sidebar session.
+    func promoteActiveSidecarToMainSession(threadID: UUID? = nil) async {
         guard let mainKey = selectedSessionKey,
-              let sidecar = sidecarControllers[mainKey],
+              let targetID = threadID ?? activeSidecarID,
+              let sidecar = sidecarControllersByID[targetID],
               let sidecarFile = sidecar.sessionFile else {
             return
         }
         let projectPath = sidecar.projectPath
         let harnessID = sidecar.harness.id
-        sidecar.stop()
-        sidecarControllers.removeValue(forKey: mainKey)
-        sidecarStore.removeBinding(for: mainKey)
+        removeSidecarTabFromActiveInspector(threadID: targetID)
+        teardownSidecarThread(id: targetID, in: mainKey, deleteFile: false)
+        if sidecarStore.binding(for: mainKey)?.sidecarSessionFile == sidecarFile {
+            sidecarStore.removeBinding(for: mainKey)
+        }
 
         do {
             let promotedURL = try sidecarStore.promoteSidecarFile(
                 at: sidecarFile,
                 projectPath: projectPath
             )
-            closeSidecar()
+            if (sidecarThreadsByMainKey[mainKey] ?? []).isEmpty {
+                closeSidecar()
+            }
             await refreshIndex()
             if let matched = projects.lazy.flatMap(\.sessions).first(where: { $0.filePath == promotedURL.path }) {
                 await open(session: matched)
@@ -2157,12 +2492,15 @@ final class AppState {
 
     /// Inserts the latest (or explicit) Sidecar assistant response into Main Composer
     /// without auto-sending, with an Undo toast.
-    func sendSidecarConclusionToMain(_ explicitText: String? = nil) {
+    func sendSidecarConclusionToMain(_ explicitText: String? = nil, from threadID: UUID? = nil) {
         guard let mainController = activeController else { return }
-        let raw = explicitText ?? activeSidecarLatestConclusion ?? ""
+        let targetID = threadID ?? activeSidecarID
+        let raw = explicitText ?? sidecarLatestConclusion(for: targetID) ?? ""
         let formatted = ReviewAnnotationFormatter.formatSidecarConclusion(raw)
         guard !formatted.isEmpty else { return }
-        activeSidecarController?.markAttentionRead()
+        if let targetID {
+            sidecarControllersByID[targetID]?.markAttentionRead()
+        }
         let undo = mainController.appendBlockToComposerDraft(formatted)
         run(.focusComposer)
         sceneRouter.showMainWindow()
@@ -2175,7 +2513,8 @@ final class AppState {
         }
     }
 
-    /// Routes all pending review annotations from `sourceController` to either Main or Sidecar.
+    /// Routes all pending review annotations from `sourceController` to either Main
+    /// or a brand-new Sidecar thread (never overwriting existing Sidecar threads).
     @discardableResult
     func routePendingAnnotations(
         to target: AnnotationRouteTarget,
@@ -2195,8 +2534,24 @@ final class AppState {
             return count
 
         case .sidecar:
-            openSidecar(focusComposer: true)
-            guard let sidecar = await ensureSidecarController() else { return 0 }
+            guard !sourceController.reviewAnnotations.isEmpty else { return 0 }
+            let previewTitle: String? = {
+                guard let first = sourceController.reviewAnnotations.first else { return nil }
+                switch first.source {
+                case .diff(let path, _, _, let line, _), .file(let path, let line, _):
+                    let name = (path as NSString).lastPathComponent
+                    return name.isEmpty ? nil : "\(name):\(line)"
+                case .toolOutput(_, let toolName):
+                    return toolName
+                case .terminal:
+                    return L10n.string("Terminal")
+                case .transcript, .selection:
+                    return nil
+                }
+            }()
+            guard let sidecar = await startNewSidecarThread(title: previewTitle, focusComposer: true) else {
+                return 0
+            }
             let count = sourceController.consumeAnnotations(to: sidecar)
             guard count > 0 else { return 0 }
             sidecarComposerFocusTick += 1
@@ -2210,7 +2565,8 @@ final class AppState {
         }
     }
 
-    /// Formats a captured selection (with optional note) and routes it cleanly to Main or Sidecar.
+    /// Formats a captured selection (with optional note) and routes it cleanly to Main
+    /// or a brand-new Sidecar thread (never overwriting an existing Sidecar thread).
     func sendSelection(
         _ snapshot: TextSelectionSnapshot,
         note: String? = nil,
@@ -2233,8 +2589,11 @@ final class AppState {
             }
 
         case .sidecar:
-            openSidecar(focusComposer: true)
-            guard let sidecar = await ensureSidecarController() else { return }
+            let nextIndex = (selectedSessionKey.flatMap { sidecarSequenceByMainKey[$0] } ?? 0) + 1
+            let title = SidecarThread.makeTitle(for: snapshot, fallbackIndex: nextIndex)
+            guard let sidecar = await startNewSidecarThread(title: title, focusComposer: true) else {
+                return
+            }
             let undo = sidecar.appendBlockToComposerDraft(formatted)
             sidecarComposerFocusTick += 1
             showToast(
@@ -2303,17 +2662,55 @@ final class AppState {
 
     private func migrateSidecar(from oldKey: String, to newKey: String) {
         guard oldKey != newKey else { return }
-        if let existing = sidecarControllers.removeValue(forKey: oldKey) {
-            sidecarControllers[newKey] = existing
+        if let threads = sidecarThreadsByMainKey.removeValue(forKey: oldKey) {
+            var existing = sidecarThreadsByMainKey[newKey] ?? []
+            for thread in threads where !existing.contains(where: { $0.id == thread.id }) {
+                existing.append(thread)
+            }
+            sidecarThreadsByMainKey[newKey] = existing
+        }
+        if let activeID = activeSidecarIDByMainKey.removeValue(forKey: oldKey) {
+            activeSidecarIDByMainKey[newKey] = activeID
+        }
+        if let seq = sidecarSequenceByMainKey.removeValue(forKey: oldKey) {
+            sidecarSequenceByMainKey[newKey] = max(sidecarSequenceByMainKey[newKey] ?? 0, seq)
         }
         sidecarStore.migrate(from: oldKey, to: newKey)
     }
 
-    private func teardownSidecar(for mainKey: String, deleteBinding: Bool) {
-        if let sidecar = sidecarControllers.removeValue(forKey: mainKey) {
+    private func teardownSidecarThread(id: UUID, in mainKey: String, deleteFile: Bool) {
+        if let sidecar = sidecarControllersByID.removeValue(forKey: id) {
             let file = sidecar.sessionFile
             sidecar.stop()
-            if deleteBinding, let file {
+            if deleteFile, let file {
+                sidecarStore.deleteSidecarFile(at: file)
+            }
+        }
+        if var list = sidecarThreadsByMainKey[mainKey] {
+            list.removeAll { $0.id == id }
+            if list.isEmpty {
+                sidecarThreadsByMainKey.removeValue(forKey: mainKey)
+            } else {
+                sidecarThreadsByMainKey[mainKey] = list
+            }
+        }
+        if activeSidecarIDByMainKey[mainKey] == id {
+            activeSidecarIDByMainKey[mainKey] = sidecarThreadsByMainKey[mainKey]?.last?.id
+        }
+    }
+
+    private func teardownSidecar(for mainKey: String, deleteBinding: Bool) {
+        let threads = sidecarThreadsByMainKey.removeValue(forKey: mainKey) ?? []
+        activeSidecarIDByMainKey.removeValue(forKey: mainKey)
+        sidecarSequenceByMainKey.removeValue(forKey: mainKey)
+        for thread in threads {
+            if let sidecar = sidecarControllersByID.removeValue(forKey: thread.id) {
+                let file = sidecar.sessionFile
+                sidecar.stop()
+                if deleteBinding, let file {
+                    sidecarStore.deleteSidecarFile(at: file)
+                }
+            } else if deleteBinding, let file = thread.sessionFile {
                 sidecarStore.deleteSidecarFile(at: file)
             }
         }

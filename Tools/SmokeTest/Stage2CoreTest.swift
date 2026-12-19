@@ -482,7 +482,7 @@ struct Stage2CoreTest {
         expectEqual(workspace.activeTab, fileA, "closeOthers activates target fileA")
 
         // Drag-to-reorder dynamic tabs preserves pinned tabs and activeTab
-        let sidecarTab = InspectorTab.sidecar
+        let sidecarTab = InspectorTab.sidecar(id: UUID())
         workspace.open(fileB)
         workspace.open(sidecarTab)
         // dynamicTabs: [fileA, fileB, sidecar]

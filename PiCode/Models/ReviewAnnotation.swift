@@ -36,6 +36,63 @@ enum SidecarPresentation: String, Equatable, Hashable, Sendable {
     }
 }
 
+/// Metadata for a single live Sidecar thread belonging to a main session.
+/// Multiple Sidecar threads can run in parallel per main session (each with its
+/// own `PiSessionController`, isolated draft key, and optional right-inspector tab).
+struct SidecarThread: Identifiable, Equatable, Sendable {
+    let id: UUID
+    var title: String
+    var createdAt: Date
+    var includeMainContextSummary: Bool
+    var sessionFile: String?
+
+    init(
+        id: UUID = UUID(),
+        title: String,
+        createdAt: Date = Date(),
+        includeMainContextSummary: Bool = true,
+        sessionFile: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.createdAt = createdAt
+        self.includeMainContextSummary = includeMainContextSummary
+        self.sessionFile = sessionFile
+    }
+
+    /// Generates a concise, recognizable tab/header label from a selection snapshot
+    /// (e.g. `AppState.swift:42`, `bash`, `Terminal`) or a numbered fallback.
+    static func makeTitle(for snapshot: TextSelectionSnapshot?, fallbackIndex: Int) -> String {
+        if let snapshot {
+            switch snapshot.source {
+            case .diff(let filePath, _, _, let startLine, _):
+                let name = (filePath as NSString).lastPathComponent
+                if !name.isEmpty { return "\(name):\(startLine)" }
+            case .file(let filePath, let startLine, _):
+                let name = (filePath as NSString).lastPathComponent
+                if !name.isEmpty { return "\(name):\(startLine)" }
+            case .toolOutput(_, let toolName):
+                let trimmed = toolName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            case .terminal:
+                return L10n.string("Terminal")
+            case .transcript, .selection:
+                if let snippet = SidecarPillSnapshot.sanitizePreview(snapshot.selectedText, maxLength: 18) {
+                    return snippet
+                }
+            }
+        }
+        return fallbackTitle(index: fallbackIndex)
+    }
+
+    static func fallbackTitle(index: Int) -> String {
+        if index <= 1 {
+            return L10n.string("Sidecar")
+        }
+        return "\(L10n.string("Sidecar")) \(index)"
+    }
+}
+
 /// Live visual state shown inside the minimized Sidecar Liquid Glass capsule.
 enum SidecarPillStatus: Equatable, Sendable {
     case idle

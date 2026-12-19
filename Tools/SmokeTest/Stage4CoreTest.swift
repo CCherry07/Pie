@@ -323,8 +323,36 @@ struct Stage4CoreTest {
         expectEqual(SidecarPresentation.inspectorTab.isVisible, true, "inspectorTab is visible")
         expectEqual(SidecarPresentation.inspectorTab.isExpanded, true, "inspectorTab is expanded")
         expectEqual(SidecarPresentation.inspectorTab.isInMainWindowOverlay, false, "inspectorTab renders in right Inspector, not overlay")
-        expectEqual(InspectorTab.sidecar.isPinned, false, "InspectorTab.sidecar is an on-demand dynamic tab")
+        let sidecarA = InspectorTab.sidecar(id: UUID())
+        let sidecarB = InspectorTab.sidecar(id: UUID())
+        expectEqual(sidecarA.isPinned, false, "InspectorTab.sidecar is an on-demand dynamic tab")
+        expect(sidecarA != sidecarB && sidecarA.id != sidecarB.id, "Distinct Sidecar threads have distinct InspectorTab identities")
         expectEqual(InspectorTab.pinnedTabs, [.changes, .context], "Pinned tabs stay compact as [.changes, .context]")
+
+        // SidecarThread title generation from selection snapshots and fallback indices
+        let fileSnap = TextSelectionSnapshot(
+            source: .file(filePath: "PiCode/App/AppState.swift", startLine: 42, endLine: 50),
+            selectedText: "func openSidecar()",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+        expectEqual(SidecarThread.makeTitle(for: fileSnap, fallbackIndex: 2), "AppState.swift:42", "File selection titles thread as filename:line")
+        let toolSnap = TextSelectionSnapshot(
+            source: .toolOutput(itemID: "t1", toolName: "bash"),
+            selectedText: "exit 1",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+        expectEqual(SidecarThread.makeTitle(for: toolSnap, fallbackIndex: 3), "bash", "Tool output selection titles thread by tool name")
+        let transcriptSnap = TextSelectionSnapshot(
+            source: .transcript(messageID: "m1", role: .assistant, label: "Assistant #1"),
+            selectedText: "## Check `draftKey` isolation",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+        expectEqual(SidecarThread.makeTitle(for: transcriptSnap, fallbackIndex: 4), "Check draftKey is…", "Transcript selection sanitizes & truncates preview title")
+        expectEqual(SidecarThread.makeTitle(for: nil, fallbackIndex: 1), SidecarThread.fallbackTitle(index: 1), "Nil snapshot uses fallback title")
+        expect(SidecarThread.fallbackTitle(index: 2).hasSuffix(" 2"), "Second unnamed Sidecar thread appends sequence number")
 
         expectEqual(SidecarPresentation.poppedOutWindow.isVisible, true, "poppedOutWindow is visible")
         expectEqual(SidecarPresentation.poppedOutWindow.isExpanded, true, "poppedOutWindow is expanded")

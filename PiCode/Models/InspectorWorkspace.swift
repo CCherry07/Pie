@@ -12,7 +12,7 @@ import Foundation
 enum InspectorTab: Hashable, Identifiable, Sendable {
     case changes
     case context
-    case sidecar
+    case sidecar(id: UUID)
     case file(path: String)
     case diff(path: String, source: DiffSource)
     case tool(itemId: String)
@@ -23,7 +23,7 @@ enum InspectorTab: Hashable, Identifiable, Sendable {
         switch self {
         case .changes: return "changes"
         case .context: return "context"
-        case .sidecar: return "sidecar"
+        case .sidecar(let threadID): return "sidecar:\(threadID.uuidString)"
         case .file(let path): return "file:\(path)"
         case .diff(let path, let source): return "diff:\(source.rawValue):\(path)"
         case .tool(let itemId): return "tool:\(itemId)"
@@ -35,6 +35,11 @@ enum InspectorTab: Hashable, Identifiable, Sendable {
         case .changes, .context: return true
         case .sidecar, .file, .diff, .tool: return false
         }
+    }
+
+    var sidecarThreadID: UUID? {
+        guard case .sidecar(let id) = self else { return nil }
+        return id
     }
 }
 

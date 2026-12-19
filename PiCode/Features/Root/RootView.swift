@@ -404,12 +404,12 @@ struct RootView: View {
                     HugeIcon(name: "message-multiple-01", size: 15)
                         .foregroundStyle(state.isActiveSidecarDisplayedOnScreen ? Color.accentColor : Color.primary)
                         .overlay(alignment: .topTrailing) {
-                            if state.isActiveSidecarBusy {
+                            if state.anySidecarBusyForActiveSession {
                                 Circle()
                                     .fill(Color.accentColor)
                                     .frame(width: 6, height: 6)
                                     .offset(x: 2, y: -2)
-                            } else if state.activeSidecarHasAttention {
+                            } else if state.anySidecarAttentionForActiveSession {
                                 Circle()
                                     .fill(Color.orange)
                                     .frame(width: 6, height: 6)
@@ -615,7 +615,7 @@ struct RootView: View {
             if let snapshot = state.captureActiveSelection() {
                 Task { await state.sendSelection(snapshot, note: nil, to: .sidecar) }
             } else {
-                state.openSidecar(focusComposer: true)
+                Task { _ = await state.startNewSidecarThread(focusComposer: true) }
             }
 
         case .copyTranscript:
