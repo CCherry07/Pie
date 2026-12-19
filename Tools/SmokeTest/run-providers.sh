@@ -18,7 +18,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/agent"
 # PiCode resolves Pi's configuration through this variable, and the child pi
 # processes inherit it, so the harness configures its own throwaway Pi.
-export PI_CODING_AGENT_DIR="$OUT/agent"
+export PI_AGENT_DIR="$OUT/agent"
 export PICODE_TEST_PI="$PI"
 
 # shellcheck disable=SC2046

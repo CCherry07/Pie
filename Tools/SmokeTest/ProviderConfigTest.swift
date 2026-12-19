@@ -6,7 +6,7 @@
 //  here asks Pi itself to confirm the result: `pi auth check` for credentials and
 //  a real `pi --mode rpc` `get_available_models` for custom providers.
 //
-//  Everything happens in a throwaway `PI_CODING_AGENT_DIR`, so the user's own
+//  Everything happens in a throwaway `PI_AGENT_DIR`, so the user's own
 //  credentials are never read, written, or printed. No model is called: Pi's auth
 //  check explicitly disables model network access, and `get_available_models`
 //  only reads the local catalog. No credits are spent.
@@ -36,7 +36,7 @@ func runProviders() async -> Int32 {
         }
     }
 
-    guard let root = ProcessInfo.processInfo.environment["PI_CODING_AGENT_DIR"].map({ URL(fileURLWithPath: $0) }),
+    guard let root = ProcessInfo.processInfo.environment["PI_AGENT_DIR"].map({ URL(fileURLWithPath: $0) }),
           ProcessInfo.processInfo.environment["PICODE_TEST_PI"] != nil
     else {
         print("This harness must be run through Tools/SmokeTest/run-providers.sh")
@@ -265,7 +265,7 @@ func runProviders() async -> Int32 {
     check("and not claimed when absent", !PiProviderService.hasCustomProviderWizard(settingsURL: settingsFile))
 
     print("== the user's real configuration is only ever read ==")
-    // The harness overrides PI_CODING_AGENT_DIR, so address the real directory
+    // The harness overrides PI_AGENT_DIR, so address the real directory
     // explicitly: reads are the whole story, and reading must change nothing.
     let realAgent = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".pi/agent")
     let realAuth = realAgent.appendingPathComponent("auth.json")

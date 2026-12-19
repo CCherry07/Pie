@@ -20,7 +20,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/agent"
 # Pi must load the test extension from a temporary agent directory. PiCode reads
 # this variable too (PiPaths), so the harness verifies it agrees with Pi.
-export PI_CODING_AGENT_DIR="$OUT/agent"
+export PI_AGENT_DIR="$OUT/agent"
 
 # shellcheck disable=SC2046
 SOURCES=$(find "$APP/Models" "$APP/Services" "$APP/Shared" -name '*.swift')

@@ -14,7 +14,7 @@
 //  would be a normal prompt and would spend the user's credits.
 //
 //  Everything lives in a temporary directory, including Pi's agent directory
-//  (via PI_CODING_AGENT_DIR, see run-extension.sh), PiCode's preferences
+//  (via PI_AGENT_DIR, see run-extension.sh), PiCode's preferences
 //  (private UserDefaults suite) and PiCode's drafts (temp file). Nothing in
 //  ~/.pi is read or written except the session directory that Pi derives from
 //  the temporary project path.
@@ -51,7 +51,7 @@ func run() async -> Int32 {
     let root = URL(fileURLWithPath: arguments[rootIndex + 1], isDirectory: true).standardizedFileURL
     let agentDirectory = PiPaths.agentDirectory
     guard agentDirectory.path.hasPrefix(root.path) else {
-        print("  FAIL PI_CODING_AGENT_DIR must point inside \(root.path) for this test, got \(agentDirectory.path)")
+        print("  FAIL PI_AGENT_DIR must point inside \(root.path) for this test, got \(agentDirectory.path)")
         return 1
     }
 
