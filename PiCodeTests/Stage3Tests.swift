@@ -12,7 +12,9 @@ import XCTest
 
 @MainActor
 final class Stage3Tests: XCTestCase {
-    private func makeIsolatedAppState() -> (state: AppState, cleanup: () -> Void) {
+    private func makeIsolatedAppState(
+        sceneRouter: AppSceneRouter = AppSceneRouter(windowsProvider: { [] })
+    ) -> (state: AppState, cleanup: () -> Void) {
         let suiteName = "app.picode.stage3tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName) ?? .standard
         defaults.removePersistentDomain(forName: suiteName)
@@ -24,7 +26,7 @@ final class Stage3Tests: XCTestCase {
         let preferences = PreferencesStore(defaults: defaults)
         let drafts = DraftStore(fileURL: tempDir.appendingPathComponent("drafts.json"))
         let catalog = SessionCatalogDatabase(url: tempDir.appendingPathComponent("sessions.db"))
-        let state = AppState(preferences: preferences, drafts: drafts, catalog: catalog)
+        let state = AppState(preferences: preferences, drafts: drafts, catalog: catalog, sceneRouter: sceneRouter)
 
         return (state, {
             defaults.removePersistentDomain(forName: suiteName)
@@ -128,5 +130,39 @@ final class Stage3Tests: XCTestCase {
         router.showMainWindow()
 
         XCTAssertEqual(openedIDs, [SettingsWindowScene.id, MainWindowScene.id])
+    }
+
+    func testAppStateMenuBarSummaryDeduplicatesAndPrioritizesActiveSessions() {
+        let state = PreviewFixtures.makeAppState(language: .english)
+        if let active = state.activeController {
+            active.recordAttention(.unreadDone)
+        }
+
+        let summary = state.menuBarSummary
+        let allKeys = summary.attentionItems.map(\.controllerKey)
+            + summary.runningItems.map(\.controllerKey)
+            + summary.recentItems.map(\.controllerKey)
+
+        XCTAssertEqual(allKeys.count, Set(allKeys).count, "menuBarSummary must never emit duplicate controller keys")
+        XCTAssertEqual(summary.attentionCount, 1, "active controller with unreadDone appears in attentionItems")
+        XCTAssertEqual(summary.badgeText, "1")
+        XCTAssertFalse(summary.recentItems.isEmpty, "idle indexed sessions fill recentItems")
+    }
+
+    func testStartNewChatFromExternalTriggerWhenNotReadyOnlyShowsMainWindow() {
+        let router = AppSceneRouter(windowsProvider: { [] })
+        var openedIDs: [String] = []
+        router.registerOpenWindowHandler { id in
+            openedIDs.append(id)
+        }
+        let (state, cleanup) = makeIsolatedAppState(sceneRouter: router)
+        defer { cleanup() }
+
+        XCTAssertEqual(state.phase, .starting)
+        state.startNewChatFromExternalTrigger()
+
+        XCTAssertEqual(openedIDs, [MainWindowScene.id], "external trigger still reveals main window during .starting")
+        XCTAssertFalse(state.pendingComposerFocus, "must not queue composer focus before phase.isReady")
+        XCTAssertNil(state.selectedSessionKey, "must not start a broken session before phase.isReady")
     }
 }

@@ -65,7 +65,7 @@ final class AppState {
     /// Bundle-guarded macOS system notification delivery service.
     let systemNotifications = SystemNotificationService()
     /// Single-channel scene router for main and standalone Settings windows.
-    let sceneRouter = AppSceneRouter()
+    let sceneRouter: AppSceneRouter
     /// Controller key from a notification click received before launch finished.
     private var pendingNotificationControllerKey: String?
     /// Detects and remembers every coding-agent harness on this Mac.
@@ -335,6 +335,29 @@ final class AppState {
         guard pendingComposerFocus else { return false }
         pendingComposerFocus = false
         return true
+    }
+
+    /// Brings the main window to front and opens the requested session from
+    /// an external entry point (e.g., MenuBarExtra popover).
+    func openSessionFromExternalTrigger(controllerKey: String) {
+        sceneRouter.showMainWindow()
+        guard phase.isReady else { return }
+        hidePackages()
+        Task { await openSession(forControllerKey: controllerKey) }
+    }
+
+    /// Brings the main window to front, starts a new chat in the current/last
+    /// project, and focuses the composer. Before launch completes (or when Pi
+    /// is missing), reveals the main window without attempting to start a session.
+    func startNewChatFromExternalTrigger() {
+        sceneRouter.showMainWindow()
+        guard phase.isReady else { return }
+        hidePackages()
+        pendingComposerFocus = true
+        Task {
+            await newChatInCurrentProject()
+            requestComposerFocus()
+        }
     }
 
     /// Aggregated, prioritized session snapshot for `MenuBarExtra`.
@@ -943,11 +966,13 @@ final class AppState {
     init(
         preferences: PreferencesStore = PreferencesStore(),
         drafts: DraftStore = DraftStore(),
-        catalog: SessionCatalogDatabase = SessionCatalogDatabase()
+        catalog: SessionCatalogDatabase = SessionCatalogDatabase(),
+        sceneRouter: AppSceneRouter = AppSceneRouter()
     ) {
         self.preferences = preferences
         self.drafts = drafts
         self.catalog = catalog
+        self.sceneRouter = sceneRouter
         expandedProjects = preferences.expandedProjects
         activationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,

@@ -153,6 +153,32 @@ struct PiCodeApp: App {
         }
         .windowToolbarStyle(.unified)
         .windowResizability(.contentMinSize)
+
+        MenuBarExtra(
+            isInserted: Binding(
+                get: { state?.preferences.showMenuBarExtra ?? false },
+                set: { newValue in
+                    guard let state else { return }
+                    state.preferences.showMenuBarExtra = newValue
+                    state.preferences.persist()
+                }
+            )
+        ) {
+            if let state {
+                MenuBarPopoverView(state: state)
+                    .preferredColorScheme(state.preferences.appearance.colorScheme)
+                    .environment(\.locale, state.preferences.effectiveLocale)
+            } else {
+                EmptyView()
+            }
+        } label: {
+            if let state {
+                MenuBarStatusLabel(state: state)
+            } else {
+                Image(systemName: "terminal")
+            }
+        }
+        .menuBarExtraStyle(.window)
     }
 }
 
