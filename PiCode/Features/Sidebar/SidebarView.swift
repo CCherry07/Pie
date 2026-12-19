@@ -745,32 +745,43 @@ struct SessionRow: View {
             Task { await state.open(session: session) }
         } label: {
             // The leading slot is a project's own mark, not a chat glyph: it stays
-            // empty for a quiet chat so the title lines up with the project's name
-            // and the two read as one list, and a *running* chat fills it with its
-            // spinner. Reserving the slot either way is what keeps the title from
-            // shifting when a chat starts or stops working. The timestamp and
-            // message count live in the tooltip — a sidebar row should say what a
-            // session *is*, not re-state metadata the session view already shows.
+            // empty for a quiet chat so the title lines up with the project's name,
+            // and fills with the highest-priority live state dot or spinner.
+            // Reserving the slot either way keeps the title from shifting.
+            // Active in-memory controllers also show quiet trailing micro-metadata
+            // (`+N -M` or relative time) when not hovered.
             HStack(spacing: SidebarStyle.iconTextSpacing) {
-                // The spinner is read from the session's own live process, not
-                // from the controller for the tab on screen, so a chat that keeps
-                // working in the background still says so while another is open.
-                //
-                // It is drawn in the folder glyph's slot — the same 11pt mark, at
-                // the same `projectIconOffset` — so a working chat's spinner sits
-                // exactly where the folder above it sits.
+                // Leading 11pt attention slot shared with the folder glyph column so
+                // titles stay aligned across idle and active sessions.
+                // Priority: .needsInput > isRunning > .failed > .unreadDone.
+                let attention = state.attention(for: session)
                 Group {
-                    if state.isRunning(session) {
+                    if attention == .needsInput {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 6, height: 6)
+                            .accessibilityLabel("Waiting for input")
+                    } else if state.isRunning(session) {
                         ProgressView()
                             .controlSize(.mini)
                             .accessibilityLabel("Working")
+                    } else if attention == .failed {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 6, height: 6)
+                            .accessibilityLabel("Failed")
+                    } else if attention == .unreadDone {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                            .accessibilityLabel("Completed")
                     } else {
                         Color.clear
                     }
                 }
                 .frame(width: SidebarStyle.projectIconSize,
                        height: SidebarStyle.projectIconSize,
-                       alignment: .leading)
+                       alignment: .center)
                 .offset(x: -SidebarStyle.projectIconOffset)
 
                 // A name too long for the row ends in an ellipsis rather than
@@ -800,10 +811,35 @@ struct SessionRow: View {
                     HugeIcon(name: "bookmark-02")
                         .imageScale(.small)
                         .foregroundStyle(.tertiary)
-                } else if isEphemeral {
-                    Text("in memory")
+                }
+
+                if !isHovering {
+                    if let diffSummary = state.diffSummary(for: session) {
+                        HStack(spacing: 4) {
+                            if diffSummary.additions > 0 {
+                                Text(verbatim: "+\(diffSummary.additions)")
+                                    .foregroundStyle(AppTheme.diffAddedAccent)
+                            }
+                            if diffSummary.deletions > 0 {
+                                Text(verbatim: "-\(diffSummary.deletions)")
+                                    .foregroundStyle(AppTheme.diffRemovedAccent)
+                            }
+                        }
                         .font(SidebarStyle.captionFont)
-                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                        .fixedSize()
+                        .accessibilityLabel(L10n.string("+\(diffSummary.additions) additions, -\(diffSummary.deletions) deletions"))
+                    } else if isEphemeral {
+                        Text("in memory")
+                            .font(SidebarStyle.captionFont)
+                            .foregroundStyle(.tertiary)
+                    } else if state.hasActiveController(for: session) {
+                        Text(verbatim: Format.relativeTime(session.updatedAt))
+                            .font(SidebarStyle.captionFont)
+                            .foregroundStyle(.tertiary)
+                            .monospacedDigit()
+                            .fixedSize()
+                    }
                 }
             }
             // The actions' room is reserved only while the actions are drawn, so

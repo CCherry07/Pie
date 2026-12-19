@@ -60,6 +60,10 @@ final class AppState {
     let drafts: DraftStore
     /// App-wide shared editor buffers keyed by canonical absolute file path.
     let sharedDocuments = SharedDocumentStore()
+    /// Bundle-guarded macOS system notification delivery service.
+    let systemNotifications = SystemNotificationService()
+    /// Controller key from a notification click received before launch finished.
+    private var pendingNotificationControllerKey: String?
     /// Detects and remembers every coding-agent harness on this Mac.
     let harnesses = HarnessRegistry()
     /// Runs user-initiated harness installs and streams their output.
@@ -752,7 +756,12 @@ final class AppState {
             isOnboardingPresented = false
             installCachedIndex()
             await refreshIndex()
-            restoreLastSession()
+            if let key = pendingNotificationControllerKey {
+                pendingNotificationControllerKey = nil
+                await openSession(forControllerKey: key)
+            } else {
+                restoreLastSession()
+            }
         } else {
             let detail = harnesses.missingDetail[.pi]
                 ?? L10n.string("No coding-agent harness with a PiCode adapter is installed.")
@@ -933,7 +942,9 @@ final class AppState {
         let settings = preferences.projectSettings(for: canonical)
         selectedProjectPath = canonical
         selectedSessionKey = key
+        controllers[key]?.markAttentionRead()
         isPackagesVisible = false
+        isSettingsPresented = false
         preferences.lastProjectPath = selectedProjectPath
         preferences.persist()
         await activate(key: key,
@@ -943,6 +954,29 @@ final class AppState {
                        harness: harness)
         if sessionOpenRevision == openingRevision, selectedSessionKey == key {
             sessionOpenCompletedRevision = openingRevision
+        }
+    }
+
+    func handleNotificationSelection(controllerKey key: String) {
+        guard phase.isReady else {
+            pendingNotificationControllerKey = key
+            return
+        }
+        Task { await openSession(forControllerKey: key) }
+    }
+
+    func openSession(forControllerKey key: String) async {
+        isSettingsPresented = false
+        isPalettePresented = false
+        if let session = projects.lazy.flatMap(\.sessions).first(where: { $0.controllerKey == key }) {
+            await open(session: session)
+        } else if let controller = controllers[key] {
+            recordNavigation(to: key)
+            selectedSessionKey = key
+            selectedProjectPath = CanonicalPath.of(controller.projectPath)
+            isPackagesVisible = false
+            controller.markAttentionRead()
+            lastAccess[key] = Date()
         }
     }
 
@@ -960,7 +994,9 @@ final class AppState {
         recordNavigation(to: key)
         selectedProjectPath = canonical
         selectedSessionKey = key
+        controllers[key]?.markAttentionRead()
         isPackagesVisible = false
+        isSettingsPresented = false
         preferences.lastProjectPath = canonical
         preferences.persist()
         if project(for: canonical) == nil {
@@ -1208,6 +1244,33 @@ final class AppState {
         return activeController?.hasPendingWork ?? false
     }
 
+    func attention(for session: SessionRef) -> SessionAttention {
+        if !session.isEphemeral {
+            return controllers[session.controllerKey]?.sessionAttention ?? .none
+        }
+        return activeController?.sessionAttention ?? .none
+    }
+
+    func hasActiveController(for session: SessionRef) -> Bool {
+        if !session.isEphemeral {
+            return controllers[session.controllerKey] != nil
+        }
+        return activeController != nil
+    }
+
+    func diffSummary(for session: SessionRef) -> (additions: Int, deletions: Int)? {
+        if !session.isEphemeral {
+            return controllers[session.controllerKey]?.sessionDiffSummary
+        }
+        return activeController?.sessionDiffSummary
+    }
+
+    func exclusiveDirtyBuffers(forSessionKey key: String) -> [DocumentBuffer] {
+        sharedDocuments.dirtyBuffers(forReferrer: key).filter { buffer in
+            buffer.referrerKeys.subtracting([key]).isEmpty
+        }
+    }
+
     func closeSession(key: String) {
         controllers[key]?.stop()
         controllers[key] = nil
@@ -1242,8 +1305,30 @@ final class AppState {
     /// sheet that is no longer on screen, and the row returns by itself, because
     /// the rescan only drops what the file system no longer has.
     func delete(session: SessionRef) {
+        let key = session.filePath.map { AppState.key(forSessionPath: $0) } ?? session.controllerKey
+        let exclusiveDirty = exclusiveDirtyBuffers(forSessionKey: key)
+        if !exclusiveDirty.isEmpty {
+            let message: String
+            let detail: String
+            if exclusiveDirty.count == 1 {
+                let name = (exclusiveDirty[0].canonicalPath as NSString).lastPathComponent
+                message = L10n.string("Unsaved changes")
+                detail = L10n.string("“\(name)” has unsaved changes. Save before deleting this session?")
+            } else {
+                message = L10n.string("You have \(exclusiveDirty.count) unsaved files")
+                let summary = DirtyBufferGuard.fileListSummary(for: exclusiveDirty)
+                detail = L10n.string("Save changes to \(summary) before deleting “\(session.displayName)”?")
+            }
+            let shouldProceed = DirtyBufferGuard.confirmAndResolve(
+                buffers: exclusiveDirty,
+                in: sharedDocuments,
+                message: message,
+                informativeText: detail,
+                onError: { [weak self] error in self?.present(error: error) }
+            )
+            guard shouldProceed else { return }
+        }
         if let path = session.filePath {
-            let key = AppState.key(forSessionPath: path)
             if let controller = controllers[key] {
                 controller.stop()
                 controllers[key] = nil
@@ -1259,6 +1344,7 @@ final class AppState {
             }
             Task { await refreshIndex() }
         } else {
+            releaseInspectorWorkspace(for: key)
             preferences.hiddenSessions.insert(session.id)
             preferences.persist()
             dropFromIndex(session.id)
@@ -1465,6 +1551,35 @@ final class AppState {
 
     // MARK: - Attention & dock badge
 
+    private func controllerKey(for controller: PiSessionController) -> String? {
+        controllers.first(where: { $0.value === controller })?.key
+    }
+
+    private func deliverSystemNotification(
+        event: NotificationEventKind,
+        for controller: PiSessionController,
+        body: String,
+        turnDuration: TimeInterval?
+    ) {
+        guard let key = controllerKey(for: controller) else { return }
+        let title = controller.displayTitle
+        let enabled = preferences.notificationsEnabled
+        let isAppActive = NSApp.isActive
+        let isSelected = activeController === controller
+        Task {
+            await systemNotifications.deliver(
+                event: event,
+                title: title,
+                body: body,
+                sessionKey: key,
+                enabled: enabled,
+                isAppActive: isAppActive,
+                isSelectedSession: isSelected,
+                turnDuration: turnDuration
+            )
+        }
+    }
+
     private func wireAttentionCallbacks(for controller: PiSessionController) {
         controller.onAgentCompleted = { [weak self, weak controller] in
             guard let self, let controller else { return }
@@ -1472,14 +1587,36 @@ final class AppState {
             if !isForeground {
                 controller.recordAttention(.unreadDone)
             }
+            self.deliverSystemNotification(
+                event: .completion,
+                for: controller,
+                body: L10n.string("Turn finished"),
+                turnDuration: controller.lastTurnDuration
+            )
             self.noteAssistantResponseCompleted()
         }
-        controller.onAgentFailed = { [weak self, weak controller] _ in
+        controller.onAgentFailed = { [weak self, weak controller] message in
             guard let self, let controller else { return }
             let isForeground = NSApp.isActive && self.activeController === controller
             if !isForeground {
                 controller.recordAttention(.failed)
             }
+            self.deliverSystemNotification(
+                event: .failure,
+                for: controller,
+                body: message.oneLinePreview(limit: 160),
+                turnDuration: nil
+            )
+        }
+        controller.onExtensionDialog = { [weak self, weak controller] dialog in
+            guard let self, let controller else { return }
+            let body = dialog.title.isEmpty ? L10n.string("Input required") : dialog.title
+            self.deliverSystemNotification(
+                event: .extensionDialog,
+                for: controller,
+                body: body,
+                turnDuration: nil
+            )
         }
     }
 
@@ -1554,5 +1691,74 @@ final class AppState {
         if WorkspaceLauncher.openTerminal(at: path) == nil {
             present(error: L10n.string("Could not open Terminal. Check that Terminal.app is available."))
         }
+    }
+}
+
+@MainActor
+enum DirtyBufferGuard {
+    /// Prompts the user to save, discard, or cancel when unsaved shared editor
+    /// buffers would be lost. Returns `true` when the caller may proceed.
+    static func confirmAndResolve(
+        buffers: [DocumentBuffer],
+        in store: SharedDocumentStore,
+        message: String,
+        informativeText: String,
+        onError: ((String) -> Void)? = nil
+    ) -> Bool {
+        guard !buffers.isEmpty else { return true }
+        NSApp.activate()
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = message
+        alert.informativeText = informativeText
+
+        alert.addButton(withTitle: L10n.string("Save All"))
+        let cancelButton = alert.addButton(withTitle: L10n.string("Cancel"))
+        cancelButton.keyEquivalent = "\u{1b}"
+        let discardButton = alert.addButton(withTitle: L10n.string("Discard Changes"))
+        discardButton.hasDestructiveAction = true
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            var failures: [String] = []
+            for buffer in buffers {
+                do {
+                    try store.save(path: buffer.canonicalPath)
+                } catch {
+                    let name = (buffer.canonicalPath as NSString).lastPathComponent
+                    failures.append("\(name): \(error.localizedDescription)")
+                }
+            }
+            guard failures.isEmpty else {
+                let detail = failures.joined(separator: "\n")
+                onError?(detail)
+                let errorAlert = NSAlert()
+                errorAlert.alertStyle = .critical
+                errorAlert.messageText = L10n.string("Could not save changes")
+                errorAlert.informativeText = detail
+                errorAlert.addButton(withTitle: L10n.string("OK"))
+                errorAlert.runModal()
+                return false
+            }
+            return true
+
+        case .alertThirdButtonReturn:
+            for buffer in buffers {
+                store.discardEdits(path: buffer.canonicalPath)
+            }
+            return true
+
+        default:
+            return false
+        }
+    }
+
+    static func fileListSummary(for buffers: [DocumentBuffer], limit: Int = 5) -> String {
+        let names = buffers.prefix(limit).map { ($0.canonicalPath as NSString).lastPathComponent }
+        if buffers.count > limit {
+            return (names + [L10n.string("and \(buffers.count - limit) more")]).joined(separator: ", ")
+        }
+        return names.joined(separator: ", ")
     }
 }

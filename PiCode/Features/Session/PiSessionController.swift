@@ -54,6 +54,8 @@ final class PiSessionController {
     /// `AppState` checks whether this session is currently frontmost before
     /// raising background attention state.
     var onAgentFailed: ((String) -> Void)?
+    /// Called when an extension presents an interactive dialog awaiting user input.
+    var onExtensionDialog: ((ExtensionDialog) -> Void)?
     var onSessionForked: (() -> Void)?
     var onLegacyV3Blocked: ((String) -> Void)?
     var isChangingBranch = false
@@ -1995,6 +1997,7 @@ final class PiSessionController {
             if let seconds = request.timeoutSeconds, seconds > 0 {
                 scheduleDialogTimeout(id: request.id, seconds: seconds)
             }
+            onExtensionDialog?(dialog)
             record(kind: .extensionRequest,
                    title: L10n.string("\(dialog.title) requested by an extension"),
                    detail: request.timeoutSeconds.map { L10n.string("Pi will resolve this itself after \(Format.duration($0)) if nobody answers.") })

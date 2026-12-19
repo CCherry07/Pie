@@ -164,6 +164,7 @@ struct SidebarSearchDemo: View {
     }
 }
 
+@MainActor
 final class SidebarAlignDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow!
     private var failures = 0

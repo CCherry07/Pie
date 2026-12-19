@@ -9,10 +9,99 @@
 //  result with native AppKit/SwiftUI surfaces.
 //
 
+import AppKit
 import SwiftUI
+import UserNotifications
+
+@MainActor
+final class PiCodeAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    weak var state: AppState?
+    /// Cleanup hook invoked during app termination (e.g. Task 9 terminal sessions).
+    var onWillTerminate: (() -> Void)?
+    private var pendingNotificationControllerKey: String?
+
+    func attach(state: AppState) {
+        self.state = state
+        if let key = pendingNotificationControllerKey {
+            pendingNotificationControllerKey = nil
+            state.handleNotificationSelection(controllerKey: key)
+        }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard SystemNotificationService.isNotificationCenterAvailable else { return }
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound, .list])
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let controllerKey = response.notification.request.content.userInfo[
+            SystemNotificationService.controllerKeyUserInfoKey
+        ] as? String
+        if let controllerKey {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                NSApp.activate()
+                if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
+                    if window.isMiniaturized { window.deminiaturize(nil) }
+                    window.makeKeyAndOrderFront(nil)
+                }
+                if let state = self.state {
+                    state.handleNotificationSelection(controllerKey: controllerKey)
+                } else {
+                    self.pendingNotificationControllerKey = controllerKey
+                }
+            }
+        }
+        completionHandler()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let state else { return .terminateNow }
+        let dirtyBuffers = state.sharedDocuments.allDirtyBuffers()
+        guard !dirtyBuffers.isEmpty else { return .terminateNow }
+
+        let message: String
+        let detail: String
+        if dirtyBuffers.count == 1 {
+            let name = (dirtyBuffers[0].canonicalPath as NSString).lastPathComponent
+            message = L10n.string("Unsaved changes")
+            detail = L10n.string("“\(name)” has unsaved changes. Save before quitting?")
+        } else {
+            message = L10n.string("You have \(dirtyBuffers.count) unsaved files")
+            let summary = DirtyBufferGuard.fileListSummary(for: dirtyBuffers)
+            detail = L10n.string("Save changes to \(summary) before quitting?")
+        }
+        let mayTerminate = DirtyBufferGuard.confirmAndResolve(
+            buffers: dirtyBuffers,
+            in: state.sharedDocuments,
+            message: message,
+            informativeText: detail,
+            onError: { [weak state] error in state?.present(error: error) }
+        )
+        return mayTerminate ? .terminateNow : .terminateCancel
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onWillTerminate?()
+        state?.stopAllSessions()
+    }
+}
 
 @main
 struct PiCodeApp: App {
+    @NSApplicationDelegateAdaptor(PiCodeAppDelegate.self) private var appDelegate
     @State private var state: AppState?
 
     private static let isRunningUnitTests =
@@ -23,7 +112,9 @@ struct PiCodeApp: App {
             _state = State(initialValue: nil)
             return
         }
-        _state = State(initialValue: AppState())
+        let appState = AppState()
+        _state = State(initialValue: appState)
+        appDelegate.attach(state: appState)
         #if DEBUG
         DebugSnapshot.scheduleIfRequested()
         DebugScrollBench.scheduleIfRequested()

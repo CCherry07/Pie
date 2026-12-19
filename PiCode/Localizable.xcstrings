@@ -558,6 +558,16 @@
     "+%lld": {
       "shouldTranslate": false
     },
+    "+%lld additions, -%lld deletions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+%lld 行新增，-%lld 行删除"
+          }
+        }
+      }
+    },
     ", ": {
       "localizations": {
         "zh-Hans": {
@@ -676,6 +686,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "添加批注"
+          }
+        }
+      }
+    },
+    "and %lld more": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以及另外 %lld 个"
           }
         }
       }
@@ -2053,6 +2073,16 @@
         }
       }
     },
+    "Completed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成"
+          }
+        }
+      }
+    },
     "Composer": {
       "localizations": {
         "zh-Hans": {
@@ -2529,6 +2559,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法读取 %@ 的差异：\n%@"
+          }
+        }
+      }
+    },
+    "Could not save changes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存更改"
           }
         }
       }
@@ -3705,6 +3745,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "输入"
+          }
+        }
+      }
+    },
+    "Input required": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要输入"
           }
         }
       }
@@ -4929,6 +4979,16 @@
         }
       }
     },
+    "Notifications are disabled in System Settings for PiCode.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统设置中已禁用 PiCode 的通知。"
+          }
+        }
+      }
+    },
     "Notifications, %lld unread": {
       "localizations": {
         "zh-Hans": {
@@ -4939,12 +4999,12 @@
         }
       }
     },
-    "Notify when a long turn finishes": {
+    "OK": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "长回合完成时发送通知"
+            "value": "好"
           }
         }
       }
@@ -5085,6 +5145,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "在 VS Code 中打开项目"
+          }
+        }
+      }
+    },
+    "Open System Settings": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开系统设置"
           }
         }
       }
@@ -6749,6 +6819,36 @@
         }
       }
     },
+    "Save All": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部保存"
+          }
+        }
+      }
+    },
+    "Save changes to %@ before deleting “%@”?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除“%2$@”前是否保存对 %1$@ 的更改？"
+          }
+        }
+      }
+    },
+    "Save changes to %@ before quitting?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出前是否保存对 %@ 的更改？"
+          }
+        }
+      }
+    },
     "Save comment": {
       "localizations": {
         "zh-Hans": {
@@ -7879,6 +7979,16 @@
         }
       }
     },
+    "System notifications for background sessions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台会话系统通知"
+          }
+        }
+      }
+    },
     "System prompt": {
       "localizations": {
         "zh-Hans": {
@@ -8969,6 +9079,16 @@
         }
       }
     },
+    "Waiting for input": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待输入"
+          }
+        }
+      }
+    },
     "Waiting for output…": {
       "localizations": {
         "zh-Hans": {
@@ -9663,6 +9783,16 @@
         }
       }
     },
+    "You have %lld unsaved files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有 %lld 个未保存的文件"
+          }
+        }
+      }
+    },
     "×%lld": {
       "shouldTranslate": false
     },
@@ -9672,6 +9802,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "“%@”有未保存的更改。是否在关闭此标签页前保存？"
+          }
+        }
+      }
+    },
+    "“%@” has unsaved changes. Save before deleting this session?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”有未保存的更改。删除此会话前是否保存？"
+          }
+        }
+      }
+    },
+    "“%@” has unsaved changes. Save before quitting?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”有未保存的更改。退出前是否保存？"
           }
         }
       }

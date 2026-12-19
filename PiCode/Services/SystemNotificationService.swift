@@ -41,6 +41,8 @@ enum NotificationPolicy {
 
 @MainActor
 final class SystemNotificationService {
+    nonisolated static let controllerKeyUserInfoKey = "controllerKey"
+
     static var isNotificationCenterAvailable: Bool {
         Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
     }
@@ -55,12 +57,18 @@ final class SystemNotificationService {
     }
 
     func installDelegateIfAvailable() {
-        guard let center, delegateProxy == nil else { return }
+        guard let center, center.delegate == nil, delegateProxy == nil else { return }
         let proxy = NotificationDelegateProxy { [weak self] sessionKey in
             self?.onOpenSession?(sessionKey)
         }
         center.delegate = proxy
         delegateProxy = proxy
+    }
+
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        guard let center else { return .notDetermined }
+        let settings = await center.notificationSettings()
+        return settings.authorizationStatus
     }
 
     @discardableResult
@@ -109,7 +117,7 @@ final class SystemNotificationService {
         content.title = title
         content.body = body
         content.sound = .default
-        content.userInfo = ["sessionKey": sessionKey]
+        content.userInfo = [Self.controllerKeyUserInfoKey: sessionKey]
 
         let request = UNNotificationRequest(
             identifier: "picode.\(UUID().uuidString)",
@@ -145,7 +153,7 @@ private final class NotificationDelegateProxy: NSObject, UNUserNotificationCente
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let sessionKey = response.notification.request.content.userInfo["sessionKey"] as? String
+        let sessionKey = response.notification.request.content.userInfo[SystemNotificationService.controllerKeyUserInfoKey] as? String
         if let sessionKey {
             Task { @MainActor in
                 self.onOpenSession(sessionKey)

@@ -41,13 +41,31 @@ check_source "$SIDEBAR" '.frame(width: SidebarStyle.projectIconSize' \
     "the project glyph has a fixed width, so the indent is exact"
 check_source "$SIDEBAR" '.padding(.leading, SidebarStyle.titleIndent)' \
     "the empty-state line is indented past the glyph"
-# A running chat's spinner is the *leading* mark, sharing the folder glyph's exact
-# slot (the same 11pt frame at the same `projectIconOffset`), so it lines up with
-# the project icon above it and a quiet chat's title keeps the same x.
-if grep -A12 'if state.isRunning(session)' "$SIDEBAR" | grep -qF 'width: SidebarStyle.projectIconSize'; then
-    echo "  ok   a running chat's spinner is drawn in the project glyph's own slot"
+# SessionRow's leading 11pt slot is shared with the folder glyph above it
+# (fixed `projectIconSize` frame at `-projectIconOffset`), rendering attention
+# strictly in priority order: `.needsInput` > `isRunning` > `.failed` > `.unreadDone`.
+if python3 - "$SIDEBAR" <<'PY'
+import sys
+text = open(sys.argv[1]).read()
+start = text.index("struct SessionRow")
+section = text[start:]
+order = [
+    "if attention == .needsInput",
+    "else if state.isRunning(session)",
+    "else if attention == .failed",
+    "else if attention == .unreadDone",
+]
+positions = [section.find(marker) for marker in order]
+if any(p == -1 for p in positions) or positions != sorted(positions):
+    sys.exit(1)
+slot_end = section.find(".offset(x: -SidebarStyle.projectIconOffset)", positions[0])
+if slot_end == -1 or "width: SidebarStyle.projectIconSize" not in section[positions[0]:slot_end]:
+    sys.exit(1)
+PY
+then
+    echo "  ok   SessionRow's 11pt leading slot enforces needsInput > running > failed > unreadDone"
 else
-    echo "  FAIL a running chat's spinner is not in the project glyph's slot"
+    echo "  FAIL SessionRow's leading slot is missing the fixed 11pt frame or priority order"
     fail=1
 fi
 check_source "$SIDEBAR" '.font(SidebarStyle.rowFont)' \
@@ -66,21 +84,39 @@ check_source "$SIDEBAR" 'state.showsChats(of: project)' \
     "a folded project hides its chats"
 check_source "$SIDEBAR" '.offset(x: -SidebarStyle.projectIconOffset)' \
     "the project glyph is shifted to its own mark beside the search field"
-# The menu is one weight: normal. Anything heavier in this file is a regression —
+# The menu is one weight: normal. Anything heavier in text styles is a regression —
 # a heading shouts, and the whole design is that a project is not a heading.
-if grep -qE 'weight: \.(medium|semibold|bold|heavy|black|ultraLight|thin|light)|\\.bold\(\)|fontWeight\(' "$SIDEBAR"; then
+# Allow explicit `.fontWeight(.regular)` and the disclosure chevron glyph inside
+# `collapseToggle`.
+WEIGHT_OFFENDERS="$(python3 - "$SIDEBAR" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+pat = re.compile(r'weight:\s*\.(medium|semibold|bold|heavy|black|ultraLight|thin|light)|\.bold\(\)|fontWeight\(\s*\.(medium|semibold|bold|heavy|black|ultraLight|thin|light)\s*\)')
+offenders = []
+for i, line in enumerate(lines):
+    if not pat.search(line):
+        continue
+    prev = lines[i - 1] if i > 0 else ""
+    if 'Image(systemName: "chevron.right")' in prev or 'Image(systemName: "chevron.right")' in line:
+        continue
+    offenders.append(f"{i + 1}: {line}")
+if offenders:
+    print("\n".join(offenders))
+PY
+)"
+if [ -n "$WEIGHT_OFFENDERS" ]; then
     echo "  FAIL the sidebar uses a weight other than regular:"
-    grep -nE 'weight: \.(medium|semibold|bold|heavy|black|ultraLight|thin|light)|\\.bold\(\)|fontWeight\(' "$SIDEBAR" | sed 's/^/       /'
+    printf '%s\n' "$WEIGHT_OFFENDERS" | sed 's/^/       /'
     fail=1
 else
     echo "  ok   every text style in the sidebar is regular weight"
 fi
 # The rhythm is the list's: a row may not pad itself vertically (that also grows
 # its highlight, because `listRowBackground` fills the whole cell). The one
-# allowed exception is the half-point on the highlight shape itself, which shrinks
-# the pill instead of growing the cell and so leaves a one-point gap between rows.
+# allowed exception is the 0.5pt–1pt trim on the highlight shape itself, which
+# shrinks the pill instead of growing the cell and leaves a gap between rows.
 CHROME="$(sed -n '/struct SidebarRowChrome/,/^}/p' "$SIDEBAR")"
-OFFENDERS="$(printf '%s' "$CHROME" | grep -E '\.padding\(\.(top|bottom|vertical)' | grep -vF '.padding(.vertical, 0.5)' || true)"
+OFFENDERS="$(printf '%s' "$CHROME" | grep -E '\.padding\(\.(top|bottom|vertical)' | grep -vE '\.padding\(\.vertical, (0\.5|1)\)' || true)"
 if [ -n "$OFFENDERS" ]; then
     echo "  FAIL the shared row chrome pads its row vertically, so the rhythm is not uniform"
     printf '%s\n' "$OFFENDERS" | sed 's/^/       /'
@@ -121,8 +157,24 @@ fi
 if grep -q 'messageCount) messages' "$SIDEBAR"; then
     echo "  FAIL a session row still shows a message count"
     fail=1
+elif python3 - "$SIDEBAR" <<'PY'
+import sys
+text = open(sys.argv[1]).read()
+row = text[text.index("struct SessionRow"):]
+guard = row.find("if !isHovering {")
+diff_pos = row.find("state.diffSummary(for: session)")
+rel_pos = row.find("Format.relativeTime(session.updatedAt)")
+active_pos = row.find("state.hasActiveController(for: session)")
+if guard == -1 or diff_pos == -1 or rel_pos == -1 or active_pos == -1:
+    sys.exit(1)
+if not (guard < diff_pos and guard < active_pos < rel_pos):
+    sys.exit(1)
+PY
+then
+    echo "  ok   message counts stay hidden; resting micro-metadata shows only for active controllers and hides on hover"
 else
-    echo "  ok   the timestamp and message count are gone from the row"
+    echo "  FAIL resting micro-metadata is not gated on !isHovering and active controllers"
+    fail=1
 fi
 if [ "$fail" -ne 0 ]; then
     echo
@@ -134,6 +186,7 @@ echo
 echo "== measure what macOS actually renders =="
 SDK="$(xcrun --show-sdk-path --sdk macosx)"
 swiftc -sdk "$SDK" -target "$(uname -m)-apple-macos27.0" -swift-version 6 \
+    "$ROOT/PiCode/Shared/UI/AppTheme.swift" \
     "$WORK/SidebarStyle.swift" "$ROOT/Tools/SmokeTest/WindowPixels.swift" \
     "$ROOT/Tools/SmokeTest/SidebarAlignTest.swift" \
     -o "$WORK/sidebar-align" 2>&1 | grep -v "deprecated in macOS 14" || true

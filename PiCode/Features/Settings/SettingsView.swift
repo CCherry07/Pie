@@ -6,7 +6,9 @@
 //  provider definitions. Harness-owned accounts stay with their harness.
 //
 
+import AppKit
 import SwiftUI
+import UserNotifications
 
 struct SettingsView: View {
     @Bindable var state: AppState
@@ -190,6 +192,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 
 struct GeneralSettings: View {
     @Bindable var state: AppState
+    @State private var notificationAuthStatus: UNAuthorizationStatus = .notDetermined
 
     var body: some View {
         SettingsPage {
@@ -235,13 +238,41 @@ struct GeneralSettings: View {
                         label: { L10n.string("\($0) screens") }
                     )
                 }
-                SettingsRow("Notify when a long turn finishes") {
-                    Toggle("", isOn: Binding(
-                        get: { state.preferences.notificationsEnabled },
-                        set: { state.preferences.notificationsEnabled = $0; state.preferences.persist() }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
+                VStack(alignment: .leading, spacing: 0) {
+                    SettingsRow("System notifications for background sessions") {
+                        Toggle("", isOn: Binding(
+                            get: { state.preferences.notificationsEnabled },
+                            set: { enabled in
+                                state.preferences.notificationsEnabled = enabled
+                                state.preferences.persist()
+                                if enabled {
+                                    Task {
+                                        _ = await state.systemNotifications.requestAuthorizationIfNeeded()
+                                        notificationAuthStatus = await state.systemNotifications.authorizationStatus()
+                                    }
+                                }
+                            }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                    }
+                    if state.preferences.notificationsEnabled && notificationAuthStatus == .denied {
+                        HStack(spacing: 12) {
+                            Text("Notifications are disabled in System Settings for PiCode.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button("Open System Settings") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .buttonStyle(.settingsPill)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 12)
+                    }
                 }
             }
 
@@ -266,6 +297,14 @@ struct GeneralSettings: View {
                             .buttonStyle(.settingsPill)
                     }
                 }
+            }
+        }
+        .task {
+            notificationAuthStatus = await state.systemNotifications.authorizationStatus()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task {
+                notificationAuthStatus = await state.systemNotifications.authorizationStatus()
             }
         }
     }
