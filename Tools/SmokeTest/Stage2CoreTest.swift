@@ -144,6 +144,27 @@ struct Stage2CoreTest {
             let result = await service.diff(directory: dir.path, path: "hello.txt", source: .workingTree, status: .untracked)
             expect(result.contains("@@ -0,0 +1,2 @@"), "GitStatusService.diff should synthesize untracked diff")
             expect(result.contains("+a") && result.contains("+b"), "GitStatusService.diff should include added lines")
+
+            // Untracked symlink pointing to a file >= maxDiffBytes must be rejected without loading full file
+            let largeFileURL = dir.appendingPathComponent("huge.txt")
+            let largeBytes = Data(repeating: UInt8(ascii: "a"), count: 1024)
+            try? largeBytes.write(to: largeFileURL)
+            let symlinkURL = dir.appendingPathComponent("huge-link.txt")
+            try? FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: largeFileURL)
+            var smallLimitService = GitStatusService()
+            smallLimitService.maxDiffBytes = 512
+            let symlinkResult = await smallLimitService.diff(directory: dir.path, path: "huge-link.txt", source: .workingTree, status: .untracked)
+            expect(symlinkResult.contains("too large"), "Untracked symlink to oversized file must trigger maxDiffBytes guard, got: \(symlinkResult)")
+
+            // Untracked non-regular file (directory and symlink to directory) must be rejected safely
+            let subDirURL = dir.appendingPathComponent("subdir", isDirectory: true)
+            try? FileManager.default.createDirectory(at: subDirURL, withIntermediateDirectories: true)
+            let dirResult = await smallLimitService.diff(directory: dir.path, path: "subdir", source: .workingTree, status: .untracked)
+            expect(dirResult.contains("Could not read the diff"), "Untracked directory must be rejected as non-regular file, got: \(dirResult)")
+            let dirLinkURL = dir.appendingPathComponent("subdir-link")
+            try? FileManager.default.createSymbolicLink(at: dirLinkURL, withDestinationURL: subDirURL)
+            let dirLinkResult = await smallLimitService.diff(directory: dir.path, path: "subdir-link", source: .workingTree, status: .untracked)
+            expect(dirLinkResult.contains("Could not read the diff"), "Untracked symlink to directory must be rejected as non-regular file, got: \(dirLinkResult)")
         } else {
             expect(false, "Failed to create temp directory for untracked diff test")
         }
@@ -410,6 +431,28 @@ struct Stage2CoreTest {
             expectEqual(store.buffer(for: fileURL.path)?.hasExternalConflict, false, "Saved buffer clears conflict")
             let diskAfterSave = try String(contentsOf: fileURL, encoding: .utf8)
             expectEqual(diskAfterSave, "let v = 999\n", "Atomic save persists buffer text")
+
+            // Transient disappearance of clean buffer followed by byte-identical reappearance clears conflict & read-only
+            try FileManager.default.removeItem(at: fileURL)
+            store.checkExternalChange(path: fileURL.path)
+            expectEqual(store.buffer(for: fileURL.path)?.hasExternalConflict, true, "Missing clean buffer flags conflict")
+            expectEqual(store.buffer(for: fileURL.path)?.isReadOnly, true, "Missing clean buffer marks read-only")
+            try Data("let v = 999\n".utf8).write(to: fileURL)
+            store.checkExternalChange(path: fileURL.path)
+            expectEqual(store.buffer(for: fileURL.path)?.hasExternalConflict, false, "Reappearing identical clean buffer clears conflict")
+            expectEqual(store.buffer(for: fileURL.path)?.isReadOnly, false, "Reappearing identical clean buffer clears read-only")
+            expectEqual(store.buffer(for: fileURL.path)?.readOnlyReason, nil, "Reappearing identical clean buffer clears readOnlyReason")
+
+            // chmod without content change refreshes isReadOnly and readOnlyReason
+            try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: fileURL.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: fileURL.path) }
+            store.checkExternalChange(path: fileURL.path)
+            let expectedReadOnlyAfterChmod = !FileManager.default.isWritableFile(atPath: fileURL.path)
+            expectEqual(store.buffer(for: fileURL.path)?.isReadOnly, expectedReadOnlyAfterChmod, "chmod 444 refreshes isReadOnly on unchanged hash")
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: fileURL.path)
+            store.checkExternalChange(path: fileURL.path)
+            expectEqual(store.buffer(for: fileURL.path)?.isReadOnly, false, "chmod 644 restores writable state on unchanged hash")
+            expectEqual(store.buffer(for: fileURL.path)?.readOnlyReason, nil, "chmod 644 clears readOnlyReason on unchanged hash")
 
             // Releasing one referrer retains buffer; releasing both clean referrers drops buffer
             store.release(path: fileURL.path, referrerKey: "session:1")

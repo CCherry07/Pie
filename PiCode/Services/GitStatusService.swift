@@ -165,11 +165,15 @@ struct GitStatusService {
         let fullPath = path.isAbsolutePath
             ? path
             : (directory as NSString).appendingPathComponent(path)
-        let attributes = try? FileManager.default.attributesOfItem(atPath: fullPath)
-        if let size = (attributes?[.size] as? NSNumber)?.intValue, size >= maxDiffBytes {
+        let resolvedURL = URL(fileURLWithPath: fullPath).resolvingSymlinksInPath()
+        let values = try? resolvedURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values?.isRegularFile == true else {
+            return L10n.string("Could not read the diff for \(path).")
+        }
+        if let size = values?.fileSize, size >= maxDiffBytes {
             return L10n.string("Untracked file is too large to preview as a diff (\(size / 1024) KB).")
         }
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: fullPath)) else {
+        guard let data = try? Data(contentsOf: resolvedURL) else {
             return L10n.string("Could not read the diff for \(path).")
         }
         guard let synthesized = Self.syntheticUntrackedDiff(data: data, path: path, maxBytes: maxDiffBytes) else {

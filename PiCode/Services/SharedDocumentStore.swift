@@ -158,8 +158,24 @@ final class SharedDocumentStore {
         }
 
         guard snapshot.hash != buffer.diskContentHash else {
+            var didChange = false
             if buffer.diskMtime != snapshot.mtime {
                 buffer.diskMtime = snapshot.mtime
+                didChange = true
+            }
+            if !buffer.isDirty, buffer.hasExternalConflict {
+                buffer.hasExternalConflict = false
+                didChange = true
+            }
+            if buffer.isReadOnly != snapshot.isReadOnly {
+                buffer.isReadOnly = snapshot.isReadOnly
+                didChange = true
+            }
+            if buffer.readOnlyReason != snapshot.readOnlyReason {
+                buffer.readOnlyReason = snapshot.readOnlyReason
+                didChange = true
+            }
+            if didChange {
                 buffers[canonical] = buffer
             }
             return
