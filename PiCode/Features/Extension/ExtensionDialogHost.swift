@@ -65,7 +65,7 @@ struct ExtensionDialogView: View {
             case .confirm:
                 EmptyView()
             case .input:
-                TextField(dialog.request.placeholder ?? "Value", text: $text)
+                TextField(dialog.request.placeholder ?? L10n.string("Value"), text: $text)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { confirm() }
             case .editor:
@@ -150,7 +150,7 @@ struct ExtensionDialogView: View {
         }
     }
 
-    private var confirmTitle: String {
+    private var confirmTitle: LocalizedStringKey {
         switch dialog.request.method {
         case .confirm: return "Confirm"
         case .select: return "Choose"

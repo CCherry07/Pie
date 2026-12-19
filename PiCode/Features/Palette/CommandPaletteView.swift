@@ -136,7 +136,8 @@ struct CommandPaletteView: View {
                     }
 
                     if commands.isEmpty && state.paletteProjectResults.isEmpty && state.paletteResults.isEmpty {
-                        Text(state.paletteQuery.isEmpty ? "Type to filter." : "No matches.")
+                        let emptyKey: LocalizedStringKey = state.paletteQuery.isEmpty ? "Type to filter." : "No matches."
+                        Text(emptyKey)
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .padding(14)
@@ -149,8 +150,9 @@ struct CommandPaletteView: View {
         }
     }
 
-    private func sectionHeader(_ title: String) -> some View {
-        Text(title.uppercased())
+    private func sectionHeader(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .textCase(.uppercase)
             .font(.caption2.weight(.semibold))
             .foregroundStyle(.tertiary)
             .padding(.horizontal, 14)
@@ -204,12 +206,9 @@ struct CommandPaletteView: View {
     /// Commands filtered by the query. An empty query shows the useful subset
     /// rather than every command, so the palette is never a wall of text.
     private var commands: [PaletteCommand] {
-        let query = state.paletteQuery.trimmingCharacters(in: .whitespaces).lowercased()
+        let query = state.paletteQuery.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return PaletteCommand.allCases }
-        return PaletteCommand.allCases.filter { command in
-            command.title.lowercased().contains(query)
-                || command.group.label.lowercased().contains(query)
-        }
+        return PaletteCommand.allCases.filter { $0.matches(query: query) }
     }
 
     private func isEnabled(_ command: PaletteCommand) -> Bool {

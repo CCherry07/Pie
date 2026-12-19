@@ -32,23 +32,41 @@ struct SettingsPage<Content: View>: View {
 
 /// A heading, an optional caption, and a card of rows.
 struct SettingsSection<Content: View>: View {
-    var title: String?
-    var caption: String?
+    var title: DisplayText?
+    var caption: DisplayText?
     @ViewBuilder var content: Content
 
-    init(_ title: String? = nil, caption: String? = nil, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.caption = caption
+    init(_ title: LocalizedStringKey? = nil, caption: LocalizedStringKey? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title.map(DisplayText.localized)
+        self.caption = caption.map(DisplayText.localized)
+        self.content = content()
+    }
+
+    init<T: StringProtocol>(_ title: T, caption: LocalizedStringKey? = nil, @ViewBuilder content: () -> Content) {
+        self.title = .verbatim(String(title))
+        self.caption = caption.map(DisplayText.localized)
+        self.content = content()
+    }
+
+    init<C: StringProtocol>(_ title: LocalizedStringKey? = nil, caption: C, @ViewBuilder content: () -> Content) {
+        self.title = title.map(DisplayText.localized)
+        self.caption = .verbatim(String(caption))
+        self.content = content()
+    }
+
+    init<T: StringProtocol, C: StringProtocol>(_ title: T, caption: C, @ViewBuilder content: () -> Content) {
+        self.title = .verbatim(String(title))
+        self.caption = .verbatim(String(caption))
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let title {
-                Text(title).font(.system(size: 16, weight: .medium))
+            if let title, !title.isEmpty {
+                title.text.font(.system(size: 16, weight: .medium))
             }
-            if let caption {
-                Text(caption)
+            if let caption, !caption.isEmpty {
+                caption.text
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -85,19 +103,39 @@ private struct SettingsDividedLayout: _VariadicView_UnaryViewRoot {
 
 /// The label/description pair every row and block uses, so type stays uniform.
 struct SettingsLabel: View {
-    var title: String
-    var detail: String?
+    var title: DisplayText
+    var detail: DisplayText?
 
-    init(_ title: String, detail: String? = nil) {
+    init(_ title: DisplayText, detail: DisplayText? = nil) {
         self.title = title
         self.detail = detail
     }
 
+    init(_ title: LocalizedStringKey, detail: LocalizedStringKey? = nil) {
+        self.title = .localized(title)
+        self.detail = detail.map(DisplayText.localized)
+    }
+
+    init<D: StringProtocol>(_ title: LocalizedStringKey, detail: D?) {
+        self.title = .localized(title)
+        self.detail = detail.map { .verbatim(String($0)) }
+    }
+
+    init<T: StringProtocol>(_ title: T, detail: LocalizedStringKey? = nil) {
+        self.title = .verbatim(String(title))
+        self.detail = detail.map(DisplayText.localized)
+    }
+
+    init<T: StringProtocol, D: StringProtocol>(_ title: T, detail: D?) {
+        self.title = .verbatim(String(title))
+        self.detail = detail.map { .verbatim(String($0)) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: 14, weight: .medium))
+            title.text.font(.system(size: 14, weight: .medium))
             if let detail, !detail.isEmpty {
-                Text(detail)
+                detail.text
                     .font(.system(size: 13, weight: .light))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -108,13 +146,31 @@ struct SettingsLabel: View {
 
 /// A title with an optional description on the left, a control on the right.
 struct SettingsRow<Trailing: View>: View {
-    var title: String
-    var detail: String?
+    var title: DisplayText
+    var detail: DisplayText?
     @ViewBuilder var trailing: Trailing
 
-    init(_ title: String, detail: String? = nil, @ViewBuilder trailing: () -> Trailing) {
-        self.title = title
-        self.detail = detail
+    init(_ title: LocalizedStringKey, detail: LocalizedStringKey? = nil, @ViewBuilder trailing: () -> Trailing) {
+        self.title = .localized(title)
+        self.detail = detail.map(DisplayText.localized)
+        self.trailing = trailing()
+    }
+
+    init<D: StringProtocol>(_ title: LocalizedStringKey, detail: D?, @ViewBuilder trailing: () -> Trailing) {
+        self.title = .localized(title)
+        self.detail = detail.map { .verbatim(String($0)) }
+        self.trailing = trailing()
+    }
+
+    init<T: StringProtocol>(_ title: T, detail: LocalizedStringKey? = nil, @ViewBuilder trailing: () -> Trailing) {
+        self.title = .verbatim(String(title))
+        self.detail = detail.map(DisplayText.localized)
+        self.trailing = trailing()
+    }
+
+    init<T: StringProtocol, D: StringProtocol>(_ title: T, detail: D?, @ViewBuilder trailing: () -> Trailing) {
+        self.title = .verbatim(String(title))
+        self.detail = detail.map { .verbatim(String($0)) }
         self.trailing = trailing()
     }
 
@@ -131,7 +187,19 @@ struct SettingsRow<Trailing: View>: View {
 }
 
 extension SettingsRow where Trailing == EmptyView {
-    init(_ title: String, detail: String? = nil) {
+    init(_ title: LocalizedStringKey, detail: LocalizedStringKey? = nil) {
+        self.init(title, detail: detail) { EmptyView() }
+    }
+
+    init<D: StringProtocol>(_ title: LocalizedStringKey, detail: D?) {
+        self.init(title, detail: detail) { EmptyView() }
+    }
+
+    init<T: StringProtocol>(_ title: T, detail: LocalizedStringKey? = nil) {
+        self.init(title, detail: detail) { EmptyView() }
+    }
+
+    init<T: StringProtocol, D: StringProtocol>(_ title: T, detail: D?) {
         self.init(title, detail: detail) { EmptyView() }
     }
 }

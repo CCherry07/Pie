@@ -9,6 +9,31 @@
 
 import SwiftUI
 
+// MARK: - Display text
+
+/// Distinguishes compile-time localizable UI copy from runtime dynamic strings
+/// (file paths, user content, error text) so wrapper components automatically
+/// localize literals via SwiftUI's `@Environment(\.locale)` without ever
+/// interpreting dynamic user strings as localization keys.
+enum DisplayText {
+    case localized(LocalizedStringKey)
+    case verbatim(String)
+
+    var text: Text {
+        switch self {
+        case .localized(let key): Text(key)
+        case .verbatim(let string): Text(verbatim: string)
+        }
+    }
+
+    var isEmpty: Bool {
+        switch self {
+        case .localized: return false
+        case .verbatim(let string): return string.isEmpty
+        }
+    }
+}
+
 // MARK: - Composer tray
 
 /// Whether a view is drawn inside the composer's tray — the light, borderless
@@ -73,11 +98,59 @@ struct BannerView: View {
     }
 
     var level: Level
-    var title: String
-    var message: String?
-    var actionTitle: String?
+    var title: DisplayText
+    var message: DisplayText?
+    var actionTitle: DisplayText?
     var action: (() -> Void)?
     var onDismiss: (() -> Void)?
+
+    init(
+        level: Level,
+        title: LocalizedStringKey,
+        message: LocalizedStringKey? = nil,
+        actionTitle: LocalizedStringKey? = nil,
+        action: (() -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.level = level
+        self.title = .localized(title)
+        self.message = message.map(DisplayText.localized)
+        self.actionTitle = actionTitle.map(DisplayText.localized)
+        self.action = action
+        self.onDismiss = onDismiss
+    }
+
+    init<M: StringProtocol>(
+        level: Level,
+        title: LocalizedStringKey,
+        message: M?,
+        actionTitle: LocalizedStringKey? = nil,
+        action: (() -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.level = level
+        self.title = .localized(title)
+        self.message = message.map { .verbatim(String($0)) }
+        self.actionTitle = actionTitle.map(DisplayText.localized)
+        self.action = action
+        self.onDismiss = onDismiss
+    }
+
+    init<T: StringProtocol>(
+        level: Level,
+        title: T,
+        message: String? = nil,
+        actionTitle: LocalizedStringKey? = nil,
+        action: (() -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.level = level
+        self.title = .verbatim(String(title))
+        self.message = message.map(DisplayText.verbatim)
+        self.actionTitle = actionTitle.map(DisplayText.localized)
+        self.action = action
+        self.onDismiss = onDismiss
+    }
 
     @Environment(\.isInComposerTray) private var isInComposerTray
 
@@ -88,10 +161,10 @@ struct BannerView: View {
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(title)
+                title.text
                     .font(Typography.noticeSemibold)
                 if let message, !message.isEmpty {
-                    Text(message)
+                    message.text
                         .font(Typography.notice)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -102,7 +175,7 @@ struct BannerView: View {
             Spacer(minLength: 8)
 
             if let actionTitle, let action {
-                Button(actionTitle, action: action)
+                Button(action: action) { actionTitle.text }
                     .buttonStyle(.borderless)
                     .font(Typography.notice)
             }
@@ -135,10 +208,34 @@ struct BannerView: View {
 // MARK: - Status pill
 
 struct StatusPill: View {
-    var text: String
+    var content: DisplayText
     var systemImage: String?
     var tint: Color = .secondary
     var isProminent: Bool = false
+
+    init(
+        text: LocalizedStringKey,
+        systemImage: String? = nil,
+        tint: Color = .secondary,
+        isProminent: Bool = false
+    ) {
+        self.content = .localized(text)
+        self.systemImage = systemImage
+        self.tint = tint
+        self.isProminent = isProminent
+    }
+
+    init<S: StringProtocol>(
+        text: S,
+        systemImage: String? = nil,
+        tint: Color = .secondary,
+        isProminent: Bool = false
+    ) {
+        self.content = .verbatim(String(text))
+        self.systemImage = systemImage
+        self.tint = tint
+        self.isProminent = isProminent
+    }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -146,7 +243,7 @@ struct StatusPill: View {
                 HugeIcon(name: systemImage)
                     .imageScale(.small)
             }
-            Text(text)
+            content.text
                 .font(.caption.weight(isProminent ? .semibold : .regular))
         }
         .foregroundStyle(tint)
@@ -195,10 +292,34 @@ struct ActivityRowView: View {
 // MARK: - Section
 
 struct InspectorSection<Content: View>: View {
-    var title: String
-    var subtitle: String?
+    var title: DisplayText
+    var subtitle: DisplayText?
     var systemImage: String?
     @ViewBuilder var content: () -> Content
+
+    init(
+        title: LocalizedStringKey,
+        subtitle: LocalizedStringKey? = nil,
+        systemImage: String? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = .localized(title)
+        self.subtitle = subtitle.map(DisplayText.localized)
+        self.systemImage = systemImage
+        self.content = content
+    }
+
+    init<S: StringProtocol>(
+        title: LocalizedStringKey,
+        subtitle: S?,
+        systemImage: String? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = .localized(title)
+        self.subtitle = subtitle.map { .verbatim(String($0)) }
+        self.systemImage = systemImage
+        self.content = content
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -208,12 +329,12 @@ struct InspectorSection<Content: View>: View {
                         .imageScale(.small)
                         .foregroundStyle(.secondary)
                 }
-                Text(title)
+                title.text
                     .font(.subheadline.weight(.semibold))
                 Spacer(minLength: 0)
             }
-            if let subtitle {
-                Text(subtitle)
+            if let subtitle, !subtitle.isEmpty {
+                subtitle.text
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -226,21 +347,49 @@ struct InspectorSection<Content: View>: View {
 
 struct EmptyStateView: View {
     var systemImage: String
-    var title: String
-    var message: String?
-    var actionTitle: String?
+    var title: DisplayText
+    var message: DisplayText?
+    var actionTitle: DisplayText?
     var action: (() -> Void)?
+
+    init(
+        systemImage: String,
+        title: LocalizedStringKey,
+        message: LocalizedStringKey? = nil,
+        actionTitle: LocalizedStringKey? = nil,
+        action: (() -> Void)? = nil
+    ) {
+        self.systemImage = systemImage
+        self.title = .localized(title)
+        self.message = message.map(DisplayText.localized)
+        self.actionTitle = actionTitle.map(DisplayText.localized)
+        self.action = action
+    }
+
+    init<M: StringProtocol>(
+        systemImage: String,
+        title: LocalizedStringKey,
+        message: M?,
+        actionTitle: LocalizedStringKey? = nil,
+        action: (() -> Void)? = nil
+    ) {
+        self.systemImage = systemImage
+        self.title = .localized(title)
+        self.message = message.map { .verbatim(String($0)) }
+        self.actionTitle = actionTitle.map(DisplayText.localized)
+        self.action = action
+    }
 
     var body: some View {
         VStack(spacing: 10) {
             HugeIcon(name: systemImage, size: 34)
                 .foregroundStyle(.tertiary)
                 .accessibilityHidden(true)
-            Text(title)
+            title.text
                 .font(.system(size: 16, weight: .regular))
                 .multilineTextAlignment(.center)
-            if let message {
-                Text(message)
+            if let message, !message.isEmpty {
+                message.text
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -248,7 +397,7 @@ struct EmptyStateView: View {
                     .frame(maxWidth: 380)
             }
             if let actionTitle, let action {
-                Button(actionTitle, action: action)
+                Button(action: action) { actionTitle.text }
                     .buttonStyle(.settingsPillProminent)
                     .padding(.top, 4)
             }
@@ -333,7 +482,7 @@ extension ButtonStyle where Self == LightButtonStyle {
 
 struct CopyButton: View {
     var text: String
-    var help: String = "Copy"
+    var help: LocalizedStringKey = "Copy"
 
     @State private var didCopy = false
 
@@ -389,8 +538,11 @@ struct CollapsibleText: View {
                 Button {
                     withAnimation(.easeInOut(duration: 0.15)) { isExpanded.toggle() }
                 } label: {
+                    let key: LocalizedStringKey = isExpanded
+                        ? "Show less"
+                        : "Show \(lines.count - lineLimit) more lines"
                     Label(
-                        isExpanded ? "Show less" : "Show \(lines.count - lineLimit) more lines",
+                        key,
                         huge: isExpanded ? "arrow-up-01" : "arrow-down-01"
                     )
                     .font(Typography.body)

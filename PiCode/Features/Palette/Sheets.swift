@@ -211,8 +211,8 @@ struct DeleteSessionSheet: View {
 
     private var message: String {
         session.filePath == nil
-            ? "This session has not been written to disk yet. Close it instead of deleting it."
-            : "This permanently deletes \(session.displayName) from Pi's session folder."
+            ? L10n.string("This session has not been written to disk yet. Close it instead of deleting it.")
+            : L10n.string("This permanently deletes \(session.displayName) from Pi's session folder.")
     }
 }
 
@@ -271,7 +271,7 @@ struct ProjectSettingsSheet: View {
                         TextField(project.path.abbreviatingHomeDirectory, text: $directory)
                             .textFieldStyle(.roundedBorder)
                         Button("Choose…") {
-                            if let chosen = WorkspaceLauncher.chooseDirectory(prompt: "Choose a folder for new chats") {
+                            if let chosen = WorkspaceLauncher.chooseDirectory(prompt: L10n.string("Choose a folder for new chats")) {
                                 directory = chosen
                             }
                         }
@@ -293,13 +293,13 @@ struct ProjectSettingsSheet: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Dropdown(
                                 selection: $provider,
-                                options: [.init(label: "Automatic", value: "")]
+                                options: [.init(label: L10n.string("Automatic"), value: "")]
                                     + providerOptions.map { .init(label: $0, value: $0) }
                             )
                             if !modelOptions.isEmpty {
                                 Dropdown(
                                     selection: $model,
-                                    options: [.init(label: "Automatic", value: "")]
+                                    options: [.init(label: L10n.string("Automatic"), value: "")]
                                         + modelOptions.map { .init(label: $0, value: $0) }
                                 )
                             } else {
@@ -359,8 +359,8 @@ struct ProjectSettingsSheet: View {
 
     @ViewBuilder
     private func field<Content: View>(
-        _ title: String,
-        caption: String,
+        _ title: LocalizedStringKey,
+        caption: LocalizedStringKey,
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -379,9 +379,9 @@ struct ProjectSettingsSheet: View {
 
 /// A consistent sheet frame: title, explanation, content, cancel + confirm.
 struct SheetScaffold<Content: View>: View {
-    var title: String
-    var message: String
-    var primaryTitle: String
+    var title: DisplayText
+    var message: DisplayText
+    var primaryTitle: DisplayText
     var primaryRole: ButtonRole?
     var isPrimaryDisabled: Bool
     var onCancel: () -> Void
@@ -389,18 +389,38 @@ struct SheetScaffold<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     init(
-        title: String,
-        message: String,
-        primaryTitle: String,
+        title: LocalizedStringKey,
+        message: LocalizedStringKey,
+        primaryTitle: LocalizedStringKey,
         primaryRole: ButtonRole? = nil,
         isPrimaryDisabled: Bool = false,
         onCancel: @escaping () -> Void,
         onPrimary: @escaping () -> Void,
         @ViewBuilder content: @escaping () -> Content
     ) {
-        self.title = title
-        self.message = message
-        self.primaryTitle = primaryTitle
+        self.title = .localized(title)
+        self.message = .localized(message)
+        self.primaryTitle = .localized(primaryTitle)
+        self.primaryRole = primaryRole
+        self.isPrimaryDisabled = isPrimaryDisabled
+        self.onCancel = onCancel
+        self.onPrimary = onPrimary
+        self.content = content
+    }
+
+    init<M: StringProtocol>(
+        title: LocalizedStringKey,
+        message: M,
+        primaryTitle: LocalizedStringKey,
+        primaryRole: ButtonRole? = nil,
+        isPrimaryDisabled: Bool = false,
+        onCancel: @escaping () -> Void,
+        onPrimary: @escaping () -> Void,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = .localized(title)
+        self.message = .verbatim(String(message))
+        self.primaryTitle = .localized(primaryTitle)
         self.primaryRole = primaryRole
         self.isPrimaryDisabled = isPrimaryDisabled
         self.onCancel = onCancel
@@ -411,9 +431,9 @@ struct SheetScaffold<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(title)
+                title.text
                     .font(.title3.weight(.semibold))
-                Text(message)
+                message.text
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -426,7 +446,7 @@ struct SheetScaffold<Content: View>: View {
                 Button("Cancel", role: .cancel, action: onCancel)
                     .buttonStyle(.settingsPill)
                     .keyboardShortcut(.cancelAction)
-                Button(primaryTitle, role: primaryRole, action: onPrimary)
+                Button(role: primaryRole, action: onPrimary) { primaryTitle.text }
                     .buttonStyle(.settingsPillProminent)
                     .disabled(isPrimaryDisabled)
                     .keyboardShortcut(.defaultAction)

@@ -102,7 +102,7 @@ final class PackagesModel {
                 installation: installation
             )
             reloadInstalled(projectPath: projectPath)
-            statusMessage = "Installed \(trimmed). Restart a session to load its extensions."
+            statusMessage = L10n.string("Installed \(trimmed). Restart a session to load its extensions.")
         } catch {
             lastError = error.localizedDescription
         }
@@ -129,7 +129,7 @@ final class PackagesModel {
                 installation: installation
             )
             reloadInstalled(projectPath: projectPath)
-            statusMessage = "Removed \(package.source)."
+            statusMessage = L10n.string("Removed \(package.source).")
         } catch {
             lastError = error.localizedDescription
         }

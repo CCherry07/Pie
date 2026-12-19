@@ -54,7 +54,8 @@ struct AppRail: View {
 
     /// The commands that are about the app rather than about a chat.
     private var moreMenu: some View {
-        Menu {
+        let _ = state.preferences.language
+        return Menu {
             Button(PaletteCommand.addProject.title) { state.run(.addProject) }
             Button(PaletteCommand.refreshSessions.title) { state.run(.refreshSessions) }
             Divider()
@@ -115,10 +116,10 @@ struct UpdateButton: View {
 
     private func helpText(_ release: AppUpdater.Release) -> String {
         switch updater.state {
-        case .downloading(_, let p): "Downloading \(release.version)… \(Int(p * 100))%"
-        case .installing: "Installing \(release.version)…"
-        case .failed(_, let message): "Update failed: \(message). Click to retry."
-        default: "Update to \(release.version) — click to install and restart"
+        case .downloading(_, let p): L10n.string("Downloading \(release.version)… \(Int(p * 100))%")
+        case .installing: L10n.string("Installing \(release.version)…")
+        case .failed(_, let message): L10n.string("Update failed: \(message). Click to retry.")
+        default: L10n.string("Update to \(release.version) — click to install and restart")
         }
     }
 }
@@ -127,7 +128,7 @@ struct UpdateButton: View {
 /// and on hover.
 struct RailButton: View {
     var systemImage: String
-    var help: String
+    var help: LocalizedStringKey
     var isSelected: Bool
     /// Swaps the glyph for a spinner while background work runs.
     var isLoading = false

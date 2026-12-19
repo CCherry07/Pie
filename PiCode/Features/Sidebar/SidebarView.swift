@@ -324,7 +324,7 @@ struct SidebarView: View {
             if !state.projects.isEmpty {
                 if !pinnedProjects.isEmpty {
                     let pinned = capped(pinnedProjects, showingAll: showsAllPinnedProjects)
-                    sectionLabel("Pinned", isCollapsed: $isPinnedCollapsed)
+                    sectionLabel(L10n.string("Pinned"), isCollapsed: $isPinnedCollapsed)
                     if !isPinnedCollapsed {
                         ForEach(pinned.rows) { project in
                             ProjectRow(state: state, project: project, showsPin: false)
@@ -332,7 +332,7 @@ struct SidebarView: View {
                         }
                     }
                     if pinned.hidden > 0 && !isPinnedCollapsed {
-                        ShowMoreRow(hiddenCount: pinned.hidden, noun: "projects") {
+                        ShowMoreRow(hiddenCount: pinned.hidden, noun: .projects) {
                             showsAllPinnedProjects = true
                         }
                     }
@@ -346,7 +346,7 @@ struct SidebarView: View {
                     }
                 }
                 if rest.hidden > 0 && !isProjectsCollapsed {
-                    ShowMoreRow(hiddenCount: rest.hidden, noun: "projects") {
+                    ShowMoreRow(hiddenCount: rest.hidden, noun: .projects) {
                         showsAllProjects = true
                     }
                 }
@@ -445,15 +445,17 @@ struct SidebarView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(.isHeader)
-        .accessibilityLabel("\(title), \(isCollapsed.wrappedValue ? "collapsed" : "expanded")")
-        .help(isCollapsed.wrappedValue ? "Show \(title)" : "Hide \(title)")
+        .accessibilityLabel(isCollapsed.wrappedValue
+            ? L10n.string("\(title), collapsed")
+            : L10n.string("\(title), expanded"))
+        .help(isCollapsed.wrappedValue ? L10n.string("Show \(title)") : L10n.string("Hide \(title)"))
     }
 
     /// The refresh action belongs to the project collection, so it sits at the
     /// trailing end of that collection's label instead of occupying a footer row.
     private var projectsSectionLabel: some View {
         HStack(spacing: 8) {
-            collapseToggle("Projects", isCollapsed: $isProjectsCollapsed)
+            collapseToggle(L10n.string("Projects"), isCollapsed: $isProjectsCollapsed)
 
             Spacer(minLength: 0)
 
@@ -508,7 +510,7 @@ struct SidebarView: View {
                 )
             }
             if shown.hidden > 0 {
-                ShowMoreRow(hiddenCount: shown.hidden, noun: "chats") {
+                ShowMoreRow(hiddenCount: shown.hidden, noun: .chats) {
                     expandedChatLists.insert(project.path)
                 }
             }
@@ -676,15 +678,19 @@ struct ProjectRow: View {
         .onChange(of: isHovering) { _, now in
             if !now { isMenuHovering = false; isNewChatHovering = false }
         }
-        .accessibilityValue(state.isCollapsed(project: project) ? "chats hidden" : "chats shown")
+        .accessibilityValue(state.isCollapsed(project: project) ? LocalizedStringKey("chats hidden") : LocalizedStringKey("chats shown"))
         .contextMenu { ProjectRowMenu(state: state, project: project) }
         .help(helpText)
     }
 
     private var helpText: String {
-        let fold = state.isCollapsed(project: project) ? "Click to show its chats" : "Click to hide its chats"
-        let chats = project.sessions.count == 1 ? "1 chat" : "\(project.sessions.count) chats"
-        return "\(project.displayPath) — \(chats). \(fold)."
+        let fold = state.isCollapsed(project: project)
+            ? L10n.string("Click to show its chats")
+            : L10n.string("Click to hide its chats")
+        let chats = project.sessions.count == 1
+            ? L10n.string("1 chat")
+            : L10n.string("\(project.sessions.count) chats")
+        return L10n.string("\(project.displayPath) — \(chats). \(fold).")
     }
 }
 
@@ -853,9 +859,12 @@ struct SessionRow: View {
 
     private var helpText: String {
         let location = session.filePath?.abbreviatingHomeDirectory ?? session.cwd.abbreviatingHomeDirectory
-        guard !isEphemeral else { return "\(location) — in memory, not on disk yet" }
-        let messages = session.messageCount > 0 ? "\(session.messageCount) message(s)" : "no messages"
-        return "\(location) — \(messages), updated \(Format.relativeTime(session.updatedAt))"
+        guard !isEphemeral else { return L10n.string("\(location) — in memory, not on disk yet") }
+        let messages = session.messageCount > 0
+            ? L10n.string("\(session.messageCount) message(s)")
+            : L10n.string("no messages")
+        let updated = Format.relativeTime(session.updatedAt)
+        return L10n.string("\(location) — \(messages), updated \(updated)")
     }
 
 }
@@ -873,11 +882,15 @@ struct SessionRow: View {
 /// the same pill every other row lights on hover, which is what says it can be
 /// clicked.
 struct ShowMoreRow: View {
+    enum Noun {
+        case projects
+        case chats
+    }
+
     /// How many rows are still hidden — what the tooltip counts out.
     var hiddenCount: Int
-    /// What is hidden: "chats" or "projects". Always plural: a group only offers
-    /// this row once it is past `SidebarStyle.visibleRowLimit`.
-    var noun: String
+    /// What is hidden: chats or projects.
+    var noun: Noun
     var action: () -> Void
 
     @Environment(SidebarHover.self) private var hover
@@ -900,7 +913,9 @@ struct ShowMoreRow: View {
         .buttonStyle(.plain)
         .sidebarRow(fill: isHovering ? SidebarStyle.rowHighlightFill : .clear)
         .onHover { hover.set(rowToken, hovering: $0) }
-        .help("Show all \(hiddenCount) more \(noun)")
+        .help(noun == .projects
+            ? LocalizedStringKey("Show all \(hiddenCount) more projects")
+            : LocalizedStringKey("Show all \(hiddenCount) more chats"))
     }
 }
 

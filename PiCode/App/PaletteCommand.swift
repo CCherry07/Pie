@@ -46,7 +46,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
 
     var id: String { rawValue }
 
-    var title: String {
+    var englishTitle: String {
         switch self {
         case .newSession: return "New Session"
         case .addProject: return "Open Project Folder…"
@@ -78,6 +78,51 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .showPiSetup: return "Pi Setup Help"
         case .checkForPiUpdates: return "Check Pi Version"
         }
+    }
+
+    var title: String {
+        switch self {
+        case .newSession: return L10n.string("New Session")
+        case .addProject: return L10n.string("Open Project Folder…")
+        case .refreshSessions: return L10n.string("Reload Sessions")
+        case .renameSession: return L10n.string("Rename Session…")
+        case .cloneSession: return L10n.string("Clone Current Branch")
+        case .forkLatest: return L10n.string("Fork…")
+        case .compactContext: return L10n.string("Compact Context")
+        case .compactWithInstructions: return L10n.string("Compact with Instructions…")
+        case .exportSession: return L10n.string("Export Session as HTML…")
+        case .deleteSession: return L10n.string("Delete Session…")
+        case .focusComposer: return L10n.string("Focus Composer")
+        case .interrupt: return L10n.string("Interrupt and Restore Queue")
+        case .abortRun: return L10n.string("Stop the Agent")
+        case .cycleModel: return L10n.string("Cycle Model")
+        case .cycleThinkingLevel: return L10n.string("Cycle Thinking Level")
+        case .toggleInspector: return L10n.string("Toggle Inspector")
+        case .toggleSidebar: return L10n.string("Toggle Sidebar")
+        case .toggleTerminal: return L10n.string("Toggle Terminal")
+        case .copyTranscript: return L10n.string("Copy Transcript")
+        case .copyLastResponse: return L10n.string("Copy Last Response")
+        case .openInTerminal: return L10n.string("Open Project in Terminal")
+        case .openInVSCode: return L10n.string("Open Project in VS Code")
+        case .revealInFinder: return L10n.string("Reveal Project in Finder")
+        case .revealPiDirectory: return L10n.string("Reveal Pi's Config Folder")
+        case .openSettings: return L10n.string("Settings…")
+        case .providersSettings: return L10n.string("Providers and Credentials…")
+        case .packages: return L10n.string("Packages")
+        case .showPiSetup: return L10n.string("Pi Setup Help")
+        case .checkForPiUpdates: return L10n.string("Check Pi Version")
+        }
+    }
+
+    /// Matches either the active localized title/group or the English source title/group
+    /// so bilingual users can search in either language.
+    func matches(query: String) -> Bool {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return true }
+        return title.lowercased().contains(needle)
+            || group.label.lowercased().contains(needle)
+            || englishTitle.lowercased().contains(needle)
+            || group.englishLabel.lowercased().contains(needle)
     }
 
     var systemImage: String {
@@ -182,12 +227,22 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
 
         var id: String { rawValue }
 
-        var label: String {
+        var englishLabel: String {
             switch self {
             case .session: return "Session"
             case .run: return "Agent"
             case .view: return "View"
             case .share: return "Share"
+            case .app: return "PiCode"
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .session: return L10n.string("Session")
+            case .run: return L10n.string("Agent")
+            case .view: return L10n.string("View")
+            case .share: return L10n.string("Share")
             case .app: return "PiCode"
             }
         }

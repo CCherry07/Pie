@@ -109,6 +109,20 @@ private func run() async -> Int32 {
     check("Format.lineCount singular", Format.lineCount(1) == "1 line")
     check("Format.lineCount plural", Format.lineCount(42) == "42 lines")
 
+    print("\n== PaletteCommand bilingual search matching ==")
+    AppLocalization.setLanguage(.simplifiedChinese)
+    check("PaletteCommand matches English title even when language is Chinese",
+          PaletteCommand.compactContext.matches(query: "compact"))
+    check("PaletteCommand matches trimmed mixed-case English query",
+          PaletteCommand.compactContext.matches(query: "  COMPACT  "))
+    check("PaletteCommand matches English group label",
+          PaletteCommand.toggleSidebar.matches(query: "view"))
+    check("PaletteCommand rejects unrelated query",
+          !PaletteCommand.compactContext.matches(query: "xyz-unrelated"))
+    check("PaletteCommand englishTitle stays English",
+          PaletteCommand.compactContext.englishTitle == "Compact Context")
+    AppLocalization.setLanguage(.english)
+
     print("\n== Concurrent reads and writes under Swift 6 ==")
     let iterations = 400
     let ok = await withTaskGroup(of: Bool.self) { group in

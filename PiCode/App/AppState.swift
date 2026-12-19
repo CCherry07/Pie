@@ -308,13 +308,13 @@ final class AppState {
     func restartSessionsForConfigurationChange() {
         let connected = controllers.values.filter { $0.connection.isConnected }
         guard !connected.isEmpty else {
-            showToast("No running session to restart. New sessions pick this up already.")
+            showToast(L10n.string("No running session to restart. New sessions pick this up already."))
             return
         }
         for controller in connected {
             Task { await controller.restart() }
         }
-        showToast("Restarting \(connected.count) session(s) to apply the provider change.")
+        showToast(L10n.string("Restarting \(connected.count) session(s) to apply the provider change."))
     }
 
     /// Applies a provider-catalog change end to end: mirror the neutral registry
@@ -331,7 +331,7 @@ final class AppState {
         for controller in connected {
             Task { await controller.restart() }
         }
-        showToast("Restarting \(connected.count) session(s) so the new providers appear.")
+        showToast(L10n.string("Restarting \(connected.count) session(s) so the new providers appear."))
     }
     var isSettingsPresented = false
     /// Which settings tab is showing, so a command can open the relevant one.
@@ -396,7 +396,7 @@ final class AppState {
             restoreLastSession()
         } else {
             let detail = harnesses.missingDetail[.pi]
-                ?? "No coding-agent harness with a PiCode adapter is installed."
+                ?? L10n.string("No coding-agent harness with a PiCode adapter is installed.")
             discoveryDetail = detail
             searchedPaths = []
             phase = .needsPi(detail: detail)
@@ -439,7 +439,7 @@ final class AppState {
                 with: harnesses.installedHarnessIDs
             )
         } catch {
-            present(error: "Provider sync failed: \(error.localizedDescription)")
+            present(error: L10n.string("Provider sync failed: \(error.localizedDescription)"))
         }
     }
 
@@ -553,7 +553,7 @@ final class AppState {
         if session.isEphemeral, activeController?.harness.id == session.harnessID { return }
         let harness = HarnessDescriptor.descriptor(for: session.harnessID)
         guard harnesses.isInstalled(harness.id) else {
-            present(error: "Install \(harness.displayName) to resume this session.")
+            present(error: L10n.string("Install \(harness.displayName) to resume this session."))
             return
         }
         let path = session.resumeIdentifier
@@ -649,7 +649,7 @@ final class AppState {
             return
         }
         guard let installation = harnesses.installation(for: harness.id) else {
-            present(error: "\(harness.displayName) is not installed.")
+            present(error: L10n.string("\(harness.displayName) is not installed."))
             return
         }
         let controller = PiSessionController(
@@ -676,7 +676,7 @@ final class AppState {
             self.controllers[newKey] = controller
             self.lastAccess[newKey] = Date()
             if wasSelected { self.selectedSessionKey = newKey }
-            self.showToast("Branched — you are now in the new chat")
+            self.showToast(L10n.string("Branched — you are now in the new chat"))
             Task { await self.refreshIndex() }
         }
         lastAccess[key] = Date()
@@ -838,7 +838,7 @@ final class AppState {
             do {
                 try FileManager.default.removeItem(atPath: path)
             } catch {
-                present(error: "Could not delete \(session.displayName): \(error.localizedDescription)")
+                present(error: L10n.string("Could not delete \(session.displayName): \(error.localizedDescription)"))
             }
             Task { await refreshIndex() }
         } else {
@@ -1087,12 +1087,12 @@ final class AppState {
 
     func copyToPasteboard(_ text: String) {
         WorkspaceLauncher.copyToPasteboard(text)
-        showToast("Copied")
+        showToast(L10n.string("Copied"))
     }
 
     func openTerminal(at path: String) {
         if WorkspaceLauncher.openTerminal(at: path) == nil {
-            present(error: "Could not open Terminal. Check that Terminal.app is available.")
+            present(error: L10n.string("Could not open Terminal. Check that Terminal.app is available."))
         }
     }
 }

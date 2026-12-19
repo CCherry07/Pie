@@ -37,7 +37,7 @@ struct NewProjectSheet: View {
             Form {
                 Section("Project") {
                     LabeledContent("Folder") {
-                        Text(path.abbreviatingHomeDirectory)
+                        Text(verbatim: path.abbreviatingHomeDirectory)
                             .font(.caption.monospaced())
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -57,7 +57,7 @@ struct NewProjectSheet: View {
                                 options: state.harnesses.usableHarnesses.map { .init(label: $0.displayName, value: $0.id) }
                             )
                         }
-                        Text(selectedDescriptor?.tagline ?? "")
+                        Text(verbatim: selectedDescriptor?.tagline ?? "")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -68,7 +68,7 @@ struct NewProjectSheet: View {
                         LabeledContent("Provider") {
                             Dropdown(
                                 selection: $provider,
-                                options: [.init(label: "Automatic", value: "")]
+                                options: [.init(label: L10n.string("Automatic"), value: "")]
                                     + providerOptions.map { .init(label: $0, value: $0) }
                             )
                         }
@@ -79,7 +79,7 @@ struct NewProjectSheet: View {
                             LabeledContent("Model") {
                                 Dropdown(
                                     selection: $model,
-                                    options: [.init(label: "Automatic", value: "")]
+                                    options: [.init(label: L10n.string("Automatic"), value: "")]
                                         + modelOptions.map { .init(label: $0, value: $0) }
                                 )
                             }
@@ -93,7 +93,7 @@ struct NewProjectSheet: View {
                     }
                 } else if selectedDescriptor?.capabilities.contains(.modelCatalog) == true {
                     Section("Provider and model") {
-                        Text("\(selectedDescriptor?.displayName ?? "This harness") owns its provider configuration and model catalog. Start the chat, then choose one of the models it reports in the composer.")
+                        Text("\(selectedDescriptor?.displayName ?? L10n.string("This harness")) owns its provider configuration and model catalog. Start the chat, then choose one of the models it reports in the composer.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

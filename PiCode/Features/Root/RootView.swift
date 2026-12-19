@@ -566,7 +566,7 @@ struct RootView: View {
             Task {
                 await state.launch()
                 if let installation = state.installation {
-                    state.showToast("Pi \(installation.version) at \(installation.displayPath)")
+                    state.showToast(L10n.string("Pi \(installation.version) at \(installation.displayPath)"))
                 }
             }
         }
@@ -584,7 +584,7 @@ struct RootView: View {
     /// nothing looks like a bug.
     private func openProjectInVSCode(_ path: String) {
         if !WorkspaceLauncher.openInVSCode(at: path) {
-            state.showToast("Visual Studio Code isn't installed. Open the folder with another editor.")
+            state.showToast(L10n.string("Visual Studio Code isn't installed. Open the folder with another editor."))
         }
     }
 
@@ -593,7 +593,7 @@ struct RootView: View {
         let suggested = "\(controller.displayTitle.replacingOccurrences(of: "/", with: "-")).html"
         guard let path = WorkspaceLauncher.chooseSaveLocation(suggestedName: suggested, allowedType: "html") else { return }
         if let output = await controller.exportHTML(to: path) {
-            state.showToast("Exported to \(output.abbreviatingHomeDirectory)")
+            state.showToast(L10n.string("Exported to \(output.abbreviatingHomeDirectory)"))
         }
     }
 }
@@ -629,7 +629,7 @@ struct TitlebarIconButton: View {
     static let size: CGFloat = 26
 
     var systemImage: String
-    var help: String
+    var help: LocalizedStringKey
     var isActive: Bool = false
     var isEnabled: Bool = true
     var action: () -> Void
@@ -688,9 +688,9 @@ struct TitlebarNotificationsButton: View {
         .buttonStyle(.plain)
         .foregroundStyle(state.isShowingNotifications ? Color.primary : Color.secondary)
         .onHover { isHovering = $0 }
-        .help(state.isShowingNotifications ? "Hide notifications" : "Show notifications")
+        .help(state.isShowingNotifications ? LocalizedStringKey("Hide notifications") : LocalizedStringKey("Show notifications"))
         .accessibilityLabel(state.unreadNotificationCount > 0
-            ? "Notifications, \(state.unreadNotificationCount) unread"
-            : "Notifications")
+            ? LocalizedStringKey("Notifications, \(state.unreadNotificationCount) unread")
+            : LocalizedStringKey("Notifications"))
     }
 }

@@ -21,6 +21,6 @@ SOURCES=$(find "$APP/Models" "$APP/Harness" "$APP/Services" "$APP/Shared" -name 
 
 swiftc -Onone -g -sdk "$SDK" -target "$(uname -m)-apple-macos27.0" -swift-version 6 \
   -o "$OUT/picode-localization" \
-  Tools/SmokeTest/LocalizationTest.swift $SOURCES
+  Tools/SmokeTest/LocalizationTest.swift "$APP/App/PaletteCommand.swift" $SOURCES
 
 exec "$OUT/picode-localization" "$@"

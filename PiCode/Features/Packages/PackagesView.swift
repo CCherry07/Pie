@@ -207,8 +207,10 @@ struct PackagesView: View {
             sectionTitle(
                 "Installed",
                 subtitle: model.installed.isEmpty
-                    ? "Nothing installed yet"
-                    : "\(model.installed.count) package\(model.installed.count == 1 ? "" : "s") Pi will load"
+                    ? LocalizedStringKey("Nothing installed yet")
+                    : (model.installed.count == 1
+                        ? LocalizedStringKey("1 package Pi will load")
+                        : LocalizedStringKey("\(model.installed.count) packages Pi will load"))
             )
 
             if model.installed.isEmpty {
@@ -241,8 +243,8 @@ struct PackagesView: View {
             sectionTitle(
                 "Browse",
                 subtitle: model.query.trimmingCharacters(in: .whitespaces).isEmpty
-                    ? "Popular packages tagged pi-package on npm"
-                    : "npm results for “\(model.query)”"
+                    ? LocalizedStringKey("Popular packages tagged pi-package on npm")
+                    : LocalizedStringKey("npm results for “\(model.query)”")
             )
 
             if model.results.isEmpty {
@@ -294,7 +296,7 @@ struct PackagesView: View {
 
     // MARK: - Helpers
 
-    private func sectionTitle(_ title: String, subtitle: String) -> some View {
+    private func sectionTitle(_ title: LocalizedStringKey, subtitle: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.headline)
@@ -304,7 +306,7 @@ struct PackagesView: View {
         }
     }
 
-    private func emptyRow(_ text: String) -> some View {
+    private func emptyRow(_ text: LocalizedStringKey) -> some View {
         Text(text)
             .font(Typography.body)
             .foregroundStyle(.secondary)
@@ -465,7 +467,10 @@ private struct InstallPackageSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(package == nil ? "Install a Pi package" : "Install \(package?.name ?? "")")
+            let sheetTitle: LocalizedStringKey = package == nil
+                ? "Install a Pi package"
+                : "Install \(package?.name ?? "")"
+            Text(sheetTitle)
                 .font(.headline)
 
             if let package {

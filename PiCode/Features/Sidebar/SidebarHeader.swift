@@ -65,7 +65,7 @@ struct SidebarHeader: View {
         // geometry) around. Capped so it never crowds the trailing buttons.
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: 160, alignment: .leading)
-        .help(currentHarness.displayName + " — the harness new chats run on")
+        .help("\(currentHarness.displayName) — the harness new chats run on")
     }
 
     private var currentHarness: HarnessDescriptor {
@@ -73,7 +73,7 @@ struct SidebarHeader: View {
             ?? state.activeHarness
     }
 
-    private func headerButton(_ systemImage: String, help: String, action: @escaping () -> Void) -> some View {
+    private func headerButton(_ systemImage: String, help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HugeIcon(name: systemImage)
                 .font(.system(size: 14, weight: .regular))

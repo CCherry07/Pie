@@ -30,7 +30,8 @@ struct WelcomeView: View {
     var body: some View {
         VStack(spacing: 22) {
             BuildPromptHero(projectName: state.selectedProject?.name)
-            Button(state.selectedProject == nil ? "Open a project folder" : "New chat") {
+            let buttonTitle: LocalizedStringKey = state.selectedProject == nil ? "Open a project folder" : "New chat"
+            Button(buttonTitle) {
                 if let project = state.selectedProject?.path {
                     Task { await state.startNewSession(projectPath: project) }
                 } else {
