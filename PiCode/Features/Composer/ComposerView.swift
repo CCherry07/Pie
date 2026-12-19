@@ -77,22 +77,32 @@ struct ComposerView: View {
     @State private var suggestionIndex = 0
     @State private var fileMatches: [FileNode] = []
     @State private var fileSearchTask: Task<Void, Never>?
+    @State private var caretContext: ComposerCaretContext?
+    @State private var pendingReplacement: ComposerRangeReplacement?
+    @State private var dismissedTriggerSignature: DismissedTriggerSignature?
+    @State private var lastFileQuery: String?
+    @State private var lastTriggerIdentity: TriggerIdentity?
+    @State private var completionPanel = ComposerCompletionPanelController()
+    @State private var tokenHighlightPlugin = ComposerTokenHighlightPlugin()
     @State private var isSending = false
     @State private var attachmentError: String?
     @State private var isDropTargeted = false
     @State private var isModelPickerPresented = false
 
+    private struct DismissedTriggerSignature: Equatable {
+        var text: String
+        var utf16Offset: Int
+    }
+
+    private struct TriggerIdentity: Equatable {
+        enum Kind: Equatable { case command, file }
+        var kind: Kind
+        var location: Int
+        var query: String
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !suggestions.isEmpty {
-                ComposerSuggestionList(
-                    suggestions: suggestions,
-                    selectedIndex: suggestionIndex,
-                    onSelect: accept(suggestion:),
-                    onHover: { index in suggestionIndex = index }
-                )
-            }
-
             if let attachmentError {
                 BannerView(level: .warning, title: "Attachment not added", verbatimMessage: attachmentError, onDismiss: { self.attachmentError = nil })
             }
@@ -136,8 +146,27 @@ struct ComposerView: View {
         }
         .onChange(of: text) { _, newValue in
             controller.drafts.setText(newValue, for: controller.draftKey, attachments: attachments)
-            suggestionIndex = 0
+            if let dismissedTriggerSignature, dismissedTriggerSignature.text != newValue {
+                self.dismissedTriggerSignature = nil
+            }
             refreshFileMatchesIfNeeded()
+            updateCompletionPanel()
+        }
+        .onChange(of: caretContext) { _, newContext in
+            handleCaretContextChange(newContext)
+        }
+        .onChange(of: visibleSuggestions) { _, _ in
+            updateCompletionPanel()
+        }
+        .onChange(of: suggestionIndex) { _, _ in
+            updateCompletionPanel()
+        }
+        .onChange(of: controller.connection.isConnected) { _, _ in
+            updateCompletionPanel()
+        }
+        .onDisappear {
+            fileSearchTask?.cancel()
+            completionPanel.hide()
         }
     }
 
@@ -163,14 +192,17 @@ struct ComposerView: View {
                 placeholder: placeholder,
                 focusTick: focusTick,
                 sendKey: state.preferences.sendKey,
-                suggestionsActive: !suggestions.isEmpty,
+                suggestionsActive: !visibleSuggestions.isEmpty,
                 isEnabled: controller.connection.isConnected,
                 onSend: { send() },
                 onFollowUp: { send(delivery: .followUp) },
                 onEscape: handleEscape,
                 onDismissSuggestions: dismissSuggestions,
                 onMoveSuggestion: moveSuggestion,
-                onAcceptSuggestion: acceptCurrentSuggestion
+                onAcceptSuggestion: acceptCurrentSuggestion,
+                onCaretContextChange: { caretContext = $0 },
+                pendingReplacement: $pendingReplacement,
+                plugins: [tokenHighlightPlugin]
             )
             .frame(minHeight: ComposerMetrics.editorMinHeight, maxHeight: ComposerMetrics.editorMaxHeight)
             .padding(.top, 8)
@@ -405,7 +437,13 @@ struct ComposerView: View {
         // has started typing something else meanwhile.
         text = ""
         attachments = []
+        fileSearchTask?.cancel()
         fileMatches = []
+        lastFileQuery = nil
+        lastTriggerIdentity = nil
+        dismissedTriggerSignature = nil
+        suggestionIndex = 0
+        completionPanel.hide()
         Task {
             let delivered = await controller.send(text: outgoing, attachments: outgoingAttachments, delivery: delivery)
             isSending = false
@@ -417,7 +455,7 @@ struct ComposerView: View {
     }
 
     private func handleEscape() {
-        if !suggestions.isEmpty {
+        if !visibleSuggestions.isEmpty {
             dismissSuggestions()
             return
         }
@@ -430,9 +468,14 @@ struct ComposerView: View {
     }
 
     private func dismissSuggestions() {
-        text = suggestionContextCleared()
-        fileMatches = []
+        if let caretContext {
+            dismissedTriggerSignature = DismissedTriggerSignature(
+                text: caretContext.text,
+                utf16Offset: caretContext.utf16Offset
+            )
+        }
         suggestionIndex = 0
+        completionPanel.hide()
     }
 
     private func loadDraft() {
@@ -470,48 +513,87 @@ struct ComposerView: View {
 
     // MARK: - Suggestions
 
-    private var suggestions: [ComposerSuggestion] {
-        if let query = commandQuery {
+    private var activeTrigger: ComposerActiveTrigger? {
+        guard let caretContext, caretContext.text == text else { return nil }
+        return ComposerTriggerScanner.activeTrigger(
+            in: caretContext.text,
+            caretUTF16Offset: caretContext.utf16Offset
+        )
+    }
+
+    private var isTriggerDismissed: Bool {
+        guard let dismissedTriggerSignature, let caretContext else { return false }
+        return dismissedTriggerSignature.text == caretContext.text
+            && dismissedTriggerSignature.utf16Offset == caretContext.utf16Offset
+    }
+
+    private var visibleSuggestions: [ComposerSuggestion] {
+        guard !isTriggerDismissed, let trigger = activeTrigger else { return [] }
+        switch trigger {
+        case .command(let query, _):
             let matches = controller.commands.filter { command in
                 query.isEmpty
                     || command.name.lowercased().contains(query.lowercased())
                     || command.description.lowercased().contains(query.lowercased())
             }
             return matches.prefix(8).map(ComposerSuggestion.init(command:))
-        }
-        if fileQuery != nil {
+        case .file:
             return fileMatches.prefix(8).compactMap { node in
                 ComposerSuggestion(node: node, root: controller.projectPath)
             }
         }
-        return []
     }
 
-    /// Everything after the first character, when the composer holds only a
-    /// slash command being typed.
-    private var commandQuery: String? {
-        guard text.hasPrefix("/"), !text.contains("\n") else { return nil }
-        let body = String(text.dropFirst())
-        guard !body.contains(" ") else { return nil }
-        return body
+    private func handleCaretContextChange(_ newContext: ComposerCaretContext?) {
+        if let dismissedTriggerSignature {
+            guard let newContext,
+                  dismissedTriggerSignature.text == newContext.text,
+                  dismissedTriggerSignature.utf16Offset == newContext.utf16Offset else {
+                self.dismissedTriggerSignature = nil
+                syncTriggerStateAndPanel()
+                return
+            }
+        }
+        syncTriggerStateAndPanel()
     }
 
-    /// The `@path` token being typed at the end of the composer.
-    private var fileQuery: String? {
-        guard let atIndex = text.lastIndex(of: "@") else { return nil }
-        let prefix = text[text.startIndex..<atIndex]
-        if let last = prefix.last, !last.isWhitespace, !last.isNewline { return nil }
-        let token = text[text.index(after: atIndex)...]
-        guard !token.contains(where: { $0.isWhitespace || $0.isNewline }) else { return nil }
-        return String(token)
+    private func syncTriggerStateAndPanel() {
+        let identity = triggerIdentity(for: activeTrigger)
+        if identity != lastTriggerIdentity {
+            lastTriggerIdentity = identity
+            suggestionIndex = 0
+        }
+        refreshFileMatchesIfNeeded()
+        updateCompletionPanel()
+    }
+
+    private func triggerIdentity(for trigger: ComposerActiveTrigger?) -> TriggerIdentity? {
+        guard let trigger else { return nil }
+        switch trigger {
+        case .command(let query, let range):
+            return TriggerIdentity(kind: .command, location: range.location, query: query)
+        case .file(let query, let range):
+            return TriggerIdentity(kind: .file, location: range.location, query: query)
+        }
     }
 
     private func refreshFileMatchesIfNeeded() {
-        guard let query = fileQuery else {
+        let currentFileQuery: String?
+        if let trigger = activeTrigger, case .file(let query, _) = trigger {
+            currentFileQuery = query
+        } else {
+            currentFileQuery = nil
+        }
+
+        guard currentFileQuery != lastFileQuery else { return }
+        lastFileQuery = currentFileQuery
+
+        guard let query = currentFileQuery else {
             fileSearchTask?.cancel()
             fileMatches = []
             return
         }
+
         let root = controller.projectPath
         fileSearchTask?.cancel()
         fileSearchTask = Task {
@@ -525,36 +607,64 @@ struct ComposerView: View {
         }
     }
 
-    private func accept(suggestion: ComposerSuggestion) {
-        switch suggestion.kind {
-        case .command:
-            text = suggestion.insertion
-        case .file:
-            guard let atIndex = text.lastIndex(of: "@") else { return }
-            text = String(text[text.startIndex..<atIndex]) + suggestion.insertion
+    private func updateCompletionPanel() {
+        let currentSuggestions = visibleSuggestions
+        guard controller.connection.isConnected,
+              !currentSuggestions.isEmpty,
+              let caretContext else {
+            completionPanel.hide()
+            return
         }
+
+        let clampedIndex = min(max(suggestionIndex, 0), currentSuggestions.count - 1)
+        if clampedIndex != suggestionIndex {
+            suggestionIndex = clampedIndex
+        }
+
+        completionPanel.update(
+            suggestions: currentSuggestions,
+            selectedIndex: clampedIndex,
+            caretScreenRect: caretContext.caretScreenRect,
+            parentWindow: caretContext.window,
+            onSelect: accept(suggestion:),
+            onHover: { index in
+                if suggestionIndex != index {
+                    suggestionIndex = index
+                }
+            }
+        )
+    }
+
+    private func accept(suggestion: ComposerSuggestion) {
+        guard let trigger = activeTrigger else { return }
+        let replaceRange: NSRange
+        switch trigger {
+        case .command(_, let range), .file(_, let range):
+            replaceRange = range
+        }
+        pendingReplacement = ComposerRangeReplacement(
+            utf16Range: replaceRange,
+            insertion: suggestion.insertion
+        )
+        fileSearchTask?.cancel()
         fileMatches = []
+        lastFileQuery = nil
+        lastTriggerIdentity = nil
+        dismissedTriggerSignature = nil
         suggestionIndex = 0
+        completionPanel.hide()
     }
 
     private func acceptCurrentSuggestion() {
-        let list = suggestions
+        let list = visibleSuggestions
         guard !list.isEmpty else { return }
         accept(suggestion: list[min(suggestionIndex, list.count - 1)])
     }
 
     private func moveSuggestion(_ delta: Int) {
-        let count = suggestions.count
+        let count = visibleSuggestions.count
         guard count > 0 else { return }
         suggestionIndex = (suggestionIndex + delta + count) % count
-    }
-
-    private func suggestionContextCleared() -> String {
-        if commandQuery != nil { return "" }
-        if let atIndex = text.lastIndex(of: "@") {
-            return String(text[text.startIndex..<atIndex])
-        }
-        return text
     }
 
 }
@@ -595,6 +705,7 @@ struct ComposerSuggestion: Identifiable, Equatable {
 struct ComposerSuggestionList: View {
     var suggestions: [ComposerSuggestion]
     var selectedIndex: Int
+    var drawsShadow: Bool = true
     var onSelect: (ComposerSuggestion) -> Void
     var onHover: (Int) -> Void
 
@@ -626,6 +737,7 @@ struct ComposerSuggestionList: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .id(index)
                 .onHover { hovering in
                     if hovering { onHover(index) }
                 }
@@ -634,7 +746,7 @@ struct ComposerSuggestionList: View {
         .padding(.vertical, 4)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).stroke(.separator))
-        .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+        .shadow(color: drawsShadow ? .black.opacity(0.12) : .clear, radius: drawsShadow ? 10 : 0, y: drawsShadow ? 3 : 0)
     }
 }
 
