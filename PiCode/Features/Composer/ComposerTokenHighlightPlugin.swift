@@ -17,7 +17,7 @@ import STTextView
 final class ComposerTokenHighlightPlugin: STPlugin {
     typealias Coordinator = HighlightCoordinator
 
-    private weak var coordinator: HighlightCoordinator?
+    private var coordinator: HighlightCoordinator?
 
     init() {}
 
@@ -26,6 +26,7 @@ final class ComposerTokenHighlightPlugin: STPlugin {
     }
 
     func setUp(context: any Context) {
+        self.coordinator?.detach()
         let coordinator = context.coordinator
         self.coordinator = coordinator
         coordinator.attach(to: context.textView)
@@ -73,7 +74,6 @@ final class ComposerTokenHighlightPlugin: STPlugin {
                 if !docRange.isEmpty {
                     tlm.removeRenderingAttribute(.foregroundColor, for: docRange)
                     tlm.removeRenderingAttribute(.backgroundColor, for: docRange)
-                    tlm.invalidateRenderingAttributes(for: docRange)
                     textView.needsLayout = true
                 }
             }
@@ -134,7 +134,6 @@ final class ComposerTokenHighlightPlugin: STPlugin {
                 }
             }
 
-            tlm.invalidateRenderingAttributes(for: docRange)
             textView.needsLayout = true
         }
     }

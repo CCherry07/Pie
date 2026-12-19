@@ -82,6 +82,7 @@ struct ComposerView: View {
     @State private var dismissedTriggerSignature: DismissedTriggerSignature?
     @State private var lastFileQuery: String?
     @State private var lastTriggerIdentity: TriggerIdentity?
+    @State private var isCompletionPanelVisible = false
     @State private var completionPanel = ComposerCompletionPanelController()
     @State private var tokenHighlightPlugin = ComposerTokenHighlightPlugin()
     @State private var isSending = false
@@ -132,7 +133,10 @@ struct ComposerView: View {
                     .padding(.top, isTucked ? -ComposerMetrics.contextStripOverlap : 0)
             }
         }
-        .onAppear { loadDraft() }
+        .onAppear {
+            completionPanel.onDidHide = handleCompletionPanelAutoHide
+            loadDraft()
+        }
         .onChange(of: controller.draftKey) { _, _ in loadDraft() }
         .onChange(of: controller.composerPrefill) { _, newValue in
             guard let newValue, !newValue.isEmpty else { return }
@@ -166,7 +170,9 @@ struct ComposerView: View {
         }
         .onDisappear {
             fileSearchTask?.cancel()
+            completionPanel.onDidHide = nil
             completionPanel.hide()
+            isCompletionPanelVisible = false
         }
     }
 
@@ -192,7 +198,7 @@ struct ComposerView: View {
                 placeholder: placeholder,
                 focusTick: focusTick,
                 sendKey: state.preferences.sendKey,
-                suggestionsActive: !visibleSuggestions.isEmpty,
+                suggestionsActive: isCompletionPanelVisible && !visibleSuggestions.isEmpty,
                 isEnabled: controller.connection.isConnected,
                 onSend: { send() },
                 onFollowUp: { send(delivery: .followUp) },
@@ -444,6 +450,7 @@ struct ComposerView: View {
         dismissedTriggerSignature = nil
         suggestionIndex = 0
         completionPanel.hide()
+        isCompletionPanelVisible = false
         Task {
             let delivered = await controller.send(text: outgoing, attachments: outgoingAttachments, delivery: delivery)
             isSending = false
@@ -455,7 +462,7 @@ struct ComposerView: View {
     }
 
     private func handleEscape() {
-        if !visibleSuggestions.isEmpty {
+        if isCompletionPanelVisible && !visibleSuggestions.isEmpty {
             dismissSuggestions()
             return
         }
@@ -476,6 +483,11 @@ struct ComposerView: View {
         }
         suggestionIndex = 0
         completionPanel.hide()
+        isCompletionPanelVisible = false
+    }
+
+    private func handleCompletionPanelAutoHide() {
+        dismissSuggestions()
     }
 
     private func loadDraft() {
@@ -528,7 +540,7 @@ struct ComposerView: View {
     }
 
     private var visibleSuggestions: [ComposerSuggestion] {
-        guard !isTriggerDismissed, let trigger = activeTrigger else { return [] }
+        guard !isTriggerDismissed, pendingReplacement == nil, let trigger = activeTrigger else { return [] }
         switch trigger {
         case .command(let query, _):
             let matches = controller.commands.filter { command in
@@ -608,11 +620,14 @@ struct ComposerView: View {
     }
 
     private func updateCompletionPanel() {
+        completionPanel.onDidHide = handleCompletionPanelAutoHide
         let currentSuggestions = visibleSuggestions
         guard controller.connection.isConnected,
+              pendingReplacement == nil,
               !currentSuggestions.isEmpty,
               let caretContext else {
             completionPanel.hide()
+            isCompletionPanelVisible = false
             return
         }
 
@@ -633,6 +648,7 @@ struct ComposerView: View {
                 }
             }
         )
+        isCompletionPanelVisible = completionPanel.isVisible
     }
 
     private func accept(suggestion: ComposerSuggestion) {
@@ -653,15 +669,18 @@ struct ComposerView: View {
         dismissedTriggerSignature = nil
         suggestionIndex = 0
         completionPanel.hide()
+        isCompletionPanelVisible = false
     }
 
     private func acceptCurrentSuggestion() {
+        guard isCompletionPanelVisible else { return }
         let list = visibleSuggestions
         guard !list.isEmpty else { return }
         accept(suggestion: list[min(suggestionIndex, list.count - 1)])
     }
 
     private func moveSuggestion(_ delta: Int) {
+        guard isCompletionPanelVisible else { return }
         let count = visibleSuggestions.count
         guard count > 0 else { return }
         suggestionIndex = (suggestionIndex + delta + count) % count

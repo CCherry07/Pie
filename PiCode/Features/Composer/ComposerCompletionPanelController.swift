@@ -19,6 +19,14 @@ final class ComposerCompletionPanelController {
     static let maxHeight: CGFloat = 280
     private static let cornerRadius: CGFloat = 9
 
+    /// Called when the panel hides itself outside an explicit `hide()` call
+    /// (e.g., parent window resigns key, resizes, closes, or is not key).
+    var onDidHide: (() -> Void)?
+
+    var isVisible: Bool {
+        panel?.isVisible ?? false
+    }
+
     private var panel: NonKeyCompletionPanel?
     private var hostingView: NSHostingView<ComposerCompletionPanelContent>?
     private var measureView: NSHostingView<ComposerSuggestionList>?
@@ -108,9 +116,12 @@ final class ComposerCompletionPanelController {
     ) {
         guard !suggestions.isEmpty,
               let parentWindow,
-              parentWindow.isKeyWindow,
               caretScreenRect != .zero else {
-            hide()
+            hide(notify: false)
+            return
+        }
+        guard parentWindow.isKeyWindow else {
+            hide(notify: true)
             return
         }
 
@@ -167,13 +178,17 @@ final class ComposerCompletionPanelController {
         }
     }
 
-    func hide() {
+    func hide(notify: Bool = false) {
+        let wasVisible = panel?.isVisible ?? false
         if let panel {
             panel.parent?.removeChildWindow(panel)
             panel.orderOut(nil)
         }
         lastCaretScreenRect = .zero
         lastPanelSize = .zero
+        if notify && wasVisible {
+            onDidHide?()
+        }
     }
 
     private func ensurePanel() -> NonKeyCompletionPanel {
@@ -262,8 +277,8 @@ final class ComposerCompletionPanelController {
             object: window,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.hide()
+            MainActor.assumeIsolated {
+                self?.hide(notify: true)
             }
         }
         let moveObserver = center.addObserver(
@@ -271,7 +286,7 @@ final class ComposerCompletionPanelController {
             object: window,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.handleWindowDidMove()
             }
         }
@@ -280,9 +295,9 @@ final class ComposerCompletionPanelController {
             object: window,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 // Wrapping may move the caret on resize; hide until next caret emission.
-                self?.hide()
+                self?.hide(notify: true)
             }
         }
         let closeObserver = center.addObserver(
@@ -290,8 +305,8 @@ final class ComposerCompletionPanelController {
             object: window,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.hide()
+            MainActor.assumeIsolated {
+                self?.hide(notify: true)
                 self?.detachObservers()
             }
         }
