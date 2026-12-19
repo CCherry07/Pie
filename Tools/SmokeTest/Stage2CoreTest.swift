@@ -459,6 +459,40 @@ struct Stage2CoreTest {
             expect(store.buffer(for: fileURL.path) != nil, "Buffer remains while session:2 still references it")
             store.release(path: fileURL.path, referrerKey: "session:2")
             expect(store.buffer(for: fileURL.path) == nil, "Clean buffer is removed after all referrers release")
+
+            // Discarding edits on an existing modified file reloads disk and clears dirty/conflict
+            _ = try store.open(path: fileURL.path, referrerKey: "session:3")
+            store.updateText(path: fileURL.path, text: "let v = 1000\n")
+            try Data("let v = 10\n".utf8).write(to: fileURL)
+            store.discardEdits(path: fileURL.path)
+            expectEqual(store.buffer(for: fileURL.path)?.text, "let v = 10\n", "discardEdits reloads readable file from disk")
+            expectEqual(store.buffer(for: fileURL.path)?.isDirty, false, "discardEdits clears isDirty for readable file")
+            expectEqual(store.buffer(for: fileURL.path)?.hasExternalConflict, false, "discardEdits clears conflict for readable file")
+
+            // Discarding edits on a deleted dirty file clears dirty and allows release to evict cleanly
+            store.updateText(path: fileURL.path, text: "let v = 2000\n")
+            expectEqual(store.buffer(for: fileURL.path)?.isDirty, true, "Buffer is dirty before deletion")
+            try FileManager.default.removeItem(at: fileURL)
+            store.discardEdits(path: fileURL.path)
+            expectEqual(store.buffer(for: fileURL.path)?.isDirty, false, "discardEdits clears isDirty on deleted file")
+            expectEqual(store.buffer(for: fileURL.path)?.text, "let v = 10\n", "discardEdits reverts text to savedSnapshot on deleted file")
+            expectEqual(store.buffer(for: fileURL.path)?.hasExternalConflict, true, "discardEdits flags conflict on deleted file")
+            expectEqual(store.buffer(for: fileURL.path)?.isReadOnly, true, "discardEdits marks deleted file read-only")
+            store.release(path: fileURL.path, referrerKey: "session:3")
+            expect(store.buffer(for: fileURL.path) == nil, "Deleted file buffer is evicted once released after discardEdits")
+
+            // Reopening after file is recreated never resurrects discarded edits
+            try Data("let v = 42\n".utf8).write(to: fileURL)
+            let reopened = try store.open(path: fileURL.path, referrerKey: "session:4")
+            expectEqual(reopened.text, "let v = 42\n", "Reopening recreated file loads disk content without discarded edits")
+
+            // Discarding edits on an already-unreferenced dirty buffer evicts it immediately
+            store.updateText(path: fileURL.path, text: "let v = 3000\n")
+            try FileManager.default.removeItem(at: fileURL)
+            store.release(path: fileURL.path, referrerKey: "session:4")
+            expect(store.buffer(for: fileURL.path) != nil, "Dirty buffer survives release before explicit discard")
+            store.discardEdits(path: fileURL.path)
+            expect(store.buffer(for: fileURL.path) == nil, "discardEdits immediately evicts unreferenced dirty buffer")
         } catch {
             expect(false, "Unexpected SharedDocumentStore error: \(error)")
         }

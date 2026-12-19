@@ -131,6 +131,35 @@ final class SharedDocumentStore {
         buffers[canonical] = buffer
     }
 
+    /// Discards local unsaved edits, reloading from disk when readable or
+    /// clearing dirty state when the file is gone/unreadable, and immediately
+    /// evicts the buffer if no referrers remain.
+    func discardEdits(path: String) {
+        let canonical = CanonicalPath.of(path)
+        guard var buffer = buffers[canonical] else { return }
+
+        if let snapshot = try? loadSnapshot(canonicalPath: canonical) {
+            buffer.text = snapshot.text
+            buffer.savedSnapshot = snapshot.text
+            buffer.diskMtime = snapshot.mtime
+            buffer.diskContentHash = snapshot.hash
+            buffer.isReadOnly = snapshot.isReadOnly
+            buffer.readOnlyReason = snapshot.readOnlyReason
+            buffer.hasExternalConflict = false
+        } else {
+            buffer.text = buffer.savedSnapshot
+            buffer.hasExternalConflict = true
+            buffer.isReadOnly = true
+            buffer.readOnlyReason = "File was removed or cannot be read from disk."
+        }
+
+        if buffer.referrerKeys.isEmpty {
+            buffers.removeValue(forKey: canonical)
+        } else {
+            buffers[canonical] = buffer
+        }
+    }
+
     func keepLocalEdits(path: String) {
         let canonical = CanonicalPath.of(path)
         guard var buffer = buffers[canonical] else { return }

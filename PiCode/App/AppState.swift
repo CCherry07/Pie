@@ -22,11 +22,25 @@ struct LegacyV3Notice: Identifiable, Equatable {
 
 /// Pending confirmation before closing the last tab holding unsaved editor changes.
 struct PendingDirtyFileClose: Identifiable, Equatable {
-    let id = UUID()
+    let id: UUID
     let workspaceKey: String
     let tab: InspectorTab
     let path: String
     let fileName: String
+
+    init(
+        id: UUID = UUID(),
+        workspaceKey: String,
+        tab: InspectorTab,
+        path: String,
+        fileName: String
+    ) {
+        self.id = id
+        self.workspaceKey = workspaceKey
+        self.tab = tab
+        self.path = path
+        self.fileName = fileName
+    }
 }
 
 @Observable
@@ -381,7 +395,7 @@ final class AppState {
 
     func confirmDirtyCloseDiscard() {
         guard let pending = pendingDirtyClose else { return }
-        try? sharedDocuments.reloadFromDisk(path: pending.path)
+        sharedDocuments.discardEdits(path: pending.path)
         performCloseInspectorTab(pending.tab, in: pending.workspaceKey)
         advanceDirtyCloseQueue()
     }
@@ -479,6 +493,25 @@ final class AppState {
                     sharedDocuments.release(path: path, referrerKey: oldKey)
                 }
             }
+        }
+        if let pending = pendingDirtyClose, pending.workspaceKey == oldKey {
+            pendingDirtyClose = PendingDirtyFileClose(
+                id: pending.id,
+                workspaceKey: newKey,
+                tab: pending.tab,
+                path: pending.path,
+                fileName: pending.fileName
+            )
+        }
+        pendingDirtyCloseQueue = pendingDirtyCloseQueue.map { item in
+            guard item.workspaceKey == oldKey else { return item }
+            return PendingDirtyFileClose(
+                id: item.id,
+                workspaceKey: newKey,
+                tab: item.tab,
+                path: item.path,
+                fileName: item.fileName
+            )
         }
     }
 

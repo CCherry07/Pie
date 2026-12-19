@@ -186,6 +186,9 @@ final class PiSessionController {
     /// True while Pi is walking a long session history. The tree pane shows this
     /// because a first load on a big session takes tens of seconds.
     private(set) var isLoadingEntries = false
+    private var entriesRefreshTask: Task<Void, Never>?
+    private var needsAnotherEntriesRefresh = false
+    private var entriesRefreshGeneration = 0
     private(set) var stats: PiSessionStats?
     private(set) var availableModels: [PiModel] = []
     private(set) var modelCatalogError: String?
@@ -451,6 +454,11 @@ final class PiSessionController {
 
     func stop() {
         localHistoryTask?.cancel()
+        entriesRefreshGeneration += 1
+        entriesRefreshTask?.cancel()
+        entriesRefreshTask = nil
+        needsAnotherEntriesRefresh = false
+        isLoadingEntries = false
         gitRefreshTask?.cancel()
         client?.stop()
         client = nil
@@ -1302,13 +1310,39 @@ final class PiSessionController {
     /// every settled turn. If the cursor is rejected, the full fetch is retried.
     func refreshEntries() async {
         await localHistoryTask?.value
-        guard !isLoadingEntries else { return }
-        isLoadingEntries = true
-        defer { isLoadingEntries = false }
+        if let existing = entriesRefreshTask {
+            needsAnotherEntriesRefresh = true
+            await existing.value
+            return
+        }
 
+        let generation = entriesRefreshGeneration
+        let task = Task { [weak self] in
+            guard let self else { return }
+            self.isLoadingEntries = true
+            defer {
+                if self.entriesRefreshGeneration == generation {
+                    self.isLoadingEntries = false
+                    self.entriesRefreshTask = nil
+                    self.needsAnotherEntriesRefresh = false
+                }
+            }
+            repeat {
+                self.needsAnotherEntriesRefresh = false
+                await self.performEntriesRefresh(generation: generation)
+            } while self.needsAnotherEntriesRefresh
+                && !Task.isCancelled
+                && self.entriesRefreshGeneration == generation
+        }
+        entriesRefreshTask = task
+        await task.value
+    }
+
+    private func performEntriesRefresh(generation: Int) async {
         if let cursor = lastEntryId, !entries.isEmpty {
             if let response = try? await request(.getEntries(since: cursor), timeout: 120),
                let data = response.data {
+                guard entriesRefreshGeneration == generation, !Task.isCancelled else { return }
                 let newEntries = data.array("entries")?.map(PiSessionEntry.init(json:)) ?? []
                 if !newEntries.isEmpty {
                     entries.append(contentsOf: newEntries)
@@ -1322,13 +1356,14 @@ final class PiSessionController {
             // The cursor failed (for example Pi restarted with a different
             // session); fall through to a full reload.
         }
-        await loadAllEntries()
+        await loadAllEntries(generation: generation)
     }
 
     /// One full read of the session history. Called once per session, then kept
     /// up to date with `get_entries(since:)`.
-    private func loadAllEntries() async {
+    private func loadAllEntries(generation: Int) async {
         guard let response = try? await request(.getEntries(since: nil), timeout: 120) else { return }
+        guard entriesRefreshGeneration == generation, !Task.isCancelled else { return }
         entries = response.data?.array("entries")?.map(PiSessionEntry.init(json:)) ?? []
         leafId = response.data?.string("leafId")
         lastEntryId = entries.last?.id
@@ -2277,6 +2312,11 @@ final class PiSessionController {
         localHistoryTask?.cancel()
         localHistoryTask = nil
         localHistoryFile = nil
+        entriesRefreshGeneration += 1
+        entriesRefreshTask?.cancel()
+        entriesRefreshTask = nil
+        needsAnotherEntriesRefresh = false
+        isLoadingEntries = false
         optimisticUserItems = []
         toolRuntime.removeAll()
         bashRuntime.removeAll()
