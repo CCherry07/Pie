@@ -51,6 +51,40 @@ else
     fail=1
 fi
 
+# 4. SelectionActionPanelController handles Reduce Transparency for macOS 27 Liquid Glass fallback.
+if grep -qF "accessibilityDisplayShouldReduceTransparency" "$APP/Features/Annotations/SelectionActionPanelController.swift" \
+    && grep -qF "accessibilityDisplayOptionsDidChangeNotification" "$APP/Features/Annotations/SelectionActionPanelController.swift"; then
+    echo "  ok   SelectionActionPanelController respects Reduce Transparency and live accessibility updates"
+else
+    echo "  FAIL SelectionActionPanelController missing Reduce Transparency handling"
+    fail=1
+fi
+
+# 5. SidecarChatView keeps reading surface on opaque AppTheme.background with zero direct .glassEffect(.
+if grep -qF "AppTheme.background" "$APP/Features/Sidecar/SidecarChatView.swift" \
+    && ! grep -qF ".glassEffect(" "$APP/Features/Sidecar/SidecarChatView.swift"; then
+    echo "  ok   SidecarChatView keeps reading surface opaque with zero direct .glassEffect("
+else
+    echo "  FAIL SidecarChatView violates opaque reading-surface or anti-direct-glass invariant"
+    fail=1
+fi
+
+# 6. PiCodeApp declares SidecarWindowScene.id behind the `if let state` test-host guard.
+if grep -qF "SidecarWindowScene.id" "$APP/PiCodeApp.swift"; then
+    echo "  ok   PiCodeApp registers single-instance SidecarWindowScene"
+else
+    echo "  FAIL PiCodeApp missing SidecarWindowScene registration"
+    fail=1
+fi
+
+# 7. AnnotationSurfaceRegistry excludes editable responders (composer, search bars, sheets).
+if grep -qF "isExcludedEditableResponder" "$APP/Features/Annotations/AnnotationSurfaceRegistry.swift"; then
+    echo "  ok   AnnotationSurfaceRegistry excludes editable text responders"
+else
+    echo "  FAIL AnnotationSurfaceRegistry missing editable responder guard"
+    fail=1
+fi
+
 if [ "$fail" -ne 0 ]; then
     echo
     echo "RESULT: Stage 4 architectural guardrails failed"

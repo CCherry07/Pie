@@ -237,6 +237,52 @@ struct GeneralSettings: View {
                 }
             }
 
+            SettingsSection("Annotations & Sidecar") {
+                SettingsRow(
+                    "Floating selection actions",
+                    detail: "Show quick Annotate, Sidecar, and Main actions when selecting text across Diff, Code, Transcript, Tool Artifacts, and Terminal."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { state.preferences.showSelectionActionPill },
+                        set: { enabled in
+                            state.preferences.showSelectionActionPill = enabled
+                            state.preferences.persist()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+                SettingsRow(
+                    "Link main session context in Sidecar",
+                    detail: "Pass a compact summary of the active main conversation to Sidecar on its first message."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { state.preferences.sidecarLinkMainContext },
+                        set: { enabled in
+                            state.preferences.sidecarLinkMainContext = enabled
+                            state.preferences.persist()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+                SettingsRow(
+                    "Keep popped-out Sidecar window on top",
+                    detail: "Float the popped-out Sidecar window above other windows while reviewing code."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { state.isSidecarAlwaysOnTop },
+                        set: { enabled in
+                            state.isSidecarAlwaysOnTop = enabled
+                            state.preferences.sidecarAlwaysOnTop = enabled
+                            state.preferences.persist()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+            }
+
             SettingsSection("Workspace") {
                 SettingsRow("Show inspector", detail: "The panel with the session's changes and context.") {
                     Toggle("", isOn: Binding(

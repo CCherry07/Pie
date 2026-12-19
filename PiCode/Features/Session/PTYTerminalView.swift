@@ -132,8 +132,8 @@ final class PTYTerminalContainerView: NSView {
         session: ManagedPTYSession,
         coordinator: PTYTerminalView.Coordinator,
         colorScheme: ColorScheme,
-        annotationRegistry: AnnotationSurfaceRegistry?,
-        onSelectionAction: ((AnnotationRouteTarget?, TextSelectionSnapshot) -> Void)?,
+        annotationRegistry: AnnotationSurfaceRegistry? = nil,
+        onSelectionAction: ((AnnotationRouteTarget?, TextSelectionSnapshot) -> Void)? = nil,
         onToggleTerminal: @escaping () -> Void,
         requestFocus: Bool
     ) {

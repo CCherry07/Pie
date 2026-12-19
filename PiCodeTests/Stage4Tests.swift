@@ -1,0 +1,358 @@
+//
+//  Stage4Tests.swift
+//  PiCodeTests
+//
+//  Host-app unit tests for Stage 4 universal text annotations, dual routing
+//  (Main vs. Sidecar), Sidecar floating/pop-out handoff, controller isolation,
+//  AppSceneRouter 3-scene routing, and Liquid Glass selection pill geometry.
+//
+
+import AppKit
+import XCTest
+@testable import Pie
+
+@MainActor
+final class Stage4Tests: XCTestCase {
+    private func makeIsolatedStateWithMainAndSidecar(
+        sceneRouter: AppSceneRouter = AppSceneRouter(windowsProvider: { [] })
+    ) -> (
+        state: AppState,
+        main: PiSessionController,
+        sidecar: PiSessionController,
+        mainKey: String,
+        cleanup: () -> Void
+    ) {
+        let suiteName = "app.picode.stage4tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        defaults.removePersistentDomain(forName: suiteName)
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("picode-stage4-tests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let preferences = PreferencesStore(defaults: defaults)
+        let drafts = DraftStore(fileURL: tempDir.appendingPathComponent("drafts.json"))
+        let catalog = SessionCatalogDatabase(url: tempDir.appendingPathComponent("sessions.db"))
+        let state = AppState(preferences: preferences, drafts: drafts, catalog: catalog, sceneRouter: sceneRouter)
+
+        let installation = HarnessInstallation(
+            harnessID: .pi,
+            executableURL: URL(fileURLWithPath: "/usr/local/bin/pi"),
+            version: "0.42.0",
+            origin: "test"
+        )
+        state.harnesses.installPreviewInstallations([.pi: installation])
+
+        let projectPath = CanonicalPath.of(tempDir.appendingPathComponent("repo").path)
+        try? FileManager.default.createDirectory(atPath: projectPath, withIntermediateDirectories: true)
+
+        let sessionRef = SessionRef(
+            id: "stage4-main-1",
+            sessionId: "stage4-main-1",
+            filePath: nil,
+            name: "Stage 4 Test Session",
+            cwd: projectPath,
+            createdAt: Date(),
+            updatedAt: Date(),
+            messageCount: 2,
+            firstUserMessage: "Refactor routing layer",
+            isPinned: false,
+            harnessID: .pi
+        )
+        let project = ProjectGroup(
+            id: projectPath,
+            path: projectPath,
+            name: "repo",
+            sessions: [sessionRef],
+            isPinned: false,
+            trustState: .trusted,
+            workingDirectory: projectPath,
+            addedAt: Date()
+        )
+
+        let main = PiSessionController(
+            projectPath: projectPath,
+            sessionFile: nil,
+            isSidecar: false,
+            installation: installation,
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        main.configureForPreview(sessionName: "Stage 4 Test Session", sessionId: "stage4-main-1", connection: .connected)
+
+        let sidecar = PiSessionController(
+            projectPath: projectPath,
+            sessionFile: nil,
+            sessionDirectory: tempDir.appendingPathComponent("sidecar-sessions").path,
+            isSidecar: true,
+            installation: installation,
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        sidecar.configureForPreview(sessionName: "Sidecar", sessionId: "stage4-sidecar-1", connection: .connected)
+
+        let mainKey = sessionRef.controllerKey
+        state.configureForPreview(
+            phase: .ready,
+            projects: [project],
+            expandedProjects: [projectPath],
+            selectedProjectPath: projectPath,
+            selectedSessionKey: mainKey,
+            controllers: [mainKey: main]
+        )
+        state.registerSidecarControllerForTesting(sidecar, forMainKey: mainKey)
+
+        return (state, main, sidecar, mainKey, {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        })
+    }
+
+    // MARK: - AppSceneRouter (3 single-instance scenes)
+
+    func testAppSceneRouterSupportsAllThreeScenesAndExcludesSidecarFromMainLookup() {
+        let sidecarWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 600),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: true
+        )
+        sidecarWindow.identifier = NSUserInterfaceItemIdentifier(SidecarWindowScene.id)
+
+        let settingsWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 420),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: true
+        )
+        settingsWindow.identifier = NSUserInterfaceItemIdentifier(SettingsWindowScene.id)
+
+        let router = AppSceneRouter(windowsProvider: { [sidecarWindow, settingsWindow] })
+        var openedIDs: [String] = []
+        router.registerOpenWindowHandler { id in
+            openedIDs.append(id)
+        }
+
+        XCTAssertNil(router.findMainWindow(), "Sidecar and Settings windows must never be matched as MainWindow")
+        XCTAssertFalse(router.isMainWindowVisible)
+        XCTAssertFalse(router.isSidecarWindowVisible)
+
+        router.openSidecarWindow()
+        router.openSettings()
+        router.showMainWindow()
+
+        XCTAssertEqual(openedIDs, [SidecarWindowScene.id, SettingsWindowScene.id, MainWindowScene.id])
+    }
+
+    // MARK: - Sidecar Presentation & Zero-Restart Handoff
+
+    func testSidecarPopOutAndDockHandoffPreservesLiveControllerInstance() {
+        let router = AppSceneRouter(windowsProvider: { [] })
+        var openedIDs: [String] = []
+        router.registerOpenWindowHandler { id in
+            openedIDs.append(id)
+        }
+        let (state, _, sidecar, _, cleanup) = makeIsolatedStateWithMainAndSidecar(sceneRouter: router)
+        defer { cleanup() }
+
+        let initialID = ObjectIdentifier(sidecar)
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+
+        state.openSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        state.popOutSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .poppedOutWindow)
+        XCTAssertEqual(openedIDs.last, SidecarWindowScene.id)
+        XCTAssertEqual(
+            state.activeSidecarController.map(ObjectIdentifier.init),
+            initialID,
+            "Pop-out must hand off the exact live Sidecar controller without restarting it"
+        )
+
+        state.dockSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertEqual(openedIDs.last, MainWindowScene.id)
+        XCTAssertEqual(
+            state.activeSidecarController.map(ObjectIdentifier.init),
+            initialID,
+            "Docking back must preserve the same live Sidecar controller"
+        )
+
+        state.popOutSidecar()
+        state.handleSidecarWindowDidClose()
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+    }
+
+    // MARK: - Dual-Controller Isolation
+
+    func testDualControllerDraftKeysAndComposerInsertionAreIsolated() {
+        let (_, main, sidecar, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        XCTAssertFalse(main.isSidecar)
+        XCTAssertTrue(sidecar.isSidecar)
+        XCTAssertNotEqual(main.draftKey, sidecar.draftKey, "Sidecar draft key must be namespaced away from Main")
+
+        _ = main.appendBlockToComposerDraft("Main draft block")
+        XCTAssertEqual(main.composerPrefill, "Main draft block")
+        XCTAssertNil(sidecar.composerPrefill, "Writing to Main composer must not leak into Sidecar")
+
+        _ = sidecar.appendBlockToComposerDraft("Sidecar draft block")
+        XCTAssertEqual(sidecar.composerPrefill, "Sidecar draft block")
+        XCTAssertEqual(main.composerPrefill, "Main draft block", "Writing to Sidecar composer must not leak into Main")
+    }
+
+    // MARK: - Global Pending Annotation Pool & Dual Routing + Undo
+
+    func testGlobalAnnotationPoolRoutesToSidecarAndUndoesCleanly() async {
+        let (state, main, sidecar, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        main.addAnnotation(
+            source: .file(filePath: "PiCode/App/AppState.swift", startLine: 40, endLine: 48),
+            quote: "func openSidecar()",
+            body: "Verify focus restore behavior"
+        )
+        main.addAnnotation(
+            source: .terminal(workingDirectory: "/tmp/repo"),
+            quote: "fatal error: unexpectedly found nil",
+            body: "Explain root cause"
+        )
+        XCTAssertEqual(main.reviewAnnotations.count, 2)
+
+        let routedCount = await state.routePendingAnnotations(to: .sidecar, from: main)
+        XCTAssertEqual(routedCount, 2)
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertTrue(main.reviewAnnotations.isEmpty, "Consuming pool clears pending annotations")
+        XCTAssertNotNil(sidecar.composerPrefill)
+        XCTAssertTrue(sidecar.composerPrefill?.contains("PiCode/App/AppState.swift") == true)
+        XCTAssertTrue(sidecar.composerPrefill?.contains("Explain root cause") == true)
+        XCTAssertNil(main.composerPrefill, "Routing to Sidecar must not touch Main composer")
+
+        main.undoLastConsumedAnnotations()
+        XCTAssertEqual(main.reviewAnnotations.count, 2, "Undo must restore consumed annotations to pool")
+        XCTAssertNil(sidecar.composerPrefill, "Undo must revert Sidecar composer prefill")
+    }
+
+    func testSendSelectionQuotesDirectlyToSidecarOrMain() async {
+        let (state, main, sidecar, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let snapshot = TextSelectionSnapshot(
+            source: .toolOutput(itemID: "tool-1", toolName: "bash"),
+            selectedText: "xcodebuild: error: scheme not found",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+
+        await state.sendSelection(snapshot, note: "Why did this happen?", to: .sidecar)
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertTrue(sidecar.composerPrefill?.contains("bash") == true)
+        XCTAssertTrue(sidecar.composerPrefill?.contains("Why did this happen?") == true)
+        XCTAssertNil(main.composerPrefill)
+
+        await state.sendSelection(snapshot, note: "Fix in build script", to: .main)
+        XCTAssertTrue(main.composerPrefill?.contains("Fix in build script") == true)
+    }
+
+    func testSendSidecarConclusionToMainInsertsFormattedReply() {
+        let (state, main, sidecar, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let replyItem = TranscriptItem(
+            id: "sidecar-reply-1",
+            kind: .assistant,
+            text: "Use `SidecarWindowScene.id` in `AppSceneRouter` so `findMainWindow()` ignores it.",
+            isStreaming: false,
+            timestamp: Date()
+        )
+        sidecar.configureForPreview(
+            sessionName: "Sidecar",
+            sessionId: "stage4-sidecar-1",
+            connection: .connected,
+            items: [replyItem]
+        )
+
+        state.sendSidecarConclusionToMain()
+        XCTAssertNotNil(main.composerPrefill)
+        XCTAssertTrue(main.composerPrefill?.contains("SidecarWindowScene.id") == true)
+    }
+
+    // MARK: - Selection Action Panel Geometry & Accessibility
+
+    func testSelectionActionPanelFrameFlipsBelowNearTopAndClampsHorizontally() {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let panelSize = CGSize(width: 240, height: 34)
+
+        // Plenty of room above -> place above anchor
+        let midAnchor = NSRect(x: 600, y: 400, width: 120, height: 20)
+        let aboveFrame = SelectionActionPanelController.panelFrame(
+            relativeTo: midAnchor,
+            visibleScreenFrame: screen,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(aboveFrame.minY, midAnchor.maxY + SelectionActionPanelController.anchorGap)
+        XCTAssertEqual(aboveFrame.midX, midAnchor.midX, accuracy: 0.5)
+
+        // Near top edge -> flip below anchor
+        let topAnchor = NSRect(x: 600, y: 875, width: 120, height: 20)
+        let belowFrame = SelectionActionPanelController.panelFrame(
+            relativeTo: topAnchor,
+            visibleScreenFrame: screen,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(
+            belowFrame.maxY,
+            topAnchor.minY - SelectionActionPanelController.anchorGap,
+            accuracy: 0.5
+        )
+
+        // Near left edge -> clamp inside screen with margin
+        let leftAnchor = NSRect(x: 4, y: 400, width: 20, height: 20)
+        let clampedFrame = SelectionActionPanelController.panelFrame(
+            relativeTo: leftAnchor,
+            visibleScreenFrame: screen,
+            panelSize: panelSize
+        )
+        XCTAssertGreaterThanOrEqual(clampedFrame.minX, screen.minX + 6)
+    }
+
+    func testSelectionActionPanelRespectsReduceTransparency() {
+        XCTAssertTrue(SelectionActionPanelController.usesGlassEffect(reduceTransparency: false))
+        XCTAssertFalse(SelectionActionPanelController.usesGlassEffect(reduceTransparency: true))
+        XCTAssertEqual(SelectionActionPanelController.backdropKind(reduceTransparency: false), .glass)
+        XCTAssertEqual(SelectionActionPanelController.backdropKind(reduceTransparency: true), .solidFallback)
+    }
+
+    // MARK: - Editable Responder Exclusion & Shortcuts Discovery
+
+    func testAnnotationSurfaceRegistryExcludesEditableRespondersOnly() {
+        let editableTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
+        editableTextView.isEditable = true
+        XCTAssertTrue(AnnotationSurfaceRegistry.isExcludedEditableResponder(editableTextView))
+
+        let readOnlyTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
+        readOnlyTextView.isEditable = false
+        XCTAssertFalse(AnnotationSurfaceRegistry.isExcludedEditableResponder(readOnlyTextView))
+
+        let editableField = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        editableField.isEditable = true
+        XCTAssertTrue(AnnotationSurfaceRegistry.isExcludedEditableResponder(editableField))
+
+        let plainView = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        XCTAssertFalse(AnnotationSurfaceRegistry.isExcludedEditableResponder(plainView))
+    }
+
+    func testShortcutsSettingsIncludesStage4SidecarShortcuts() {
+        let commands = ShortcutsSettingsView.inAppShortcutCommands
+        XCTAssertTrue(commands.contains(.toggleSidecar))
+        XCTAssertTrue(commands.contains(.askSidecar))
+        XCTAssertEqual(PaletteCommand.toggleSidecar.shortcutHint, "⌥⌘L")
+        XCTAssertEqual(PaletteCommand.askSidecar.shortcutHint, "⇧⌘L")
+    }
+}
