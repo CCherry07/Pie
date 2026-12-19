@@ -121,6 +121,63 @@ struct TerminalPanel: View {
         }
     }
 
+    private var detectedDevURLs: [URL] {
+        state.browserSessions.detectedDevURLs(forSessionKey: sessionKey)
+    }
+
+    @ViewBuilder
+    private var detectedServerPreviewChip: some View {
+        if detectedDevURLs.count == 1, let onlyURL = detectedDevURLs.first {
+            Button {
+                state.openWebURL(onlyURL, forceBuiltIn: true)
+            } label: {
+                HStack(spacing: 4) {
+                    HugeIcon(name: "globe", size: 11)
+                    Text(verbatim: LocalDevURLDetector.compactLabel(for: onlyURL))
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                }
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(Color.accentColor.opacity(0.28), lineWidth: 0.5)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Preview \(onlyURL.absoluteString) in Browser panel")
+        } else if detectedDevURLs.count > 1, let latest = detectedDevURLs.first {
+            Menu {
+                ForEach(detectedDevURLs, id: \.absoluteString) { url in
+                    Button {
+                        state.openWebURL(url, forceBuiltIn: true)
+                    } label: {
+                        Label(verbatim: url.absoluteString, huge: "globe")
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    HugeIcon(name: "globe", size: 11)
+                    Text(verbatim: "\(LocalDevURLDetector.compactLabel(for: latest)) +\(detectedDevURLs.count - 1)")
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                }
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(Color.accentColor.opacity(0.28), lineWidth: 0.5)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Preview detected local dev servers in Browser panel")
+        }
+    }
+
     // MARK: - Top bar
 
     private var topBar: some View {
@@ -154,6 +211,10 @@ struct TerminalPanel: View {
             }
 
             Spacer(minLength: 4)
+
+            if state.preferences.detectTerminalDevServerURLs {
+                detectedServerPreviewChip
+            }
 
             if state.terminalPanelMode == .shell {
                 Button(action: restartShell) {

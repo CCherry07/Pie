@@ -61,6 +61,8 @@ final class PiSessionController {
     var onAgentFailed: ((String) -> Void)?
     /// Called when an extension presents an interactive dialog awaiting user input.
     var onExtensionDialog: ((ExtensionDialog) -> Void)?
+    /// Called when a `bash` tool emits a local development server URL.
+    var onDetectedLocalURLs: (([URL]) -> Void)?
     var onSessionForked: (() -> Void)?
     var onLegacyV3Blocked: ((String) -> Void)?
     /// Called whenever Pi reports a persisted `.jsonl` path for this session.
@@ -1925,6 +1927,12 @@ final class PiSessionController {
             }
             toolRuntime[toolCallId] = runtime
             ensureLiveToolCall(id: toolCallId, name: toolName, arguments: nil)
+            if toolName.lowercased() == "bash", let output = runtime.output, !output.isEmpty {
+                let detected = LocalDevURLDetector.extractURLs(from: output)
+                if !detected.isEmpty {
+                    onDetectedLocalURLs?(detected)
+                }
+            }
             scheduleRecompose()
 
         case .toolExecutionEnd(let toolCallId, let toolName, let result, let isError):
@@ -1941,6 +1949,12 @@ final class PiSessionController {
             }
             toolRuntime[toolCallId] = runtime
             ensureLiveToolCall(id: toolCallId, name: toolName, arguments: nil)
+            if toolName.lowercased() == "bash", let output = runtime.output, !output.isEmpty {
+                let detected = LocalDevURLDetector.extractURLs(from: output)
+                if !detected.isEmpty {
+                    onDetectedLocalURLs?(detected)
+                }
+            }
             recomposeItems()
             if Self.fileModifyingToolNames.contains(toolName.lowercased()) {
                 checkExternalChangesForProjectBuffers(touchedPath: toolFilePath(for: toolCallId))

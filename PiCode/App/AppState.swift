@@ -2619,6 +2619,13 @@ final class AppState {
                 turnDuration: nil
             )
         }
+        controller.onDetectedLocalURLs = { [weak self, weak controller] urls in
+            guard let self, let controller, self.preferences.detectTerminalDevServerURLs else { return }
+            let key = self.controllers.first(where: { $0.value === controller })?.key
+                ?? controller.sessionFile.map(AppState.key(forSessionPath:))
+                ?? controller.draftKey
+            self.browserSessions.recordDetectedDevURLs(urls, forSessionKey: key)
+        }
     }
 
     /// A chat message completed. The badge is only useful when the user is looking
@@ -2727,6 +2734,13 @@ final class AppState {
         }
         browserSessions.onContextMenuAction = { [weak self] tabID, action in
             self?.handleBrowserContextMenuAction(tabID: tabID, action: action)
+        }
+        terminalSessions.onOpenWebURL = { [weak self] url in
+            self?.openWebURL(url)
+        }
+        terminalSessions.onDetectedLocalURLs = { [weak self] sessionKey, urls in
+            guard let self, self.preferences.detectTerminalDevServerURLs else { return }
+            self.browserSessions.recordDetectedDevURLs(urls, forSessionKey: sessionKey)
         }
     }
 

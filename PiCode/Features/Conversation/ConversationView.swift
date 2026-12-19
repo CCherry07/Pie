@@ -198,6 +198,9 @@ struct ConversationView: View {
             .environment(\.piCodeOpenFile, PiCodeOpenFileAction(identity: ObjectIdentifier(controller)) { path, line in
                 state.openInInspector(path: resolve(path), line: line)
             })
+            .environment(\.piCodeOpenWebURL, PiCodeOpenWebURLAction(identity: ObjectIdentifier(controller)) { url in
+                state.openWebURL(url)
+            })
             .environment(\.piCodeOpenChange, PiCodeOpenChangeAction(identity: ObjectIdentifier(controller)) { path in
                 state.openInChanges(path: resolve(path))
             })

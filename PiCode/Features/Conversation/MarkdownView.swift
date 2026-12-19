@@ -206,22 +206,62 @@ extension EnvironmentValues {
     }
 }
 
+struct PiCodeOpenWebURLAction: Equatable, Sendable {
+    var identity: PiCodeActionIdentity
+    var handler: @MainActor @Sendable (URL) -> Void
+
+    init(identity: PiCodeActionIdentity = .unique(UUID()),
+         handler: @escaping @MainActor @Sendable (URL) -> Void) {
+        self.identity = identity
+        self.handler = handler
+    }
+
+    init(identity: ObjectIdentifier,
+         handler: @escaping @MainActor @Sendable (URL) -> Void) {
+        self.identity = .object(identity)
+        self.handler = handler
+    }
+
+    static func == (lhs: PiCodeOpenWebURLAction, rhs: PiCodeOpenWebURLAction) -> Bool {
+        lhs.identity == rhs.identity
+    }
+
+    @MainActor
+    func callAsFunction(_ url: URL) {
+        handler(url)
+    }
+
+    static let fallbackExternal = PiCodeOpenWebURLAction(identity: .disabled) { url in
+        WorkspaceLauncher.openWebURL(url.absoluteString)
+    }
+}
+
+private struct PiCodeOpenWebURLKey: EnvironmentKey {
+    static let defaultValue = PiCodeOpenWebURLAction.fallbackExternal
+}
+
 extension EnvironmentValues {
     var piCodeOpenFile: PiCodeOpenFileAction {
         get { self[PiCodeOpenFileKey.self] }
         set { self[PiCodeOpenFileKey.self] = newValue }
     }
+
+    var piCodeOpenWebURL: PiCodeOpenWebURLAction {
+        get { self[PiCodeOpenWebURLKey.self] }
+        set { self[PiCodeOpenWebURLKey.self] = newValue }
+    }
 }
 
-/// Routes `picode://` links to the file handler and everything else through the
-/// normal, scheme-checked open path.
+/// Routes `picode://` links to the file handler and http(s) links through the
+/// app's browser link-routing policy (falling back to the system browser).
 struct PiCodeLinkHandler: ViewModifier {
     @Environment(\.piCodeOpenFile) private var openFile
+    @Environment(\.piCodeOpenWebURL) private var openWebURL
 
     func body(content: Content) -> some View {
         content.environment(\.openURL, OpenURLAction { url in
             guard url.scheme == "picode" else {
-                WorkspaceLauncher.openWebURL(url.absoluteString)
+                openWebURL(url)
                 return .handled
             }
             let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
