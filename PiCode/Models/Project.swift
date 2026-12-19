@@ -140,6 +140,46 @@ struct Attachment: Identifiable, Equatable {
     /// Extracted text content, only for `.text`.
     var textContent: String?
     var error: String?
+    /// True when this attachment came from folding a large text paste.
+    var isPastedSnippet: Bool = false
+    /// Line count for folded pasted text snippets.
+    var lineCount: Int? = nil
+
+    /// Counts lines in `text`, normalizing a single trailing newline so
+    /// 20-line snippets copied with a trailing `\n` still count as 20 lines.
+    static func lineCount(in text: String) -> Int {
+        guard !text.isEmpty else { return 0 }
+        var count = 1
+        var previousWasNewline = false
+        for character in text {
+            if character.isNewline {
+                count += 1
+                previousWasNewline = true
+            } else {
+                previousWasNewline = false
+            }
+        }
+        if previousWasNewline {
+            count -= 1
+        }
+        return count
+    }
+
+    /// Creates a folded text-snippet attachment for a large pasteboard text payload.
+    static func pastedSnippet(text: String, index: Int) -> Attachment {
+        Attachment(
+            kind: .text,
+            fileName: "pasted-text-\(index).txt",
+            mimeType: "text/plain",
+            byteSize: text.utf8.count,
+            path: nil,
+            imageData: nil,
+            textContent: text,
+            error: nil,
+            isPastedSnippet: true,
+            lineCount: lineCount(in: text)
+        )
+    }
 
     var systemImage: String {
         switch kind {
@@ -161,9 +201,30 @@ struct Attachment: Identifiable, Equatable {
     /// Text attachments become part of the prompt body.
     var promptSnippet: String? {
         guard kind == .text else { return nil }
-        let header = path.map { "@\($0)" } ?? fileName
         let body = textContent ?? ""
+        if isPastedSnippet {
+            let lines = lineCount ?? Self.lineCount(in: body)
+            let header = lines == 1 ? "Pasted text (1 line)" : "Pasted text (\(lines) lines)"
+            let fence = Self.markdownFence(for: body)
+            let separator = body.isEmpty || body.hasSuffix("\n") ? "" : "\n"
+            return "\(header)\n\(fence)\n\(body)\(separator)\(fence)"
+        }
+        let header = path.map { "@\($0)" } ?? fileName
         return "\(header)\n```\n\(body)\n```"
+    }
+
+    private static func markdownFence(for text: String) -> String {
+        var longestRun = 0
+        var currentRun = 0
+        for character in text {
+            if character == "`" {
+                currentRun += 1
+                if currentRun > longestRun { longestRun = currentRun }
+            } else {
+                currentRun = 0
+            }
+        }
+        return String(repeating: "`", count: max(3, longestRun + 1))
     }
 }
 

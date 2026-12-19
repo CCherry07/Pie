@@ -2923,6 +2923,16 @@
         }
       }
     },
+    "Expand into editor": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开回输入框"
+          }
+        }
+      }
+    },
     "Export Session as HTML…": {
       "localizations": {
         "zh-Hans": {
@@ -4959,6 +4969,26 @@
         }
       }
     },
+    "Pasted text · %lld lines": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴文本 · %lld 行"
+          }
+        }
+      }
+    },
+    "Pasted text · 1 line": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴文本 · 1 行"
+          }
+        }
+      }
+    },
     "Path": {
       "localizations": {
         "zh-Hans": {
@@ -5435,6 +5465,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "预设"
+          }
+        }
+      }
+    },
+    "Preview pasted text": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览粘贴文本"
           }
         }
       }

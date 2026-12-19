@@ -13,9 +13,17 @@ import SwiftUI
 
 @main
 struct PiCodeApp: App {
-    @State private var state = AppState()
+    @State private var state: AppState?
+
+    private static let isRunningUnitTests =
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     init() {
+        if Self.isRunningUnitTests {
+            _state = State(initialValue: nil)
+            return
+        }
+        _state = State(initialValue: AppState())
         #if DEBUG
         DebugSnapshot.scheduleIfRequested()
         DebugScrollBench.scheduleIfRequested()
@@ -24,10 +32,14 @@ struct PiCodeApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(state: state)
-                .frame(minWidth: 900, minHeight: 560)
-                .preferredColorScheme(state.preferences.appearance.colorScheme)
-                .environment(\.locale, state.preferences.effectiveLocale)
+            if let state {
+                RootView(state: state)
+                    .frame(minWidth: 900, minHeight: 560)
+                    .preferredColorScheme(state.preferences.appearance.colorScheme)
+                    .environment(\.locale, state.preferences.effectiveLocale)
+            } else {
+                EmptyView()
+            }
         }
         // The content column draws its own header, so the window draws no title
         // bar or toolbar above it: the content runs to the top of the window and
@@ -36,7 +48,11 @@ struct PiCodeApp: App {
         // The unified row places the traffic lights and the system sidebar
         // toggle on the project title's vertical centre.
         .windowToolbarStyle(.unifiedCompact)
-        .commands { PiCodeCommands(state: state) }
+        .commands {
+            if let state {
+                PiCodeCommands(state: state)
+            }
+        }
     }
 }
 

@@ -666,13 +666,11 @@ final class ComposerSTTextView: STTextView {
             .intersection(.deviceIndependentFlagsMask)
             .subtracting([.capsLock, .numericPad, .function])
         if modifiers == [.command] {
-            if handlePaste(forcePlainText: false) {
-                return true
-            }
+            paste(nil)
+            return true
         } else if modifiers == [.command, .option, .shift] {
-            if handlePaste(forcePlainText: true) {
-                return true
-            }
+            pasteAsPlainText(nil)
+            return true
         }
 
         return super.performKeyEquivalent(with: event)
@@ -700,7 +698,7 @@ final class ComposerSTTextView: STTextView {
         return onPastePayload(payload)
     }
 
-    private static func makePastePayload(from pasteboard: NSPasteboard, forcePlainText: Bool) -> ComposerPastePayload {
+    static func makePastePayload(from pasteboard: NSPasteboard, forcePlainText: Bool) -> ComposerPastePayload {
         let fileURLs = (pasteboard.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]

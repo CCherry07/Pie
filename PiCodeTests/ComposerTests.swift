@@ -1,0 +1,582 @@
+//
+//  ComposerTests.swift
+//  PiCodeTests
+//
+//  Automated verification for Composer key/IME arbitration, UTF-16 trigger
+//  scanning, TextKit 2 ephemeral token highlighting, caret-anchored completion
+//  panel positioning, smart paste folding, and plain-text paste bypass.
+//
+
+import AppKit
+import XCTest
+@testable import Pie
+
+@MainActor
+final class ComposerTests: XCTestCase {
+
+    // MARK: - 1. Key arbitration matrix
+
+    func testKeyArbitrationMatrix() {
+        let modes: [PreferencesStore.SendKey] = [.returnKey, .commandReturn]
+
+        for mode in modes {
+            let plainReturnExpected: ComposerKeyAction = (mode == .returnKey) ? .send : .insertNewline
+            let cmdReturnExpected: ComposerKeyAction = (mode == .returnKey) ? .insertNewline : .send
+
+            // Suggestions closed, no active IME composition.
+            XCTAssertEqual(
+                ComposerKeyArbitrator.resolve(
+                    key: ComposerKeyEvent(key: .returnKey),
+                    hasMarkedText: false,
+                    suggestionsActive: false,
+                    sendKey: mode
+                ),
+                plainReturnExpected,
+                "Plain Return in \(mode)"
+            )
+            XCTAssertEqual(
+                ComposerKeyArbitrator.resolve(
+                    key: ComposerKeyEvent(key: .returnKey, modifiers: [.shift]),
+                    hasMarkedText: false,
+                    suggestionsActive: false,
+                    sendKey: mode
+                ),
+                .insertNewline,
+                "Shift+Return in \(mode)"
+            )
+            XCTAssertEqual(
+                ComposerKeyArbitrator.resolve(
+                    key: ComposerKeyEvent(key: .returnKey, modifiers: [.option]),
+                    hasMarkedText: false,
+                    suggestionsActive: false,
+                    sendKey: mode
+                ),
+                .followUp,
+                "Option+Return in \(mode)"
+            )
+            XCTAssertEqual(
+                ComposerKeyArbitrator.resolve(
+                    key: ComposerKeyEvent(key: .returnKey, modifiers: [.option, .shift]),
+                    hasMarkedText: false,
+                    suggestionsActive: false,
+                    sendKey: mode
+                ),
+                .followUp,
+                "Option+Shift+Return in \(mode)"
+            )
+            XCTAssertEqual(
+                ComposerKeyArbitrator.resolve(
+                    key: ComposerKeyEvent(key: .returnKey, modifiers: [.command]),
+                    hasMarkedText: false,
+                    suggestionsActive: false,
+                    sendKey: mode
+                ),
+                cmdReturnExpected,
+                "Command+Return in \(mode)"
+            )
+            XCTAssertEqual(
+                ComposerKeyArbitrator.resolve(
+                    key: ComposerKeyEvent(key: .escape),
+                    hasMarkedText: false,
+                    suggestionsActive: false,
+                    sendKey: mode
+                ),
+                .escape,
+                "Escape in \(mode)"
+            )
+            for key: ComposerKeyEvent.Key in [.tab, .upArrow, .downArrow, .other] {
+                XCTAssertEqual(
+                    ComposerKeyArbitrator.resolve(
+                        key: ComposerKeyEvent(key: key),
+                        hasMarkedText: false,
+                        suggestionsActive: false,
+                        sendKey: mode
+                    ),
+                    .passThrough,
+                    "\(key) with suggestions closed in \(mode)"
+                )
+            }
+
+            // Suggestions open, no active IME composition.
+            for modifiers: ComposerKeyEvent.Modifiers in [[], [.shift], [.option], [.command]] {
+                XCTAssertEqual(
+                    ComposerKeyArbitrator.resolve(
+                        key: ComposerKeyEvent(key: .returnKey, modifiers: modifiers),
+                        hasMarkedText: false,
+                        suggestionsActive: true,
+                        sendKey: mode
+                    ),
+                    .acceptSuggestion,
+                    "Return (\(modifiers)) accepts suggestion in \(mode)"
+                )
+            }
+            XCTAssertEqual(
+                ComposerKeyArbitrator.resolve(
+                    key: ComposerKeyEvent(key: .tab),
+                    hasMarkedText: false,
+                    suggestionsActive: true,
+                    sendKey: mode
+                ),
+                .acceptSuggestion,
+                "Tab accepts suggestion in \(mode)"
+            )
+            XCTAssertEqual(
+                ComposerKeyArbitrator.resolve(
+                    key: ComposerKeyEvent(key: .upArrow),
+                    hasMarkedText: false,
+                    suggestionsActive: true,
+                    sendKey: mode
+                ),
+                .moveSuggestion(-1),
+                "UpArrow moves selection up in \(mode)"
+            )
+            XCTAssertEqual(
+                ComposerKeyArbitrator.resolve(
+                    key: ComposerKeyEvent(key: .downArrow),
+                    hasMarkedText: false,
+                    suggestionsActive: true,
+                    sendKey: mode
+                ),
+                .moveSuggestion(1),
+                "DownArrow moves selection down in \(mode)"
+            )
+            XCTAssertEqual(
+                ComposerKeyArbitrator.resolve(
+                    key: ComposerKeyEvent(key: .escape),
+                    hasMarkedText: false,
+                    suggestionsActive: true,
+                    sendKey: mode
+                ),
+                .dismissSuggestions,
+                "Escape dismisses suggestions in \(mode)"
+            )
+            XCTAssertEqual(
+                ComposerKeyArbitrator.resolve(
+                    key: ComposerKeyEvent(key: .other),
+                    hasMarkedText: false,
+                    suggestionsActive: true,
+                    sendKey: mode
+                ),
+                .passThrough,
+                "Other key passes through while suggestions active in \(mode)"
+            )
+        }
+    }
+
+    // MARK: - 2. IME marked text preemption (Review Focus #3)
+
+    func testIMEMarkedTextPreemptsSendAndSuggestion() {
+        let keys: [ComposerKeyEvent.Key] = [.returnKey, .tab, .upArrow, .downArrow, .escape, .other]
+        let modifierSets: [ComposerKeyEvent.Modifiers] = [[], [.shift], [.option], [.command]]
+        let modes: [PreferencesStore.SendKey] = [.returnKey, .commandReturn]
+
+        for mode in modes {
+            for suggestionsActive in [false, true] {
+                for key in keys {
+                    for modifiers in modifierSets {
+                        let action = ComposerKeyArbitrator.resolve(
+                            key: ComposerKeyEvent(key: key, modifiers: modifiers),
+                            hasMarkedText: true,
+                            suggestionsActive: suggestionsActive,
+                            sendKey: mode
+                        )
+                        XCTAssertEqual(
+                            action,
+                            .passThrough,
+                            "IME marked text must pass through for \(key)/\(modifiers) (suggestions=\(suggestionsActive), mode=\(mode))"
+                        )
+                    }
+                }
+            }
+        }
+
+        // Real STTextView runtime verification: active marked text blocks doCommand interception.
+        let (_, textView, window) = makeHostedTextView()
+        defer { window.close() }
+
+        var firedActions: [ComposerKeyAction] = []
+        textView.isSuggestionsActive = true
+        textView.onKeyAction = { firedActions.append($0) }
+        let selectors: [Selector] = [
+            #selector(NSResponder.insertNewline(_:)),
+            #selector(NSResponder.insertTab(_:)),
+            #selector(NSResponder.moveUp(_:)),
+            #selector(NSResponder.moveDown(_:)),
+            #selector(NSResponder.cancelOperation(_:)),
+        ]
+        for selector in selectors {
+            textView.setMarkedText(
+                "nihao",
+                selectedRange: NSRange(location: 5, length: 0),
+                replacementRange: .notFound
+            )
+            XCTAssertTrue(textView.hasMarkedText(), "Expected marked text before \(selector)")
+            textView.doCommand(by: selector)
+            textView.unmarkText()
+        }
+
+        XCTAssertTrue(firedActions.isEmpty, "Active IME composition must not emit key actions, got \(firedActions)")
+    }
+
+    // MARK: - 3. Mid-text multiline @ trigger & non-mutating highlight plugin (Review Focus #4 & #5)
+
+    func testTriggerScannerMidTextAndHighlightNonMutation() {
+        // Multiline mid-text @ trigger ignores earlier @old.swift and trailing text.
+        let multiline = "@old.swift\nCheck @new and keep trailing"
+        let caretAfterNew = ("@old.swift\nCheck @new" as NSString).length
+        let expectedAtStart = ("@old.swift\nCheck " as NSString).length
+        XCTAssertEqual(
+            ComposerTriggerScanner.activeTrigger(in: multiline, caretUTF16Offset: caretAfterNew),
+            .file(query: "new", replaceRange: NSRange(location: expectedAtStart, length: 4))
+        )
+
+        // UTF-16 offset safety with CJK and emoji.
+        let unicodeText = "你好 😀 @src"
+        let unicodeAtStart = ("你好 😀 " as NSString).length
+        XCTAssertEqual(
+            ComposerTriggerScanner.activeTrigger(in: unicodeText, caretUTF16Offset: (unicodeText as NSString).length),
+            .file(query: "src", replaceRange: NSRange(location: unicodeAtStart, length: 4))
+        )
+
+        // Leading slash command vs mid-line slash vs email.
+        XCTAssertEqual(
+            ComposerTriggerScanner.activeTrigger(in: "/rev", caretUTF16Offset: 4),
+            .command(query: "rev", replaceRange: NSRange(location: 0, length: 4))
+        )
+        XCTAssertNil(ComposerTriggerScanner.activeTrigger(in: "/rev next", caretUTF16Offset: 9))
+        XCTAssertNil(ComposerTriggerScanner.activeTrigger(in: "contact foo@bar.com", caretUTF16Offset: 19))
+
+        // highlightTokens exact matching and exclusions.
+        let tokenSample = "/review @README.md contact foo@bar.com /notcmd @\n@Sources/App.swift"
+        let matches = ComposerTriggerScanner.highlightTokens(in: tokenSample)
+        let nsSample = tokenSample as NSString
+        XCTAssertEqual(matches.count, 3)
+        XCTAssertEqual(matches[0].kind, .command)
+        XCTAssertEqual(nsSample.substring(with: matches[0].utf16Range), "/review")
+        XCTAssertEqual(matches[1].kind, .fileMention)
+        XCTAssertEqual(nsSample.substring(with: matches[1].utf16Range), "@README.md")
+        XCTAssertEqual(matches[2].kind, .fileMention)
+        XCTAssertEqual(nsSample.substring(with: matches[2].utf16Range), "@Sources/App.swift")
+
+        // Real STTextView runtime verification with ComposerTokenHighlightPlugin.
+        let (_, textView, window) = makeHostedTextView()
+        defer { window.close() }
+
+        let plugin = ComposerTokenHighlightPlugin()
+        textView.addPlugin(plugin)
+        textView.undoManager?.removeAllActions()
+
+        let sample = "/review @README.md contact foo@bar.com"
+        textView.insertText(sample, replacementRange: NSRange(location: 0, length: 0))
+
+        XCTAssertEqual(textView.text, sample)
+        XCTAssertEqual(textView.textContentStorage.attributedString?.string, sample)
+
+        // textContentStorage must stay free of plugin token attributes (no backgroundColor,
+        // and uniform foregroundColor across the whole string).
+        let storageString = textView.textContentStorage.attributedString
+        if let storageString {
+            let fullRange = NSRange(location: 0, length: storageString.length)
+            var backgroundRuns = 0
+            storageString.enumerateAttribute(.backgroundColor, in: fullRange) { value, _, _ in
+                if value != nil { backgroundRuns += 1 }
+            }
+            XCTAssertEqual(backgroundRuns, 0, "Plugin must not write backgroundColor into textContentStorage")
+
+            var foregroundValues: [NSColor?] = []
+            storageString.enumerateAttribute(.foregroundColor, in: fullRange) { value, _, _ in
+                foregroundValues.append(value as? NSColor)
+            }
+            XCTAssertLessThanOrEqual(
+                foregroundValues.count,
+                1,
+                "Plugin must not split textContentStorage foregroundColor into token runs"
+            )
+        } else {
+            XCTFail("Expected textContentStorage.attributedString to be available")
+        }
+
+        // Ephemeral rendering attributes must be applied on textLayoutManager for tokens only.
+        let tcm = textView.textContentManager
+        let tlm = textView.textLayoutManager
+        var backgroundRanges: [NSRange] = []
+        tlm.enumerateRenderingAttributes(from: tcm.documentRange.location, reverse: false) { _, attributes, range in
+            if attributes[.backgroundColor] != nil {
+                backgroundRanges.append(NSRange(range, in: tcm))
+            }
+            return true
+        }
+        let highlightedSubstrings = backgroundRanges.map { (sample as NSString).substring(with: $0) }
+        XCTAssertEqual(highlightedSubstrings, ["/review", "@README.md"])
+
+        // Copied pasteboard representation must remain plain text with no highlight background.
+        let tempPasteboard = NSPasteboard(name: NSPasteboard.Name("picode.composer.tests.\(UUID().uuidString)"))
+        defer { tempPasteboard.releaseGlobally() }
+        textView.textSelection = NSRange(location: 0, length: (sample as NSString).length)
+        XCTAssertTrue(textView.writeSelection(to: tempPasteboard, types: [.rtf, .string]))
+        XCTAssertEqual(tempPasteboard.string(forType: .string), sample)
+        if let rtfData = tempPasteboard.data(forType: .rtf),
+           let copiedAttributed = NSAttributedString(rtf: rtfData, documentAttributes: nil) {
+            var copiedBackgroundRuns = 0
+            copiedAttributed.enumerateAttribute(
+                .backgroundColor,
+                in: NSRange(location: 0, length: copiedAttributed.length)
+            ) { value, _, _ in
+                if value != nil { copiedBackgroundRuns += 1 }
+            }
+            XCTAssertEqual(copiedBackgroundRuns, 0, "Copied RTF must not carry token highlight backgrounds")
+        }
+
+        // Single undo reverts inserted text cleanly with zero stray attribute-only steps.
+        textView.undoManager?.undo()
+        XCTAssertEqual(textView.text ?? "", "", "One undo step should revert the inserted text completely")
+        textView.undoManager?.redo()
+        XCTAssertEqual(textView.text ?? "", sample, "One redo step should restore the inserted text")
+    }
+
+    // MARK: - 4. Completion panel positioning (flip above/below & horizontal clamp)
+
+    func testCompletionPanelPositioningFlipAndClamp() {
+        let windowFrame = NSRect(x: 100, y: 100, width: 800, height: 600)
+        let screenFrame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let panelSize = CGSize(width: 380, height: 200)
+        let gap = ComposerCompletionPanelController.caretGap
+
+        // Sufficient space above: opens above caret.
+        let lowCaret = NSRect(x: 240, y: 150, width: 2, height: 18)
+        let aboveFrame = ComposerCompletionPanelController.panelFrame(
+            relativeTo: lowCaret,
+            windowFrame: windowFrame,
+            visibleScreenFrame: screenFrame,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(aboveFrame.origin.y, lowCaret.maxY + gap, accuracy: 0.5)
+        XCTAssertEqual(aboveFrame.origin.x, lowCaret.minX, accuracy: 0.5)
+        XCTAssertEqual(aboveFrame.size, panelSize)
+
+        // Insufficient space above: flips below caret.
+        let highCaret = NSRect(x: 240, y: 620, width: 2, height: 18)
+        let belowFrame = ComposerCompletionPanelController.panelFrame(
+            relativeTo: highCaret,
+            windowFrame: windowFrame,
+            visibleScreenFrame: screenFrame,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(belowFrame.origin.y, highCaret.minY - gap - panelSize.height, accuracy: 0.5)
+        XCTAssertEqual(belowFrame.origin.x, highCaret.minX, accuracy: 0.5)
+
+        // Right edge overflow: clamps inside windowFrame.maxX.
+        let rightCaret = NSRect(x: 780, y: 150, width: 2, height: 18)
+        let clampedRight = ComposerCompletionPanelController.panelFrame(
+            relativeTo: rightCaret,
+            windowFrame: windowFrame,
+            visibleScreenFrame: screenFrame,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(clampedRight.maxX, windowFrame.maxX, accuracy: 0.5)
+
+        // Left edge overflow: clamps inside windowFrame.minX.
+        let leftCaret = NSRect(x: 40, y: 150, width: 2, height: 18)
+        let clampedLeft = ComposerCompletionPanelController.panelFrame(
+            relativeTo: leftCaret,
+            windowFrame: windowFrame,
+            visibleScreenFrame: screenFrame,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(clampedLeft.minX, windowFrame.minX, accuracy: 0.5)
+    }
+
+    // MARK: - 5. Smart paste folding & plain-text bypass (Review Focus #5)
+
+    func testPasteHandlerFoldingAndPlainTextBypass() throws {
+        XCTAssertEqual(ComposerPasteHandler.foldLineThreshold, 20)
+        XCTAssertEqual(ComposerPasteHandler.foldCharThreshold, 2000)
+
+        // Exact line thresholds (both without and with trailing newline).
+        let lines20 = (1...20).map { "line \($0)" }.joined(separator: "\n")
+        let lines20Trailing = lines20 + "\n"
+        let lines21 = (1...21).map { "line \($0)" }.joined(separator: "\n")
+        let lines21Trailing = lines21 + "\n"
+        let lines25 = (1...25).map { "line \($0)" }.joined(separator: "\n")
+
+        XCTAssertEqual(
+            ComposerPasteHandler.classify(fileURLs: [], imageData: nil, plainText: lines20, forcePlainText: false),
+            .fallbackToDefault
+        )
+        XCTAssertEqual(
+            ComposerPasteHandler.classify(fileURLs: [], imageData: nil, plainText: lines20Trailing, forcePlainText: false),
+            .fallbackToDefault
+        )
+        XCTAssertEqual(
+            ComposerPasteHandler.classify(fileURLs: [], imageData: nil, plainText: lines21, forcePlainText: false),
+            .foldTextSnippet(text: lines21, lineCount: 21, charCount: lines21.count)
+        )
+        XCTAssertEqual(
+            ComposerPasteHandler.classify(fileURLs: [], imageData: nil, plainText: lines21Trailing, forcePlainText: false),
+            .foldTextSnippet(text: lines21Trailing, lineCount: 21, charCount: lines21Trailing.count)
+        )
+
+        // Exact character thresholds.
+        let chars2000 = String(repeating: "a", count: 2000)
+        let chars2001 = String(repeating: "a", count: 2001)
+        XCTAssertEqual(
+            ComposerPasteHandler.classify(fileURLs: [], imageData: nil, plainText: chars2000, forcePlainText: false),
+            .fallbackToDefault
+        )
+        XCTAssertEqual(
+            ComposerPasteHandler.classify(fileURLs: [], imageData: nil, plainText: chars2001, forcePlainText: false),
+            .foldTextSnippet(text: chars2001, lineCount: 1, charCount: 2001)
+        )
+
+        // Option+Shift+Command+V (forcePlainText == true) bypasses folding and attachments.
+        let sampleURL = URL(fileURLWithPath: "/tmp/example.txt")
+        let pngData = try makeSolidImageData(type: .png)
+        let tiffData = try makeSolidImageData(type: .tiff)
+
+        XCTAssertEqual(
+            ComposerPasteHandler.classify(
+                fileURLs: [sampleURL],
+                imageData: pngData,
+                plainText: lines25,
+                forcePlainText: true
+            ),
+            .insertPlainText(lines25)
+        )
+
+        // File URLs take precedence over plain text.
+        XCTAssertEqual(
+            ComposerPasteHandler.classify(
+                fileURLs: [sampleURL],
+                imageData: nil,
+                plainText: sampleURL.path,
+                forcePlainText: false
+            ),
+            .attachFiles([sampleURL])
+        )
+
+        // PNG image data attaches directly as image/png.
+        XCTAssertEqual(
+            ComposerPasteHandler.classify(
+                fileURLs: [],
+                imageData: pngData,
+                plainText: nil,
+                forcePlainText: false
+            ),
+            .attachImage(pngData, mimeType: "image/png", fileName: "pasted-image-1.png")
+        )
+
+        // TIFF image data is converted to PNG with PNG signature.
+        let tiffDecision = ComposerPasteHandler.classify(
+            fileURLs: [],
+            imageData: tiffData,
+            plainText: nil,
+            forcePlainText: false
+        )
+        guard case .attachImage(let converted, let mimeType, let fileName) = tiffDecision else {
+            return XCTFail("Expected .attachImage for TIFF input, got \(tiffDecision)")
+        }
+        XCTAssertEqual(mimeType, "image/png")
+        XCTAssertEqual(fileName, "pasted-image-1.png")
+        XCTAssertEqual(Array(converted.prefix(8)), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+        // Pasteboard extraction honors file URLs, images, text, and forcePlainText.
+        let pb = NSPasteboard(name: NSPasteboard.Name("picode.paste.tests.\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+
+        pb.clearContents()
+        pb.setData(pngData, forType: .png)
+        pb.setString("image fallback", forType: .string)
+        let normalPayload = ComposerSTTextView.makePastePayload(from: pb, forcePlainText: false)
+        XCTAssertEqual(normalPayload.imageData, pngData)
+        XCTAssertEqual(normalPayload.plainText, "image fallback")
+        XCTAssertFalse(normalPayload.forcePlainText)
+
+        let plainPayload = ComposerSTTextView.makePastePayload(from: pb, forcePlainText: true)
+        XCTAssertNil(plainPayload.imageData)
+        XCTAssertEqual(plainPayload.plainText, "image fallback")
+        XCTAssertTrue(plainPayload.forcePlainText)
+
+        pb.clearContents()
+        pb.writeObjects([sampleURL as NSURL])
+        let filePayload = ComposerSTTextView.makePastePayload(from: pb, forcePlainText: false)
+        XCTAssertEqual(filePayload.fileURLs, [sampleURL])
+        XCTAssertNil(filePayload.imageData)
+
+        // Attachment.pastedSnippet metadata & fenced promptSnippet output.
+        let snippet = Attachment.pastedSnippet(text: lines25, index: 2)
+        XCTAssertEqual(snippet.kind, .text)
+        XCTAssertTrue(snippet.isPastedSnippet)
+        XCTAssertEqual(snippet.lineCount, 25)
+        XCTAssertNil(snippet.path)
+        XCTAssertEqual(snippet.byteSize, lines25.utf8.count)
+        XCTAssertEqual(snippet.promptSnippet, "Pasted text (25 lines)\n```\n\(lines25)\n```")
+
+        let fencedBody = "here is markdown:\n```swift\nlet x = 1\n```"
+        let fencedSnippet = Attachment.pastedSnippet(text: fencedBody, index: 3)
+        XCTAssertEqual(fencedSnippet.promptSnippet, "Pasted text (4 lines)\n````\n\(fencedBody)\n````")
+
+        let singleLine = Attachment.pastedSnippet(text: "hello", index: 4)
+        XCTAssertEqual(singleLine.promptSnippet, "Pasted text (1 line)\n```\nhello\n```")
+
+        let fileAttachment = Attachment(
+            kind: .text,
+            fileName: "README.md",
+            mimeType: "text/markdown",
+            byteSize: 5,
+            path: "/repo/README.md",
+            imageData: nil,
+            textContent: "hello",
+            error: nil
+        )
+        XCTAssertFalse(fileAttachment.isPastedSnippet)
+        XCTAssertEqual(fileAttachment.promptSnippet, "@/repo/README.md\n```\nhello\n```")
+    }
+
+    // MARK: - Helpers
+
+    private func makeHostedTextView() -> (NSScrollView, ComposerSTTextView, NSWindow) {
+        let scrollView = ComposerSTTextView.scrollableTextView()
+        let textView = scrollView.documentView as! ComposerSTTextView
+        textView.allowsUndo = true
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.font = .systemFont(ofSize: ComposerTextView.fontSize)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 180),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = scrollView
+        scrollView.frame = NSRect(x: 0, y: 0, width: 480, height: 180)
+        scrollView.layoutSubtreeIfNeeded()
+        return (scrollView, textView, window)
+    }
+
+    private func makeSolidImageData(type: NSBitmapImageRep.FileType) throws -> Data {
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 2,
+            pixelsHigh: 2,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            throw NSError(domain: "ComposerTests", code: 1)
+        }
+        rep.setColor(.systemBlue, atX: 0, y: 0)
+        rep.setColor(.systemBlue, atX: 1, y: 0)
+        rep.setColor(.systemBlue, atX: 0, y: 1)
+        rep.setColor(.systemBlue, atX: 1, y: 1)
+        guard let data = rep.representation(using: type, properties: [:]) else {
+            throw NSError(domain: "ComposerTests", code: 2)
+        }
+        return data
+    }
+}

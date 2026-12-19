@@ -10,14 +10,30 @@
 		04C124823057E23900CFC5C2 /* STTextView in Frameworks */ = {isa = PBXBuildFile; productRef = 04C124813057E23900CFC5C2 /* STTextView */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		04C125083057E30000CFC5C2 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 04C1245B3057E23600CFC5C2 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 04C124623057E23700CFC5C2;
+			remoteInfo = PiCode;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		04C124633057E23700CFC5C2 /* Pie.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pie.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		04C125033057E30000CFC5C2 /* PiCodeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PiCodeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		04C124653057E23700CFC5C2 /* PiCode */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = PiCode;
+			sourceTree = "<group>";
+		};
+		04C125013057E30000CFC5C2 /* PiCodeTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = PiCodeTests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -31,6 +47,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		04C125053057E30000CFC5C2 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -38,6 +61,7 @@
 			isa = PBXGroup;
 			children = (
 				04C124653057E23700CFC5C2 /* PiCode */,
+				04C125013057E30000CFC5C2 /* PiCodeTests */,
 				04C124643057E23700CFC5C2 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -46,6 +70,7 @@
 			isa = PBXGroup;
 			children = (
 				04C124633057E23700CFC5C2 /* Pie.app */,
+				04C125033057E30000CFC5C2 /* PiCodeTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -76,6 +101,29 @@
 			productReference = 04C124633057E23700CFC5C2 /* Pie.app */;
 			productType = "com.apple.product-type.application";
 		};
+		04C125023057E30000CFC5C2 /* PiCodeTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 04C1250A3057E30000CFC5C2 /* Build configuration list for PBXNativeTarget "PiCodeTests" */;
+			buildPhases = (
+				04C125043057E30000CFC5C2 /* Sources */,
+				04C125053057E30000CFC5C2 /* Frameworks */,
+				04C125063057E30000CFC5C2 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				04C125073057E30000CFC5C2 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				04C125013057E30000CFC5C2 /* PiCodeTests */,
+			);
+			name = PiCodeTests;
+			packageProductDependencies = (
+			);
+			productName = PiCodeTests;
+			productReference = 04C125033057E30000CFC5C2 /* PiCodeTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -88,6 +136,10 @@
 				TargetAttributes = {
 					04C124623057E23700CFC5C2 = {
 						CreatedOnToolsVersion = 16.4;
+					};
+					04C125023057E30000CFC5C2 = {
+						CreatedOnToolsVersion = 27.3;
+						TestTargetID = 04C124623057E23700CFC5C2;
 					};
 				};
 			};
@@ -110,12 +162,20 @@
 			projectRoot = "";
 			targets = (
 				04C124623057E23700CFC5C2 /* PiCode */,
+				04C125023057E30000CFC5C2 /* PiCodeTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		04C124613057E23700CFC5C2 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		04C125063057E30000CFC5C2 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -132,7 +192,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		04C125043057E30000CFC5C2 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		04C125073057E30000CFC5C2 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 04C124623057E23700CFC5C2 /* PiCode */;
+			targetProxy = 04C125083057E30000CFC5C2 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		04C1246E3057E23900CFC5C2 /* Debug */ = {
@@ -318,6 +393,44 @@
 			};
 			name = Release;
 		};
+		04C1250B3057E30000CFC5C2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 86R6A58X39;
+				ENABLE_APP_SANDBOX = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = xyz.hieunguyen.PiCodeTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Pie.app/Contents/MacOS/Pie";
+			};
+			name = Debug;
+		};
+		04C1250C3057E30000CFC5C2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 86R6A58X39;
+				ENABLE_APP_SANDBOX = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = xyz.hieunguyen.PiCodeTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Pie.app/Contents/MacOS/Pie";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -335,6 +448,15 @@
 			buildConfigurations = (
 				04C124713057E23900CFC5C2 /* Debug */,
 				04C124723057E23900CFC5C2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		04C1250A3057E30000CFC5C2 /* Build configuration list for PBXNativeTarget "PiCodeTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				04C1250B3057E30000CFC5C2 /* Debug */,
+				04C1250C3057E30000CFC5C2 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

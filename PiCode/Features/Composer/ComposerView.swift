@@ -89,6 +89,9 @@ struct ComposerView: View {
     @State private var attachmentError: String?
     @State private var isDropTargeted = false
     @State private var isModelPickerPresented = false
+    @State private var previewingSnippetID: UUID?
+    @State private var pasteImageCounter = 0
+    @State private var pasteSnippetCounter = 0
 
     private struct DismissedTriggerSignature: Equatable {
         var text: String
@@ -173,6 +176,7 @@ struct ComposerView: View {
             completionPanel.onDidHide = nil
             completionPanel.hide()
             isCompletionPanelVisible = false
+            previewingSnippetID = nil
         }
     }
 
@@ -207,6 +211,7 @@ struct ComposerView: View {
                 onMoveSuggestion: moveSuggestion,
                 onAcceptSuggestion: acceptCurrentSuggestion,
                 onCaretContextChange: { caretContext = $0 },
+                onPastePayload: handlePastePayload,
                 pendingReplacement: $pendingReplacement,
                 plugins: [tokenHighlightPlugin]
             )
@@ -253,35 +258,159 @@ struct ComposerView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(attachments) { attachment in
+                    attachmentChip(attachment)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+
+    @ViewBuilder
+    private func attachmentChip(_ attachment: Attachment) -> some View {
+        if attachment.isPastedSnippet {
+            let title = pastedSnippetTitle(for: attachment)
+            HStack(spacing: 6) {
+                Button {
+                    previewingSnippetID = previewingSnippetID == attachment.id ? nil : attachment.id
+                } label: {
                     HStack(spacing: 6) {
                         HugeIcon(name: attachment.systemImage)
                             .imageScale(.small)
                             .foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(attachment.fileName)
+                            Text(verbatim: title)
                                 .font(.caption)
                                 .lineLimit(1)
                             Text(attachment.displaySize)
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
                         }
-                        Button {
-                            attachments.removeAll { $0.id == attachment.id }
-                        } label: {
-                            HugeIcon(name: "cancel-circle")
-                                .imageScale(.small)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Remove \(attachment.fileName)")
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Preview pasted text")
+                .popover(isPresented: snippetPopoverBinding(for: attachment.id), arrowEdge: .top) {
+                    pastedSnippetPopover(for: attachment, title: title)
+                }
+
+                Button {
+                    removeAttachment(id: attachment.id)
+                } label: {
+                    HugeIcon(name: "cancel-circle")
+                        .imageScale(.small)
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Remove \(title)")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
+        } else {
+            HStack(spacing: 6) {
+                HugeIcon(name: attachment.systemImage)
+                    .imageScale(.small)
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(attachment.fileName)
+                        .font(.caption)
+                        .lineLimit(1)
+                    Text(attachment.displaySize)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                Button {
+                    removeAttachment(id: attachment.id)
+                } label: {
+                    HugeIcon(name: "cancel-circle")
+                        .imageScale(.small)
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Remove \(attachment.fileName)")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
+        }
+    }
+
+    private func pastedSnippetPopover(for attachment: Attachment, title: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: title)
+                        .font(.headline)
+                    Text(attachment.displaySize)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 12)
+                Button("Expand into editor") {
+                    expandSnippetIntoEditor(attachment)
+                }
+                Button("Remove") {
+                    removeAttachment(id: attachment.id)
                 }
             }
-            .padding(.horizontal, 2)
+            Divider()
+            ScrollView([.vertical, .horizontal]) {
+                Text(verbatim: attachment.textContent ?? "")
+                    .font(.system(size: 12, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(8)
+            }
+            .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
         }
+        .padding(12)
+        .frame(minWidth: 380, idealWidth: 480, maxWidth: 620, minHeight: 160, idealHeight: 280, maxHeight: 420)
+    }
+
+    private func pastedSnippetTitle(for attachment: Attachment) -> String {
+        let lines = attachment.lineCount ?? Attachment.lineCount(in: attachment.textContent ?? "")
+        if lines == 1 {
+            return L10n.string("Pasted text · 1 line")
+        }
+        return L10n.string("Pasted text · \(lines) lines")
+    }
+
+    private func snippetPopoverBinding(for id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { previewingSnippetID == id },
+            set: { isPresented in
+                if isPresented {
+                    previewingSnippetID = id
+                } else if previewingSnippetID == id {
+                    previewingSnippetID = nil
+                }
+            }
+        )
+    }
+
+    private func removeAttachment(id: UUID) {
+        if previewingSnippetID == id {
+            previewingSnippetID = nil
+        }
+        attachments.removeAll { $0.id == id }
+    }
+
+    private func expandSnippetIntoEditor(_ attachment: Attachment) {
+        let snippet = attachment.textContent ?? ""
+        let utf16Length = (text as NSString).length
+        let caretOffset: Int
+        if let caretContext, caretContext.text == text {
+            caretOffset = max(0, min(caretContext.utf16Offset, utf16Length))
+        } else {
+            caretOffset = utf16Length
+        }
+        pendingReplacement = ComposerRangeReplacement(
+            utf16Range: NSRange(location: caretOffset, length: 0),
+            insertion: snippet
+        )
+        removeAttachment(id: attachment.id)
+        state.run(.focusComposer)
     }
 
     // MARK: - Controls
@@ -428,7 +557,7 @@ struct ComposerView: View {
 
     private var canSend: Bool {
         let hasContent = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || attachments.contains { $0.imagePayload != nil }
+            || attachments.contains { $0.imagePayload != nil || $0.kind == .text }
         return hasContent && controller.connection.isConnected && !isSending
     }
 
@@ -443,6 +572,7 @@ struct ComposerView: View {
         // has started typing something else meanwhile.
         text = ""
         attachments = []
+        previewingSnippetID = nil
         fileSearchTask?.cancel()
         fileMatches = []
         lastFileQuery = nil
@@ -520,6 +650,45 @@ struct ComposerView: View {
         }
         if !failures.isEmpty {
             attachmentError = L10n.string("\(failures.joined(separator: "\n")) (AppleScript-based and binary formats are not attached.)")
+        }
+    }
+
+    private func handlePastePayload(_ payload: ComposerPastePayload) -> Bool {
+        let decision = ComposerPasteHandler.classify(payload, imageIndex: pasteImageCounter + 1)
+        switch decision {
+        case .insertPlainText:
+            // Fall through to STTextView.pasteAsPlainText so Option+Shift+Command+V
+            // inserts at the current selection with native undo coalescing.
+            return false
+        case .attachFiles(let urls):
+            addAttachments(urls)
+            return true
+        case .attachImage(let pngData, let mimeType, let fileName):
+            attachmentError = nil
+            guard pngData.count <= AttachmentLoader.maxImageBytes else {
+                let limit = ByteCountFormatter.string(fromByteCount: Int64(AttachmentLoader.maxImageBytes), countStyle: .file)
+                attachmentError = L10n.string("\(fileName) is larger than \(limit).")
+                return true
+            }
+            pasteImageCounter += 1
+            attachments.append(Attachment(
+                kind: .image,
+                fileName: fileName,
+                mimeType: mimeType,
+                byteSize: pngData.count,
+                path: nil,
+                imageData: pngData.base64EncodedString(),
+                textContent: nil,
+                error: nil
+            ))
+            return true
+        case .foldTextSnippet(let snippetText, _, _):
+            attachmentError = nil
+            pasteSnippetCounter += 1
+            attachments.append(Attachment.pastedSnippet(text: snippetText, index: pasteSnippetCounter))
+            return true
+        case .fallbackToDefault:
+            return false
         }
     }
 
