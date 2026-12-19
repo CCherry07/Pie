@@ -101,6 +101,9 @@ final class AppState {
     private(set) var lastIndexedAt: Date?
     private var controllers: [String: PiSessionController] = [:]
     private var lastAccess: [String: Date] = [:]
+    /// Redirects retired controller keys (ephemeral or pre-fork) to their latest key
+    /// so clicks on previously delivered notifications still resolve after migration.
+    private var migratedControllerKeys: [String: String] = [:]
 
     var selectedProjectPath: String?
     private(set) var selectedSessionKey: String?
@@ -840,6 +843,7 @@ final class AppState {
             controllers[session.controllerKey] = controllers.removeValue(forKey: oldKey)
             lastAccess[session.controllerKey] = lastAccess.removeValue(forKey: oldKey)
             migrateInspectorWorkspace(from: oldKey, to: session.controllerKey)
+            recordControllerKeyMigration(from: oldKey, to: session.controllerKey)
             if selectedSessionKey == oldKey { selectedSessionKey = session.controllerKey }
         }
         projects = sort(decorate(loaded))
@@ -965,18 +969,37 @@ final class AppState {
         Task { await openSession(forControllerKey: key) }
     }
 
+    private func recordControllerKeyMigration(from oldKey: String, to newKey: String) {
+        guard oldKey != newKey else { return }
+        let target = resolveControllerKey(newKey)
+        guard target != oldKey else { return }
+        migratedControllerKeys[oldKey] = target
+    }
+
+    private func resolveControllerKey(_ key: String) -> String {
+        var current = key
+        var visited: Set<String> = [current]
+        while let next = migratedControllerKeys[current], visited.insert(next).inserted {
+            current = next
+        }
+        return current
+    }
+
     func openSession(forControllerKey key: String) async {
+        let resolvedKey = resolveControllerKey(key)
         isSettingsPresented = false
         isPalettePresented = false
-        if let session = projects.lazy.flatMap(\.sessions).first(where: { $0.controllerKey == key }) {
+        if let session = projects.lazy.flatMap(\.sessions).first(where: { $0.controllerKey == resolvedKey }) {
             await open(session: session)
-        } else if let controller = controllers[key] {
-            recordNavigation(to: key)
-            selectedSessionKey = key
+        } else if let controller = controllers[resolvedKey]
+            ?? controllers.values.first(where: { $0.sessionFile.map(AppState.key(forSessionPath:)) == resolvedKey }) {
+            let activeKey = controllerKey(for: controller) ?? resolvedKey
+            recordNavigation(to: activeKey)
+            selectedSessionKey = activeKey
             selectedProjectPath = CanonicalPath.of(controller.projectPath)
             isPackagesVisible = false
             controller.markAttentionRead()
-            lastAccess[key] = Date()
+            lastAccess[activeKey] = Date()
         }
     }
 
@@ -1079,6 +1102,7 @@ final class AppState {
                 self.controllers.removeValue(forKey: oldKey)
                 self.lastAccess.removeValue(forKey: oldKey)
                 self.migrateInspectorWorkspace(from: oldKey, to: newKey)
+                self.recordControllerKeyMigration(from: oldKey, to: newKey)
             }
             self.controllers[newKey] = controller
             self.lastAccess[newKey] = Date()
@@ -1561,7 +1585,8 @@ final class AppState {
         body: String,
         turnDuration: TimeInterval?
     ) {
-        guard let key = controllerKey(for: controller) else { return }
+        guard let fallbackKey = controllerKey(for: controller) else { return }
+        let key = controller.sessionFile.map(AppState.key(forSessionPath:)) ?? fallbackKey
         let title = controller.displayTitle
         let enabled = preferences.notificationsEnabled
         let isAppActive = NSApp.isActive
