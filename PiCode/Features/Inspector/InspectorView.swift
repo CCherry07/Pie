@@ -10,6 +10,7 @@
 
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct InspectorView: View {
     @Bindable var state: AppState
@@ -53,6 +54,14 @@ struct InspectorView: View {
             ChangesPane(state: state, controller: controller)
         case .context:
             ContextPane(state: state, controller: controller)
+        case .sidecar(let threadID):
+            SidecarChatView(state: state, mode: .inspectorTab, threadID: threadID)
+                .id(threadID)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .subagent(let agentID):
+            SubagentSessionView(state: state, agentID: agentID)
+                .id(agentID)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .file(let path):
             CodeEditorTabView(
                 path: path,
@@ -82,7 +91,7 @@ struct InspectorView: View {
                     state: state,
                     wrapsText: $wrapsText
                 )
-                if let item = controller.items.first(where: { $0.id == itemId }) {
+                if let item = state.resolveToolItem(id: itemId, in: controller) {
                     let toolName = item.toolName ?? L10n.string("Tool")
                     InspectorToolArtifactView(item: item, wrapsText: wrapsText)
                         .annotationSurface(
@@ -299,17 +308,21 @@ struct InspectorTabBar: View {
     var controller: PiSessionController
     var workspace: InspectorWorkspace
 
+    @State private var draggingTab: InspectorTab?
+    @State private var isTabMenuHovered = false
+
     var body: some View {
+        let dynamicTabs = workspace.dynamicTabs
         HStack(spacing: 0) {
             HStack(spacing: 2) {
                 pinnedTab(.changes, title: "Changes", icon: "edit-02", badgeCount: controller.reviewAnnotations.count)
                 pinnedTab(.context, title: "Context", icon: "chart-01", badgeCount: 0)
             }
             .padding(.leading, 8)
-            .padding(.trailing, workspace.dynamicTabs.isEmpty ? 8 : 6)
+            .padding(.trailing, dynamicTabs.isEmpty ? 8 : 6)
             .fixedSize(horizontal: true, vertical: false)
 
-            if !workspace.dynamicTabs.isEmpty {
+            if !dynamicTabs.isEmpty {
                 Rectangle()
                     .fill(AppTheme.cardStroke.opacity(0.6))
                     .frame(width: 0.5, height: 16)
@@ -318,13 +331,19 @@ struct InspectorTabBar: View {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 2) {
-                            ForEach(workspace.dynamicTabs) { tab in
+                            ForEach(dynamicTabs) { tab in
+                                let hasOtherTabs = dynamicTabs.count > 1
+                                let hasTabsToRight = !workspace.dynamicTabsToRight(of: tab).isEmpty
                                 InspectorDynamicTabChip(
                                     tab: tab,
                                     isActive: workspace.activeTab == tab,
                                     isDirty: isDirty(tab),
                                     isLoading: isLoading(tab),
                                     errorBadgeCount: errorBadgeCount(tab),
+                                    statusDotColor: statusDotColor(for: tab),
+                                    isBeingDragged: draggingTab == tab,
+                                    hasOtherDynamicTabs: hasOtherTabs,
+                                    hasTabsToRight: hasTabsToRight,
                                     title: tabTitle(tab),
                                     subtitleTag: tabSubtitleTag(tab),
                                     tooltip: tabTooltip(tab),
@@ -335,6 +354,11 @@ struct InspectorTabBar: View {
                                     onSelect: { state.openInspectorTab(tab, line: nil) },
                                     onClose: { state.closeInspectorTab(tab) },
                                     onCloseOthers: { state.closeOtherInspectorTabs(except: tab) },
+                                    onCloseToRight: { state.closeInspectorTabsToRight(of: tab) },
+                                    onCloseAll: { state.closeAllDynamicInspectorTabs() },
+                                    onFloatSidecar: tab.sidecarThreadID.map { id in { state.dockSidecar(threadID: id) } },
+                                    onMinimizeSidecar: tab.sidecarThreadID != nil ? { state.minimizeSidecar() } : nil,
+                                    onPopOutSidecar: tab.sidecarThreadID.map { id in { state.popOutSidecar(threadID: id) } },
                                     onReveal: {
                                         if let path = absolutePath(for: tab) {
                                             WorkspaceLauncher.reveal(path)
@@ -367,9 +391,23 @@ struct InspectorTabBar: View {
                                     }
                                 )
                                 .id(tab.id)
+                                .onDrag {
+                                    draggingTab = tab
+                                    return NSItemProvider(object: tab.id as NSString)
+                                }
+                                .onDrop(
+                                    of: [.plainText],
+                                    delegate: InspectorTabDropDelegate(
+                                        targetTab: tab,
+                                        draggingTab: $draggingTab,
+                                        onMove: { source, target in
+                                            state.moveInspectorTab(source, to: target)
+                                        }
+                                    )
+                                )
                             }
                         }
-                        .padding(.trailing, 8)
+                        .padding(.trailing, 4)
                     }
                     .onChange(of: workspace.activeTab) { _, active in
                         guard !active.isPinned else { return }
@@ -378,6 +416,10 @@ struct InspectorTabBar: View {
                         }
                     }
                 }
+
+                tabOverflowMenu(dynamicTabs: dynamicTabs)
+                    .padding(.leading, 2)
+                    .padding(.trailing, 6)
             } else {
                 Spacer(minLength: 0)
             }
@@ -402,6 +444,63 @@ struct InspectorTabBar: View {
                 .fill(AppTheme.cardStroke.opacity(0.55))
                 .frame(height: 0.5)
         }
+        .onHover { _ in
+            if draggingTab != nil && NSEvent.pressedMouseButtons == 0 {
+                draggingTab = nil
+            }
+        }
+        .onChange(of: dynamicTabs) { _, tabs in
+            if let current = draggingTab, !tabs.contains(current) {
+                draggingTab = nil
+            }
+        }
+    }
+
+    private func tabOverflowMenu(dynamicTabs: [InspectorTab]) -> some View {
+        let activeDynamic: InspectorTab? = workspace.activeTab.isPinned ? nil : workspace.activeTab
+        let hasOtherTabs = activeDynamic != nil && dynamicTabs.count > 1
+        let hasTabsToRight = activeDynamic.map { !workspace.dynamicTabsToRight(of: $0).isEmpty } ?? false
+
+        return Menu {
+            if let activeDynamic {
+                Button("Close Tab") {
+                    state.closeInspectorTab(activeDynamic)
+                }
+
+                Button("Close Other Tabs") {
+                    state.closeOtherInspectorTabs(except: activeDynamic)
+                }
+                .disabled(!hasOtherTabs)
+
+                Button("Close Tabs to the Right") {
+                    state.closeInspectorTabsToRight(of: activeDynamic)
+                }
+                .disabled(!hasTabsToRight)
+
+                Divider()
+            }
+
+            Button("Close All Tabs") {
+                state.closeAllDynamicInspectorTabs()
+            }
+            .disabled(dynamicTabs.isEmpty)
+        } label: {
+            HugeIcon(name: "more-horizontal", size: 13)
+                .foregroundStyle(isTabMenuHovered ? Color.primary : Color.secondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle()
+                        .fill(isTabMenuHovered ? AppTheme.sidebarRowHighlight.opacity(0.8) : Color.clear)
+                )
+                .contentShape(Circle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { isTabMenuHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isTabMenuHovered)
+        .help("Tab actions")
+        .accessibilityLabel("Tab actions")
     }
 
     private func pinnedTab(
@@ -417,6 +516,13 @@ struct InspectorTabBar: View {
             isActive: workspace.activeTab == tab,
             action: { state.openInspectorTab(tab, line: nil) }
         )
+        .contextMenu {
+            if !workspace.dynamicTabs.isEmpty {
+                Button("Close All Tabs") {
+                    state.closeAllDynamicInspectorTabs()
+                }
+            }
+        }
     }
 
     private func isDirty(_ tab: InspectorTab) -> Bool {
@@ -439,14 +545,36 @@ struct InspectorTabBar: View {
         return id
     }
 
+    private func statusDotColor(for tab: InspectorTab) -> Color? {
+        switch tab {
+        case .sidecar(let threadID):
+            switch state.sidecarPillStatus(for: threadID) {
+            case .thinking: return Color.accentColor
+            case .replyReady: return AppTheme.diffAddedAccent
+            case .needsInput: return Color.orange
+            case .failed: return AppTheme.diffRemovedAccent
+            case .idle: return nil
+            }
+        case .subagent(let agentID):
+            guard let summary = state.subagentSummary(for: agentID, in: controller) else { return nil }
+            if summary.isLive { return Color.accentColor }
+            if summary.state.isFailure { return AppTheme.diffRemovedAccent }
+            return AppTheme.diffAddedAccent
+        default:
+            return nil
+        }
+    }
+
     private func tabTitle(_ tab: InspectorTab) -> String {
         switch tab {
         case .changes: return L10n.string("Changes")
         case .context: return L10n.string("Context")
+        case .sidecar(let threadID): return state.sidecarTitle(for: threadID)
+        case .subagent(let agentID): return state.subagentTitle(for: agentID)
         case .file(let path): return (path as NSString).lastPathComponent
         case .diff(let path, _): return (path as NSString).lastPathComponent
         case .tool(let itemId):
-            guard let item = controller.items.first(where: { $0.id == itemId }) else {
+            guard let item = state.resolveToolItem(id: itemId, in: controller) else {
                 return L10n.string("Tool")
             }
             if item.kind == .toolCall {
@@ -487,9 +615,11 @@ struct InspectorTabBar: View {
                 return url
             }
             return tabTitle(tab)
+        case .subagent(let agentID):
+            return "\(state.subagentTitle(for: agentID)) · \(L10n.string("Read-only"))"
         case .tool:
             return tabTitle(tab)
-        case .changes, .context:
+        case .changes, .context, .sidecar:
             return tabTitle(tab)
         }
     }
@@ -498,10 +628,12 @@ struct InspectorTabBar: View {
         switch tab {
         case .changes: return "edit-02"
         case .context: return "chart-01"
+        case .sidecar: return "message-multiple-01"
+        case .subagent: return "user-multiple"
         case .file: return "note-01"
         case .diff: return "edit-02"
         case .tool(let itemId):
-            guard let item = controller.items.first(where: { $0.id == itemId }) else { return "wrench-01" }
+            guard let item = state.resolveToolItem(id: itemId, in: controller) else { return "wrench-01" }
             return QuietFamily.of(item)?.systemImage ?? "wrench-01"
         case .browser:
             return "globe"
@@ -512,7 +644,7 @@ struct InspectorTabBar: View {
         switch tab {
         case .file(let path): return path
         case .diff(let path, _): return path
-        case .changes, .context, .tool, .browser: return nil
+        case .changes, .context, .sidecar, .subagent, .tool, .browser: return nil
         }
     }
 
@@ -523,10 +655,10 @@ struct InspectorTabBar: View {
         case .diff(let path, _):
             return InspectorPathHelper.absolutePath(for: path, projectPath: controller.projectPath)
         case .tool(let itemId):
-            guard let item = controller.items.first(where: { $0.id == itemId }),
+            guard let item = state.resolveToolItem(id: itemId, in: controller),
                   let rawPath = item.toolFilePath else { return nil }
             return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
-        case .changes, .context, .browser:
+        case .changes, .context, .sidecar, .subagent, .browser:
             return nil
         }
     }
@@ -586,12 +718,38 @@ private struct InspectorPinnedTabChip: View {
     }
 }
 
+private struct InspectorTabDropDelegate: DropDelegate {
+    let targetTab: InspectorTab
+    @Binding var draggingTab: InspectorTab?
+    let onMove: (InspectorTab, InspectorTab) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let source = draggingTab, source != targetTab else { return }
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            onMove(source, targetTab)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingTab = nil
+        return true
+    }
+}
+
 private struct InspectorDynamicTabChip: View {
     var tab: InspectorTab
     var isActive: Bool
     var isDirty: Bool
     var isLoading: Bool = false
     var errorBadgeCount: Int = 0
+    var statusDotColor: Color? = nil
+    var isBeingDragged: Bool = false
+    var hasOtherDynamicTabs: Bool = false
+    var hasTabsToRight: Bool = false
     var title: String
     var subtitleTag: String?
     var tooltip: String
@@ -602,6 +760,11 @@ private struct InspectorDynamicTabChip: View {
     var onSelect: () -> Void
     var onClose: () -> Void
     var onCloseOthers: () -> Void
+    var onCloseToRight: () -> Void
+    var onCloseAll: () -> Void
+    var onFloatSidecar: (() -> Void)? = nil
+    var onMinimizeSidecar: (() -> Void)? = nil
+    var onPopOutSidecar: (() -> Void)? = nil
     var onReveal: () -> Void
     var onCopyRelativePath: () -> Void
     var onPopOutBrowser: ((UUID) -> Void)? = nil
@@ -660,6 +823,10 @@ private struct InspectorDynamicTabChip: View {
                         .fill(Color.primary.opacity(0.8))
                         .frame(width: 6, height: 6)
                         .accessibilityLabel("Unsaved changes")
+                } else if let statusDotColor {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 6, height: 6)
                 }
             }
             .frame(width: 14, height: 14)
@@ -683,11 +850,22 @@ private struct InspectorDynamicTabChip: View {
             }
         }
         .contentShape(Capsule())
+        .opacity(isBeingDragged ? 0.55 : 1)
         .onHover { isHovering = $0 }
         .help(tooltip)
         .contextMenu {
             Button("Close", action: onClose)
             Button("Close Others", action: onCloseOthers)
+                .disabled(!hasOtherDynamicTabs)
+            Button("Close Tabs to the Right", action: onCloseToRight)
+                .disabled(!hasTabsToRight)
+            Button("Close All Tabs", action: onCloseAll)
+            if let onFloatSidecar, let onMinimizeSidecar, let onPopOutSidecar {
+                Divider()
+                Button("Float as Panel", action: onFloatSidecar)
+                Button("Minimize to Capsule", action: onMinimizeSidecar)
+                Button("Pop out Sidecar window", action: onPopOutSidecar)
+            }
             if canReveal {
                 Divider()
                 Button("Reveal in Finder", action: onReveal)
@@ -798,10 +976,10 @@ private struct ArtifactSubHeader: View {
         case .diff(let path, _):
             return InspectorPathHelper.absolutePath(for: path, projectPath: controller.projectPath)
         case .tool(let itemId):
-            guard let item = controller.items.first(where: { $0.id == itemId }),
+            guard let item = state.resolveToolItem(id: itemId, in: controller),
                   let rawPath = item.toolFilePath else { return nil }
             return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
-        case .changes, .context, .browser:
+        case .changes, .context, .sidecar, .subagent, .browser:
             return nil
         }
     }
@@ -811,7 +989,7 @@ private struct ArtifactSubHeader: View {
             return InspectorPathHelper.relativePath(of: absolute, from: controller.projectPath)
         }
         if case .tool(let itemId) = tab,
-           let item = controller.items.first(where: { $0.id == itemId }) {
+           let item = state.resolveToolItem(id: itemId, in: controller) {
             return item.commandText == nil ? (item.toolName ?? L10n.string("Tool")) : L10n.string("Command")
         }
         return L10n.string("Tool")

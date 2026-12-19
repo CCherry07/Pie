@@ -259,6 +259,24 @@ enum TranscriptBuilder {
 
         private func appendCustom(_ message: PiMessage, index: Int) {
             guard message.display else { return }
+            if let subagent = SubagentSessionParser.parseCustomMessage(
+                customType: message.customType,
+                text: message.textContent,
+                details: message.details
+            ) {
+                append(TranscriptItem(
+                    id: "subagent-\(index)",
+                    kind: .subagentEvent,
+                    text: subagent.body,
+                    timestamp: message.timestamp,
+                    badge: message.customType,
+                    subagentId: subagent.agentId,
+                    subagentProfile: subagent.profileName,
+                    subagentEventKind: subagent.eventKind,
+                    subagentOutcome: subagent.outcome
+                ))
+                return
+            }
             let text = message.textContent.isEmpty ? (message.customType ?? "") : message.textContent
             guard !text.isEmpty else { return }
             append(TranscriptItem(

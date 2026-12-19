@@ -207,9 +207,16 @@ struct ConversationView: View {
             .environment(\.piCodeOpenTool, PiCodeOpenToolAction(identity: ObjectIdentifier(controller)) { id in
                 state.openInInspector(toolId: id)
             })
+            .environment(\.piCodeOpenSubagent, PiCodeOpenSubagentAction(identity: ObjectIdentifier(controller)) { agentID in
+                state.openSubagentSession(agentID)
+            })
             .environment(\.piCodeTranscriptAnnotate, PiCodeTranscriptAnnotateAction(identity: ObjectIdentifier(controller)) { messageID, fallbackText, target in
                 if controller.isSidecar, target == .main {
                     state.sendSidecarConclusionToMain(fallbackText)
+                    return
+                }
+                if controller.isReadOnlySubagent, let agentID = controller.readOnlySubagentID, target == .main {
+                    state.sendSubagentReportToMain(fallbackText, from: agentID)
                     return
                 }
                 let captured = state.captureActiveSelection()

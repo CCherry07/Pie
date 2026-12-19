@@ -46,34 +46,11 @@ struct RootView: View {
                 .toolbar {
                     rootToolbarContent
                 }
-                .inspector(isPresented: inspectorPresentedBinding) {
-                    InspectorView(state: state)
-                        .onGeometryChange(for: CGFloat.self) { proxy in
-                            proxy.size.width
-                        } action: { newWidth in
-                            if newWidth > 0, abs(newWidth - state.inspectorWidth) > 0.5 {
-                                state.inspectorWidth = newWidth
-                            }
-                        }
-                        .background(
-                            InspectorSplitWidthSync(
-                                expandRevision: state.splitDiffExpandRevision,
-                                targetWidth: state.isBrowserTabActiveInInspector
-                                    ? AppState.idealBrowserInspectorWidth
-                                    : AppState.minSplitDiffInspectorWidth
-                            )
-                        )
-                        .inspectorColumnWidth(
-                            min: AppState.minInspectorWidth,
-                            ideal: state.inspectorPreferredWidth,
-                            max: max(AppState.maxInspectorWidthCap, state.currentInspectorMaxWidthCap)
-                        )
-                }
                 .overlay {
                     if state.phase == .ready,
                        !state.isPackagesVisible,
                        state.activeController != nil,
-                       state.sidecarPresentation == .dockedFloating {
+                       state.sidecarPresentation.isInMainWindowOverlay {
                         SidecarFloatingPanelView(state: state)
                     }
                 }
@@ -104,6 +81,27 @@ struct RootView: View {
                 .animation(.spring(response: 0.24, dampingFraction: 0.88), value: state.activeQuickAnnotation != nil)
                 .overlay(alignment: .bottom) { toast }
                 .overlay(alignment: .top) { errorBanner }
+        }
+        .inspector(isPresented: inspectorPresentedBinding) {
+            InspectorView(state: state)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.width
+                } action: { newWidth in
+                    state.recordMeasuredInspectorWidth(newWidth)
+                }
+                .background(
+                    InspectorSplitWidthSync(
+                        expandRevision: state.splitDiffExpandRevision,
+                        targetWidth: state.isBrowserTabActiveInInspector
+                            ? AppState.idealBrowserInspectorWidth
+                            : AppState.minSplitDiffInspectorWidth
+                    )
+                )
+                .inspectorColumnWidth(
+                    min: AppState.minInspectorWidth,
+                    ideal: state.inspectorPreferredWidth,
+                    max: max(AppState.maxInspectorWidthCap, state.currentInspectorMaxWidthCap)
+                )
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
@@ -269,6 +267,21 @@ struct RootView: View {
         }
     }
 
+    private var sidecarToolbarHelp: LocalizedStringKey {
+        switch state.sidecarPresentation {
+        case .hidden:
+            return "Show Sidecar (⌥⌘L)"
+        case .minimizedPill:
+            return "Expand Sidecar (⌥⌘L)"
+        case .dockedFloating, .poppedOutWindow:
+            return "Minimize Sidecar (⌥⌘L)"
+        case .inspectorTab:
+            return state.isActiveSidecarDisplayedOnScreen
+                ? "Minimize Sidecar (⌥⌘L)"
+                : "Show Sidecar (⌥⌘L)"
+        }
+    }
+
     private func openPalette() {
         state.openPalette()
         sheet = .palette
@@ -400,14 +413,14 @@ struct RootView: View {
                     state.toggleSidecar()
                 } label: {
                     HugeIcon(name: "message-multiple-01", size: 15)
-                        .foregroundStyle(state.sidecarPresentation.isVisible ? Color.accentColor : Color.primary)
+                        .foregroundStyle(state.isActiveSidecarDisplayedOnScreen ? Color.accentColor : Color.primary)
                         .overlay(alignment: .topTrailing) {
-                            if state.isActiveSidecarBusy {
+                            if state.anySidecarBusyForActiveSession {
                                 Circle()
                                     .fill(Color.accentColor)
                                     .frame(width: 6, height: 6)
                                     .offset(x: 2, y: -2)
-                            } else if state.activeSidecarHasAttention {
+                            } else if state.anySidecarAttentionForActiveSession {
                                 Circle()
                                     .fill(Color.orange)
                                     .frame(width: 6, height: 6)
@@ -415,8 +428,8 @@ struct RootView: View {
                             }
                         }
                 }
-                .help(state.sidecarPresentation.isVisible ? LocalizedStringKey("Hide Sidecar (⌥⌘L)") : LocalizedStringKey("Show Sidecar (⌥⌘L)"))
-                .accessibilityLabel(state.sidecarPresentation.isVisible ? LocalizedStringKey("Hide Sidecar (⌥⌘L)") : LocalizedStringKey("Show Sidecar (⌥⌘L)"))
+                .help(sidecarToolbarHelp)
+                .accessibilityLabel(sidecarToolbarHelp)
 
                 Button {
                     state.toggleNotifications()
@@ -619,7 +632,7 @@ struct RootView: View {
             if let snapshot = state.captureActiveSelection() {
                 Task { await state.sendSelection(snapshot, note: nil, to: .sidecar) }
             } else {
-                state.openSidecar(focusComposer: true)
+                Task { _ = await state.startNewSidecarThread(focusComposer: true) }
             }
 
         case .copyTranscript:
@@ -704,6 +717,7 @@ private struct InspectorSplitWidthSync: NSViewRepresentable {
 
     final class Coordinator {
         var lastHandledRevision = 0
+        var didConfigureHoldingPriority = false
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -715,6 +729,14 @@ private struct InspectorSplitWidthSync: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        if !context.coordinator.didConfigureHoldingPriority {
+            DispatchQueue.main.async { [weak nsView] in
+                guard let nsView else { return }
+                if Self.ensureInspectorHoldingPriority(from: nsView) {
+                    context.coordinator.didConfigureHoldingPriority = true
+                }
+            }
+        }
         guard expandRevision != context.coordinator.lastHandledRevision else { return }
         context.coordinator.lastHandledRevision = expandRevision
         DispatchQueue.main.async { [weak nsView] in
@@ -726,6 +748,28 @@ private struct InspectorSplitWidthSync: NSViewRepresentable {
             guard let nsView else { return }
             Self.expandInspectorIfNeeded(from: nsView, targetWidth: targetWidth)
         }
+    }
+
+    /// Raises the inspector `NSSplitViewItem`'s holding priority above the center
+    /// detail column so toggling the left sidebar expands/contracts only the center
+    /// workspace while keeping the right inspector width steady.
+    @MainActor
+    @discardableResult
+    private static func ensureInspectorHoldingPriority(from view: NSView) -> Bool {
+        var responder: NSResponder? = view
+        while let current = responder {
+            if let splitVC = current as? NSSplitViewController,
+               let inspectorItem = splitVC.splitViewItems.last,
+               view.isDescendant(of: inspectorItem.viewController.view) {
+                let targetPriority = NSLayoutConstraint.Priority(260)
+                if inspectorItem.holdingPriority < targetPriority {
+                    inspectorItem.holdingPriority = targetPriority
+                }
+                return true
+            }
+            responder = current.nextResponder
+        }
+        return false
     }
 
     @MainActor

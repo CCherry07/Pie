@@ -108,7 +108,7 @@ final class Stage5Tests: XCTestCase {
             selectedSessionKey: mainKey,
             controllers: [mainKey: main]
         )
-        state.registerSidecarControllerForTesting(sidecar, forMainKey: mainKey)
+        _ = state.registerSidecarControllerForTesting(sidecar, forMainKey: mainKey)
 
         return (state, main, sidecar, mainKey, projectPath, {
             state.browserSessions.stopAll()

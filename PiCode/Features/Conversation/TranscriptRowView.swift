@@ -118,6 +118,7 @@ struct TranscriptRowView: View {
             case .toolCall: ToolCallCard(item: item, controller: controller)
             case .toolResult: toolResultRow
             case .system: systemRow
+            case .subagentEvent: subagentEventRow
             case .error: errorRow
             case .compaction: compactionRow
             case .retry: retryRow
@@ -206,7 +207,7 @@ struct TranscriptRowView: View {
                         .help("Copy message")
                         .accessibilityLabel("Copy message")
 
-                        if item.forkEntryId != nil {
+                        if !controller.isReadOnlySubagent, item.forkEntryId != nil {
                             Button {
                                 isEditing = true
                             } label: {
@@ -245,7 +246,7 @@ struct TranscriptRowView: View {
         }
         .contextMenu {
             Button("Copy Message") { WorkspaceLauncher.copyToPasteboard(item.text) }
-            if item.forkEntryId != nil {
+            if !controller.isReadOnlySubagent, item.forkEntryId != nil {
                 Button("Edit Message…") {
                     isEditing = true
                 }
@@ -311,6 +312,32 @@ struct TranscriptRowView: View {
             Spacer(minLength: 0)
         }
         .noticeSurface()
+    }
+
+    @ViewBuilder
+    private var subagentEventRow: some View {
+        // Inside a child subagent's own read-only session, `from == "parent"` is a
+        // steer/context message sent from the main conversation.
+        if item.subagentId == "parent" {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    HugeIcon(name: "message-01", size: 12)
+                        .foregroundStyle(.secondary)
+                    Text("Main session")
+                        .font(Typography.noticeSemibold)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+                MarkdownView(text: item.text, isStreaming: false)
+                    .equatable()
+            }
+            .noticeSurface()
+        } else {
+            // Non-parent subagent events fold into `ToolGroupView` in normal
+            // transcripts; if ever rendered standalone, keep the same quiet
+            // borderless single-line tool step appearance.
+            ToolActionRow(item: item, controller: controller)
+        }
     }
 
     private var errorRow: some View {

@@ -50,6 +50,7 @@ struct Stage4CoreTest {
         testHarnessLaunchSessionDirectory()
         testPiPathsSidecarIsolation()
         testPreferencesStage4DefaultsAndPersistence()
+        testSidecarPresentationAndPillStatusPriority()
 
         if failures > 0 {
             fputs("FAIL: \(failures) of \(checks) assertion(s) failed\n", stderr)
@@ -303,5 +304,144 @@ struct Stage4CoreTest {
         expectEqual(reloaded.showSelectionActionPill, false, "showSelectionActionPill persists false")
         expectEqual(reloaded.sidecarLinkMainContext, false, "sidecarLinkMainContext persists false")
         expectEqual(reloaded.sidecarAlwaysOnTop, true, "sidecarAlwaysOnTop persists true")
+    }
+
+    @MainActor
+    private static func testSidecarPresentationAndPillStatusPriority() {
+        expectEqual(SidecarPresentation.hidden.isVisible, false, "hidden is not visible")
+        expectEqual(SidecarPresentation.hidden.isExpanded, false, "hidden is not expanded")
+        expectEqual(SidecarPresentation.hidden.isInMainWindowOverlay, false, "hidden is not in overlay")
+
+        expectEqual(SidecarPresentation.minimizedPill.isVisible, true, "minimizedPill is visible")
+        expectEqual(SidecarPresentation.minimizedPill.isExpanded, false, "minimizedPill is not expanded")
+        expectEqual(SidecarPresentation.minimizedPill.isInMainWindowOverlay, true, "minimizedPill renders in overlay")
+
+        expectEqual(SidecarPresentation.dockedFloating.isVisible, true, "dockedFloating is visible")
+        expectEqual(SidecarPresentation.dockedFloating.isExpanded, true, "dockedFloating is expanded")
+        expectEqual(SidecarPresentation.dockedFloating.isInMainWindowOverlay, true, "dockedFloating renders in overlay")
+
+        expectEqual(SidecarPresentation.inspectorTab.isVisible, true, "inspectorTab is visible")
+        expectEqual(SidecarPresentation.inspectorTab.isExpanded, true, "inspectorTab is expanded")
+        expectEqual(SidecarPresentation.inspectorTab.isInMainWindowOverlay, false, "inspectorTab renders in right Inspector, not overlay")
+        let sidecarA = InspectorTab.sidecar(id: UUID())
+        let sidecarB = InspectorTab.sidecar(id: UUID())
+        expectEqual(sidecarA.isPinned, false, "InspectorTab.sidecar is an on-demand dynamic tab")
+        expect(sidecarA != sidecarB && sidecarA.id != sidecarB.id, "Distinct Sidecar threads have distinct InspectorTab identities")
+        expectEqual(InspectorTab.pinnedTabs, [.changes, .context], "Pinned tabs stay compact as [.changes, .context]")
+
+        // SidecarThread title generation from selection snapshots and fallback indices
+        let fileSnap = TextSelectionSnapshot(
+            source: .file(filePath: "PiCode/App/AppState.swift", startLine: 42, endLine: 50),
+            selectedText: "func openSidecar()",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+        expectEqual(SidecarThread.makeTitle(for: fileSnap, fallbackIndex: 2), "AppState.swift:42", "File selection titles thread as filename:line")
+        let toolSnap = TextSelectionSnapshot(
+            source: .toolOutput(itemID: "t1", toolName: "bash"),
+            selectedText: "exit 1",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+        expectEqual(SidecarThread.makeTitle(for: toolSnap, fallbackIndex: 3), "bash", "Tool output selection titles thread by tool name")
+        let transcriptSnap = TextSelectionSnapshot(
+            source: .transcript(messageID: "m1", role: .assistant, label: "Assistant #1"),
+            selectedText: "## Check `draftKey` isolation",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+        expectEqual(SidecarThread.makeTitle(for: transcriptSnap, fallbackIndex: 4), "Check draftKey is…", "Transcript selection sanitizes & truncates preview title")
+        expectEqual(SidecarThread.makeTitle(for: nil, fallbackIndex: 1), SidecarThread.fallbackTitle(index: 1), "Nil snapshot uses fallback title")
+        expect(SidecarThread.fallbackTitle(index: 2).hasSuffix(" 2"), "Second unnamed Sidecar thread appends sequence number")
+
+        // Subagent InspectorTab identity and custom message preamble stripping
+        let subTab = InspectorTab.subagent(id: "01a28f68-e557-774b-adb8-d6608be270fa")
+        expectEqual(subTab.isPinned, false, "InspectorTab.subagent is a dynamic tab")
+        expectEqual(subTab.subagentID, "01a28f68-e557-774b-adb8-d6608be270fa", "subagentID extracts agent ID")
+
+        let msgPayload = SubagentSessionParser.parseCustomMessage(
+            customType: "agent_message",
+            text: "Message from agent 01a28f68-e557-774b-adb8-d6608be270fa:\nNeed git diff input.",
+            details: .object(["from": .string("01a28f68-e557-774b-adb8-d6608be270fa")])
+        )
+        expectEqual(msgPayload?.eventKind, .message, "agent_message parses as .message")
+        expectEqual(msgPayload?.agentId, "01a28f68-e557-774b-adb8-d6608be270fa", "agent_message extracts agentId")
+        expectEqual(msgPayload?.body, "Need git diff input.", "agent_message strips UUID preamble")
+
+        let settledPayload = SubagentSessionParser.parseCustomMessage(
+            customType: "agent_settled",
+            text: "Agent 01a28f68-e557-774b-adb8-d6608be270fa (reviewer) finished with outcome succeeded.\n\n## Review\n- P1 finding",
+            details: nil
+        )
+        expectEqual(settledPayload?.eventKind, .settled, "agent_settled parses as .settled")
+        expectEqual(settledPayload?.agentId, "01a28f68-e557-774b-adb8-d6608be270fa", "agent_settled extracts agentId")
+        expectEqual(settledPayload?.profileName, "reviewer", "agent_settled extracts profile name")
+        expectEqual(settledPayload?.outcome, "succeeded", "agent_settled extracts outcome")
+        expectEqual(settledPayload?.body, "## Review\n- P1 finding", "agent_settled strips noisy header preamble")
+
+        expectEqual(SidecarPresentation.poppedOutWindow.isVisible, true, "poppedOutWindow is visible")
+        expectEqual(SidecarPresentation.poppedOutWindow.isExpanded, true, "poppedOutWindow is expanded")
+        expectEqual(SidecarPresentation.poppedOutWindow.isInMainWindowOverlay, false, "poppedOutWindow is not in overlay")
+
+        // Priority: needsInput > thinking > failed > replyReady > idle
+        expectEqual(
+            SidecarPillStatus.resolve(isBusy: true, isFailed: true, needsInput: true, hasUnreadReply: true),
+            .needsInput,
+            "needsInput wins over all other states"
+        )
+        expectEqual(
+            SidecarPillStatus.resolve(isBusy: true, isFailed: true, needsInput: false, hasUnreadReply: true),
+            .thinking,
+            "thinking wins over failed and replyReady"
+        )
+        expectEqual(
+            SidecarPillStatus.resolve(isBusy: false, isFailed: true, needsInput: false, hasUnreadReply: true),
+            .failed,
+            "failed wins over replyReady"
+        )
+        expectEqual(
+            SidecarPillStatus.resolve(isBusy: false, isFailed: false, needsInput: false, hasUnreadReply: true),
+            .replyReady,
+            "replyReady shows when unread reply exists"
+        )
+        expectEqual(
+            SidecarPillStatus.resolve(isBusy: false, isFailed: false, needsInput: false, hasUnreadReply: false),
+            .idle,
+            "idle when no active work or attention"
+        )
+
+        // Markdown sanitization & code-fence skipping for live capsule preview
+        let md = """
+        ```swift
+        let hidden = true
+        ```
+        ## **Use** `SidecarWindowScene.id` in router
+        Second line ignored
+        """
+        expectEqual(
+            SidecarPillSnapshot.sanitizePreview(md, maxLength: 44),
+            "Use SidecarWindowScene.id in router",
+            "sanitizePreview skips code fences and strips light markdown"
+        )
+        expectEqual(
+            SidecarPillSnapshot.sanitizePreview("   \n---\n\n- Check edge clamping   logic  ", maxLength: 16),
+            "Check edge clam…",
+            "sanitizePreview skips rules, strips bullets, collapses spaces, and truncates"
+        )
+        expectEqual(
+            SidecarPillSnapshot.formatToolDetail(name: "read", path: "/Users/dev/Pie/PiCode/App/AppState.swift", command: nil, query: nil),
+            "AppState.swift",
+            "formatToolDetail extracts basename for file path"
+        )
+        expectEqual(
+            SidecarPillSnapshot.formatToolDetail(name: "bash", path: nil, command: "xcodebuild test -scheme PiCode", query: nil),
+            "xcodebuild test -scheme P…",
+            "formatToolDetail truncates long shell command"
+        )
+        expectEqual(
+            SidecarPillSnapshot.formatToolDetail(name: "grep", path: nil, command: nil, query: "SidecarPresentation"),
+            "SidecarPresentation",
+            "formatToolDetail surfaces search pattern"
+        )
     }
 }

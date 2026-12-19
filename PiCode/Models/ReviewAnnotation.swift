@@ -13,11 +13,207 @@ import Foundation
 /// Presentation mode of the full-capability Sidecar companion chat.
 enum SidecarPresentation: String, Equatable, Hashable, Sendable {
     case hidden
+    case minimizedPill
     case dockedFloating
+    case inspectorTab
     case poppedOutWindow
 
+    /// True whenever the full interactive Sidecar chat UI is open (floating, docked in
+    /// the right inspector tab, or popped out in a standalone window).
+    var isExpanded: Bool {
+        self == .dockedFloating || self == .inspectorTab || self == .poppedOutWindow
+    }
+
+    /// True whenever any Sidecar surface (expanded panel, inspector tab, popped-out
+    /// window, or minimized capsule) is visible.
     var isVisible: Bool {
         self != .hidden
+    }
+
+    /// True when Sidecar renders inside the main window overlay (`dockedFloating` or `minimizedPill`).
+    var isInMainWindowOverlay: Bool {
+        self == .dockedFloating || self == .minimizedPill
+    }
+}
+
+/// Metadata for a single live Sidecar thread belonging to a main session.
+/// Multiple Sidecar threads can run in parallel per main session (each with its
+/// own `PiSessionController`, isolated draft key, and optional right-inspector tab).
+struct SidecarThread: Identifiable, Equatable, Sendable {
+    let id: UUID
+    var title: String
+    var createdAt: Date
+    var includeMainContextSummary: Bool
+    var sessionFile: String?
+
+    init(
+        id: UUID = UUID(),
+        title: String,
+        createdAt: Date = Date(),
+        includeMainContextSummary: Bool = true,
+        sessionFile: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.createdAt = createdAt
+        self.includeMainContextSummary = includeMainContextSummary
+        self.sessionFile = sessionFile
+    }
+
+    /// Generates a concise, recognizable tab/header label from a selection snapshot
+    /// (e.g. `AppState.swift:42`, `bash`, `Terminal`) or a numbered fallback.
+    static func makeTitle(for snapshot: TextSelectionSnapshot?, fallbackIndex: Int) -> String {
+        if let snapshot {
+            switch snapshot.source {
+            case .diff(let filePath, _, _, let startLine, _):
+                let name = (filePath as NSString).lastPathComponent
+                if !name.isEmpty { return "\(name):\(startLine)" }
+            case .file(let filePath, let startLine, _):
+                let name = (filePath as NSString).lastPathComponent
+                if !name.isEmpty { return "\(name):\(startLine)" }
+            case .toolOutput(_, let toolName):
+                let trimmed = toolName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            case .terminal:
+                return L10n.string("Terminal")
+            case .browser(_, let urlString, let title, _):
+                if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return title.oneLinePreview(limit: 24)
+                }
+                if let url = URL(string: urlString), let host = url.host, !host.isEmpty {
+                    return LocalDevURLDetector.compactLabel(for: url)
+                }
+                return L10n.string("Browser")
+            case .transcript, .selection:
+                if let snippet = SidecarPillSnapshot.sanitizePreview(snapshot.selectedText, maxLength: 18) {
+                    return snippet
+                }
+            }
+        }
+        return fallbackTitle(index: fallbackIndex)
+    }
+
+    static func fallbackTitle(index: Int) -> String {
+        if index <= 1 {
+            return L10n.string("Sidecar")
+        }
+        return "\(L10n.string("Sidecar")) \(index)"
+    }
+}
+
+/// Live visual state shown inside the minimized Sidecar Liquid Glass capsule.
+enum SidecarPillStatus: Equatable, Sendable {
+    case idle
+    case thinking
+    case replyReady
+    case needsInput
+    case failed
+
+    static func resolve(
+        isBusy: Bool,
+        isFailed: Bool,
+        needsInput: Bool,
+        hasUnreadReply: Bool
+    ) -> SidecarPillStatus {
+        if needsInput { return .needsInput }
+        if isBusy { return .thinking }
+        if isFailed { return .failed }
+        if hasUnreadReply { return .replyReady }
+        return .idle
+    }
+}
+
+/// Live runtime activity inside the Sidecar session surfaced on the minimized capsule.
+enum SidecarPillActivity: Equatable, Sendable {
+    case none
+    case tool(name: String, detail: String?)
+    case compacting
+    case retrying
+    case streamingReply(preview: String)
+    case thinking
+}
+
+/// Complete, view-ready snapshot linking the minimized Liquid Glass capsule to the
+/// live Sidecar session's running tools, streaming text, latest reply, and actions.
+struct SidecarPillSnapshot: Equatable, Sendable {
+    var status: SidecarPillStatus
+    var activity: SidecarPillActivity
+    var replyPreview: String?
+    var dialogTitle: String?
+    var errorPreview: String?
+    var canStop: Bool
+    var canSendConclusionToMain: Bool
+    var pendingAnnotationCount: Int
+    var isLinked: Bool
+
+    /// Produces a clean, single-line preview snippet from Markdown or plain text,
+    /// skipping fenced code blocks when prose is available and stripping lightweight
+    /// markdown markers so capsule text stays legible.
+    static func sanitizePreview(_ raw: String?, maxLength: Int = 44) -> String? {
+        guard let raw else { return nil }
+        let limit = max(8, maxLength)
+
+        var insideCodeFence = false
+        var chosen: String?
+        var fallbackCodeLine: String?
+
+        for rawLine in raw.components(separatedBy: .newlines) {
+            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { continue }
+            if line.hasPrefix("```") || line.hasPrefix("~~~") {
+                insideCodeFence.toggle()
+                continue
+            }
+            if insideCodeFence {
+                if fallbackCodeLine == nil {
+                    fallbackCodeLine = line
+                }
+                continue
+            }
+            if line.allSatisfy({ $0 == "-" || $0 == "*" || $0 == "_" || $0 == "=" }) { continue }
+
+            // Strip lightweight leading Markdown prefixes (#, >, -, *)
+            while line.hasPrefix("#") || line.hasPrefix(">") {
+                line.removeFirst()
+                line = line.trimmingCharacters(in: .whitespaces)
+            }
+            if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ") {
+                line = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            // Strip inline backticks / emphasis markers lightly for clean single-line display
+            line = line
+                .replacingOccurrences(of: "`", with: "")
+                .replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "__", with: "")
+            let collapsed = line
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            if !collapsed.isEmpty {
+                chosen = collapsed
+                break
+            }
+        }
+
+        guard let text = chosen ?? fallbackCodeLine else { return nil }
+        guard text.count > limit else { return text }
+        let idx = text.index(text.startIndex, offsetBy: limit - 1)
+        return String(text[..<idx]).trimmingCharacters(in: .whitespaces) + "…"
+    }
+
+    /// Formats a concise detail label for an active tool call (file basename, command, or query).
+    static func formatToolDetail(name: String, path: String?, command: String?, query: String?) -> String? {
+        if let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+            let base = (path as NSString).lastPathComponent
+            if !base.isEmpty { return sanitizePreview(base, maxLength: 26) }
+        }
+        if let command = command?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty {
+            return sanitizePreview(command, maxLength: 26)
+        }
+        if let query = query?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty {
+            return sanitizePreview(query, maxLength: 24)
+        }
+        return nil
     }
 }
 

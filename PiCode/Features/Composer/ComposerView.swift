@@ -97,7 +97,16 @@ struct ComposerView: View {
     @State private var previewingSnippetID: UUID?
     @State private var pasteImageCounter = 0
     @State private var pasteSnippetCounter = 0
+    @State private var measuredWidth: CGFloat = 0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.composerLayoutTier) private var inheritedLayoutTier
+
+    private var layoutTier: ComposerLayoutTier {
+        if measuredWidth > 0 {
+            return ComposerLayoutTier.resolve(availableWidth: measuredWidth, isSidecar: role == .sidecar)
+        }
+        return inheritedLayoutTier
+    }
 
     private struct DismissedTriggerSignature: Equatable {
         var text: String
@@ -143,6 +152,14 @@ struct ComposerView: View {
                     }
                     composerBox
                 }
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            if newWidth.isFinite, newWidth > 0, abs(newWidth - measuredWidth) > 0.5 {
+                measuredWidth = newWidth
             }
         }
         .onAppear {
@@ -234,6 +251,7 @@ struct ComposerView: View {
                 pendingReplacement: $pendingReplacement,
                 plugins: [tokenHighlightPlugin]
             )
+            .frame(minWidth: 0, maxWidth: .infinity)
             .frame(minHeight: ComposerMetrics.editorMinHeight, maxHeight: ComposerMetrics.editorMaxHeight)
             .padding(.top, 8)
             
@@ -251,7 +269,9 @@ struct ComposerView: View {
             }
 
             controlRow.padding(.top, ComposerMetrics.editorControlGap)
+                .environment(\.composerLayoutTier, layoutTier)
         }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, ComposerMetrics.boxHorizontalPadding)
         .padding(.top, ComposerMetrics.boxTopPadding)
         .padding(.bottom, ComposerMetrics.boxBottomPadding)
@@ -432,19 +452,23 @@ struct ComposerView: View {
     /// interrupt, a steering/follow-up dropdown) is either redundant with Return
     /// or lives on the stop button's own shortcut.
     private var controlRow: some View {
-        HStack(spacing: 10) {
+        let outerSpacing: CGFloat = layoutTier == .regular ? 10 : (layoutTier == .compact ? 6 : 4)
+        let trailingSpacing: CGFloat = layoutTier == .regular ? 12 : (layoutTier == .compact ? 8 : 6)
+
+        return HStack(spacing: outerSpacing) {
             iconButton("add-01", size: 16, help: "Attach images or text files — drag and drop works too") {
                 chooseAttachments()
             }
+            .fixedSize()
 
             ComposerAccessControl(controller: controller)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: layoutTier == .regular ? 8 : 4)
 
             // The model/reasoning control and the send button are the two ends of
             // one action — choose how, then do it — so they sit apart from the
             // attachment controls and with a clear gap between them.
-            HStack(spacing: 12) {
+            HStack(spacing: trailingSpacing) {
                 if let budgetSnapshot = controller.contextBudgetSnapshot {
                     ComposerContextBudgetChip(
                         snapshot: budgetSnapshot,
@@ -453,12 +477,18 @@ struct ComposerView: View {
                     )
                 }
                 modelThinkingMenu
-                iconButton("mic-01", size: 15, help: "Dictate (uses macOS Dictation)") {
-                    startDictation()
+                if layoutTier != .tight {
+                    iconButton("mic-01", size: 15, help: "Dictate (uses macOS Dictation)") {
+                        startDictation()
+                    }
+                    .fixedSize()
                 }
                 primaryActionButton
+                    .fixedSize()
             }
+            .frame(minWidth: 0)
         }
+        .frame(minWidth: 0, maxWidth: .infinity)
         .frame(height: ComposerMetrics.controlRowHeight)
         .font(.system(size: 13))
     }
@@ -535,20 +565,28 @@ struct ComposerView: View {
                 Text(verbatim: controller.model?.displayName ?? L10n.string("Model"))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(0)
                 if let effort {
                     Text(verbatim: effort.localizedReasoningEffort)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                 }
                 HugeIcon(name: "arrow-down-01")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .padding(.leading, 2)
+                    .padding(.leading, 1)
+                    .fixedSize()
+                    .layoutPriority(1)
             }
-            .font(.system(size: 13.5))
+            .font(.system(size: layoutTier == .regular ? 13.5 : 12.5))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .fixedSize()
+        .frame(minWidth: 0, alignment: .trailing)
+        .layoutPriority(-1)
         .foregroundStyle(.secondary)
         .help("Model and reasoning effort used for new prompts")
         .popover(isPresented: $isModelPickerPresented, arrowEdge: .bottom) {

@@ -481,6 +481,22 @@ struct Stage2CoreTest {
         expect(!workspace.openTabs.contains(fileB), "closeOthers removes fileB")
         expectEqual(workspace.activeTab, fileA, "closeOthers activates target fileA")
 
+        // Drag-to-reorder dynamic tabs preserves pinned tabs and activeTab
+        let sidecarTab = InspectorTab.sidecar(id: UUID())
+        workspace.open(fileB)
+        workspace.open(sidecarTab)
+        // dynamicTabs: [fileA, fileB, sidecar]
+        workspace.moveDynamicTab(fileA, to: sidecarTab)
+        expectEqual(workspace.dynamicTabs, [fileB, sidecarTab, fileA], "moveDynamicTab rightward places source at target index")
+        expectEqual(workspace.openTabs.prefix(2).map { $0 }, [.changes, .context], "Pinned tabs stay anchored on left")
+        workspace.moveDynamicTab(fileA, to: fileB)
+        expectEqual(workspace.dynamicTabs, [fileA, fileB, sidecarTab], "moveDynamicTab leftward places source before target")
+        expectEqual(workspace.dynamicTabsToRight(of: fileA), [fileB, sidecarTab], "dynamicTabsToRight returns tabs after anchor")
+        expectEqual(workspace.dynamicTabsToRight(of: sidecarTab), [], "dynamicTabsToRight is empty for rightmost tab")
+        workspace.moveDynamicTab(.changes, to: fileB)
+        expectEqual(workspace.openTabs.prefix(2).map { $0 }, [.changes, .context], "Pinned tabs cannot be reordered into dynamic slots")
+        workspace.closeOthers(except: fileA)
+
         // switchDiffTabSource replaces in place preserving tab index
         let diffWT = InspectorTab.diff(path: "Sources/Foo.swift", source: .workingTree)
         let diffStaged = InspectorTab.diff(path: "Sources/Foo.swift", source: .staged)

@@ -166,6 +166,7 @@ struct PiMessage: Equatable {
     /// `custom` / `custom_message` extension payloads.
     var customType: String?
     var display: Bool = true
+    var details: JSONValue?
     /// `compactionSummary` / `branchSummary`.
     var summary: String = ""
     var tokensBefore: Int?
@@ -208,6 +209,7 @@ struct PiMessage: Equatable {
         fullOutputPath = raw.string("fullOutputPath")
         customType = raw.string("customType")
         display = raw.bool("display") ?? true
+        details = raw["details"]
         summary = raw.string("summary") ?? ""
         tokensBefore = raw.int("tokensBefore")
         fromId = raw.string("fromId")
