@@ -134,7 +134,7 @@ struct SidecarChatView: View {
     }
 
     private var headerDragGesture: some Gesture {
-        DragGesture(minimumDistance: 2)
+        DragGesture(minimumDistance: 2, coordinateSpace: .global)
             .onChanged { value in
                 onHeaderDragChanged?(value.translation)
             }

@@ -370,6 +370,23 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(middle, CGSize(width: -140, height: -70))
     }
 
+    func testSidecarCapsuleContainmentRejectsOutsideAndRoundedCornerGaps() {
+        let rect = CGRect(x: 0, y: 0, width: 160, height: 36)
+
+        // Center and inner straight span are inside
+        XCTAssertTrue(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: 80, y: 18), in: rect))
+        XCTAssertTrue(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: 18, y: 18), in: rect))
+        XCTAssertTrue(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: 142, y: 18), in: rect))
+
+        // Points outside the rounded end-cap corners (inside bounding box, outside capsule arc) are rejected
+        XCTAssertFalse(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: 1, y: 1), in: rect))
+        XCTAssertFalse(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: 159, y: 35), in: rect))
+
+        // Points completely outside the rect are rejected
+        XCTAssertFalse(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: -10, y: 18), in: rect))
+        XCTAssertFalse(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: 80, y: 50), in: rect))
+    }
+
     // MARK: - Dual-Controller Isolation
 
     func testDualControllerDraftKeysAndComposerInsertionAreIsolated() {

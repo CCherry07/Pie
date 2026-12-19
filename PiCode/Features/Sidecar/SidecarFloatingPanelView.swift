@@ -8,6 +8,7 @@
 //  status capsule (`.minimizedPill`) via `PiGlassMorphContainer`.
 //
 
+import AppKit
 import SwiftUI
 
 struct SidecarFloatingPanelView: View {
@@ -47,6 +48,24 @@ struct SidecarFloatingPanelView: View {
         )
     }
 
+    /// Exact stadium/capsule point containment check so hover and click activation
+    /// only trigger when the pointer is strictly inside the rounded capsule silhouette.
+    nonisolated static func isPointInsideCapsule(_ point: CGPoint, in rect: CGRect) -> Bool {
+        guard rect.width > 0, rect.height > 0, rect.contains(point) else { return false }
+        let radius = min(rect.width, rect.height) / 2
+        let leftCenterX = rect.minX + radius
+        let rightCenterX = rect.maxX - radius
+        let centerY = rect.midY
+
+        if point.x >= leftCenterX && point.x <= rightCenterX {
+            return true
+        }
+        let cx = point.x < leftCenterX ? leftCenterX : rightCenterX
+        let dx = point.x - cx
+        let dy = point.y - centerY
+        return (dx * dx + dy * dy) <= (radius * radius)
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let containerSize = geometry.size
@@ -66,17 +85,20 @@ struct SidecarFloatingPanelView: View {
                 edgeInset: Self.edgeInset
             )
 
+            // Position via real layout margins (trailing/bottom padding >= edgeInset)
+            // instead of `.offset(...)` so AppKit tracking areas, Liquid Glass surfaces,
+            // and hit-testing always match the exact rendered bounds with zero phantom area.
             ZStack(alignment: .bottomTrailing) {
                 Color.clear
                     .allowsHitTesting(false)
 
-                PiGlassMorphContainer(spacing: 24) {
+                PiGlassMorphContainer(spacing: 0) {
                     if state.sidecarPresentation == .dockedFloating {
                         panelChrome(size: clampedPanelSize, containerSize: containerSize)
                             .frame(width: clampedPanelSize.width, height: clampedPanelSize.height)
                             .piGlassMorphID("sidecar-shell", in: morphNamespace)
-                            .offset(clampedPanelOffset)
-                            .padding(Self.edgeInset)
+                            .padding(.trailing, Self.edgeInset - clampedPanelOffset.width)
+                            .padding(.bottom, Self.edgeInset - clampedPanelOffset.height)
                             .transition(.scale(scale: 0.92, anchor: .bottomTrailing).combined(with: .opacity))
                     } else if state.sidecarPresentation == .minimizedPill {
                         SidecarMinimizedPillView(
@@ -103,8 +125,8 @@ struct SidecarFloatingPanelView: View {
                             }
                         }
                         .piGlassMorphID("sidecar-shell", in: morphNamespace)
-                        .offset(clampedPillOffset)
-                        .padding(Self.edgeInset)
+                        .padding(.trailing, Self.edgeInset - clampedPillOffset.width)
+                        .padding(.bottom, Self.edgeInset - clampedPillOffset.height)
                         .transition(.scale(scale: 0.86, anchor: .bottomTrailing).combined(with: .opacity))
                     }
                 }
@@ -159,7 +181,7 @@ struct SidecarFloatingPanelView: View {
                     }
                 }
                 .gesture(
-                    DragGesture(minimumDistance: 1)
+                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
                             let base = resizeStartSize ?? size
                             if resizeStartSize == nil { resizeStartSize = base }
@@ -190,7 +212,7 @@ struct SidecarFloatingPanelView: View {
                     }
                 }
                 .gesture(
-                    DragGesture(minimumDistance: 1)
+                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
                             let base = resizeStartSize ?? size
                             if resizeStartSize == nil { resizeStartSize = base }
@@ -209,7 +231,7 @@ struct SidecarFloatingPanelView: View {
                 .frame(width: 14, height: 14)
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 1)
+                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
                             let base = resizeStartSize ?? size
                             if resizeStartSize == nil { resizeStartSize = base }
@@ -278,20 +300,21 @@ private struct SidecarMinimizedPillView: View {
             .padding(.trailing, isHovered ? 4 : 12)
             .frame(height: 36)
             .contentShape(Capsule())
-            .onTapGesture {
-                guard !isDragging else { return }
-                state.openSidecar(focusComposer: true)
-            }
             .gesture(
-                DragGesture(minimumDistance: 4)
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { value in
-                        isDragging = true
-                        onDragChanged(value.translation)
+                        let distance = hypot(value.translation.width, value.translation.height)
+                        if isDragging || distance >= 4 {
+                            isDragging = true
+                            onDragChanged(value.translation)
+                        }
                     }
                     .onEnded { value in
-                        onDragEnded(value.translation)
-                        DispatchQueue.main.async {
+                        if isDragging {
+                            onDragEnded(value.translation)
                             isDragging = false
+                        } else {
+                            state.openSidecar(focusComposer: true)
                         }
                     }
             )
@@ -347,20 +370,33 @@ private struct SidecarMinimizedPillView: View {
             }
         }
         .frame(maxWidth: 380)
+        .background(
+            CapsuleHoverTrackingView(isFrozen: isDragging) { hovering in
+                guard hovering != isHovered else { return }
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                    isHovered = hovering
+                }
+            }
+        )
+        .clipShape(Capsule())
+        .contentShape(Capsule())
+        .overlay {
+            Capsule()
+                .stroke(
+                    isHovered ? Color.primary.opacity(0.14) : Color.clear,
+                    lineWidth: 0.75
+                )
+                .allowsHitTesting(false)
+        }
         .piGlassSurface(
             in: Capsule(),
-            interactive: true,
+            interactive: false,
             tint: statusTint,
             fallbackFill: AppTheme.elevated,
             fallbackStroke: fallbackStrokeColor,
             fallbackShadow: AppTheme.composerShadow
         )
         .shadow(color: AppTheme.composerShadow.opacity(0.55), radius: 14, y: 6)
-        .onHover { hovering in
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                isHovered = hovering
-            }
-        }
         .animation(.spring(response: 0.26, dampingFraction: 0.88), value: snapshot)
     }
 
@@ -586,6 +622,125 @@ private struct SidecarMinimizedPillView: View {
         case .needsInput: return Color.orange.opacity(0.5)
         case .failed: return AppTheme.diffRemovedAccent.opacity(0.5)
         case .idle: return AppTheme.cardStroke
+        }
+    }
+}
+
+// MARK: - Pixel-Exact Capsule Hover Tracker
+
+/// AppKit-backed hover tracker restricted strictly to the capsule's exact rounded
+/// geometry (`isPointInsideCapsule`). Immune to SwiftUI `.onHover` false positives
+/// during transitions/morphing or shadow/container overflow, and never intercepts clicks.
+private struct CapsuleHoverTrackingView: NSViewRepresentable {
+    var isFrozen: Bool
+    var onHoverChanged: (Bool) -> Void
+
+    func makeNSView(context: Context) -> TrackingNSView {
+        let view = TrackingNSView()
+        view.isFrozen = isFrozen
+        view.onHoverChanged = onHoverChanged
+        return view
+    }
+
+    func updateNSView(_ nsView: TrackingNSView, context: Context) {
+        let wasFrozen = nsView.isFrozen
+        nsView.isFrozen = isFrozen
+        nsView.onHoverChanged = onHoverChanged
+        if wasFrozen && !isFrozen {
+            nsView.reconcilePointerState()
+        }
+    }
+
+    final class TrackingNSView: NSView {
+        var isFrozen = false
+        var onHoverChanged: ((Bool) -> Void)?
+
+        private var trackingArea: NSTrackingArea?
+        private var lastReportedHover = false
+        nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let trackingArea {
+                removeTrackingArea(trackingArea)
+            }
+            let options: NSTrackingArea.Options = [
+                .mouseEnteredAndExited,
+                .mouseMoved,
+                .activeInKeyWindow,
+                .inVisibleRect
+            ]
+            let area = NSTrackingArea(rect: bounds, options: options, owner: self, userInfo: nil)
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let resignObserver {
+                NotificationCenter.default.removeObserver(resignObserver)
+                self.resignObserver = nil
+            }
+            if let window {
+                resignObserver = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didResignKeyNotification,
+                    object: window,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.report(false)
+                    }
+                }
+            } else {
+                report(false)
+            }
+        }
+
+        deinit {
+            if let resignObserver {
+                NotificationCenter.default.removeObserver(resignObserver)
+            }
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            reconcile(locationInWindow: event.locationInWindow)
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            reconcile(locationInWindow: event.locationInWindow)
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            report(false)
+        }
+
+        func reconcilePointerState() {
+            guard let window, window.isKeyWindow else {
+                report(false)
+                return
+            }
+            reconcile(locationInWindow: window.mouseLocationOutsideOfEventStream)
+        }
+
+        private func reconcile(locationInWindow: NSPoint) {
+            guard !isFrozen else { return }
+            guard let window, window.isKeyWindow else {
+                report(false)
+                return
+            }
+            let localPoint = convert(locationInWindow, from: nil)
+            let inside = SidecarFloatingPanelView.isPointInsideCapsule(localPoint, in: bounds)
+            report(inside)
+        }
+
+        private func report(_ hovering: Bool) {
+            guard hovering != lastReportedHover else { return }
+            lastReportedHover = hovering
+            onHoverChanged?(hovering)
         }
     }
 }
