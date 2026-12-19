@@ -258,6 +258,82 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(state.activeSidecarPillStatus, .idle)
     }
 
+    func testSidecarPillSnapshotReflectsLiveRunningToolStreamingReplyAndQuickActions() {
+        let (state, main, sidecar, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        state.minimizeSidecar()
+
+        // 1. Live running tool call -> capsule shows tool name, file basename, and Stop action
+        var runningTool = TranscriptItem(id: "tool-run-1", kind: .toolCall, text: "", isStreaming: true, timestamp: Date())
+        runningTool.toolName = "read"
+        runningTool.toolStatus = .running
+        runningTool.toolArguments = .object(["path": .string("/tmp/repo/PiCode/App/AppState.swift")])
+        sidecar.configureForPreview(
+            sessionName: "Sidecar",
+            sessionId: "stage4-sidecar-1",
+            connection: .connected,
+            runtime: .working,
+            items: [runningTool],
+            isStreaming: true
+        )
+
+        let toolSnap = state.activeSidecarPillSnapshot
+        XCTAssertEqual(toolSnap.status, .thinking)
+        XCTAssertEqual(toolSnap.activity, .tool(name: "read", detail: "AppState.swift"))
+        XCTAssertTrue(toolSnap.canStop, "Running Sidecar enables Stop quick action on capsule")
+        XCTAssertFalse(toolSnap.canSendConclusionToMain, "Cannot send conclusion while still running")
+
+        // 2. Live streaming assistant text (tool finished) -> capsule previews live reply text
+        var doneTool = runningTool
+        doneTool.toolStatus = .success
+        doneTool.isStreaming = false
+        let streamingReply = TranscriptItem(
+            id: "assistant-stream-1",
+            kind: .assistant,
+            text: "## Root Cause\nThe offset wasn't clamped during resize.",
+            isStreaming: true,
+            timestamp: Date()
+        )
+        sidecar.configureForPreview(
+            sessionName: "Sidecar",
+            sessionId: "stage4-sidecar-1",
+            connection: .connected,
+            runtime: .working,
+            items: [doneTool, streamingReply],
+            isStreaming: true
+        )
+
+        let streamSnap = state.activeSidecarPillSnapshot
+        XCTAssertEqual(streamSnap.status, .thinking)
+        XCTAssertEqual(streamSnap.activity, .streamingReply(preview: "Root Cause"))
+        XCTAssertTrue(streamSnap.canStop)
+
+        // 3. Completed reply while minimized -> shows reply preview, enables Send-to-Main, and sending clears unread
+        var finishedReply = streamingReply
+        finishedReply.isStreaming = false
+        sidecar.configureForPreview(
+            sessionName: "Sidecar",
+            sessionId: "stage4-sidecar-1",
+            connection: .connected,
+            runtime: .idle,
+            items: [doneTool, finishedReply],
+            isStreaming: false
+        )
+        sidecar.recordAttention(.unreadDone)
+
+        let readySnap = state.activeSidecarPillSnapshot
+        XCTAssertEqual(readySnap.status, .replyReady)
+        XCTAssertEqual(readySnap.replyPreview, "Root Cause")
+        XCTAssertFalse(readySnap.canStop)
+        XCTAssertTrue(readySnap.canSendConclusionToMain)
+
+        // Sending conclusion directly from capsule inserts into Main composer and clears Sidecar unread state
+        state.sendSidecarConclusionToMain()
+        XCTAssertTrue(main.composerPrefill?.contains("Root Cause") == true)
+        XCTAssertEqual(state.activeSidecarPillSnapshot.status, .idle, "Sending conclusion from capsule clears unread badge")
+    }
+
     func testSidecarClampedOffsetKeepsDraggableCapsuleInsideWindowBounds() {
         let container = CGSize(width: 900, height: 600)
         let pillSize = CGSize(width: 160, height: 36)

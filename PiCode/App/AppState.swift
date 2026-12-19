@@ -506,6 +506,29 @@ final class AppState {
         )
     }
 
+    /// Live snapshot tying the minimized Sidecar capsule to the underlying session's
+    /// active tool calls, streaming output, latest reply, errors, and quick controls.
+    var activeSidecarPillSnapshot: SidecarPillSnapshot {
+        let sidecar = activeSidecarController
+        let busy = isActiveSidecarBusy
+        let status = activeSidecarPillStatus
+        let activity = sidecar?.liveSidecarActivity ?? .none
+        let replyPreview = SidecarPillSnapshot.sanitizePreview(sidecar?.latestAssistantResponseText, maxLength: 44)
+        let dialogTitle = SidecarPillSnapshot.sanitizePreview(sidecar?.activeDialog?.title, maxLength: 34)
+        let errorPreview = sidecar?.latestErrorPreviewText
+        return SidecarPillSnapshot(
+            status: status,
+            activity: activity,
+            replyPreview: replyPreview,
+            dialogTitle: dialogTitle,
+            errorPreview: errorPreview,
+            canStop: busy && sidecar != nil,
+            canSendConclusionToMain: !busy && replyPreview != nil,
+            pendingAnnotationCount: activePendingAnnotationCount,
+            isLinked: isActiveSidecarLinkedToMain
+        )
+    }
+
     var activePendingAnnotationCount: Int {
         activeController?.reviewAnnotations.count ?? 0
     }
@@ -1996,6 +2019,16 @@ final class AppState {
         }
     }
 
+    /// Interrupts the active Sidecar run (restoring any queued prompt into its draft)
+    /// directly from the minimized capsule or Sidecar controls.
+    func interruptActiveSidecar() async {
+        guard let sidecar = activeSidecarController, sidecar.hasPendingWork else { return }
+        if sidecar.retryDescription != nil {
+            await sidecar.abortRetry()
+        }
+        await sidecar.interrupt()
+    }
+
     /// Inserts the latest (or explicit) Sidecar assistant response into Main Composer
     /// without auto-sending, with an Undo toast.
     func sendSidecarConclusionToMain(_ explicitText: String? = nil) {
@@ -2003,6 +2036,7 @@ final class AppState {
         let raw = explicitText ?? activeSidecarLatestConclusion ?? ""
         let formatted = ReviewAnnotationFormatter.formatSidecarConclusion(raw)
         guard !formatted.isEmpty else { return }
+        activeSidecarController?.markAttentionRead()
         let undo = mainController.appendBlockToComposerDraft(formatted)
         run(.focusComposer)
         sceneRouter.showMainWindow()

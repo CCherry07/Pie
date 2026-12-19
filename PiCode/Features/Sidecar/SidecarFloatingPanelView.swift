@@ -246,12 +246,8 @@ private struct SidecarMinimizedPillView: View {
     @State private var isHovered = false
     @State private var isDragging = false
 
-    private var pillStatus: SidecarPillStatus {
-        state.activeSidecarPillStatus
-    }
-
-    private var pendingCount: Int {
-        state.activePendingAnnotationCount
+    private var snapshot: SidecarPillSnapshot {
+        state.activeSidecarPillSnapshot
     }
 
     var body: some View {
@@ -260,13 +256,10 @@ private struct SidecarMinimizedPillView: View {
             HStack(spacing: 7) {
                 leadingStatusIndicator
 
-                Text(statusLabel)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                pillPrimaryContent
 
-                if pendingCount > 0 {
-                    Text(verbatim: "\(pendingCount)")
+                if snapshot.pendingAnnotationCount > 0 {
+                    Text(verbatim: "\(snapshot.pendingAnnotationCount)")
                         .font(.system(size: 10, weight: .semibold).monospacedDigit())
                         .foregroundStyle(Color.accentColor)
                         .padding(.horizontal, 5.5)
@@ -275,7 +268,7 @@ private struct SidecarMinimizedPillView: View {
                             Capsule()
                                 .fill(Color.accentColor.opacity(0.16))
                         )
-                } else if pillStatus == .idle && state.isActiveSidecarLinkedToMain {
+                } else if snapshot.status == .idle && snapshot.isLinked {
                     Circle()
                         .fill(AppTheme.diffAddedAccent.opacity(0.85))
                         .frame(width: 5, height: 5)
@@ -307,6 +300,30 @@ private struct SidecarMinimizedPillView: View {
 
             if isHovered {
                 HStack(spacing: 2) {
+                    if snapshot.canStop {
+                        DiffCircularIconButton(
+                            iconName: "stop",
+                            iconSize: 9.5,
+                            diameter: 22,
+                            hoverTint: AppTheme.diffRemovedAccent,
+                            help: "Stop Sidecar",
+                            accessibilityLabel: "Stop Sidecar"
+                        ) {
+                            Task { await state.interruptActiveSidecar() }
+                        }
+                    } else if snapshot.canSendConclusionToMain {
+                        DiffCircularIconButton(
+                            iconName: "arrow-left-02",
+                            iconSize: 11.5,
+                            diameter: 22,
+                            hoverTint: Color.accentColor,
+                            help: "Send latest reply to main composer",
+                            accessibilityLabel: "Send latest reply to main composer"
+                        ) {
+                            state.sendSidecarConclusionToMain()
+                        }
+                    }
+
                     DiffCircularIconButton(
                         iconName: "arrow-up-right-01",
                         iconSize: 11.5,
@@ -329,6 +346,7 @@ private struct SidecarMinimizedPillView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.85)))
             }
         }
+        .frame(maxWidth: 380)
         .piGlassSurface(
             in: Capsule(),
             interactive: true,
@@ -343,11 +361,172 @@ private struct SidecarMinimizedPillView: View {
                 isHovered = hovering
             }
         }
+        .animation(.spring(response: 0.26, dampingFraction: 0.88), value: snapshot)
+    }
+
+    @ViewBuilder
+    private var pillPrimaryContent: some View {
+        switch snapshot.status {
+        case .thinking:
+            thinkingContent
+
+        case .replyReady:
+            HStack(spacing: 5) {
+                Text("Sidecar")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+
+                if let preview = snapshot.replyPreview {
+                    Text(verbatim: "·")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                    Text(verbatim: preview)
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else {
+                    Text("Reply ready")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AppTheme.diffAddedAccent)
+                        .lineLimit(1)
+                }
+            }
+
+        case .needsInput:
+            HStack(spacing: 5) {
+                Text("Sidecar")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+
+                Text(verbatim: "·")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.tertiary)
+
+                if let dialogTitle = snapshot.dialogTitle {
+                    Text(verbatim: dialogTitle)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Color.orange)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else {
+                    Text("Input needed")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Color.orange)
+                        .lineLimit(1)
+                }
+            }
+
+        case .failed:
+            HStack(spacing: 5) {
+                Text("Sidecar")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+
+                Text(verbatim: "·")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.tertiary)
+
+                if let err = snapshot.errorPreview {
+                    Text(verbatim: err)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AppTheme.diffRemovedAccent)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else {
+                    Text("Error")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AppTheme.diffRemovedAccent)
+                        .lineLimit(1)
+                }
+            }
+
+        case .idle:
+            HStack(spacing: 5) {
+                Text("Sidecar")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+
+                if isHovered, let preview = snapshot.replyPreview {
+                    Text(verbatim: "·")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                    Text(verbatim: preview)
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .transition(.opacity)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var thinkingContent: some View {
+        switch snapshot.activity {
+        case .tool(let name, let detail):
+            HStack(spacing: 5) {
+                Text(verbatim: name)
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Color.accentColor)
+                    .fixedSize()
+
+                if let detail {
+                    Text(verbatim: "·")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                    Text(verbatim: detail)
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+        case .streamingReply(let preview):
+            HStack(spacing: 5) {
+                Text("Sidecar")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+                Text(verbatim: "·")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                Text(verbatim: preview)
+                    .font(.system(size: 11.5, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+        case .compacting:
+            Text("Sidecar · Compacting…")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+        case .retrying:
+            Text("Sidecar · Retrying…")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+        case .thinking, .none:
+            Text("Sidecar · Thinking…")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+        }
     }
 
     @ViewBuilder
     private var leadingStatusIndicator: some View {
-        switch pillStatus {
+        switch snapshot.status {
         case .thinking:
             ProgressView()
                 .controlSize(.mini)
@@ -390,18 +569,8 @@ private struct SidecarMinimizedPillView: View {
         }
     }
 
-    private var statusLabel: LocalizedStringKey {
-        switch pillStatus {
-        case .thinking: return "Sidecar · Thinking…"
-        case .replyReady: return "Sidecar · Reply ready"
-        case .needsInput: return "Sidecar · Input needed"
-        case .failed: return "Sidecar · Error"
-        case .idle: return "Sidecar"
-        }
-    }
-
     private var statusTint: Color? {
-        switch pillStatus {
+        switch snapshot.status {
         case .thinking: return Color.accentColor.opacity(0.08)
         case .replyReady: return AppTheme.diffAddedAccent.opacity(0.09)
         case .needsInput: return Color.orange.opacity(0.10)
@@ -411,7 +580,7 @@ private struct SidecarMinimizedPillView: View {
     }
 
     private var fallbackStrokeColor: Color {
-        switch pillStatus {
+        switch snapshot.status {
         case .thinking: return Color.accentColor.opacity(0.4)
         case .replyReady: return AppTheme.diffAddedAccent.opacity(0.45)
         case .needsInput: return Color.orange.opacity(0.5)

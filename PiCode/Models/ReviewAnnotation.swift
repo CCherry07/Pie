@@ -55,6 +55,100 @@ enum SidecarPillStatus: Equatable, Sendable {
     }
 }
 
+/// Live runtime activity inside the Sidecar session surfaced on the minimized capsule.
+enum SidecarPillActivity: Equatable, Sendable {
+    case none
+    case tool(name: String, detail: String?)
+    case compacting
+    case retrying
+    case streamingReply(preview: String)
+    case thinking
+}
+
+/// Complete, view-ready snapshot linking the minimized Liquid Glass capsule to the
+/// live Sidecar session's running tools, streaming text, latest reply, and actions.
+struct SidecarPillSnapshot: Equatable, Sendable {
+    var status: SidecarPillStatus
+    var activity: SidecarPillActivity
+    var replyPreview: String?
+    var dialogTitle: String?
+    var errorPreview: String?
+    var canStop: Bool
+    var canSendConclusionToMain: Bool
+    var pendingAnnotationCount: Int
+    var isLinked: Bool
+
+    /// Produces a clean, single-line preview snippet from Markdown or plain text,
+    /// skipping fenced code blocks when prose is available and stripping lightweight
+    /// markdown markers so capsule text stays legible.
+    static func sanitizePreview(_ raw: String?, maxLength: Int = 44) -> String? {
+        guard let raw else { return nil }
+        let limit = max(8, maxLength)
+
+        var insideCodeFence = false
+        var chosen: String?
+        var fallbackCodeLine: String?
+
+        for rawLine in raw.components(separatedBy: .newlines) {
+            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { continue }
+            if line.hasPrefix("```") || line.hasPrefix("~~~") {
+                insideCodeFence.toggle()
+                continue
+            }
+            if insideCodeFence {
+                if fallbackCodeLine == nil {
+                    fallbackCodeLine = line
+                }
+                continue
+            }
+            if line.allSatisfy({ $0 == "-" || $0 == "*" || $0 == "_" || $0 == "=" }) { continue }
+
+            // Strip lightweight leading Markdown prefixes (#, >, -, *)
+            while line.hasPrefix("#") || line.hasPrefix(">") {
+                line.removeFirst()
+                line = line.trimmingCharacters(in: .whitespaces)
+            }
+            if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ") {
+                line = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            // Strip inline backticks / emphasis markers lightly for clean single-line display
+            line = line
+                .replacingOccurrences(of: "`", with: "")
+                .replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "__", with: "")
+            let collapsed = line
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            if !collapsed.isEmpty {
+                chosen = collapsed
+                break
+            }
+        }
+
+        guard let text = chosen ?? fallbackCodeLine else { return nil }
+        guard text.count > limit else { return text }
+        let idx = text.index(text.startIndex, offsetBy: limit - 1)
+        return String(text[..<idx]).trimmingCharacters(in: .whitespaces) + "…"
+    }
+
+    /// Formats a concise detail label for an active tool call (file basename, command, or query).
+    static func formatToolDetail(name: String, path: String?, command: String?, query: String?) -> String? {
+        if let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+            let base = (path as NSString).lastPathComponent
+            if !base.isEmpty { return sanitizePreview(base, maxLength: 26) }
+        }
+        if let command = command?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty {
+            return sanitizePreview(command, maxLength: 26)
+        }
+        if let query = query?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty {
+            return sanitizePreview(query, maxLength: 24)
+        }
+        return nil
+    }
+}
+
 /// Destination chat channel when routing an annotation or selection quote.
 enum AnnotationRouteTarget: String, Equatable, Hashable, Sendable {
     case main

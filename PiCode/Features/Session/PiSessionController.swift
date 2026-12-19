@@ -269,6 +269,53 @@ final class PiSessionController {
         return nil
     }
 
+    /// Live runtime activity surfaced on the minimized Sidecar Liquid Glass capsule.
+    var liveSidecarActivity: SidecarPillActivity {
+        guard hasPendingWork else { return .none }
+        if isCompacting { return .compacting }
+        if retryDescription != nil { return .retrying }
+
+        // Prefer the most recent in-flight tool call so the capsule reflects live tool execution.
+        if let runningTool = items.reversed().first(where: {
+            $0.kind == .toolCall && ($0.toolStatus == .running || $0.toolStatus == .pending || $0.isStreaming)
+        }) {
+            let rawName = runningTool.toolName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = (rawName?.isEmpty == false) ? rawName! : "tool"
+            let args = runningTool.toolArguments
+            let detail = SidecarPillSnapshot.formatToolDetail(
+                name: name,
+                path: args?.string("path") ?? args?.string("file_path") ?? args?.string("filePath"),
+                command: args?.string("command") ?? args?.string("cmd"),
+                query: args?.string("pattern") ?? args?.string("query")
+            )
+            return .tool(name: name, detail: detail)
+        }
+
+        // Otherwise surface live streaming assistant text if output has begun.
+        if let streamingAssistant = items.reversed().first(where: { $0.kind == .assistant && $0.isStreaming }),
+           let preview = SidecarPillSnapshot.sanitizePreview(streamingAssistant.text, maxLength: 40) {
+            return .streamingReply(preview: preview)
+        }
+
+        return .thinking
+    }
+
+    /// Latest non-empty error summary for failed Sidecar status previews.
+    var latestErrorPreviewText: String? {
+        for item in items.reversed() {
+            if item.kind == .error {
+                let raw = item.errorMessage ?? item.text
+                if let clean = SidecarPillSnapshot.sanitizePreview(raw, maxLength: 36) {
+                    return clean
+                }
+            } else if item.kind == .assistant, let err = item.errorMessage,
+                      let clean = SidecarPillSnapshot.sanitizePreview(err, maxLength: 36) {
+                return clean
+            }
+        }
+        return nil
+    }
+
     // MARK: - Attention
 
     private var storedAttention: SessionAttention = .none

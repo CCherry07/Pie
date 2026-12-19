@@ -350,5 +350,39 @@ struct Stage4CoreTest {
             .idle,
             "idle when no active work or attention"
         )
+
+        // Markdown sanitization & code-fence skipping for live capsule preview
+        let md = """
+        ```swift
+        let hidden = true
+        ```
+        ## **Use** `SidecarWindowScene.id` in router
+        Second line ignored
+        """
+        expectEqual(
+            SidecarPillSnapshot.sanitizePreview(md, maxLength: 44),
+            "Use SidecarWindowScene.id in router",
+            "sanitizePreview skips code fences and strips light markdown"
+        )
+        expectEqual(
+            SidecarPillSnapshot.sanitizePreview("   \n---\n\n- Check edge clamping   logic  ", maxLength: 16),
+            "Check edge clam…",
+            "sanitizePreview skips rules, strips bullets, collapses spaces, and truncates"
+        )
+        expectEqual(
+            SidecarPillSnapshot.formatToolDetail(name: "read", path: "/Users/dev/Pie/PiCode/App/AppState.swift", command: nil, query: nil),
+            "AppState.swift",
+            "formatToolDetail extracts basename for file path"
+        )
+        expectEqual(
+            SidecarPillSnapshot.formatToolDetail(name: "bash", path: nil, command: "xcodebuild test -scheme PiCode", query: nil),
+            "xcodebuild test -scheme P…",
+            "formatToolDetail truncates long shell command"
+        )
+        expectEqual(
+            SidecarPillSnapshot.formatToolDetail(name: "grep", path: nil, command: nil, query: "SidecarPresentation"),
+            "SidecarPresentation",
+            "formatToolDetail surfaces search pattern"
+        )
     }
 }
