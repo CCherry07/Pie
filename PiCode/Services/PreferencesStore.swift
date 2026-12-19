@@ -202,6 +202,14 @@ final class PreferencesStore {
     var sidecarLinkMainContext: Bool
     /// Whether the popped-out standalone Sidecar window floats above other windows.
     var sidecarAlwaysOnTop: Bool
+    /// Which clicked http(s) links open inside Pie's built-in browser panel.
+    var browserLinkRoutingPolicy: BrowserLinkRoutingPolicy
+    /// Default storage isolation mode for newly opened browser tabs.
+    var browserDefaultProfileMode: BrowserProfileMode
+    /// Whether the popped-out standalone Browser window floats above other windows.
+    var browserAlwaysOnTop: Bool
+    /// Whether PTY terminal and bash tool outputs sniff local dev-server URLs for one-click preview.
+    var detectTerminalDevServerURLs: Bool
     var recordRPCPayloads: Bool
     var extraLaunchArguments: String
     var pinnedProjects: Set<String>
@@ -287,6 +295,14 @@ final class PreferencesStore {
         showSelectionActionPill = defaults.object(forKey: Keys.showSelectionActionPill) as? Bool ?? true
         sidecarLinkMainContext = defaults.object(forKey: Keys.sidecarLinkMainContext) as? Bool ?? true
         sidecarAlwaysOnTop = defaults.object(forKey: Keys.sidecarAlwaysOnTop) as? Bool ?? false
+        browserLinkRoutingPolicy = BrowserLinkRoutingPolicy(
+            rawValue: defaults.string(forKey: Keys.browserLinkRoutingPolicy) ?? ""
+        ) ?? .localDevOnly
+        browserDefaultProfileMode = BrowserProfileMode(
+            rawValue: defaults.string(forKey: Keys.browserDefaultProfileMode) ?? ""
+        ) ?? .projectIsolated
+        browserAlwaysOnTop = defaults.object(forKey: Keys.browserAlwaysOnTop) as? Bool ?? false
+        detectTerminalDevServerURLs = defaults.object(forKey: Keys.detectTerminalDevServerURLs) as? Bool ?? true
         recordRPCPayloads = defaults.bool(forKey: Keys.recordPayloads)
         extraLaunchArguments = defaults.string(forKey: Keys.extraArguments) ?? ""
         pinnedProjects = Set(defaults.stringArray(forKey: Keys.pinnedProjects) ?? [])
@@ -361,6 +377,10 @@ final class PreferencesStore {
         defaults.set(showSelectionActionPill, forKey: Keys.showSelectionActionPill)
         defaults.set(sidecarLinkMainContext, forKey: Keys.sidecarLinkMainContext)
         defaults.set(sidecarAlwaysOnTop, forKey: Keys.sidecarAlwaysOnTop)
+        defaults.set(browserLinkRoutingPolicy.rawValue, forKey: Keys.browserLinkRoutingPolicy)
+        defaults.set(browserDefaultProfileMode.rawValue, forKey: Keys.browserDefaultProfileMode)
+        defaults.set(browserAlwaysOnTop, forKey: Keys.browserAlwaysOnTop)
+        defaults.set(detectTerminalDevServerURLs, forKey: Keys.detectTerminalDevServerURLs)
         defaults.set(recordRPCPayloads, forKey: Keys.recordPayloads)
         defaults.set(extraLaunchArguments, forKey: Keys.extraArguments)
         defaults.set(Array(pinnedProjects), forKey: Keys.pinnedProjects)
@@ -471,6 +491,10 @@ final class PreferencesStore {
         static let showSelectionActionPill = "showSelectionActionPill"
         static let sidecarLinkMainContext = "sidecarLinkMainContext"
         static let sidecarAlwaysOnTop = "sidecarAlwaysOnTop"
+        static let browserLinkRoutingPolicy = "browserLinkRoutingPolicy"
+        static let browserDefaultProfileMode = "browserDefaultProfileMode"
+        static let browserAlwaysOnTop = "browserAlwaysOnTop"
+        static let detectTerminalDevServerURLs = "detectTerminalDevServerURLs"
         static let recordPayloads = "recordRPCPayloads"
         static let extraArguments = "extraLaunchArguments"
         static let pinnedProjects = "pinnedProjects"

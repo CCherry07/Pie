@@ -199,15 +199,25 @@ struct ConversationView: View {
             .environment(\.piCodeOpenFile, PiCodeOpenFileAction(identity: ObjectIdentifier(controller)) { path, line in
                 state.openInInspector(path: resolve(path), line: line)
             })
+            .environment(\.piCodeOpenWebURL, PiCodeOpenWebURLAction(identity: ObjectIdentifier(controller)) { url in
+                state.openWebURL(url)
+            })
             .environment(\.piCodeOpenChange, PiCodeOpenChangeAction(identity: ObjectIdentifier(controller)) { path in
                 state.openInChanges(path: resolve(path))
             })
             .environment(\.piCodeOpenTool, PiCodeOpenToolAction(identity: ObjectIdentifier(controller)) { id in
                 state.openInInspector(toolId: id)
             })
+            .environment(\.piCodeOpenSubagent, PiCodeOpenSubagentAction(identity: ObjectIdentifier(controller)) { agentID in
+                state.openSubagentSession(agentID)
+            })
             .environment(\.piCodeTranscriptAnnotate, PiCodeTranscriptAnnotateAction(identity: ObjectIdentifier(controller)) { messageID, fallbackText, target in
                 if controller.isSidecar, target == .main {
                     state.sendSidecarConclusionToMain(fallbackText)
+                    return
+                }
+                if controller.isReadOnlySubagent, let agentID = controller.readOnlySubagentID, target == .main {
+                    state.sendSubagentReportToMain(fallbackText, from: agentID)
                     return
                 }
                 let captured = state.captureActiveSelection()

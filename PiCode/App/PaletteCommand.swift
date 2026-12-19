@@ -31,6 +31,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case toggleInspector
     case toggleSidebar
     case toggleTerminal
+    case toggleBrowser
+    case newBrowserTab
     case toggleSidecar
     case askSidecar
 
@@ -75,6 +77,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .toggleInspector: return "Toggle Inspector"
         case .toggleSidebar: return "Toggle Sidebar"
         case .toggleTerminal: return "Toggle Terminal"
+        case .toggleBrowser: return "Toggle Browser"
+        case .newBrowserTab: return "New Browser Tab"
         case .toggleSidecar: return "Toggle Sidecar Chat"
         case .askSidecar: return "Ask Sidecar"
         case .copyTranscript: return "Copy Transcript"
@@ -117,6 +121,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .toggleInspector: return L10n.string("Toggle Inspector")
         case .toggleSidebar: return L10n.string("Toggle Sidebar")
         case .toggleTerminal: return L10n.string("Toggle Terminal")
+        case .toggleBrowser: return L10n.string("Toggle Browser")
+        case .newBrowserTab: return L10n.string("New Browser Tab")
         case .toggleSidecar: return L10n.string("Toggle Sidecar Chat")
         case .askSidecar: return L10n.string("Ask Sidecar")
         case .copyTranscript: return L10n.string("Copy Transcript")
@@ -169,6 +175,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .toggleInspector: return "layout-align-right"
         case .toggleSidebar: return "layout-align-left"
         case .toggleTerminal: return "terminal"
+        case .toggleBrowser, .newBrowserTab: return "globe"
         case .toggleSidecar: return "message-multiple-01"
         case .askSidecar: return "message-add-01"
         case .copyTranscript: return "clipboard-text"
@@ -229,6 +236,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .toggleInspector: return "⌥⌘I"
         case .toggleSidebar: return "⌃⌘S"
         case .toggleTerminal: return "⌃`"
+        case .toggleBrowser: return "⌥⌘B"
         case .toggleSidecar: return "⌥⌘L"
         case .askSidecar: return "⇧⌘L"
         case .openSettings: return "⌘,"
@@ -244,7 +252,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
             return .session
         case .focusComposer, .interrupt, .abortRun, .cycleModel, .cycleThinkingLevel:
             return .run
-        case .toggleInspector, .toggleSidebar, .toggleTerminal, .toggleSidecar, .askSidecar, .packages:
+        case .toggleInspector, .toggleSidebar, .toggleTerminal, .toggleBrowser, .newBrowserTab, .toggleSidecar, .askSidecar, .packages:
             return .view
         case .copyTranscript, .copyLastResponse, .openInTerminal, .openInVSCode, .revealInFinder,
              .revealPiDirectory:

@@ -110,11 +110,48 @@ final class PiTerminalView: LocalProcessTerminalView {
     private static let ansiGraveKeyCode: UInt16 = 50
 
     var onAppearanceChanged: (() -> Void)?
+    var onOpenLink: ((URL) -> Void)?
+    var onDetectedLocalURLs: (([URL]) -> Void)?
     private var appliedColorScheme: ColorScheme?
+    private var sniffTailBuffer: String = ""
+    private var sniffTask: Task<Void, Never>?
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChanged?()
+    }
+
+    override func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+        if let url = URL(string: link),
+           let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https",
+           let onOpenLink {
+            onOpenLink(url)
+            return
+        }
+        super.requestOpenLink(source: source, link: link, params: params)
+    }
+
+    override func dataReceived(slice: ArraySlice<UInt8>) {
+        super.dataReceived(slice: slice)
+        guard onDetectedLocalURLs != nil, !slice.isEmpty else { return }
+        let chunk = String(decoding: slice, as: UTF8.self)
+        guard !chunk.isEmpty else { return }
+        sniffTailBuffer.append(chunk)
+        if sniffTailBuffer.count > 4_096 {
+            sniffTailBuffer = String(sniffTailBuffer.suffix(4_096))
+        }
+        guard sniffTask == nil else { return }
+        sniffTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard let self else { return }
+            self.sniffTask = nil
+            let snapshot = self.sniffTailBuffer
+            let detected = LocalDevURLDetector.extractURLs(from: snapshot)
+            if !detected.isEmpty {
+                self.onDetectedLocalURLs?(detected)
+            }
+        }
     }
 
     /// Matches `⌃\`` (Control + Backtick) without Command, Option, or Shift.
@@ -583,6 +620,9 @@ final class TerminalSessionManager {
         Set(sessions.keys)
     }
 
+    @ObservationIgnored var onOpenWebURL: ((URL) -> Void)?
+    @ObservationIgnored var onDetectedLocalURLs: ((String, [URL]) -> Void)?
+
     /// Lazily returns the existing PTY session for `key`, or spawns a fresh
     /// login shell rooted at `workingDirectory` if none exists yet.
     @discardableResult
@@ -594,6 +634,7 @@ final class TerminalSessionManager {
             key: key,
             configuration: configurationProvider(workingDirectory)
         )
+        wireBrowserHooks(for: created)
         sessions[key] = created
         return created
     }
@@ -608,8 +649,19 @@ final class TerminalSessionManager {
             key: key,
             configuration: configurationProvider(workingDirectory)
         )
+        wireBrowserHooks(for: replacement)
         sessions[key] = replacement
         return replacement
+    }
+
+    private func wireBrowserHooks(for session: ManagedPTYSession) {
+        session.terminalView.onOpenLink = { [weak self] url in
+            self?.onOpenWebURL?(url)
+        }
+        session.terminalView.onDetectedLocalURLs = { [weak self, weak session] urls in
+            guard let self, let session else { return }
+            self.onDetectedLocalURLs?(session.key, urls)
+        }
     }
 
     /// Terminates and removes the PTY session for `key` (called only on explicit

@@ -153,6 +153,40 @@ private struct PiCodeOpenToolKey: EnvironmentKey {
     static let defaultValue = PiCodeOpenToolAction.disabled
 }
 
+/// Called when the user clicks a subagent activity strip or `spawn_agent` step in
+/// the conversation. Opens that subagent's read-only session tab in the right panel.
+struct PiCodeOpenSubagentAction: Equatable, Sendable {
+    var identity: PiCodeActionIdentity = .unique(UUID())
+    var handler: @MainActor @Sendable (String) -> Void
+
+    init(identity: PiCodeActionIdentity = .unique(UUID()),
+         handler: @escaping @MainActor @Sendable (String) -> Void) {
+        self.identity = identity
+        self.handler = handler
+    }
+
+    init(identity: ObjectIdentifier,
+         handler: @escaping @MainActor @Sendable (String) -> Void) {
+        self.identity = .object(identity)
+        self.handler = handler
+    }
+
+    static func == (lhs: PiCodeOpenSubagentAction, rhs: PiCodeOpenSubagentAction) -> Bool {
+        lhs.identity == rhs.identity
+    }
+
+    @MainActor
+    func callAsFunction(_ agentID: String) {
+        handler(agentID)
+    }
+
+    static let disabled = PiCodeOpenSubagentAction(identity: .disabled) { _ in }
+}
+
+private struct PiCodeOpenSubagentKey: EnvironmentKey {
+    static let defaultValue = PiCodeOpenSubagentAction.disabled
+}
+
 /// Invoked from transcript response actions to annotate or route a passage to Sidecar/Main.
 struct PiCodeTranscriptAnnotateAction: Equatable, Sendable {
     var identity: PiCodeActionIdentity = .unique(UUID())
@@ -193,6 +227,11 @@ extension EnvironmentValues {
         set { self[PiCodeOpenToolKey.self] = newValue }
     }
 
+    var piCodeOpenSubagent: PiCodeOpenSubagentAction {
+        get { self[PiCodeOpenSubagentKey.self] }
+        set { self[PiCodeOpenSubagentKey.self] = newValue }
+    }
+
     var piCodeTranscriptAnnotate: PiCodeTranscriptAnnotateAction {
         get { self[PiCodeTranscriptAnnotateKey.self] }
         set { self[PiCodeTranscriptAnnotateKey.self] = newValue }
@@ -206,22 +245,62 @@ extension EnvironmentValues {
     }
 }
 
+struct PiCodeOpenWebURLAction: Equatable, Sendable {
+    var identity: PiCodeActionIdentity
+    var handler: @MainActor @Sendable (URL) -> Void
+
+    init(identity: PiCodeActionIdentity = .unique(UUID()),
+         handler: @escaping @MainActor @Sendable (URL) -> Void) {
+        self.identity = identity
+        self.handler = handler
+    }
+
+    init(identity: ObjectIdentifier,
+         handler: @escaping @MainActor @Sendable (URL) -> Void) {
+        self.identity = .object(identity)
+        self.handler = handler
+    }
+
+    static func == (lhs: PiCodeOpenWebURLAction, rhs: PiCodeOpenWebURLAction) -> Bool {
+        lhs.identity == rhs.identity
+    }
+
+    @MainActor
+    func callAsFunction(_ url: URL) {
+        handler(url)
+    }
+
+    static let fallbackExternal = PiCodeOpenWebURLAction(identity: .disabled) { url in
+        WorkspaceLauncher.openWebURL(url.absoluteString)
+    }
+}
+
+private struct PiCodeOpenWebURLKey: EnvironmentKey {
+    static let defaultValue = PiCodeOpenWebURLAction.fallbackExternal
+}
+
 extension EnvironmentValues {
     var piCodeOpenFile: PiCodeOpenFileAction {
         get { self[PiCodeOpenFileKey.self] }
         set { self[PiCodeOpenFileKey.self] = newValue }
     }
+
+    var piCodeOpenWebURL: PiCodeOpenWebURLAction {
+        get { self[PiCodeOpenWebURLKey.self] }
+        set { self[PiCodeOpenWebURLKey.self] = newValue }
+    }
 }
 
-/// Routes `picode://` links to the file handler and everything else through the
-/// normal, scheme-checked open path.
+/// Routes `picode://` links to the file handler and http(s) links through the
+/// app's browser link-routing policy (falling back to the system browser).
 struct PiCodeLinkHandler: ViewModifier {
     @Environment(\.piCodeOpenFile) private var openFile
+    @Environment(\.piCodeOpenWebURL) private var openWebURL
 
     func body(content: Content) -> some View {
         content.environment(\.openURL, OpenURLAction { url in
             guard url.scheme == "picode" else {
-                WorkspaceLauncher.openWebURL(url.absoluteString)
+                openWebURL(url)
                 return .handled
             }
             let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
@@ -245,6 +324,12 @@ struct MarkdownView: View, Equatable {
     var text: String
     var isStreaming: Bool = false
 
+    @State private var fadeSession = StreamingFadeSession()
+
+    nonisolated static func == (lhs: MarkdownView, rhs: MarkdownView) -> Bool {
+        lhs.text == rhs.text && lhs.isStreaming == rhs.isStreaming
+    }
+
     /// Softened inline code pill (`AppTheme.inlineCodeFill` + 90% primary text)
     /// and crisp link styling shared between block and inline Markdown surfaces.
     nonisolated static let inlineStyle: InlineStyle = InlineStyle()
@@ -261,8 +346,12 @@ struct MarkdownView: View, Equatable {
         StructuredText(markdown: prepared)
             .font(Typography.body)
             .textual.structuredTextStyle(
-                PiStructuredTextStyle(codeBlockStyle: PiCodeBlockStyle(isStreaming: isStreaming))
+                PiStructuredTextStyle(
+                    isStreaming: isStreaming,
+                    codeBlockStyle: PiCodeBlockStyle(isStreaming: isStreaming)
+                )
             )
+            .environment(\.streamingFadeSession, fadeSession)
             .textual.highlighterTheme(.default)
             .textual.textSelection(.enabled)
             .handlesPiCodeLinks()
@@ -283,27 +372,380 @@ struct MarkdownInlineView: View {
     }
 }
 
+// MARK: - Streaming Per-Glyph Fade-In
+
+/// Tracks per-glyph birth timestamps for a single rendered Markdown text block so newly
+/// streamed tokens glide in smoothly with a left-to-right ease wave instead of snapping
+/// abruptly, while historical non-streaming blocks pay zero animation overhead.
+@MainActor
+final class StreamingTextRevealTracker {
+    /// Duration over which each newly arrived glyph fades from 0 → 1 opacity.
+    nonisolated static let fadeDuration: TimeInterval = 0.24
+    /// Stagger delay between adjacent glyphs in normal streaming chunks.
+    nonisolated static let perGlyphStagger: TimeInterval = 0.015
+    /// Upper bound on total stagger spread for a single burst so large chunks feel
+    /// crisp and never lag behind the incoming stream.
+    nonisolated static let maxBatchStaggerSpan: TimeInterval = 0.14
+    /// Cap on how far ahead of wall-clock `now` consecutive chunks may queue.
+    nonisolated static let maxLeadLag: TimeInterval = 0.09
+
+    private(set) var birthTimes: [TimeInterval] = []
+    private(set) var fadeUntil: TimeInterval = 0
+    private(set) var wasEverStreaming = false
+    private var hasRecordedInitialSnapshot = false
+
+    func recordSliceCount(_ count: Int, isStreaming: Bool, now: TimeInterval) {
+        let clampedCount = max(0, count)
+        if !hasRecordedInitialSnapshot {
+            hasRecordedInitialSnapshot = true
+            if isStreaming {
+                wasEverStreaming = true
+                appendStaggeredBirths(count: clampedCount, now: now)
+            } else {
+                // Historical message loaded from disk: immediately fully visible.
+                birthTimes = Array(repeating: -.infinity, count: clampedCount)
+                fadeUntil = 0
+            }
+            return
+        }
+
+        if isStreaming {
+            wasEverStreaming = true
+        }
+
+        if clampedCount > birthTimes.count {
+            let added = clampedCount - birthTimes.count
+            if isStreaming || wasEverStreaming {
+                appendStaggeredBirths(count: added, now: now)
+            } else {
+                birthTimes.append(contentsOf: repeatElement(-.infinity, count: added))
+            }
+        } else if clampedCount < birthTimes.count {
+            // Markdown delimiter resolution (e.g. `**bold**` collapsing `*` markers) can
+            // shrink the rendered glyph count; trim trailing entries without blinking.
+            birthTimes.removeLast(birthTimes.count - clampedCount)
+        }
+    }
+
+    func isAnimating(at now: TimeInterval) -> Bool {
+        wasEverStreaming && fadeUntil > now
+    }
+
+    private func appendStaggeredBirths(count added: Int, now: TimeInterval) {
+        guard added > 0 else { return }
+        let step: TimeInterval = added > 1
+            ? min(Self.perGlyphStagger, Self.maxBatchStaggerSpan / Double(added - 1))
+            : 0
+        let baseStart: TimeInterval = if let lastBirth = birthTimes.last, lastBirth.isFinite {
+            min(max(now, lastBirth + step), now + Self.maxLeadLag)
+        } else {
+            now
+        }
+
+        birthTimes.reserveCapacity(birthTimes.count + added)
+        for offset in 0..<added {
+            birthTimes.append(baseStart + Double(offset) * step)
+        }
+        if let newest = birthTimes.last {
+            fadeUntil = max(fadeUntil, newest + Self.fadeDuration)
+        }
+    }
+
+    nonisolated static func countSlices(in layouts: Text.LayoutKey.Value) -> Int {
+        var total = 0
+        for anchored in layouts {
+            for line in anchored.layout {
+                for run in line {
+                    total += run.count
+                }
+            }
+        }
+        return total
+    }
+
+    /// Computes smoothstep opacity (`t²(3 - 2t)`) for glyph `index` at wall-clock `now`.
+    nonisolated static func opacity(
+        forSliceAt index: Int,
+        birthTimes: [TimeInterval],
+        now: TimeInterval,
+        fadeDuration: TimeInterval = StreamingTextRevealTracker.fadeDuration,
+        hidesUnregisteredTail: Bool
+    ) -> Double {
+        guard index < birthTimes.count else {
+            return hidesUnregisteredTail ? 0 : 1
+        }
+        let birth = birthTimes[index]
+        guard birth.isFinite else { return 1 }
+        let elapsed = now - birth
+        if elapsed <= 0 { return 0 }
+        if elapsed >= fadeDuration { return 1 }
+        let t = elapsed / fadeDuration
+        return t * t * (3 - 2 * t)
+    }
+}
+
+/// Preserves heading reveal continuity across Textual's `.id(content.slugified())` rebuilds
+/// while a Markdown heading is streaming character by character.
+@MainActor
+final class StreamingFadeSession {
+    private struct ActiveHeading {
+        let level: Int
+        let tracker: StreamingTextRevealTracker
+        var lastSliceCount: Int
+        var lastUpdated: TimeInterval
+    }
+
+    private var activeHeading: ActiveHeading?
+
+    func peekActiveHeadingTracker(level: Int) -> StreamingTextRevealTracker? {
+        guard let activeHeading, activeHeading.level == level else { return nil }
+        return activeHeading.tracker
+    }
+
+    func acquireHeadingTracker(
+        level: Int,
+        sliceCount: Int,
+        isStreaming: Bool,
+        now: TimeInterval
+    ) -> StreamingTextRevealTracker {
+        if var existing = activeHeading,
+           existing.level == level,
+           sliceCount >= max(0, existing.lastSliceCount - 2),
+           now - existing.lastUpdated < 2.0 {
+            existing.tracker.recordSliceCount(sliceCount, isStreaming: isStreaming, now: now)
+            existing.lastSliceCount = sliceCount
+            existing.lastUpdated = now
+            activeHeading = existing
+            return existing.tracker
+        }
+
+        let fresh = StreamingTextRevealTracker()
+        fresh.recordSliceCount(sliceCount, isStreaming: isStreaming, now: now)
+        if isStreaming {
+            activeHeading = ActiveHeading(
+                level: level,
+                tracker: fresh,
+                lastSliceCount: sliceCount,
+                lastUpdated: now
+            )
+        }
+        return fresh
+    }
+}
+
+private struct StreamingFadeSessionKey: EnvironmentKey {
+    static let defaultValue: StreamingFadeSession? = nil
+}
+
+private extension EnvironmentValues {
+    var streamingFadeSession: StreamingFadeSession? {
+        get { self[StreamingFadeSessionKey.self] }
+        set { self[StreamingFadeSessionKey.self] = newValue }
+    }
+}
+
+/// GPU-native SwiftUI `TextRenderer` drawing each streamed glyph slice with its smoothstep
+/// fade-in opacity, falling back to fast full-line drawing once settled.
+private struct StreamingFadeTextRenderer: TextRenderer {
+    let birthTimes: [TimeInterval]
+    let now: TimeInterval
+    let fadeDuration: TimeInterval
+    let hidesUnregisteredTail: Bool
+    let isPassthrough: Bool
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        if isPassthrough {
+            for line in layout {
+                context.draw(line)
+            }
+            return
+        }
+
+        var sliceIndex = 0
+        for line in layout {
+            for run in line {
+                for slice in run {
+                    let alpha = StreamingTextRevealTracker.opacity(
+                        forSliceAt: sliceIndex,
+                        birthTimes: birthTimes,
+                        now: now,
+                        fadeDuration: fadeDuration,
+                        hidesUnregisteredTail: hidesUnregisteredTail
+                    )
+                    if alpha >= 0.999 {
+                        context.draw(slice)
+                    } else if alpha > 0.001 {
+                        var copy = context
+                        copy.opacity = alpha
+                        copy.draw(slice)
+                    }
+                    sliceIndex += 1
+                }
+            }
+        }
+    }
+}
+
+/// Applies per-glyph soft fade-in to a stably-identified Markdown text block (paragraph,
+/// code block, or table cell). Completely transparent for historical non-streaming blocks
+/// and when Reduce Motion is enabled.
+private struct StreamingFadeTextModifier: ViewModifier {
+    let isStreaming: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var tracker = StreamingTextRevealTracker()
+    @State private var trackedVersion = 0
+    @State private var isAnimating = false
+
+    func body(content: Content) -> some View {
+        let shouldManageFade = !reduceMotion && (isStreaming || tracker.wasEverStreaming)
+        if shouldManageFade {
+            let _ = trackedVersion
+            TimelineView(.animation(paused: !isAnimating)) { timeline in
+                let now = timeline.date.timeIntervalSinceReferenceDate
+                let fadeActive = tracker.isAnimating(at: now)
+                content
+                    .textRenderer(
+                        StreamingFadeTextRenderer(
+                            birthTimes: tracker.birthTimes,
+                            now: now,
+                            fadeDuration: StreamingTextRevealTracker.fadeDuration,
+                            hidesUnregisteredTail: isStreaming,
+                            isPassthrough: !fadeActive && !isStreaming
+                        )
+                    )
+                    .onChange(of: fadeActive, initial: true) { _, stillActive in
+                        if !stillActive && isAnimating {
+                            isAnimating = false
+                        }
+                    }
+            }
+            .backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
+                let sliceCount = StreamingTextRevealTracker.countSlices(in: layouts)
+                Color.clear
+                    .onChange(of: sliceCount, initial: true) { _, newCount in
+                        let now = Date.timeIntervalSinceReferenceDate
+                        tracker.recordSliceCount(newCount, isStreaming: isStreaming, now: now)
+                        trackedVersion &+= 1
+                        isAnimating = tracker.isAnimating(at: now)
+                    }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Heading-specific wrapper that preserves glyph birth times across Textual's slug `.id()`
+/// recreations while a heading streams in.
+private struct StreamingHeadingFadeModifier: ViewModifier {
+    let isStreaming: Bool
+    let level: Int
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.streamingFadeSession) private var session
+    @State private var boundTracker: StreamingTextRevealTracker?
+    @State private var trackedVersion = 0
+    @State private var isAnimating = false
+
+    func body(content: Content) -> some View {
+        let activeTracker = boundTracker ?? (isStreaming ? session?.peekActiveHeadingTracker(level: level) : nil)
+        let shouldManageFade = !reduceMotion && (isStreaming || (activeTracker?.wasEverStreaming == true))
+        if shouldManageFade {
+            let _ = trackedVersion
+            TimelineView(.animation(paused: !isAnimating)) { timeline in
+                let now = timeline.date.timeIntervalSinceReferenceDate
+                let fadeActive = activeTracker?.isAnimating(at: now) ?? isStreaming
+                content
+                    .textRenderer(
+                        StreamingFadeTextRenderer(
+                            birthTimes: activeTracker?.birthTimes ?? [],
+                            now: now,
+                            fadeDuration: StreamingTextRevealTracker.fadeDuration,
+                            hidesUnregisteredTail: isStreaming,
+                            isPassthrough: !fadeActive && !isStreaming
+                        )
+                    )
+                    .onChange(of: fadeActive, initial: true) { _, stillActive in
+                        if !stillActive && isAnimating {
+                            isAnimating = false
+                        }
+                    }
+            }
+            .backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
+                let sliceCount = StreamingTextRevealTracker.countSlices(in: layouts)
+                Color.clear
+                    .onChange(of: sliceCount, initial: true) { _, newCount in
+                        let now = Date.timeIntervalSinceReferenceDate
+                        let resolved: StreamingTextRevealTracker
+                        if let existing = boundTracker {
+                            existing.recordSliceCount(newCount, isStreaming: isStreaming, now: now)
+                            resolved = existing
+                        } else if let session {
+                            resolved = session.acquireHeadingTracker(
+                                level: level,
+                                sliceCount: newCount,
+                                isStreaming: isStreaming,
+                                now: now
+                            )
+                            boundTracker = resolved
+                        } else {
+                            let fresh = StreamingTextRevealTracker()
+                            fresh.recordSliceCount(newCount, isStreaming: isStreaming, now: now)
+                            boundTracker = fresh
+                            resolved = fresh
+                        }
+                        trackedVersion &+= 1
+                        isAnimating = resolved.isAnimating(at: now)
+                    }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+private extension View {
+    func streamingTextFade(isStreaming: Bool) -> some View {
+        modifier(StreamingFadeTextModifier(isStreaming: isStreaming))
+    }
+
+    func streamingHeadingFade(isStreaming: Bool, level: Int) -> some View {
+        modifier(StreamingHeadingFadeModifier(isStreaming: isStreaming, level: level))
+    }
+}
+
 // MARK: - Textual Styles
 
 private struct PiStructuredTextStyle: StructuredText.Style {
     let inlineStyle: InlineStyle = MarkdownView.inlineStyle
-    let headingStyle = PiHeadingStyle()
-    let paragraphStyle = PiParagraphStyle()
+    let headingStyle: PiHeadingStyle
+    let paragraphStyle: PiParagraphStyle
     let blockQuoteStyle = PiBlockQuoteStyle()
     let codeBlockStyle: PiCodeBlockStyle
     let listItemStyle: StructuredText.DefaultListItemStyle = .default
     let unorderedListMarker: StructuredText.HierarchicalSymbolListMarker = .hierarchical(.disc, .circle, .square)
     let orderedListMarker: StructuredText.DecimalListMarker = .decimal
     let tableStyle: StructuredText.OverflowTableStyle = .overflow
-    let tableCellStyle: StructuredText.GitHubTableCellStyle = .gitHub
+    let tableCellStyle: PiTableCellStyle
     let thematicBreakStyle: StructuredText.GitHubThematicBreakStyle = .gitHub
+
+    init(isStreaming: Bool, codeBlockStyle: PiCodeBlockStyle) {
+        self.headingStyle = PiHeadingStyle(isStreaming: isStreaming)
+        self.paragraphStyle = PiParagraphStyle(isStreaming: isStreaming)
+        self.codeBlockStyle = codeBlockStyle
+        self.tableCellStyle = PiTableCellStyle(isStreaming: isStreaming)
+    }
 }
 
 /// Headings keep `Typography.baseSize` and distinguish hierarchy by weight only,
 /// preserving Pie's single-size transcript reading rhythm.
 private struct PiHeadingStyle: StructuredText.HeadingStyle {
+    let isStreaming: Bool
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .streamingHeadingFade(isStreaming: isStreaming, level: configuration.headingLevel)
             .font(configuration.headingLevel == 1 ? Typography.body.weight(.bold) : Typography.bodySemibold)
             .lineSpacing(TranscriptStyle.lineSpacing)
             .textual.blockSpacing(.init(top: configuration.headingLevel <= 2 ? 14 : 10, bottom: 6))
@@ -311,10 +753,26 @@ private struct PiHeadingStyle: StructuredText.HeadingStyle {
 }
 
 private struct PiParagraphStyle: StructuredText.ParagraphStyle {
+    let isStreaming: Bool
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .streamingTextFade(isStreaming: isStreaming)
             .lineSpacing(TranscriptStyle.lineSpacing)
             .textual.blockSpacing(.init(top: 0, bottom: 12))
+    }
+}
+
+private struct PiTableCellStyle: StructuredText.TableCellStyle {
+    let isStreaming: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .streamingTextFade(isStreaming: isStreaming)
+            .fontWeight(configuration.row == 0 ? .semibold : .regular)
+            .padding(.vertical, 6)
+            .padding(.horizontal, 13)
+            .textual.lineSpacing(.fontScaled(0.25))
     }
 }
 
@@ -472,6 +930,7 @@ private struct PiCodeBlockBodyView: View {
                 Overflow { state in
                     let minWidth = state.containerWidth.flatMap { $0 > 0 ? $0 : nil }
                     configuration.label
+                        .streamingTextFade(isStreaming: isStreaming)
                         .font(Typography.codeBlock)
                         .lineSpacing(Self.codeLineSpacing)
                         .fixedSize(horizontal: false, vertical: true)

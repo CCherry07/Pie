@@ -62,6 +62,12 @@ final class AppState {
     let sharedDocuments = SharedDocumentStore(maxEditableBytes: 2 * 1024 * 1024)
     /// Independent per-session interactive PTY shells (never pruned with RPC controllers).
     let terminalSessions = TerminalSessionManager()
+    /// Independent per-session keep-alive embedded browser tabs (`WKWebView`).
+    let browserSessions = BrowserSessionManager()
+    /// Tab ID currently popped out into the standalone `BrowserWindowScene`, or `nil` when docked.
+    var poppedOutBrowserTabID: UUID?
+    /// Whether the popped-out standalone Browser window floats above other windows.
+    var isBrowserAlwaysOnTop: Bool = false
     /// Bundle-guarded macOS system notification delivery service.
     let systemNotifications = SystemNotificationService()
     /// Single-channel scene router for main, standalone Settings, and popped-out Sidecar windows.
@@ -109,8 +115,20 @@ final class AppState {
     private(set) var isIndexing = false
     private(set) var lastIndexedAt: Date?
     private var controllers: [String: PiSessionController] = [:]
-    /// Per-main-session bound Sidecar controllers, keyed by parent main controller key.
-    private var sidecarControllers: [String: PiSessionController] = [:]
+    /// Per-main-session parallel Sidecar threads (ordered oldest -> newest).
+    private(set) var sidecarThreadsByMainKey: [String: [SidecarThread]] = [:]
+    /// Most recently focused Sidecar thread ID per main session.
+    private(set) var activeSidecarIDByMainKey: [String: UUID] = [:]
+    /// Live Sidecar controllers keyed by unique `SidecarThread.id`.
+    private var sidecarControllersByID: [UUID: PiSessionController] = [:]
+    /// Monotonic per-main-session counter for clean default Sidecar numbering.
+    private var sidecarSequenceByMainKey: [String: Int] = [:]
+    /// Zero-process read-only controllers backing open `.subagent(id:)` right-Inspector tabs.
+    private var subagentControllersByKey: [String: PiSessionController] = [:]
+    /// Live file-system watchers tailing running subagent `.jsonl` files on disk.
+    private var subagentFileWatchers: [String: DispatchSourceFileSystemObject] = [:]
+    /// Coalesced reload tasks per open subagent tab.
+    private var subagentReloadTasks: [String: Task<Void, Never>] = [:]
     private var lastAccess: [String: Date] = [:]
     /// Redirects retired controller keys (ephemeral or pre-fork) to their latest key
     /// so clicks on previously delivered notifications still resolve after migration.
@@ -200,6 +218,9 @@ final class AppState {
     var inspectorPreferredWidth: CGFloat = 420
     /// Monotonic tick incremented when Split Diff requests widening an open inspector.
     private(set) var splitDiffExpandRevision = 0
+    /// Short window during which Split Diff expansion owns `inspectorPreferredWidth`
+    /// so intermediate resize animation frames do not overwrite the requested target.
+    private var splitDiffExpandLockUntil: Date = .distantPast
     /// Set when an external trigger (menu bar or global hotkey) wants composer focus
     /// once the main window mounts or finishes opening a new chat.
     var pendingComposerFocus = false
@@ -209,18 +230,38 @@ final class AppState {
 
     static let minInspectorWidth: CGFloat = 300
     static let maxInspectorWidthCap: CGFloat = 720
+    static let maxBrowserInspectorWidthCap: CGFloat = 1400
     static let minCenterColumnWidth: CGFloat = 320
     static let minSplitDiffInspectorWidth: CGFloat = 560
+    static let idealBrowserInspectorWidth: CGFloat = 560
+
+    var isBrowserTabActiveInInspector: Bool {
+        if case .browser = activeInspectorWorkspace.activeTab {
+            return isInspectorVisible && !isNotificationsVisible
+        }
+        return false
+    }
+
+    var currentInspectorMaxWidthCap: CGFloat {
+        Self.maxInspectorWidth(
+            windowWidth: windowWidth,
+            sidebarVisible: isSidebarVisible,
+            sidebarWidth: sidebarWidth,
+            isBrowserActive: isBrowserTabActiveInInspector
+        )
+    }
 
     static func maxInspectorWidth(
         windowWidth: CGFloat,
         sidebarVisible: Bool,
-        sidebarWidth: CGFloat
+        sidebarWidth: CGFloat,
+        isBrowserActive: Bool = false
     ) -> CGFloat {
         let sidebarAllowance: CGFloat = sidebarVisible ? sidebarWidth : 0
+        let cap = isBrowserActive ? maxBrowserInspectorWidthCap : maxInspectorWidthCap
         return max(
             minInspectorWidth,
-            min(maxInspectorWidthCap, windowWidth - sidebarAllowance - minCenterColumnWidth)
+            min(cap, windowWidth - sidebarAllowance - minCenterColumnWidth)
         )
     }
 
@@ -232,16 +273,29 @@ final class AppState {
     }
 
     func updateWindowWidth(_ width: CGFloat) {
-        guard width > 0, abs(width - windowWidth) > 0.5 else { return }
+        guard width.isFinite, width > 0, abs(width - windowWidth) > 0.5 else { return }
         windowWidth = width
         clampInspectorWidth()
+    }
+
+    /// Records the live measured width of the right `.inspector` column and keeps
+    /// `inspectorPreferredWidth` synced to user drags so toggling the left sidebar
+    /// or re-presenting the inspector never snaps the right column back to an old width.
+    func recordMeasuredInspectorWidth(_ newWidth: CGFloat) {
+        guard newWidth.isFinite, newWidth > 0, abs(newWidth - inspectorWidth) > 0.5 else { return }
+        inspectorWidth = newWidth
+        if Date() >= splitDiffExpandLockUntil || newWidth >= Self.minSplitDiffInspectorWidth - 1 {
+            let upperBound = isBrowserTabActiveInInspector ? Self.maxBrowserInspectorWidthCap : Self.maxInspectorWidthCap
+            inspectorPreferredWidth = min(max(newWidth, Self.minInspectorWidth), upperBound)
+        }
     }
 
     func clampInspectorWidth() {
         let maxAllowed = Self.maxInspectorWidth(
             windowWidth: windowWidth,
             sidebarVisible: isSidebarVisible,
-            sidebarWidth: sidebarWidth
+            sidebarWidth: sidebarWidth,
+            isBrowserActive: isBrowserTabActiveInInspector
         )
         let clamped = min(max(inspectorWidth, Self.minInspectorWidth), maxAllowed)
         if clamped != inspectorWidth {
@@ -269,6 +323,7 @@ final class AppState {
         )
         if currentMax >= Self.minSplitDiffInspectorWidth {
             inspectorPreferredWidth = max(inspectorPreferredWidth, Self.minSplitDiffInspectorWidth)
+            splitDiffExpandLockUntil = Date().addingTimeInterval(0.6)
             splitDiffExpandRevision += 1
             return true
         }
@@ -281,6 +336,7 @@ final class AppState {
             if expandedMax >= Self.minSplitDiffInspectorWidth {
                 isSidebarVisible = false
                 inspectorPreferredWidth = max(inspectorPreferredWidth, Self.minSplitDiffInspectorWidth)
+                splitDiffExpandLockUntil = Date().addingTimeInterval(0.6)
                 splitDiffExpandRevision += 1
                 return true
             }
@@ -444,14 +500,18 @@ final class AppState {
         return controller.projectName
     }
 
-    /// Presentation mode of the floating/popped-out companion Sidecar chat.
+    /// Presentation mode of the companion Sidecar chat (defaults to right-inspector dynamic tabs when opened).
     var sidecarPresentation: SidecarPresentation = .hidden
+    /// Expanded presentation restored when clicking the minimized capsule (defaults to `.inspectorTab`).
+    private(set) var lastExpandedSidecarPresentation: SidecarPresentation = .inspectorTab
     /// Whether the popped-out standalone Sidecar window floats above normal windows.
     var isSidecarAlwaysOnTop = false
     /// In-window floating Sidecar panel dimensions (clamped to main window bounds).
     var sidecarPanelSize: CGSize = CGSize(width: 430, height: 560)
     /// User drag offset of the in-window floating Sidecar panel from bottom-trailing anchor.
     var sidecarPanelOffset: CGSize = .zero
+    /// User drag offset of the minimized Sidecar Liquid Glass capsule from bottom-trailing anchor.
+    var sidecarPillOffset: CGSize = .zero
     /// Incremented to focus the Sidecar composer independently from the Main composer.
     private(set) var sidecarComposerFocusTick = 0
     /// Target message ID when jumping to a transcript annotation from the global queue.
@@ -479,14 +539,67 @@ final class AppState {
         )
     }
 
+    /// All live Sidecar threads belonging to the currently selected main session.
+    var activeSidecarThreads: [SidecarThread] {
+        guard let key = selectedSessionKey else { return [] }
+        return sidecarThreadsByMainKey[key] ?? []
+    }
+
+    /// Currently active Sidecar thread ID for the selected main session.
+    var activeSidecarID: UUID? {
+        guard let key = selectedSessionKey else { return nil }
+        if let active = activeSidecarIDByMainKey[key],
+           (sidecarThreadsByMainKey[key] ?? []).contains(where: { $0.id == active }) {
+            return active
+        }
+        return sidecarThreadsByMainKey[key]?.last?.id
+    }
+
+    var activeSidecarThread: SidecarThread? {
+        guard let id = activeSidecarID else { return nil }
+        return sidecarThread(for: id)
+    }
+
+    func sidecarThread(for id: UUID) -> SidecarThread? {
+        if let key = selectedSessionKey,
+           let match = sidecarThreadsByMainKey[key]?.first(where: { $0.id == id }) {
+            return match
+        }
+        for threads in sidecarThreadsByMainKey.values {
+            if let match = threads.first(where: { $0.id == id }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    func sidecarController(for id: UUID) -> PiSessionController? {
+        sidecarControllersByID[id]
+    }
+
+    func sidecarTitle(for id: UUID) -> String {
+        if let name = sidecarControllersByID[id]?.sessionName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !name.isEmpty {
+            return name
+        }
+        if let title = sidecarThread(for: id)?.title, !title.isEmpty {
+            return title
+        }
+        return L10n.string("Sidecar")
+    }
+
     /// Active Sidecar controller bound to the current main session, if already spawned.
     var activeSidecarController: PiSessionController? {
-        guard let key = selectedSessionKey else { return nil }
-        return sidecarControllers[key]
+        guard let id = activeSidecarID else { return nil }
+        return sidecarControllersByID[id]
     }
 
     var isActiveSidecarBusy: Bool {
         activeSidecarController?.hasPendingWork == true
+    }
+
+    var anySidecarBusyForActiveSession: Bool {
+        activeSidecarThreads.contains { sidecarControllersByID[$0.id]?.hasPendingWork == true }
     }
 
     var activeSidecarHasAttention: Bool {
@@ -494,18 +607,101 @@ final class AppState {
         return sidecar.sessionAttention != .none
     }
 
-    var isActiveSidecarLinkedToMain: Bool {
+    var anySidecarAttentionForActiveSession: Bool {
+        activeSidecarThreads.contains { (sidecarControllersByID[$0.id]?.sessionAttention ?? .none) != .none }
+    }
+
+    /// True when the specific Sidecar thread is currently visible to the user on screen.
+    func isSidecarDisplayedOnScreen(_ id: UUID) -> Bool {
+        switch sidecarPresentation {
+        case .hidden, .minimizedPill:
+            return false
+        case .dockedFloating, .poppedOutWindow:
+            return activeSidecarID == id
+        case .inspectorTab:
+            return isInspectorPresentedInDetail
+                && !isNotificationsVisible
+                && activeInspectorWorkspace.activeTab == .sidecar(id: id)
+        }
+    }
+
+    /// True when the active Sidecar chat is actually visible to the user on screen
+    /// right now (accounting for inspector visibility and active tab when docked).
+    var isActiveSidecarDisplayedOnScreen: Bool {
+        guard let id = activeSidecarID else { return false }
+        return isSidecarDisplayedOnScreen(id)
+    }
+
+    func sidecarPillStatus(for id: UUID?) -> SidecarPillStatus {
+        guard let id, let sidecar = sidecarControllersByID[id] else { return .idle }
+        let attention = sidecar.sessionAttention
+        return SidecarPillStatus.resolve(
+            isBusy: sidecar.hasPendingWork,
+            isFailed: attention == .failed,
+            needsInput: attention == .needsInput,
+            hasUnreadReply: attention == .unreadDone
+        )
+    }
+
+    var activeSidecarPillStatus: SidecarPillStatus {
+        sidecarPillStatus(for: activeSidecarID)
+    }
+
+    /// Live snapshot tying the minimized Sidecar capsule to the underlying session's
+    /// active tool calls, streaming output, latest reply, errors, and quick controls.
+    var activeSidecarPillSnapshot: SidecarPillSnapshot {
+        let sidecar = activeSidecarController
+        let busy = isActiveSidecarBusy
+        let status = activeSidecarPillStatus
+        let activity = sidecar?.liveSidecarActivity ?? .none
+        let replyPreview = SidecarPillSnapshot.sanitizePreview(sidecar?.latestAssistantResponseText, maxLength: 44)
+        let dialogTitle = SidecarPillSnapshot.sanitizePreview(sidecar?.activeDialog?.title, maxLength: 34)
+        let errorPreview = sidecar?.latestErrorPreviewText
+        return SidecarPillSnapshot(
+            status: status,
+            activity: activity,
+            replyPreview: replyPreview,
+            dialogTitle: dialogTitle,
+            errorPreview: errorPreview,
+            canStop: busy && sidecar != nil,
+            canSendConclusionToMain: !busy && replyPreview != nil,
+            pendingAnnotationCount: activePendingAnnotationCount,
+            isLinked: isActiveSidecarLinkedToMain
+        )
+    }
+
+    var activePendingAnnotationCount: Int {
+        activeController?.reviewAnnotations.count ?? 0
+    }
+
+    func isSidecarLinkedToMain(for id: UUID?) -> Bool {
+        if let id, let thread = sidecarThread(for: id) {
+            return thread.includeMainContextSummary
+        }
         guard let key = selectedSessionKey else { return preferences.sidecarLinkMainContext }
         return sidecarStore.binding(for: key)?.includeMainContextSummary ?? preferences.sidecarLinkMainContext
     }
 
-    var canPromoteActiveSidecar: Bool {
-        guard let path = activeSidecarController?.sessionFile, !path.isEmpty else { return false }
+    var isActiveSidecarLinkedToMain: Bool {
+        isSidecarLinkedToMain(for: activeSidecarID)
+    }
+
+    func canPromoteSidecar(for id: UUID?) -> Bool {
+        guard let id, let path = sidecarControllersByID[id]?.sessionFile, !path.isEmpty else { return false }
         return FileManager.default.fileExists(atPath: path)
     }
 
+    var canPromoteActiveSidecar: Bool {
+        canPromoteSidecar(for: activeSidecarID)
+    }
+
+    func sidecarLatestConclusion(for id: UUID?) -> String? {
+        guard let id else { return nil }
+        return sidecarControllersByID[id]?.latestAssistantResponseText
+    }
+
     var activeSidecarLatestConclusion: String? {
-        activeSidecarController?.latestAssistantResponseText
+        sidecarLatestConclusion(for: activeSidecarID)
     }
 
     private var currentWorkspaceKey: String? {
@@ -546,8 +742,21 @@ final class AppState {
             let normalizedPath = normalizedChangePath(for: path)
             normalizedTab = .diff(path: normalizedPath, source: source)
             selectedChangePath = normalizedPath
-        case .changes, .context, .tool:
+        case .changes, .context, .tool, .subagent, .browser:
             normalizedTab = tab
+        case .sidecar(let threadID):
+            normalizedTab = .sidecar(id: threadID)
+            if let mainKey = selectedSessionKey {
+                activeSidecarIDByMainKey[mainKey] = threadID
+            }
+            if sidecarPresentation != .inspectorTab {
+                if sidecarPresentation == .poppedOutWindow {
+                    sceneRouter.closeSidecarWindow()
+                }
+                sidecarPresentation = .inspectorTab
+            }
+            lastExpandedSidecarPresentation = .inspectorTab
+            sidecarControllersByID[threadID]?.markAttentionRead()
         }
         workspace.open(normalizedTab, highlightLine: line)
         inspectorWorkspaces[key] = workspace
@@ -655,8 +864,35 @@ final class AppState {
         performCloseInspectorTab(tab, in: key)
     }
 
+    func moveInspectorTab(_ source: InspectorTab, to target: InspectorTab) {
+        guard let key = currentWorkspaceKey else { return }
+        var workspace = inspectorWorkspace(for: key)
+        let before = workspace.openTabs
+        workspace.moveDynamicTab(source, to: target)
+        guard workspace.openTabs != before else { return }
+        inspectorWorkspaces[key] = workspace
+    }
+
     func closeOtherInspectorTabs(except keptTab: InspectorTab) {
         guard let key = currentWorkspaceKey else { return }
+        let targets = inspectorWorkspace(for: key).dynamicTabs.filter { $0 != keptTab }
+        closeDynamicInspectorTabs(targets, in: key)
+    }
+
+    func closeInspectorTabsToRight(of anchorTab: InspectorTab) {
+        guard let key = currentWorkspaceKey else { return }
+        let targets = inspectorWorkspace(for: key).dynamicTabsToRight(of: anchorTab)
+        closeDynamicInspectorTabs(targets, in: key)
+    }
+
+    func closeAllDynamicInspectorTabs() {
+        guard let key = currentWorkspaceKey else { return }
+        let targets = inspectorWorkspace(for: key).dynamicTabs
+        closeDynamicInspectorTabs(targets, in: key)
+    }
+
+    private func closeDynamicInspectorTabs(_ targets: [InspectorTab], in key: String) {
+        guard !targets.isEmpty else { return }
         dirtyCloseAdvanceTask?.cancel()
         dirtyCloseAdvanceTask = nil
         pendingDirtyCloseDismissTask?.cancel()
@@ -665,7 +901,6 @@ final class AppState {
         pendingDirtyCloseQueue.removeAll()
         pendingDirtyClose = nil
 
-        let targets = inspectorWorkspace(for: key).dynamicTabs.filter { $0 != keptTab }
         var dirtyQueue: [PendingDirtyFileClose] = []
 
         for tab in targets {
@@ -783,6 +1018,24 @@ final class AppState {
         workspace.close(tab)
         inspectorWorkspaces[key] = workspace
 
+        if case .sidecar(let threadID) = tab {
+            teardownSidecarThread(id: threadID, in: key, deleteFile: false)
+            if key == currentWorkspaceKey, sidecarPresentation == .inspectorTab {
+                if let activeSidecarTabID = workspace.activeTab.sidecarThreadID {
+                    activeSidecarIDByMainKey[key] = activeSidecarTabID
+                } else if let remainingID = workspace.openTabs.compactMap(\.sidecarThreadID).last {
+                    activeSidecarIDByMainKey[key] = remainingID
+                } else {
+                    sidecarPresentation = .hidden
+                    lastExpandedSidecarPresentation = .inspectorTab
+                }
+            }
+        }
+
+        if case .subagent(let agentID) = tab {
+            teardownSubagentTab(agentID: agentID, in: key)
+        }
+
         if case .file(let path) = tab {
             let canonical = CanonicalPath.of(path)
             let stillOpenInWorkspace = workspace.openTabs.contains { candidate in
@@ -797,6 +1050,18 @@ final class AppState {
         }
         if case .file(let activePath) = workspace.activeTab {
             sharedDocuments.checkExternalChange(path: activePath)
+        }
+        if case .browser(let tabID) = tab {
+            if poppedOutBrowserTabID == tabID {
+                let remaining = browserSessions.tabs(forSessionKey: key).filter { $0.id != tabID }
+                if let nextTab = remaining.last {
+                    poppedOutBrowserTabID = nextTab.id
+                } else {
+                    poppedOutBrowserTabID = nil
+                    sceneRouter.closeBrowserWindow()
+                }
+            }
+            browserSessions.closeTab(id: tabID)
         }
     }
 
@@ -886,7 +1151,11 @@ final class AppState {
     private func releaseInspectorWorkspace(for key: String) {
         guard let workspace = inspectorWorkspaces.removeValue(forKey: key) else { return }
         for tab in workspace.openTabs {
-            if case .file(let path) = tab {
+            if case .subagent(let agentID) = tab {
+            teardownSubagentTab(agentID: agentID, in: key)
+        }
+
+        if case .file(let path) = tab {
                 sharedDocuments.release(path: path, referrerKey: key)
             }
         }
@@ -903,9 +1172,40 @@ final class AppState {
     }
 
     /// Opens a tool call's own content — a command's transcript, a read's file, an
-    /// edit's diff, or a generic tool's output — in the right panel.
+    /// edit's diff, or a generic tool's output — in the right panel. Subagent
+    /// orchestration calls (`spawn_agent`, etc.) route straight into that subagent's
+    /// read-only session tab.
     func openInInspector(toolId: String) {
+        if let main = activeController,
+           let item = resolveToolItem(id: toolId, in: main),
+           let agentID = SubagentSessionParser.agentID(forToolItem: item) {
+            openSubagentSession(agentID)
+            return
+        }
         openInspectorTab(.tool(itemId: toolId), line: nil)
+    }
+
+    /// Looks up a tool transcript item across the main session, active Sidecar
+    /// threads, and open read-only subagent tabs so clicking a tool step inside
+    /// any companion tab resolves cleanly in the Inspector.
+    func resolveToolItem(id itemId: String, in mainController: PiSessionController) -> TranscriptItem? {
+        if let direct = mainController.items.first(where: { $0.id == itemId }) {
+            return direct
+        }
+        for thread in activeSidecarThreads {
+            if let hit = sidecarControllersByID[thread.id]?.items.first(where: { $0.id == itemId }) {
+                return hit
+            }
+        }
+        if let key = currentWorkspaceKey {
+            let prefix = "\(key)::"
+            for (cacheKey, subController) in subagentControllersByKey where cacheKey.hasPrefix(prefix) {
+                if let hit = subController.items.first(where: { $0.id == itemId }) {
+                    return hit
+                }
+            }
+        }
+        return nil
     }
 
     /// Toggle the artifact viewer. If notifications currently own the one right
@@ -1075,7 +1375,9 @@ final class AppState {
         self.sceneRouter = sceneRouter
         self.sidecarStore = sidecarStore
         self.isSidecarAlwaysOnTop = preferences.sidecarAlwaysOnTop
+        self.isBrowserAlwaysOnTop = preferences.browserAlwaysOnTop
         expandedProjects = preferences.expandedProjects
+        installBrowserCallbacks()
         activationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
@@ -1221,6 +1523,7 @@ final class AppState {
             lastAccess[session.controllerKey] = lastAccess.removeValue(forKey: oldKey)
             migrateInspectorWorkspace(from: oldKey, to: session.controllerKey)
             terminalSessions.migrate(from: oldKey, to: session.controllerKey)
+            browserSessions.migrate(from: oldKey, to: session.controllerKey)
             migrateSidecar(from: oldKey, to: session.controllerKey)
             recordControllerKeyMigration(from: oldKey, to: session.controllerKey)
             if selectedSessionKey == oldKey { selectedSessionKey = session.controllerKey }
@@ -1492,6 +1795,10 @@ final class AppState {
             harness: harness
         )
         wireAttentionCallbacks(for: controller)
+        controller.onSubagentRegistryUpdated = { [weak self, weak controller] in
+            guard let self, let controller else { return }
+            self.refreshOpenSubagentTabs(for: controller)
+        }
         controllers[key] = controller
         controller.onSessionForked = { [weak self, weak controller] in
             guard let self, let controller, let path = controller.sessionFile else { return }
@@ -1503,6 +1810,7 @@ final class AppState {
                 self.lastAccess.removeValue(forKey: oldKey)
                 self.migrateInspectorWorkspace(from: oldKey, to: newKey)
                 self.terminalSessions.migrate(from: oldKey, to: newKey)
+                self.browserSessions.migrate(from: oldKey, to: newKey)
                 self.migrateSidecar(from: oldKey, to: newKey)
                 self.recordControllerKeyMigration(from: oldKey, to: newKey)
             }
@@ -1705,8 +2013,14 @@ final class AppState {
         controllers[key] = nil
         lastAccess[key] = nil
         teardownSidecar(for: key, deleteBinding: false)
+        teardownAllSubagents(for: key)
         releaseInspectorWorkspace(for: key)
         terminalSessions.terminate(key: key)
+        if let poppedID = poppedOutBrowserTabID, browserSessions.tab(id: poppedID)?.sessionKey == key {
+            poppedOutBrowserTabID = nil
+            sceneRouter.closeBrowserWindow()
+        }
+        browserSessions.closeTabs(forSessionKey: key)
         if selectedSessionKey == key {
             selectedSessionKey = nil
         }
@@ -1715,34 +2029,313 @@ final class AppState {
     func stopAllSessions() {
         for controller in controllers.values { controller.stop() }
         controllers.removeAll()
-        for sidecar in sidecarControllers.values { sidecar.stop() }
-        sidecarControllers.removeAll()
+        for sidecar in sidecarControllersByID.values { sidecar.stop() }
+        sidecarControllersByID.removeAll()
+        sidecarThreadsByMainKey.removeAll()
+        activeSidecarIDByMainKey.removeAll()
+        sidecarSequenceByMainKey.removeAll()
+        for source in subagentFileWatchers.values { source.cancel() }
+        subagentFileWatchers.removeAll()
+        for task in subagentReloadTasks.values { task.cancel() }
+        subagentReloadTasks.removeAll()
+        for sub in subagentControllersByKey.values { sub.stop() }
+        subagentControllersByKey.removeAll()
         lastAccess.removeAll()
         for key in Array(inspectorWorkspaces.keys) {
             releaseInspectorWorkspace(for: key)
         }
     }
 
+    // MARK: - Read-Only Subagent Inspector Sessions
+
+    private func subagentCacheKey(mainKey: String, agentID: String) -> String {
+        "\(mainKey)::\(agentID)"
+    }
+
+    func subagentSummary(for agentID: String, in explicitController: PiSessionController? = nil) -> SubagentSessionSummary? {
+        let controller = explicitController ?? activeController
+        return controller?.subagentsByID[agentID]
+    }
+
+    func subagentTitle(for agentID: String) -> String {
+        subagentSummary(for: agentID)?.displayTitle ?? L10n.string("Subagent")
+    }
+
+    func subagentController(for agentID: String) -> PiSessionController? {
+        guard let key = currentWorkspaceKey else { return nil }
+        return subagentControllersByKey[subagentCacheKey(mainKey: key, agentID: agentID)]
+    }
+
+    /// Opens a background subagent's session as a read-only dynamic tab in the right
+    /// Inspector panel (mirroring Sidecar tabs, without a composer).
+    func openSubagentSession(_ agentID: String) {
+        guard let mainKey = currentWorkspaceKey, let mainController = activeController else { return }
+        let cacheKey = subagentCacheKey(mainKey: mainKey, agentID: agentID)
+        let summary = mainController.subagentsByID[agentID] ?? SubagentSessionSummary(
+            id: agentID,
+            profileName: "",
+            task: nil,
+            childSessionId: nil,
+            childPath: nil,
+            state: .completed,
+            outcome: nil,
+            lastReportSummary: nil,
+            totalTokens: nil,
+            cost: nil,
+            createdAt: nil,
+            updatedAt: nil
+        )
+
+        if subagentControllersByKey[cacheKey] == nil {
+            let installation = harnesses.installation(for: mainController.harness.id)
+                ?? HarnessInstallation(
+                    harnessID: mainController.harness.id,
+                    executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+                    version: mainController.piVersion,
+                    origin: "subagent-readonly"
+                )
+            let readOnly = PiSessionController(
+                projectPath: mainController.projectPath,
+                sessionFile: summary.childPath,
+                isSidecar: false,
+                isReadOnlySubagent: true,
+                readOnlySubagentID: agentID,
+                installation: installation,
+                preferences: preferences,
+                drafts: drafts,
+                sharedDocuments: sharedDocuments,
+                harness: mainController.harness
+            )
+            subagentControllersByKey[cacheKey] = readOnly
+        }
+
+        openInspectorTab(.subagent(id: agentID), line: nil)
+        scheduleSubagentReload(agentID: agentID, mainKey: mainKey, mainController: mainController)
+    }
+
+    func refreshSubagentSession(_ agentID: String) {
+        guard let mainKey = currentWorkspaceKey, let mainController = activeController else { return }
+        scheduleSubagentReload(agentID: agentID, mainKey: mainKey, mainController: mainController)
+    }
+
+    /// Quotes a subagent's report/conclusion straight into the Main composer with Undo.
+    func sendSubagentReportToMain(_ explicitText: String? = nil, from agentID: String) {
+        guard let mainController = activeController else { return }
+        let subController = subagentController(for: agentID)
+        let summary = subagentSummary(for: agentID)
+        let raw = explicitText
+            ?? subController?.latestAssistantResponseText
+            ?? summary?.lastReportSummary
+        guard let raw else { return }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let title = summary?.displayTitle ?? L10n.string("Subagent")
+        let formatted = "Subagent (`\(title)`) findings:\n\n\(trimmed)"
+        let undo = mainController.appendBlockToComposerDraft(formatted)
+        run(.focusComposer)
+        sceneRouter.showMainWindow()
+        showToast(
+            L10n.string("Inserted subagent report into main composer"),
+            actionTitle: L10n.string("Undo"),
+            duration: 5.0
+        ) {
+            undo?()
+        }
+    }
+
+    private func refreshOpenSubagentTabs(for mainController: PiSessionController) {
+        guard let mainKey = controllers.first(where: { $0.value === mainController })?.key ?? currentWorkspaceKey else {
+            return
+        }
+        let openSubagents = inspectorWorkspace(for: mainKey).openTabs.compactMap(\.subagentID)
+        for agentID in openSubagents {
+            scheduleSubagentReload(agentID: agentID, mainKey: mainKey, mainController: mainController)
+        }
+    }
+
+    private func scheduleSubagentReload(
+        agentID: String,
+        mainKey: String,
+        mainController: PiSessionController
+    ) {
+        let cacheKey = subagentCacheKey(mainKey: mainKey, agentID: agentID)
+        guard let readOnly = subagentControllersByKey[cacheKey] else { return }
+        let summary = mainController.subagentsByID[agentID] ?? SubagentSessionSummary(
+            id: agentID,
+            profileName: "",
+            task: nil,
+            childSessionId: nil,
+            childPath: readOnly.sessionFile,
+            state: .completed,
+            outcome: nil,
+            lastReportSummary: nil,
+            totalTokens: nil,
+            cost: nil,
+            createdAt: nil,
+            updatedAt: nil
+        )
+        let fallbackEvents = mainController.items.filter {
+            $0.kind == .subagentEvent && $0.subagentId == agentID
+        }
+
+        subagentReloadTasks[cacheKey]?.cancel()
+        subagentReloadTasks[cacheKey] = Task { [weak self, weak readOnly] in
+            guard let self, let readOnly else { return }
+            await readOnly.loadReadOnlySubagentSession(summary: summary, fallbackEvents: fallbackEvents)
+            guard !Task.isCancelled else { return }
+            self.syncSubagentFileWatcher(
+                cacheKey: cacheKey,
+                agentID: agentID,
+                mainKey: mainKey,
+                mainController: mainController,
+                summary: summary
+            )
+        }
+    }
+
+    private func syncSubagentFileWatcher(
+        cacheKey: String,
+        agentID: String,
+        mainKey: String,
+        mainController: PiSessionController,
+        summary: SubagentSessionSummary
+    ) {
+        guard summary.isLive,
+              let path = summary.childPath,
+              FileManager.default.fileExists(atPath: path) else {
+            if let existing = subagentFileWatchers.removeValue(forKey: cacheKey) {
+                existing.cancel()
+            }
+            return
+        }
+        if subagentFileWatchers[cacheKey] != nil { return }
+
+        let fd = Darwin.open(path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .extend, .rename, .attrib],
+            queue: .main
+        )
+        source.setEventHandler { [weak self, weak mainController] in
+            guard let self, let mainController else { return }
+            self.scheduleSubagentReload(agentID: agentID, mainKey: mainKey, mainController: mainController)
+        }
+        source.setCancelHandler {
+            Darwin.close(fd)
+        }
+        subagentFileWatchers[cacheKey] = source
+        source.resume()
+    }
+
+    private func teardownSubagentTab(agentID: String, in mainKey: String) {
+        let cacheKey = subagentCacheKey(mainKey: mainKey, agentID: agentID)
+        subagentReloadTasks.removeValue(forKey: cacheKey)?.cancel()
+        subagentFileWatchers.removeValue(forKey: cacheKey)?.cancel()
+        subagentControllersByKey.removeValue(forKey: cacheKey)?.stop()
+    }
+
+    private func teardownAllSubagents(for mainKey: String) {
+        let prefix = "\(mainKey)::"
+        for key in Array(subagentReloadTasks.keys) where key.hasPrefix(prefix) {
+            subagentReloadTasks.removeValue(forKey: key)?.cancel()
+        }
+        for key in Array(subagentFileWatchers.keys) where key.hasPrefix(prefix) {
+            subagentFileWatchers.removeValue(forKey: key)?.cancel()
+        }
+        for key in Array(subagentControllersByKey.keys) where key.hasPrefix(prefix) {
+            subagentControllersByKey.removeValue(forKey: key)?.stop()
+        }
+    }
+
     // MARK: - Sidecar Companion Chat Lifecycle & Dual Annotation Routing
 
     #if DEBUG
-    func registerSidecarControllerForTesting(_ controller: PiSessionController, forMainKey key: String) {
-        sidecarControllers[key] = controller
+    /// Optional test hook allowing deterministic multi-Sidecar thread creation without
+    /// launching live `pi` subprocesses.
+    var sidecarControllerFactoryForTesting: ((_ mainKey: String, _ threadID: UUID) -> PiSessionController)?
+
+    @discardableResult
+    func registerSidecarControllerForTesting(
+        _ controller: PiSessionController,
+        forMainKey key: String,
+        threadID: UUID? = nil,
+        title: String? = nil
+    ) -> UUID {
+        let id = threadID ?? controller.sidecarThreadID ?? UUID()
+        let nextIndex = (sidecarSequenceByMainKey[key] ?? 0) + 1
+        sidecarSequenceByMainKey[key] = nextIndex
+        let thread = SidecarThread(
+            id: id,
+            title: title ?? SidecarThread.fallbackTitle(index: nextIndex),
+            includeMainContextSummary: preferences.sidecarLinkMainContext,
+            sessionFile: controller.sessionFile
+        )
+        var list = sidecarThreadsByMainKey[key] ?? []
+        list.removeAll { $0.id == id }
+        list.append(thread)
+        sidecarThreadsByMainKey[key] = list
+        activeSidecarIDByMainKey[key] = id
+        sidecarControllersByID[id] = controller
+        return id
     }
     #endif
 
-    /// Lazily creates and starts the Sidecar `PiSessionController` bound to the
-    /// active main session, persisting its isolated `.jsonl` file under
-    /// `PiPaths.sidecarSessionsDirectory` so the left sidebar remains uncluttered.
-    @discardableResult
-    func ensureSidecarController() async -> PiSessionController? {
-        guard let mainKey = selectedSessionKey, let mainController = activeController else { return nil }
-        if let existing = sidecarControllers[mainKey] {
-            if !existing.connection.isConnected && existing.connection != .starting {
-                await existing.start()
-            }
-            return existing
+    private func nextSidecarSequence(for mainKey: String) -> Int {
+        let next = (sidecarSequenceByMainKey[mainKey] ?? 0) + 1
+        sidecarSequenceByMainKey[mainKey] = next
+        return next
+    }
+
+    private func owningMainKey(for threadID: UUID) -> String? {
+        for (mainKey, threads) in sidecarThreadsByMainKey where threads.contains(where: { $0.id == threadID }) {
+            return mainKey
         }
+        return nil
+    }
+
+    private var hasOpenSidecarTabInActiveInspector: Bool {
+        activeInspectorWorkspace.openTabs.contains { $0.sidecarThreadID != nil }
+    }
+
+    private func shouldOpenNewSidecarInInspectorTab() -> Bool {
+        switch sidecarPresentation {
+        case .hidden, .minimizedPill, .inspectorTab:
+            return true
+        case .dockedFloating, .poppedOutWindow:
+            return false
+        }
+    }
+
+    private func reopenSidecarTabsInInspector() {
+        let threads = activeSidecarThreads
+        guard !threads.isEmpty else { return }
+        for thread in threads {
+            openInspectorTab(.sidecar(id: thread.id), line: nil)
+        }
+        if let activeID = activeSidecarID {
+            openInspectorTab(.sidecar(id: activeID), line: nil)
+        }
+    }
+
+    private func makeAndStartSidecarController(
+        for thread: SidecarThread,
+        mainKey: String,
+        mainController: PiSessionController,
+        resumeSessionFile: String?
+    ) async -> PiSessionController? {
+        #if DEBUG
+        if let factory = sidecarControllerFactoryForTesting {
+            let sidecar = factory(mainKey, thread.id)
+            attachSidecarCallbacks(sidecar, threadID: thread.id)
+            if resumeSessionFile == nil, thread.includeMainContextSummary {
+                sidecar.pendingSidecarContextPrefix = buildMainContextSummary(for: mainController)
+            }
+            sidecarControllersByID[thread.id] = sidecar
+            return sidecar
+        }
+        #endif
 
         let harness = mainController.harness
         guard let installation = harnesses.installation(for: harness.id) else {
@@ -1751,18 +2344,15 @@ final class AppState {
         }
 
         let projectPath = mainController.projectPath
-        let binding = sidecarStore.binding(for: mainKey)
-        let savedPath: String? = binding?.sidecarSessionFile.flatMap { path in
-            FileManager.default.fileExists(atPath: path) ? path : nil
-        }
         let sidecarDirURL = PiPaths.sidecarSessionDirectory(for: projectPath)
         try? FileManager.default.createDirectory(at: sidecarDirURL, withIntermediateDirectories: true)
 
         let sidecar = PiSessionController(
             projectPath: projectPath,
-            sessionFile: savedPath,
-            sessionDirectory: savedPath == nil ? sidecarDirURL.path : nil,
+            sessionFile: resumeSessionFile,
+            sessionDirectory: resumeSessionFile == nil ? sidecarDirURL.path : nil,
             isSidecar: true,
+            sidecarThreadID: thread.id,
             installation: installation,
             preferences: preferences,
             drafts: drafts,
@@ -1772,45 +2362,223 @@ final class AppState {
             harness: harness
         )
 
-        sidecar.onSessionFileDiscovered = { [weak self, weak sidecar] path in
-            guard let self, let sidecar else { return }
-            if let owningMainKey = self.sidecarControllers.first(where: { $0.value === sidecar })?.key {
+        attachSidecarCallbacks(sidecar, threadID: thread.id)
+
+        if resumeSessionFile == nil, thread.includeMainContextSummary {
+            sidecar.pendingSidecarContextPrefix = buildMainContextSummary(for: mainController)
+        }
+
+        sidecarControllersByID[thread.id] = sidecar
+        await sidecar.start()
+        return sidecar
+    }
+
+    private func attachSidecarCallbacks(_ sidecar: PiSessionController, threadID: UUID) {
+        sidecar.onSessionFileDiscovered = { [weak self] path in
+            guard let self else { return }
+            if let owningKey = self.owningMainKey(for: threadID) {
+                if var list = self.sidecarThreadsByMainKey[owningKey],
+                   let idx = list.firstIndex(where: { $0.id == threadID }) {
+                    list[idx].sessionFile = path
+                    self.sidecarThreadsByMainKey[owningKey] = list
+                }
                 self.sidecarStore.updateSessionFile(
                     path,
-                    for: owningMainKey,
+                    for: owningKey,
                     defaultLinkedContext: self.preferences.sidecarLinkMainContext
                 )
             }
         }
         sidecar.onAgentCompleted = { [weak self, weak sidecar] in
             guard let self, let sidecar else { return }
-            let isVisibleNow = self.sidecarPresentation.isVisible && self.activeSidecarController === sidecar
-            if !isVisibleNow {
+            if !self.isSidecarDisplayedOnScreen(threadID) {
                 sidecar.recordAttention(.unreadDone)
             }
         }
         sidecar.onAgentFailed = { [weak self, weak sidecar] _ in
             guard let self, let sidecar else { return }
-            let isVisibleNow = self.sidecarPresentation.isVisible && self.activeSidecarController === sidecar
-            if !isVisibleNow {
+            if !self.isSidecarDisplayedOnScreen(threadID) {
                 sidecar.recordAttention(.failed)
             }
         }
+    }
 
-        if savedPath == nil, (binding?.includeMainContextSummary ?? preferences.sidecarLinkMainContext) {
-            sidecar.pendingSidecarContextPrefix = buildMainContextSummary(for: mainController)
+    /// Creates and activates a brand-new parallel Sidecar thread (never reusing an
+    /// existing thread). Opens as a new dynamic tab in the right Inspector by default
+    /// (unless the user currently has Sidecar actively detached in a floating panel or
+    /// popped-out window, or an explicit `preferredPresentation` is specified).
+    @discardableResult
+    func startNewSidecarThread(
+        title: String? = nil,
+        preferredPresentation: SidecarPresentation? = nil,
+        focusComposer: Bool = true
+    ) async -> PiSessionController? {
+        guard let mainKey = selectedSessionKey, let mainController = activeController else { return nil }
+        let seq = nextSidecarSequence(for: mainKey)
+        let resolvedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let threadTitle = (resolvedTitle?.isEmpty == false)
+            ? resolvedTitle!
+            : SidecarThread.fallbackTitle(index: seq)
+        let thread = SidecarThread(
+            id: UUID(),
+            title: threadTitle,
+            includeMainContextSummary: preferences.sidecarLinkMainContext
+        )
+
+        var list = sidecarThreadsByMainKey[mainKey] ?? []
+        list.append(thread)
+        sidecarThreadsByMainKey[mainKey] = list
+        activeSidecarIDByMainKey[mainKey] = thread.id
+
+        let openInInspector: Bool
+        if let preferredPresentation {
+            openInInspector = preferredPresentation == .inspectorTab
+        } else {
+            openInInspector = shouldOpenNewSidecarInInspectorTab()
         }
 
-        sidecarControllers[mainKey] = sidecar
-        await sidecar.start()
-        return sidecar
+        if openInInspector {
+            let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+            sidecarPresentation = .inspectorTab
+            lastExpandedSidecarPresentation = .inspectorTab
+            if wasPoppedOut {
+                sceneRouter.closeSidecarWindow()
+                sceneRouter.showMainWindow()
+            }
+            openInspectorTab(.sidecar(id: thread.id), line: nil)
+        } else if preferredPresentation == .poppedOutWindow || sidecarPresentation == .poppedOutWindow {
+            sidecarPresentation = .poppedOutWindow
+            sceneRouter.openSidecarWindow()
+        } else {
+            sidecarPresentation = .dockedFloating
+            lastExpandedSidecarPresentation = .dockedFloating
+        }
+
+        let controller = await makeAndStartSidecarController(
+            for: thread,
+            mainKey: mainKey,
+            mainController: mainController,
+            resumeSessionFile: nil
+        )
+        guard let controller else {
+            // Roll back thread metadata if harness isn't installed
+            sidecarThreadsByMainKey[mainKey]?.removeAll { $0.id == thread.id }
+            if openInInspector {
+                removeSidecarTabFromActiveInspector(threadID: thread.id)
+            }
+            return nil
+        }
+
+        if focusComposer {
+            sidecarComposerFocusTick += 1
+        }
+        return controller
+    }
+
+    /// Lazily ensures the specified (or currently active) Sidecar thread has a live
+    /// `PiSessionController`, restoring the main session's latest saved Sidecar file
+    /// only when creating the very first thread for a session.
+    @discardableResult
+    func ensureSidecarController(for explicitThreadID: UUID? = nil) async -> PiSessionController? {
+        guard let mainKey = selectedSessionKey, let mainController = activeController else { return nil }
+
+        if let targetID = explicitThreadID ?? activeSidecarID {
+            if let existing = sidecarControllersByID[targetID] {
+                if !existing.connection.isConnected && existing.connection != .starting {
+                    await existing.start()
+                }
+                return existing
+            }
+            if let thread = sidecarThread(for: targetID) {
+                return await makeAndStartSidecarController(
+                    for: thread,
+                    mainKey: mainKey,
+                    mainController: mainController,
+                    resumeSessionFile: thread.sessionFile
+                )
+            }
+        }
+
+        // First Sidecar thread for this main session: restore saved binding if present.
+        let binding = sidecarStore.binding(for: mainKey)
+        let savedPath: String? = binding?.sidecarSessionFile.flatMap { path in
+            FileManager.default.fileExists(atPath: path) ? path : nil
+        }
+        let seq = nextSidecarSequence(for: mainKey)
+        let thread = SidecarThread(
+            id: UUID(),
+            title: SidecarThread.fallbackTitle(index: seq),
+            includeMainContextSummary: binding?.includeMainContextSummary ?? preferences.sidecarLinkMainContext,
+            sessionFile: savedPath
+        )
+        sidecarThreadsByMainKey[mainKey] = [thread]
+        activeSidecarIDByMainKey[mainKey] = thread.id
+
+        if sidecarPresentation == .inspectorTab {
+            openInspectorTab(.sidecar(id: thread.id), line: nil)
+        }
+
+        return await makeAndStartSidecarController(
+            for: thread,
+            mainKey: mainKey,
+            mainController: mainController,
+            resumeSessionFile: savedPath
+        )
+    }
+
+    func selectSidecarThread(_ threadID: UUID, focusComposer: Bool = true) {
+        guard let mainKey = selectedSessionKey,
+              sidecarThreadsByMainKey[mainKey]?.contains(where: { $0.id == threadID }) == true else { return }
+        activeSidecarIDByMainKey[mainKey] = threadID
+        sidecarControllersByID[threadID]?.markAttentionRead()
+        if sidecarPresentation == .inspectorTab {
+            openInspectorTab(.sidecar(id: threadID), line: nil)
+        }
+        if focusComposer {
+            sidecarComposerFocusTick += 1
+        }
+    }
+
+    private func removeSidecarTabFromActiveInspector(threadID: UUID? = nil) {
+        guard let key = currentWorkspaceKey else { return }
+        var workspace = inspectorWorkspace(for: key)
+        if let threadID {
+            let target = InspectorTab.sidecar(id: threadID)
+            guard workspace.openTabs.contains(target) else { return }
+            workspace.close(target)
+        } else {
+            let sidecarTabs = workspace.openTabs.filter { $0.sidecarThreadID != nil }
+            guard !sidecarTabs.isEmpty else { return }
+            for tab in sidecarTabs {
+                workspace.close(tab)
+            }
+        }
+        inspectorWorkspaces[key] = workspace
     }
 
     func openSidecar(focusComposer: Bool = true) {
         guard activeController != nil else { return }
-        if sidecarPresentation == .hidden {
-            sidecarPresentation = .dockedFloating
-        } else if sidecarPresentation == .poppedOutWindow {
+        switch sidecarPresentation {
+        case .hidden:
+            sidecarPresentation = .inspectorTab
+            lastExpandedSidecarPresentation = .inspectorTab
+            reopenSidecarTabsInInspector()
+        case .minimizedPill:
+            let target: SidecarPresentation = lastExpandedSidecarPresentation == .dockedFloating
+                ? .dockedFloating
+                : .inspectorTab
+            sidecarPresentation = target
+            if target == .inspectorTab {
+                reopenSidecarTabsInInspector()
+            }
+        case .dockedFloating:
+            lastExpandedSidecarPresentation = .dockedFloating
+        case .inspectorTab:
+            lastExpandedSidecarPresentation = .inspectorTab
+            if let activeID = activeSidecarID {
+                openInspectorTab(.sidecar(id: activeID), line: nil)
+            }
+        case .poppedOutWindow:
             sceneRouter.openSidecarWindow()
         }
         activeSidecarController?.markAttentionRead()
@@ -1818,48 +2586,129 @@ final class AppState {
             sidecarComposerFocusTick += 1
         }
         Task { [weak self] in
-            _ = await self?.ensureSidecarController()
+            guard let self else { return }
+            _ = await self.ensureSidecarController()
+            if self.sidecarPresentation == .inspectorTab, let id = self.activeSidecarID {
+                self.openInspectorTab(.sidecar(id: id), line: nil)
+            }
             if focusComposer {
-                self?.sidecarComposerFocusTick += 1
+                self.sidecarComposerFocusTick += 1
             }
         }
     }
 
-    func toggleSidecar() {
-        guard activeController != nil else { return }
-        if sidecarPresentation.isVisible {
-            closeSidecar()
-        } else {
-            openSidecar(focusComposer: true)
+    /// Docks the specified (or active) live Sidecar thread as an on-demand dynamic
+    /// tab inside the right Inspector panel without restarting its controller.
+    func dockSidecarInInspector(threadID: UUID? = nil, focusComposer: Bool = true) {
+        guard let mainKey = selectedSessionKey, activeController != nil else { return }
+        let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+        sidecarPresentation = .inspectorTab
+        lastExpandedSidecarPresentation = .inspectorTab
+        if wasPoppedOut {
+            sceneRouter.closeSidecarWindow()
+            sceneRouter.showMainWindow()
+        }
+
+        if let id = threadID ?? activeSidecarID {
+            activeSidecarIDByMainKey[mainKey] = id
+            openInspectorTab(.sidecar(id: id), line: nil)
+            sidecarControllersByID[id]?.markAttentionRead()
+        }
+
+        if focusComposer {
+            sidecarComposerFocusTick += 1
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.ensureSidecarController(for: threadID)
+            if let id = threadID ?? self.activeSidecarID {
+                self.openInspectorTab(.sidecar(id: id), line: nil)
+            }
+            if focusComposer {
+                self.sidecarComposerFocusTick += 1
+            }
         }
     }
 
-    func closeSidecar() {
+    /// Collapses Sidecar into a compact draggable macOS 27 Liquid Glass capsule in
+    /// the main window without interrupting any active turn or restarting controllers.
+    func minimizeSidecar() {
+        guard activeController != nil else { return }
         let wasPoppedOut = sidecarPresentation == .poppedOutWindow
-        sidecarPresentation = .hidden
+        if sidecarPresentation == .dockedFloating || sidecarPresentation == .inspectorTab {
+            lastExpandedSidecarPresentation = sidecarPresentation
+        }
+        if sidecarPresentation == .inspectorTab {
+            removeSidecarTabFromActiveInspector()
+        }
+        sidecarPresentation = .minimizedPill
         if wasPoppedOut {
             sceneRouter.closeSidecarWindow()
         }
     }
 
-    /// Transitions the live Sidecar session into a standalone companion window
-    /// without restarting its underlying `PiSessionController`.
-    func popOutSidecar() {
+    /// Primary `⌥⌘L` / toolbar toggle: alternates between expanded Sidecar and its
+    /// minimized Liquid Glass capsule; if docked in the right inspector while hidden
+    /// behind another tab, reveals it first before minimizing.
+    func toggleSidecar() {
         guard activeController != nil else { return }
+        switch sidecarPresentation {
+        case .hidden, .minimizedPill:
+            openSidecar(focusComposer: true)
+        case .dockedFloating, .poppedOutWindow:
+            minimizeSidecar()
+        case .inspectorTab:
+            if isActiveSidecarDisplayedOnScreen {
+                minimizeSidecar()
+            } else {
+                openSidecar(focusComposer: true)
+            }
+        }
+    }
+
+    func closeSidecar() {
+        let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+        if sidecarPresentation == .inspectorTab {
+            removeSidecarTabFromActiveInspector()
+        }
+        sidecarPresentation = .hidden
+        lastExpandedSidecarPresentation = .inspectorTab
+        if wasPoppedOut {
+            sceneRouter.closeSidecarWindow()
+        }
+    }
+
+    /// Transitions the specified (or active) Sidecar thread into a standalone
+    /// companion window without restarting its underlying `PiSessionController`.
+    func popOutSidecar(threadID: UUID? = nil) {
+        guard let mainKey = selectedSessionKey, activeController != nil else { return }
+        if let threadID {
+            activeSidecarIDByMainKey[mainKey] = threadID
+        }
+        if sidecarPresentation == .inspectorTab {
+            removeSidecarTabFromActiveInspector(threadID: threadID ?? activeSidecarID)
+        }
         sidecarPresentation = .poppedOutWindow
         activeSidecarController?.markAttentionRead()
         sceneRouter.openSidecarWindow()
         Task { [weak self] in
-            _ = await self?.ensureSidecarController()
+            _ = await self?.ensureSidecarController(for: threadID)
             self?.sidecarComposerFocusTick += 1
         }
     }
 
-    /// Docks the popped-out companion window back into the main window's
-    /// floating Liquid Glass panel without interrupting any running turn.
-    func dockSidecar() {
+    /// Docks the popped-out window or right-inspector Sidecar tab into the
+    /// main window's floating Liquid Glass panel without interrupting any running turn.
+    func dockSidecar(threadID: UUID? = nil) {
         let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+        if let mainKey = selectedSessionKey, let threadID {
+            activeSidecarIDByMainKey[mainKey] = threadID
+        }
+        if sidecarPresentation == .inspectorTab {
+            removeSidecarTabFromActiveInspector(threadID: threadID ?? activeSidecarID)
+        }
         sidecarPresentation = .dockedFloating
+        lastExpandedSidecarPresentation = .dockedFloating
         if wasPoppedOut {
             sceneRouter.closeSidecarWindow()
         }
@@ -1869,7 +2718,8 @@ final class AppState {
 
     func handleSidecarWindowDidClose() {
         if sidecarPresentation == .poppedOutWindow {
-            sidecarPresentation = .hidden
+            sidecarPresentation = hasOpenSidecarTabInActiveInspector ? .inspectorTab : .hidden
+            lastExpandedSidecarPresentation = .inspectorTab
         }
     }
 
@@ -1879,68 +2729,78 @@ final class AppState {
         preferences.persist()
     }
 
-    func toggleSidecarLinkedContext() {
+    func toggleSidecarLinkedContext(for threadID: UUID? = nil) {
         guard let mainKey = selectedSessionKey else { return }
-        let next = !isActiveSidecarLinkedToMain
+        let targetID = threadID ?? activeSidecarID
+        let next = !isSidecarLinkedToMain(for: targetID)
         sidecarStore.setIncludeMainContext(next, for: mainKey)
-        if let sidecar = sidecarControllers[mainKey] {
-            if next, !sidecar.didInjectSidecarContext, let mainController = activeController {
-                sidecar.pendingSidecarContextPrefix = buildMainContextSummary(for: mainController)
-            } else if !next {
-                sidecar.pendingSidecarContextPrefix = nil
+        if let targetID {
+            if var list = sidecarThreadsByMainKey[mainKey],
+               let idx = list.firstIndex(where: { $0.id == targetID }) {
+                list[idx].includeMainContextSummary = next
+                sidecarThreadsByMainKey[mainKey] = list
+            }
+            if let sidecar = sidecarControllersByID[targetID] {
+                if next, !sidecar.didInjectSidecarContext, let mainController = activeController {
+                    sidecar.pendingSidecarContextPrefix = buildMainContextSummary(for: mainController)
+                } else if !next {
+                    sidecar.pendingSidecarContextPrefix = nil
+                }
             }
         }
     }
 
-    func syncMainContextToSidecar() {
-        guard let mainController = activeController, let sidecar = activeSidecarController else { return }
+    func syncMainContextToSidecar(for threadID: UUID? = nil) {
+        guard let mainController = activeController,
+              let targetID = threadID ?? activeSidecarID,
+              let sidecar = sidecarControllersByID[targetID] else { return }
         if let summary = buildMainContextSummary(for: mainController) {
             sidecar.pendingSidecarContextPrefix = summary
             showToast(L10n.string("Main chat context queued for next Sidecar message"), duration: 2.5)
         }
     }
 
-    /// Stops and clears the active Sidecar thread, deletes its isolated `.jsonl`,
-    /// and starts a clean fresh Sidecar bound to the current main session.
+    /// Starts an additional fresh parallel Sidecar thread while keeping existing threads intact.
     func resetActiveSidecar() async {
-        guard let mainKey = selectedSessionKey else { return }
-        let keepLinked = isActiveSidecarLinkedToMain
-        if let existing = sidecarControllers.removeValue(forKey: mainKey) {
-            let fileToRemove = existing.sessionFile
-            existing.stop()
-            if let fileToRemove {
-                sidecarStore.deleteSidecarFile(at: fileToRemove)
-            }
-        }
-        if let removed = sidecarStore.removeBinding(for: mainKey), let file = removed.sidecarSessionFile {
-            sidecarStore.deleteSidecarFile(at: file)
-        }
-        sidecarStore.setIncludeMainContext(keepLinked, for: mainKey)
-        _ = await ensureSidecarController()
-        sidecarComposerFocusTick += 1
+        _ = await startNewSidecarThread(focusComposer: true)
         showToast(L10n.string("Started a fresh Sidecar thread"), duration: 2.2)
     }
 
-    /// Promotes the active Sidecar `.jsonl` into Pi's main sessions directory and
-    /// opens it as a regular sidebar session.
-    func promoteActiveSidecarToMainSession() async {
+    /// Closes and stops a specific Sidecar thread.
+    func closeSidecarThread(_ threadID: UUID) {
+        guard let mainKey = owningMainKey(for: threadID) else { return }
+        removeSidecarTabFromActiveInspector(threadID: threadID)
+        teardownSidecarThread(id: threadID, in: mainKey, deleteFile: false)
+        if mainKey == selectedSessionKey, (sidecarThreadsByMainKey[mainKey] ?? []).isEmpty {
+            closeSidecar()
+        }
+    }
+
+    /// Promotes the specified (or active) Sidecar `.jsonl` into Pi's main sessions
+    /// directory and opens it as a regular sidebar session.
+    func promoteActiveSidecarToMainSession(threadID: UUID? = nil) async {
         guard let mainKey = selectedSessionKey,
-              let sidecar = sidecarControllers[mainKey],
+              let targetID = threadID ?? activeSidecarID,
+              let sidecar = sidecarControllersByID[targetID],
               let sidecarFile = sidecar.sessionFile else {
             return
         }
         let projectPath = sidecar.projectPath
         let harnessID = sidecar.harness.id
-        sidecar.stop()
-        sidecarControllers.removeValue(forKey: mainKey)
-        sidecarStore.removeBinding(for: mainKey)
+        removeSidecarTabFromActiveInspector(threadID: targetID)
+        teardownSidecarThread(id: targetID, in: mainKey, deleteFile: false)
+        if sidecarStore.binding(for: mainKey)?.sidecarSessionFile == sidecarFile {
+            sidecarStore.removeBinding(for: mainKey)
+        }
 
         do {
             let promotedURL = try sidecarStore.promoteSidecarFile(
                 at: sidecarFile,
                 projectPath: projectPath
             )
-            closeSidecar()
+            if (sidecarThreadsByMainKey[mainKey] ?? []).isEmpty {
+                closeSidecar()
+            }
             await refreshIndex()
             if let matched = projects.lazy.flatMap(\.sessions).first(where: { $0.filePath == promotedURL.path }) {
                 await open(session: matched)
@@ -1967,13 +2827,27 @@ final class AppState {
         }
     }
 
+    /// Interrupts the active Sidecar run (restoring any queued prompt into its draft)
+    /// directly from the minimized capsule or Sidecar controls.
+    func interruptActiveSidecar() async {
+        guard let sidecar = activeSidecarController, sidecar.hasPendingWork else { return }
+        if sidecar.retryDescription != nil {
+            await sidecar.abortRetry()
+        }
+        await sidecar.interrupt()
+    }
+
     /// Inserts the latest (or explicit) Sidecar assistant response into Main Composer
     /// without auto-sending, with an Undo toast.
-    func sendSidecarConclusionToMain(_ explicitText: String? = nil) {
+    func sendSidecarConclusionToMain(_ explicitText: String? = nil, from threadID: UUID? = nil) {
         guard let mainController = activeController else { return }
-        let raw = explicitText ?? activeSidecarLatestConclusion ?? ""
+        let targetID = threadID ?? activeSidecarID
+        let raw = explicitText ?? sidecarLatestConclusion(for: targetID) ?? ""
         let formatted = ReviewAnnotationFormatter.formatSidecarConclusion(raw)
         guard !formatted.isEmpty else { return }
+        if let targetID {
+            sidecarControllersByID[targetID]?.markAttentionRead()
+        }
         let undo = mainController.appendBlockToComposerDraft(formatted)
         run(.focusComposer)
         sceneRouter.showMainWindow()
@@ -1986,7 +2860,8 @@ final class AppState {
         }
     }
 
-    /// Routes all pending review annotations from `sourceController` to either Main or Sidecar.
+    /// Routes all pending review annotations from `sourceController` to either Main
+    /// or a brand-new Sidecar thread (never overwriting existing Sidecar threads).
     @discardableResult
     func routePendingAnnotations(
         to target: AnnotationRouteTarget,
@@ -2006,8 +2881,32 @@ final class AppState {
             return count
 
         case .sidecar:
-            openSidecar(focusComposer: true)
-            guard let sidecar = await ensureSidecarController() else { return 0 }
+            guard !sourceController.reviewAnnotations.isEmpty else { return 0 }
+            let previewTitle: String? = {
+                guard let first = sourceController.reviewAnnotations.first else { return nil }
+                switch first.source {
+                case .diff(let path, _, _, let line, _), .file(let path, let line, _):
+                    let name = (path as NSString).lastPathComponent
+                    return name.isEmpty ? nil : "\(name):\(line)"
+                case .toolOutput(_, let toolName):
+                    return toolName
+                case .terminal:
+                    return L10n.string("Terminal")
+                case .browser(_, let urlString, let title, _):
+                    if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        return title.oneLinePreview(limit: 24)
+                    }
+                    if let url = URL(string: urlString), let host = url.host, !host.isEmpty {
+                        return LocalDevURLDetector.compactLabel(for: url)
+                    }
+                    return L10n.string("Browser")
+                case .transcript, .selection:
+                    return nil
+                }
+            }()
+            guard let sidecar = await startNewSidecarThread(title: previewTitle, focusComposer: true) else {
+                return 0
+            }
             let count = sourceController.consumeAnnotations(to: sidecar)
             guard count > 0 else { return 0 }
             sidecarComposerFocusTick += 1
@@ -2021,7 +2920,8 @@ final class AppState {
         }
     }
 
-    /// Formats a captured selection (with optional note) and routes it cleanly to Main or Sidecar.
+    /// Formats a captured selection (with optional note) and routes it cleanly to Main
+    /// or a brand-new Sidecar thread (never overwriting an existing Sidecar thread).
     func sendSelection(
         _ snapshot: TextSelectionSnapshot,
         note: String? = nil,
@@ -2044,8 +2944,11 @@ final class AppState {
             }
 
         case .sidecar:
-            openSidecar(focusComposer: true)
-            guard let sidecar = await ensureSidecarController() else { return }
+            let nextIndex = (selectedSessionKey.flatMap { sidecarSequenceByMainKey[$0] } ?? 0) + 1
+            let title = SidecarThread.makeTitle(for: snapshot, fallbackIndex: nextIndex)
+            guard let sidecar = await startNewSidecarThread(title: title, focusComposer: true) else {
+                return
+            }
             let undo = sidecar.appendBlockToComposerDraft(formatted)
             sidecarComposerFocusTick += 1
             showToast(
@@ -2075,6 +2978,16 @@ final class AppState {
         case .terminal:
             if !isTerminalVisible {
                 toggleTerminal()
+            }
+        case .browser(let tabID, let urlString, _, _):
+            if let existing = browserSessions.tab(id: tabID) {
+                if poppedOutBrowserTabID == existing.id {
+                    sceneRouter.openBrowserWindow()
+                } else {
+                    openInspectorTab(.browser(id: existing.id), line: nil)
+                }
+            } else if let url = URL(string: urlString) {
+                _ = openBrowserTab(url: url)
             }
         case .selection:
             break
@@ -2114,17 +3027,55 @@ final class AppState {
 
     private func migrateSidecar(from oldKey: String, to newKey: String) {
         guard oldKey != newKey else { return }
-        if let existing = sidecarControllers.removeValue(forKey: oldKey) {
-            sidecarControllers[newKey] = existing
+        if let threads = sidecarThreadsByMainKey.removeValue(forKey: oldKey) {
+            var existing = sidecarThreadsByMainKey[newKey] ?? []
+            for thread in threads where !existing.contains(where: { $0.id == thread.id }) {
+                existing.append(thread)
+            }
+            sidecarThreadsByMainKey[newKey] = existing
+        }
+        if let activeID = activeSidecarIDByMainKey.removeValue(forKey: oldKey) {
+            activeSidecarIDByMainKey[newKey] = activeID
+        }
+        if let seq = sidecarSequenceByMainKey.removeValue(forKey: oldKey) {
+            sidecarSequenceByMainKey[newKey] = max(sidecarSequenceByMainKey[newKey] ?? 0, seq)
         }
         sidecarStore.migrate(from: oldKey, to: newKey)
     }
 
-    private func teardownSidecar(for mainKey: String, deleteBinding: Bool) {
-        if let sidecar = sidecarControllers.removeValue(forKey: mainKey) {
+    private func teardownSidecarThread(id: UUID, in mainKey: String, deleteFile: Bool) {
+        if let sidecar = sidecarControllersByID.removeValue(forKey: id) {
             let file = sidecar.sessionFile
             sidecar.stop()
-            if deleteBinding, let file {
+            if deleteFile, let file {
+                sidecarStore.deleteSidecarFile(at: file)
+            }
+        }
+        if var list = sidecarThreadsByMainKey[mainKey] {
+            list.removeAll { $0.id == id }
+            if list.isEmpty {
+                sidecarThreadsByMainKey.removeValue(forKey: mainKey)
+            } else {
+                sidecarThreadsByMainKey[mainKey] = list
+            }
+        }
+        if activeSidecarIDByMainKey[mainKey] == id {
+            activeSidecarIDByMainKey[mainKey] = sidecarThreadsByMainKey[mainKey]?.last?.id
+        }
+    }
+
+    private func teardownSidecar(for mainKey: String, deleteBinding: Bool) {
+        let threads = sidecarThreadsByMainKey.removeValue(forKey: mainKey) ?? []
+        activeSidecarIDByMainKey.removeValue(forKey: mainKey)
+        sidecarSequenceByMainKey.removeValue(forKey: mainKey)
+        for thread in threads {
+            if let sidecar = sidecarControllersByID.removeValue(forKey: thread.id) {
+                let file = sidecar.sessionFile
+                sidecar.stop()
+                if deleteBinding, let file {
+                    sidecarStore.deleteSidecarFile(at: file)
+                }
+            } else if deleteBinding, let file = thread.sessionFile {
                 sidecarStore.deleteSidecarFile(at: file)
             }
         }
@@ -2212,6 +3163,7 @@ final class AppState {
             if session.isEphemeral, session.controllerKey != key {
                 releaseInspectorWorkspace(for: session.controllerKey)
                 terminalSessions.terminate(key: session.controllerKey)
+                browserSessions.closeTabs(forSessionKey: session.controllerKey)
             }
             preferences.hiddenSessions.insert(session.id)
             preferences.persist()
@@ -2560,6 +3512,13 @@ final class AppState {
                 turnDuration: nil
             )
         }
+        controller.onDetectedLocalURLs = { [weak self, weak controller] urls in
+            guard let self, let controller, self.preferences.detectTerminalDevServerURLs else { return }
+            let key = self.controllers.first(where: { $0.value === controller })?.key
+                ?? controller.sessionFile.map(AppState.key(forSessionPath:))
+                ?? controller.draftKey
+            self.browserSessions.recordDetectedDevURLs(urls, forSessionKey: key)
+        }
     }
 
     /// A chat message completed. The badge is only useful when the user is looking
@@ -2632,6 +3591,397 @@ final class AppState {
     func openTerminal(at path: String) {
         if WorkspaceLauncher.openTerminal(at: path) == nil {
             present(error: L10n.string("Could not open Terminal. Check that Terminal.app is available."))
+        }
+    }
+
+    // MARK: - Embedded Browser Panel Lifecycle & Standalone Window
+
+    private func installBrowserCallbacks() {
+        browserSessions.onTabRequestedOpenInInspector = { [weak self] tab in
+            guard let self else { return }
+            var workspace = self.inspectorWorkspace(for: tab.sessionKey)
+            workspace.open(.browser(id: tab.id), highlightLine: nil)
+            self.inspectorWorkspaces[tab.sessionKey] = workspace
+            if self.poppedOutBrowserTabID != nil {
+                self.poppedOutBrowserTabID = tab.id
+                self.sceneRouter.openBrowserWindow()
+            } else if tab.sessionKey == self.currentWorkspaceKey {
+                self.isNotificationsVisible = false
+                self.isInspectorVisible = true
+                self.requestBrowserInspectorRoom()
+            }
+        }
+        browserSessions.onTabClosedByPage = { [weak self] tabID, sessionKey in
+            guard let self else { return }
+            var workspace = self.inspectorWorkspace(for: sessionKey)
+            workspace.close(.browser(id: tabID))
+            self.inspectorWorkspaces[sessionKey] = workspace
+            if self.poppedOutBrowserTabID == tabID {
+                if let fallback = self.browserSessions.tabs(forSessionKey: sessionKey).last {
+                    self.poppedOutBrowserTabID = fallback.id
+                } else {
+                    self.poppedOutBrowserTabID = nil
+                    self.sceneRouter.closeBrowserWindow()
+                }
+            }
+        }
+        browserSessions.onContextMenuAction = { [weak self] tabID, action in
+            self?.handleBrowserContextMenuAction(tabID: tabID, action: action)
+        }
+        terminalSessions.onOpenWebURL = { [weak self] url in
+            self?.openWebURL(url)
+        }
+        terminalSessions.onDetectedLocalURLs = { [weak self] sessionKey, urls in
+            guard let self, self.preferences.detectTerminalDevServerURLs else { return }
+            self.browserSessions.recordDetectedDevURLs(urls, forSessionKey: sessionKey)
+        }
+    }
+
+    @discardableResult
+    func openBrowserTab(
+        url: URL? = nil,
+        profileMode: BrowserProfileMode? = nil,
+        activateInInspector: Bool = true
+    ) -> ManagedBrowserTab? {
+        guard let key = currentWorkspaceKey else { return nil }
+        let projectPath = activeController?.projectPath ?? selectedProjectPath ?? NSHomeDirectory()
+        let resolvedProfile = profileMode ?? preferences.browserDefaultProfileMode
+
+        let tab = browserSessions.createTab(
+            forSessionKey: key,
+            projectPath: projectPath,
+            initialURL: url,
+            profileMode: resolvedProfile
+        )
+        var workspace = inspectorWorkspace(for: key)
+        workspace.open(.browser(id: tab.id), highlightLine: nil)
+        inspectorWorkspaces[key] = workspace
+
+        if activateInInspector {
+            isNotificationsVisible = false
+            isInspectorVisible = true
+            requestBrowserInspectorRoom()
+        }
+        return tab
+    }
+
+    /// Toggles or reveals the embedded browser for the active session (`⌥⌘B`).
+    func toggleBrowser() {
+        guard let key = currentWorkspaceKey else { return }
+        if let poppedID = poppedOutBrowserTabID, browserSessions.tab(id: poppedID) != nil {
+            if sceneRouter.isBrowserWindowVisible {
+                dockBackBrowserTab()
+            } else {
+                sceneRouter.openBrowserWindow()
+            }
+            return
+        }
+        if isBrowserTabActiveInInspector {
+            isInspectorVisible = false
+            return
+        }
+        if let existing = browserSessions.tabs(forSessionKey: key).last {
+            openInspectorTab(.browser(id: existing.id), line: nil)
+            requestBrowserInspectorRoom()
+        } else {
+            _ = openBrowserTab()
+        }
+    }
+
+    /// Widens the Inspector column to a comfortable preview width when a browser
+    /// tab opens in a narrow column, without locking the user from dragging back.
+    func requestBrowserInspectorRoom() {
+        guard inspectorWidth < Self.idealBrowserInspectorWidth else { return }
+        let allowed = Self.maxInspectorWidth(
+            windowWidth: windowWidth,
+            sidebarVisible: isSidebarVisible,
+            sidebarWidth: sidebarWidth,
+            isBrowserActive: true
+        )
+        let target = min(allowed, Self.idealBrowserInspectorWidth)
+        guard target > inspectorWidth + 8 else { return }
+        inspectorPreferredWidth = max(inspectorPreferredWidth, target)
+        splitDiffExpandRevision += 1
+    }
+
+    /// Pops out `tabID` into the single-instance standalone `BrowserWindowScene`
+    /// without reloading or recreating its underlying `PiWebView`.
+    func popOutBrowserTab(_ tabID: UUID) {
+        guard browserSessions.tab(id: tabID) != nil else { return }
+        poppedOutBrowserTabID = tabID
+        sceneRouter.openBrowserWindow()
+    }
+
+    /// Returns the popped-out browser tab back into the main window Inspector with zero reload.
+    func dockBackBrowserTab() {
+        let returningID = poppedOutBrowserTabID
+        poppedOutBrowserTabID = nil
+        sceneRouter.closeBrowserWindow()
+        if let returningID, browserSessions.tab(id: returningID) != nil {
+            openInspectorTab(.browser(id: returningID), line: nil)
+            requestBrowserInspectorRoom()
+            sceneRouter.showMainWindow()
+        }
+    }
+
+    /// Invoked when the user closes the standalone Browser window via its red traffic light.
+    /// Docks the tab back cleanly without tearing down the live `WKWebView`.
+    func handleBrowserWindowDidClose() {
+        guard poppedOutBrowserTabID != nil else { return }
+        poppedOutBrowserTabID = nil
+    }
+
+    func setBrowserAlwaysOnTop(_ enabled: Bool) {
+        isBrowserAlwaysOnTop = enabled
+        preferences.browserAlwaysOnTop = enabled
+        preferences.persist()
+    }
+
+    /// Routes an http(s) link clicked in conversation Markdown or Terminal according
+    /// to `preferences.browserLinkRoutingPolicy` (or forces built-in when explicitly requested).
+    func openWebURL(_ url: URL, forceBuiltIn: Bool = false) {
+        guard BrowserURLNormalizer.isAllowedScheme(url.scheme),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return
+        }
+        guard forceBuiltIn || preferences.browserLinkRoutingPolicy.shouldOpenInBuiltInBrowser(url) else {
+            WorkspaceLauncher.openWebURL(url.absoluteString)
+            return
+        }
+        guard let key = currentWorkspaceKey else {
+            WorkspaceLauncher.openWebURL(url.absoluteString)
+            return
+        }
+
+        let sessionTabs = browserSessions.tabs(forSessionKey: key)
+        if let matching = sessionTabs.first(where: { $0.currentURL?.absoluteString == url.absoluteString }) {
+            focusBrowserTab(matching)
+            return
+        }
+        if let blank = sessionTabs.first(where: { $0.currentURL == nil }) {
+            blank.load(url)
+            focusBrowserTab(blank)
+            return
+        }
+        if let created = openBrowserTab(url: url, activateInInspector: poppedOutBrowserTabID == nil) {
+            if poppedOutBrowserTabID != nil {
+                poppedOutBrowserTabID = created.id
+                sceneRouter.openBrowserWindow()
+            }
+        }
+    }
+
+    private func focusBrowserTab(_ tab: ManagedBrowserTab) {
+        if poppedOutBrowserTabID != nil {
+            poppedOutBrowserTabID = tab.id
+            sceneRouter.openBrowserWindow()
+        } else {
+            openInspectorTab(.browser(id: tab.id), line: nil)
+            requestBrowserInspectorRoom()
+        }
+    }
+
+    func sendBrowserDiagnostics(
+        tabID: UUID,
+        markdown: String,
+        to target: AnnotationRouteTarget
+    ) async {
+        let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        switch target {
+        case .main:
+            guard let mainController = activeController else { return }
+            let undo = mainController.appendBlockToComposerDraft(trimmed)
+            run(.focusComposer)
+            showToast(
+                L10n.string("Inserted browser context into main composer"),
+                actionTitle: L10n.string("Undo"),
+                duration: 4.5
+            ) {
+                undo?()
+            }
+        case .sidecar:
+            openSidecar(focusComposer: true)
+            guard let sidecar = await ensureSidecarController() else { return }
+            let undo = sidecar.appendBlockToComposerDraft(trimmed)
+            sidecarComposerFocusTick += 1
+            showToast(
+                L10n.string("Inserted browser context into Sidecar"),
+                actionTitle: L10n.string("Undo"),
+                duration: 4.5
+            ) {
+                undo?()
+            }
+        }
+    }
+
+    func copyBrowserScreenshotToPasteboard(tabID: UUID) async {
+        do {
+            let pngData = try await browserSessions.captureSnapshotPNG(tabID: tabID, clipRect: nil)
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setData(pngData, forType: .png)
+            showToast(L10n.string("Copied screenshot PNG"))
+        } catch {
+            present(error: error.localizedDescription)
+        }
+    }
+
+    func sendBrowserScreenshot(
+        tabID: UUID,
+        clipRect: CGRect?,
+        promptBlock: String?,
+        to target: AnnotationRouteTarget
+    ) async {
+        do {
+            let pngData = try await browserSessions.captureSnapshotPNG(tabID: tabID, clipRect: clipRect)
+            let attachment = Attachment(
+                kind: .image,
+                fileName: "browser-screenshot-\(Int(Date().timeIntervalSince1970)).png",
+                mimeType: "image/png",
+                byteSize: pngData.count,
+                path: nil,
+                imageData: pngData.base64EncodedString(),
+                textContent: nil,
+                error: nil
+            )
+            await attachBrowserPayload(attachment: attachment, promptBlock: promptBlock, to: target)
+        } catch {
+            present(error: error.localizedDescription)
+        }
+    }
+
+    func sendBrowserPickedElement(
+        _ element: BrowserPickedElement,
+        tabID: UUID,
+        includeScreenshot: Bool,
+        to target: AnnotationRouteTarget
+    ) async {
+        let markdown = BrowserContextFormatter.formatElement(element)
+        if includeScreenshot {
+            await sendBrowserScreenshot(
+                tabID: tabID,
+                clipRect: element.boundingRect.width > 4 && element.boundingRect.height > 4 ? element.boundingRect : nil,
+                promptBlock: markdown,
+                to: target
+            )
+        } else {
+            await sendBrowserDiagnostics(tabID: tabID, markdown: markdown, to: target)
+        }
+    }
+
+    func addBrowserElementToAnnotations(_ element: BrowserPickedElement, tabID: UUID) {
+        guard let controller = activeController else { return }
+        let source = AnnotationSource.browser(
+            tabID: tabID,
+            url: element.pageURL,
+            title: element.pageTitle.isEmpty ? nil : element.pageTitle,
+            selector: element.selector
+        )
+        let quote = BrowserContextFormatter.formatElement(element)
+        let summary = element.frameworkHint ?? element.compactLabel
+        controller.addAnnotation(
+            source: source,
+            linePreview: summary,
+            quote: quote,
+            body: summary
+        )
+        showToast(L10n.string("Added browser element to annotations"))
+    }
+
+    private func attachBrowserPayload(
+        attachment: Attachment?,
+        promptBlock: String?,
+        to target: AnnotationRouteTarget
+    ) async {
+        let targetController: PiSessionController?
+        switch target {
+        case .main:
+            targetController = activeController
+        case .sidecar:
+            openSidecar(focusComposer: true)
+            targetController = await ensureSidecarController()
+        }
+        guard let targetController else { return }
+
+        var undoAttachment: (() -> Void)?
+        if let attachment {
+            undoAttachment = targetController.injectComposerAttachment(attachment)
+        }
+        var undoText: (() -> Void)?
+        if let promptBlock, !promptBlock.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            undoText = targetController.appendBlockToComposerDraft(promptBlock)
+        }
+
+        switch target {
+        case .main:
+            run(.focusComposer)
+            showToast(
+                L10n.string("Attached browser capture to main composer"),
+                actionTitle: L10n.string("Undo"),
+                duration: 4.5
+            ) {
+                undoAttachment?()
+                undoText?()
+            }
+        case .sidecar:
+            sidecarComposerFocusTick += 1
+            showToast(
+                L10n.string("Attached browser capture to Sidecar"),
+                actionTitle: L10n.string("Undo"),
+                duration: 4.5
+            ) {
+                undoAttachment?()
+                undoText?()
+            }
+        }
+    }
+
+    private func handleBrowserContextMenuAction(tabID: UUID, action: PiWebViewContextMenuAction) {
+        guard let tab = browserSessions.tab(id: tabID) else { return }
+        switch action {
+        case .annotateSelection, .askSidecar, .quoteInMain:
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let captured = await tab.captureCurrentSelection() else { return }
+                let source = AnnotationSource.browser(
+                    tabID: tab.id,
+                    url: tab.currentURL?.absoluteString ?? tab.addressText,
+                    title: tab.displayTabTitle,
+                    selector: nil
+                )
+                let snapshot = TextSelectionSnapshot(
+                    source: source,
+                    selectedText: captured.text,
+                    screenRect: captured.screenRect,
+                    windowNumber: tab.webView.window?.windowNumber ?? 0
+                )
+                switch action {
+                case .annotateSelection:
+                    self.presentQuickAnnotation(for: snapshot)
+                case .askSidecar:
+                    await self.sendSelection(snapshot, note: nil, to: .sidecar)
+                case .quoteInMain:
+                    await self.sendSelection(snapshot, note: nil, to: .main)
+                default:
+                    break
+                }
+            }
+        case .toggleElementPicker:
+            tab.setElementPickerActive(!tab.isElementPickerActive)
+        case .sendScreenshotToMain:
+            Task { await sendBrowserScreenshot(tabID: tabID, clipRect: nil, promptBlock: nil, to: .main) }
+        case .sendScreenshotToSidecar:
+            Task { await sendBrowserScreenshot(tabID: tabID, clipRect: nil, promptBlock: nil, to: .sidecar) }
+        case .copyPageURL:
+            if let url = tab.currentURL?.absoluteString {
+                copyToPasteboard(url)
+            }
+        case .openInExternalBrowser:
+            if let url = tab.currentURL?.absoluteString {
+                WorkspaceLauncher.openWebURL(url)
+            }
         }
     }
 }

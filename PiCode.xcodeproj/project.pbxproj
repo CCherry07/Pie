@@ -30,9 +30,22 @@
 		04C125033057E30000CFC5C2 /* PiCodeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PiCodeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		04C126503057E50000CFC5C2 /* Exceptions for "PiCode" folder in "PiCode" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 04C124623057E23700CFC5C2 /* PiCode */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		04C124653057E23700CFC5C2 /* PiCode */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				04C126503057E50000CFC5C2 /* Exceptions for "PiCode" folder in "PiCode" target */,
+			);
 			path = PiCode;
 			sourceTree = "<group>";
 		};
@@ -365,6 +378,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PiCode/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Pie;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
@@ -396,6 +410,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PiCode/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Pie;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";

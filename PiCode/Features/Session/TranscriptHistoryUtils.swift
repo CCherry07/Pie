@@ -22,6 +22,7 @@ enum TranscriptHistory {
                     "content": entry.raw["content"] ?? .null,
                     "customType": entry.raw["customType"] ?? .null,
                     "display": entry.raw["display"] ?? .bool(true),
+                    "details": entry.raw["details"] ?? .null,
                     "timestamp": entry.raw["timestamp"] ?? .null
                 ]))
             default: return nil

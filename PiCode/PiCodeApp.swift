@@ -97,6 +97,7 @@ final class PiCodeAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
     func applicationWillTerminate(_ notification: Notification) {
         onWillTerminate?()
         state?.terminalSessions.stopAll()
+        state?.browserSessions.stopAll()
         state?.stopAllSessions()
     }
 }
@@ -164,6 +165,21 @@ struct PiCodeApp: App {
             if let state {
                 SidecarWindowView(state: state)
                     .frame(minWidth: 380, idealWidth: 460, minHeight: 420, idealHeight: 620)
+                    .preferredColorScheme(state.preferences.appearance.colorScheme)
+                    .environment(\.locale, state.preferences.effectiveLocale)
+                    .environment(\.piReduceTransparencyOverride, state.preferences.reduceTransparencyOverride)
+                    .environment(\.piAppearanceRevision, state.preferences.appearanceRevision)
+            } else {
+                EmptyView()
+            }
+        }
+        .windowToolbarStyle(.unified)
+        .windowResizability(.contentMinSize)
+
+        Window("Browser", id: BrowserWindowScene.id) {
+            if let state {
+                BrowserWindowView(state: state)
+                    .frame(minWidth: 420, idealWidth: 1080, minHeight: 420, idealHeight: 760)
                     .preferredColorScheme(state.preferences.appearance.colorScheme)
                     .environment(\.locale, state.preferences.effectiveLocale)
                     .environment(\.piReduceTransparencyOverride, state.preferences.reduceTransparencyOverride)
@@ -284,6 +300,9 @@ struct PiCodeCommands: Commands {
                 .keyboardShortcut("i", modifiers: [.command, .option])
             Button(PaletteCommand.toggleSidecar.title) { state.run(.toggleSidecar) }
                 .keyboardShortcut("l", modifiers: [.command, .option])
+                .disabled(state.activeController == nil)
+            Button(PaletteCommand.toggleBrowser.title) { state.run(.toggleBrowser) }
+                .keyboardShortcut("b", modifiers: [.command, .option])
                 .disabled(state.activeController == nil)
             Button(PaletteCommand.toggleSidebar.title) { state.run(.toggleSidebar) }
                 .keyboardShortcut("s", modifiers: [.control, .command])

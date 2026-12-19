@@ -158,6 +158,8 @@ struct PendingAnnotationQueueRow: View {
             return .orange
         case .terminal:
             return AppTheme.diffAddedAccent
+        case .browser:
+            return .accentColor
         case .selection:
             return .secondary
         }
@@ -230,6 +232,7 @@ struct PendingAnnotationQueueRow: View {
             case .transcript: "message-01"
             case .toolOutput: "wrench-01"
             case .terminal: "terminal"
+            case .browser: "globe"
             default: "edit-02"
             }
             HugeIcon(name: name, size: 12)

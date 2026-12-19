@@ -1,0 +1,1366 @@
+//
+//  Stage4Tests.swift
+//  PiCodeTests
+//
+//  Host-app unit tests for Stage 4 universal text annotations, dual routing
+//  (Main vs. Sidecar), Sidecar floating/pop-out handoff, controller isolation,
+//  AppSceneRouter 3-scene routing, and Liquid Glass selection pill geometry.
+//
+
+import AppKit
+import SwiftUI
+import XCTest
+@testable import Pie
+
+@MainActor
+final class Stage4Tests: XCTestCase {
+    private func makeIsolatedStateWithMainAndSidecar(
+        sceneRouter: AppSceneRouter = AppSceneRouter(windowsProvider: { [] })
+    ) -> (
+        state: AppState,
+        main: PiSessionController,
+        sidecar: PiSessionController,
+        sidecarID: UUID,
+        mainKey: String,
+        cleanup: () -> Void
+    ) {
+        let suiteName = "app.picode.stage4tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        defaults.removePersistentDomain(forName: suiteName)
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("picode-stage4-tests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let preferences = PreferencesStore(defaults: defaults)
+        let drafts = DraftStore(fileURL: tempDir.appendingPathComponent("drafts.json"))
+        let catalog = SessionCatalogDatabase(url: tempDir.appendingPathComponent("sessions.db"))
+        let state = AppState(preferences: preferences, drafts: drafts, catalog: catalog, sceneRouter: sceneRouter)
+
+        let installation = HarnessInstallation(
+            harnessID: .pi,
+            executableURL: URL(fileURLWithPath: "/usr/local/bin/pi"),
+            version: "0.42.0",
+            origin: "test"
+        )
+        state.harnesses.installPreviewInstallations([.pi: installation])
+
+        let projectPath = CanonicalPath.of(tempDir.appendingPathComponent("repo").path)
+        try? FileManager.default.createDirectory(atPath: projectPath, withIntermediateDirectories: true)
+
+        let sessionRef = SessionRef(
+            id: "stage4-main-1",
+            sessionId: "stage4-main-1",
+            filePath: nil,
+            name: "Stage 4 Test Session",
+            cwd: projectPath,
+            createdAt: Date(),
+            updatedAt: Date(),
+            messageCount: 2,
+            firstUserMessage: "Refactor routing layer",
+            isPinned: false,
+            harnessID: .pi
+        )
+        let project = ProjectGroup(
+            id: projectPath,
+            path: projectPath,
+            name: "repo",
+            sessions: [sessionRef],
+            isPinned: false,
+            trustState: .trusted,
+            workingDirectory: projectPath,
+            addedAt: Date()
+        )
+
+        let main = PiSessionController(
+            projectPath: projectPath,
+            sessionFile: nil,
+            isSidecar: false,
+            installation: installation,
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        main.configureForPreview(sessionName: "Stage 4 Test Session", sessionId: "stage4-main-1", connection: .connected)
+
+        let sidecarDir = tempDir.appendingPathComponent("sidecar-sessions").path
+        let initialSidecarID = UUID()
+        let sidecar = PiSessionController(
+            projectPath: projectPath,
+            sessionFile: nil,
+            sessionDirectory: sidecarDir,
+            isSidecar: true,
+            sidecarThreadID: initialSidecarID,
+            installation: installation,
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        sidecar.configureForPreview(sessionName: "Sidecar", sessionId: "stage4-sidecar-1", connection: .connected)
+
+        let mainKey = sessionRef.controllerKey
+        state.configureForPreview(
+            phase: .ready,
+            projects: [project],
+            expandedProjects: [projectPath],
+            selectedProjectPath: projectPath,
+            selectedSessionKey: mainKey,
+            controllers: [mainKey: main]
+        )
+        state.sidecarControllerFactoryForTesting = { _, threadID in
+            let next = PiSessionController(
+                projectPath: projectPath,
+                sessionFile: nil,
+                sessionDirectory: sidecarDir,
+                isSidecar: true,
+                sidecarThreadID: threadID,
+                installation: installation,
+                preferences: preferences,
+                drafts: drafts,
+                harness: .descriptor(for: .pi)
+            )
+            next.configureForPreview(
+                sessionName: nil,
+                sessionId: "stage4-sidecar-\(threadID.uuidString.prefix(8))",
+                connection: .connected
+            )
+            return next
+        }
+        state.registerSidecarControllerForTesting(sidecar, forMainKey: mainKey, threadID: initialSidecarID)
+
+        return (state, main, sidecar, initialSidecarID, mainKey, {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        })
+    }
+
+    // MARK: - AppSceneRouter (3 single-instance scenes)
+
+    func testAppSceneRouterSupportsAllThreeScenesAndExcludesSidecarFromMainLookup() {
+        let sidecarWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 600),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: true
+        )
+        sidecarWindow.identifier = NSUserInterfaceItemIdentifier(SidecarWindowScene.id)
+
+        let settingsWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 420),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: true
+        )
+        settingsWindow.identifier = NSUserInterfaceItemIdentifier(SettingsWindowScene.id)
+
+        let router = AppSceneRouter(windowsProvider: { [sidecarWindow, settingsWindow] })
+        var openedIDs: [String] = []
+        router.registerOpenWindowHandler { id in
+            openedIDs.append(id)
+        }
+
+        XCTAssertNil(router.findMainWindow(), "Sidecar and Settings windows must never be matched as MainWindow")
+        XCTAssertFalse(router.isMainWindowVisible)
+        XCTAssertFalse(router.isSidecarWindowVisible)
+
+        router.openSidecarWindow()
+        router.openSettings()
+        router.showMainWindow()
+
+        XCTAssertEqual(openedIDs, [SidecarWindowScene.id, SettingsWindowScene.id, MainWindowScene.id])
+    }
+
+    // MARK: - Sidecar Presentation & Zero-Restart Handoff
+
+    func testSidecarPopOutAndDockHandoffPreservesLiveControllerInstance() {
+        let router = AppSceneRouter(windowsProvider: { [] })
+        var openedIDs: [String] = []
+        router.registerOpenWindowHandler { id in
+            openedIDs.append(id)
+        }
+        let (state, _, sidecar, sidecarID, _, cleanup) = makeIsolatedStateWithMainAndSidecar(sceneRouter: router)
+        defer { cleanup() }
+
+        let initialID = ObjectIdentifier(sidecar)
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+
+        // Default Sidecar presentation is right-inspector dynamic tab
+        state.openSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sidecar(id: sidecarID))
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        state.popOutSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .poppedOutWindow)
+        XCTAssertEqual(openedIDs.last, SidecarWindowScene.id)
+        XCTAssertEqual(
+            state.activeSidecarController.map(ObjectIdentifier.init),
+            initialID,
+            "Pop-out must hand off the exact live Sidecar controller without restarting it"
+        )
+
+        state.dockSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertEqual(openedIDs.last, MainWindowScene.id)
+        XCTAssertEqual(
+            state.activeSidecarController.map(ObjectIdentifier.init),
+            initialID,
+            "Floating back inside main window must preserve the same live Sidecar controller"
+        )
+
+        state.popOutSidecar()
+        state.handleSidecarWindowDidClose()
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+    }
+
+    func testSidecarToggleAlternatesBetweenExpandedAndMinimizedCapsuleWhileCloseDismisses() {
+        let router = AppSceneRouter(windowsProvider: { [] })
+        let (state, _, sidecar, sidecarID, _, cleanup) = makeIsolatedStateWithMainAndSidecar(sceneRouter: router)
+        defer { cleanup() }
+
+        let initialID = ObjectIdentifier(sidecar)
+        let sidecarTab = InspectorTab.sidecar(id: sidecarID)
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+
+        // First ⌥⌘L opens default right-inspector Sidecar tab
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, sidecarTab)
+        XCTAssertTrue(state.sidecarPresentation.isExpanded)
+
+        // Second ⌥⌘L collapses into minimized Liquid Glass capsule (preserving live controller)
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
+        XCTAssertTrue(state.sidecarPresentation.isVisible)
+        XCTAssertFalse(state.sidecarPresentation.isExpanded)
+        XCTAssertTrue(state.sidecarPresentation.isInMainWindowOverlay)
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        // Third ⌥⌘L expands smoothly back into the right-inspector tab
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, sidecarTab)
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        // Explicit floating mode -> minimize -> toggle restores floating panel
+        state.dockSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        // Pop-out followed by toggleSidecar collapses to capsule in main window
+        state.popOutSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .poppedOutWindow)
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        // Explicit close dismisses completely to .hidden and resets default to .inspectorTab
+        state.closeSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+        XCTAssertEqual(state.lastExpandedSidecarPresentation, .inspectorTab)
+    }
+
+    func testSidecarDockInInspectorTabPreservesControllerAndSyncsTabLifecycle() {
+        let router = AppSceneRouter(windowsProvider: { [] })
+        let (state, _, sidecar, sidecarID, _, cleanup) = makeIsolatedStateWithMainAndSidecar(sceneRouter: router)
+        defer { cleanup() }
+
+        let initialID = ObjectIdentifier(sidecar)
+        let sidecarTab = InspectorTab.sidecar(id: sidecarID)
+
+        // Float -> Dock into right Inspector tab
+        state.openSidecar()
+        state.dockSidecarInInspector()
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertTrue(state.isInspectorVisible)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, sidecarTab)
+        XCTAssertTrue(state.activeInspectorWorkspace.dynamicTabs.contains(sidecarTab))
+        XCTAssertTrue(state.isActiveSidecarDisplayedOnScreen)
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        // Switching to another inspector tab marks Sidecar not displayed on screen; openSidecar reveals it again
+        state.openInspectorTab(.changes, line: nil)
+        XCTAssertFalse(state.isActiveSidecarDisplayedOnScreen)
+        state.openSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, sidecarTab)
+        XCTAssertTrue(state.isActiveSidecarDisplayedOnScreen)
+
+        // Detaching back to floating panel removes the Inspector .sidecar tab without restarting Sidecar
+        state.dockSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        XCTAssertFalse(state.activeInspectorWorkspace.openTabs.contains(sidecarTab))
+        XCTAssertEqual(state.activeSidecarController.map(ObjectIdentifier.init), initialID)
+
+        // Docking into right tab then minimizing removes the .sidecar tab and enters capsule
+        state.dockSidecarInInspector()
+        state.minimizeSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
+        XCTAssertFalse(state.activeInspectorWorkspace.openTabs.contains(sidecarTab))
+
+        // Docking into right tab then closing the dynamic tab directly tears down that thread and sets presentation to .hidden
+        state.dockSidecarInInspector()
+        state.closeInspectorTab(sidecarTab)
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+        XCTAssertFalse(state.activeInspectorWorkspace.openTabs.contains(sidecarTab))
+        XCTAssertTrue(state.activeSidecarThreads.isEmpty)
+    }
+
+    func testInspectorDynamicTabsReorderAndBulkCloseSyncSidecarPresentation() async {
+        let (state, _, _, sidecarID, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let tabA = InspectorTab.diff(path: "Sources/A.swift", source: .workingTree)
+        let tabB = InspectorTab.diff(path: "Sources/B.swift", source: .workingTree)
+        let tabC = InspectorTab.diff(path: "Sources/C.swift", source: .workingTree)
+        let sidecarTab = InspectorTab.sidecar(id: sidecarID)
+
+        state.openInspectorTab(tabA, line: nil)
+        state.dockSidecarInInspector()
+        state.openInspectorTab(tabB, line: nil)
+        state.openInspectorTab(tabC, line: nil)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tabA, sidecarTab, tabB, tabC])
+
+        // Reorder: move .sidecar to end (after tabC)
+        state.moveInspectorTab(sidecarTab, to: tabC)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tabA, tabB, tabC, sidecarTab])
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+
+        // Close tabs to the right of tabB -> closes tabC and .sidecar, resetting Sidecar presentation to .hidden
+        state.closeInspectorTabsToRight(of: tabB)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tabA, tabB])
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+
+        // Start a fresh Sidecar thread in Inspector, then Close Others keeping it -> removes tabA and tabB while keeping Sidecar live
+        let secondController = await state.startNewSidecarThread(preferredPresentation: .inspectorTab)
+        XCTAssertNotNil(secondController)
+        guard let secondID = state.activeSidecarID else {
+            XCTFail("Expected second Sidecar thread ID")
+            return
+        }
+        let secondTab = InspectorTab.sidecar(id: secondID)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tabA, tabB, secondTab])
+        state.closeOtherInspectorTabs(except: secondTab)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [secondTab])
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+
+        // Close All Tabs -> clears all dynamic tabs and hides Sidecar cleanly
+        state.openInspectorTab(tabA, line: nil)
+        state.closeAllDynamicInspectorTabs()
+        XCTAssertTrue(state.activeInspectorWorkspace.dynamicTabs.isEmpty)
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+    }
+
+    func testMultipleSidecarTriggersAddParallelInspectorTabsWithoutReusingExistingThread() async {
+        let (state, _, initialSidecar, initialSidecarID, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        // Seed draft on thread 1 and dock it in the right Inspector
+        _ = initialSidecar.appendBlockToComposerDraft("Thread 1 original draft")
+        state.dockSidecarInInspector()
+        let tab1 = InspectorTab.sidecar(id: initialSidecarID)
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tab1])
+
+        // Trigger 1: file selection -> must create a NEW thread & open a 2nd Inspector tab instead of reusing thread 1
+        let fileSnap = TextSelectionSnapshot(
+            source: .file(filePath: "PiCode/App/AppState.swift", startLine: 88, endLine: 95),
+            selectedText: "func startNewSidecarThread()",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+        await state.sendSelection(fileSnap, note: "Explain thread creation", to: .sidecar)
+
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab, "New trigger should follow docked Inspector tab mode")
+        XCTAssertEqual(state.activeSidecarThreads.count, 2, "Trigger must add a new Sidecar thread instead of reusing")
+        guard let id2 = state.activeSidecarID, let sidecar2 = state.activeSidecarController else {
+            XCTFail("Expected newly created 2nd Sidecar thread")
+            return
+        }
+        let tab2 = InspectorTab.sidecar(id: id2)
+        XCTAssertNotEqual(id2, initialSidecarID)
+        XCTAssertNotEqual(ObjectIdentifier(sidecar2), ObjectIdentifier(initialSidecar))
+        XCTAssertNotEqual(sidecar2.draftKey, initialSidecar.draftKey, "Parallel unsaved Sidecar threads must have isolated draft keys")
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tab1, tab2])
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, tab2)
+        XCTAssertEqual(state.sidecarTitle(for: id2), "AppState.swift:88")
+        XCTAssertEqual(initialSidecar.composerPrefill, "Thread 1 original draft", "Thread 1 draft must remain untouched")
+        XCTAssertTrue(sidecar2.composerPrefill?.contains("Explain thread creation") == true)
+
+        // Trigger 2: tool output selection -> adds a 3rd parallel Sidecar tab
+        let toolSnap = TextSelectionSnapshot(
+            source: .toolOutput(itemID: "tool-9", toolName: "bash"),
+            selectedText: "swiftc error",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+        await state.sendSelection(toolSnap, note: nil, to: .sidecar)
+        XCTAssertEqual(state.activeSidecarThreads.count, 3)
+        guard let id3 = state.activeSidecarID, let sidecar3 = state.activeSidecarController else {
+            XCTFail("Expected newly created 3rd Sidecar thread")
+            return
+        }
+        let tab3 = InspectorTab.sidecar(id: id3)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tab1, tab2, tab3])
+        XCTAssertEqual(state.sidecarTitle(for: id3), "bash")
+        XCTAssertNotEqual(sidecar3.draftKey, sidecar2.draftKey)
+
+        // Closing middle Sidecar tab removes only thread 2; threads 1 & 3 stay open and presentation remains .inspectorTab
+        state.closeInspectorTab(tab2)
+        XCTAssertEqual(state.activeSidecarThreads.count, 2)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tab1, tab3])
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+
+        // Toggling Sidecar (⌥⌘L) collapses without spawning a 4th thread, then restores both tabs cleanly
+        state.openInspectorTab(tab3, line: nil)
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
+        XCTAssertEqual(state.activeSidecarThreads.count, 2)
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tab1, tab3])
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, tab3)
+    }
+
+    func testSidecarMinimizedCapsuleTracksAttentionAndExpandsOnSendSelection() async {
+        let (state, main, sidecar, initialSidecarID, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        state.minimizeSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
+        XCTAssertEqual(state.activeSidecarPillStatus, .idle)
+
+        // Unread reply arriving while minimized lights up capsule status
+        sidecar.recordAttention(.unreadDone)
+        XCTAssertEqual(state.activeSidecarPillStatus, .replyReady)
+
+        // Pending annotation count reflects main controller pool
+        main.addAnnotation(
+            source: .file(filePath: "PiCode/App/AppState.swift", startLine: 10, endLine: 12),
+            quote: "let x = 1",
+            body: "Check"
+        )
+        XCTAssertEqual(state.activePendingAnnotationCount, 1)
+
+        // Sending a selection to Sidecar spawns a new Sidecar thread as a right-inspector tab (default)
+        let snapshot = TextSelectionSnapshot(
+            source: .terminal(workingDirectory: "/tmp/repo"),
+            selectedText: "exit status 1",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+        await state.sendSelection(snapshot, note: nil, to: .sidecar)
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertEqual(state.activeSidecarThreads.count, 2)
+        XCTAssertNotEqual(state.activeSidecarID, initialSidecarID)
+        XCTAssertEqual(state.activeSidecarPillStatus, .idle)
+    }
+
+    func testSidecarPillSnapshotReflectsLiveRunningToolStreamingReplyAndQuickActions() {
+        let (state, main, sidecar, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        state.minimizeSidecar()
+
+        // 1. Live running tool call -> capsule shows tool name, file basename, and Stop action
+        var runningTool = TranscriptItem(id: "tool-run-1", kind: .toolCall, text: "", isStreaming: true, timestamp: Date())
+        runningTool.toolName = "read"
+        runningTool.toolStatus = .running
+        runningTool.toolArguments = .object(["path": .string("/tmp/repo/PiCode/App/AppState.swift")])
+        sidecar.configureForPreview(
+            sessionName: "Sidecar",
+            sessionId: "stage4-sidecar-1",
+            connection: .connected,
+            runtime: .working,
+            items: [runningTool],
+            isStreaming: true
+        )
+
+        let toolSnap = state.activeSidecarPillSnapshot
+        XCTAssertEqual(toolSnap.status, .thinking)
+        XCTAssertEqual(toolSnap.activity, .tool(name: "read", detail: "AppState.swift"))
+        XCTAssertTrue(toolSnap.canStop, "Running Sidecar enables Stop quick action on capsule")
+        XCTAssertFalse(toolSnap.canSendConclusionToMain, "Cannot send conclusion while still running")
+
+        // 2. Live streaming assistant text (tool finished) -> capsule previews live reply text
+        var doneTool = runningTool
+        doneTool.toolStatus = .success
+        doneTool.isStreaming = false
+        let streamingReply = TranscriptItem(
+            id: "assistant-stream-1",
+            kind: .assistant,
+            text: "## Root Cause\nThe offset wasn't clamped during resize.",
+            isStreaming: true,
+            timestamp: Date()
+        )
+        sidecar.configureForPreview(
+            sessionName: "Sidecar",
+            sessionId: "stage4-sidecar-1",
+            connection: .connected,
+            runtime: .working,
+            items: [doneTool, streamingReply],
+            isStreaming: true
+        )
+
+        let streamSnap = state.activeSidecarPillSnapshot
+        XCTAssertEqual(streamSnap.status, .thinking)
+        XCTAssertEqual(streamSnap.activity, .streamingReply(preview: "Root Cause"))
+        XCTAssertTrue(streamSnap.canStop)
+
+        // 3. Completed reply while minimized -> shows reply preview, enables Send-to-Main, and sending clears unread
+        var finishedReply = streamingReply
+        finishedReply.isStreaming = false
+        sidecar.configureForPreview(
+            sessionName: "Sidecar",
+            sessionId: "stage4-sidecar-1",
+            connection: .connected,
+            runtime: .idle,
+            items: [doneTool, finishedReply],
+            isStreaming: false
+        )
+        sidecar.recordAttention(.unreadDone)
+
+        let readySnap = state.activeSidecarPillSnapshot
+        XCTAssertEqual(readySnap.status, .replyReady)
+        XCTAssertEqual(readySnap.replyPreview, "Root Cause")
+        XCTAssertFalse(readySnap.canStop)
+        XCTAssertTrue(readySnap.canSendConclusionToMain)
+
+        // Sending conclusion directly from capsule inserts into Main composer and clears Sidecar unread state
+        state.sendSidecarConclusionToMain()
+        XCTAssertTrue(main.composerPrefill?.contains("Root Cause") == true)
+        XCTAssertEqual(state.activeSidecarPillSnapshot.status, .idle, "Sending conclusion from capsule clears unread badge")
+    }
+
+    func testSidecarClampedOffsetKeepsDraggableCapsuleInsideWindowBounds() {
+        let container = CGSize(width: 900, height: 600)
+        let pillSize = CGSize(width: 160, height: 36)
+
+        // Dragging past bottom-right clamps cleanly to (0, 0)
+        let pastBottomRight = SidecarFloatingPanelView.clampedOffset(
+            baseOffset: .zero,
+            extraTranslation: CGSize(width: 120, height: 80),
+            itemSize: pillSize,
+            in: container,
+            edgeInset: 14
+        )
+        XCTAssertEqual(pastBottomRight, .zero)
+
+        // Dragging past top-left clamps to exact negative inset ceiling
+        let pastTopLeft = SidecarFloatingPanelView.clampedOffset(
+            baseOffset: .zero,
+            extraTranslation: CGSize(width: -2000, height: -2000),
+            itemSize: pillSize,
+            in: container,
+            edgeInset: 14
+        )
+        XCTAssertEqual(pastTopLeft.width, -(900 - 160 - 28), accuracy: 0.5)
+        XCTAssertEqual(pastTopLeft.height, -(600 - 36 - 28), accuracy: 0.5)
+
+        // Valid intermediate drag preserves exact translation
+        let middle = SidecarFloatingPanelView.clampedOffset(
+            baseOffset: CGSize(width: -100, height: -50),
+            extraTranslation: CGSize(width: -40, height: -20),
+            itemSize: pillSize,
+            in: container,
+            edgeInset: 14
+        )
+        XCTAssertEqual(middle, CGSize(width: -140, height: -70))
+    }
+
+    func testSidecarCapsuleContainmentRejectsOutsideAndRoundedCornerGaps() {
+        let rect = CGRect(x: 0, y: 0, width: 160, height: 36)
+
+        // Center and inner straight span are inside
+        XCTAssertTrue(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: 80, y: 18), in: rect))
+        XCTAssertTrue(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: 18, y: 18), in: rect))
+        XCTAssertTrue(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: 142, y: 18), in: rect))
+
+        // Points outside the rounded end-cap corners (inside bounding box, outside capsule arc) are rejected
+        XCTAssertFalse(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: 1, y: 1), in: rect))
+        XCTAssertFalse(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: 159, y: 35), in: rect))
+
+        // Points completely outside the rect are rejected
+        XCTAssertFalse(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: -10, y: 18), in: rect))
+        XCTAssertFalse(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: 80, y: 50), in: rect))
+    }
+
+    func testMaxWidthHuggingLayoutHugsShortContentWithoutExpandingToMaxWidth() {
+        let shortHost = NSHostingView(
+            rootView: MaxWidthHuggingLayout(maxWidth: 340) {
+                Text("Sidecar")
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+            }
+        )
+        shortHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThan(
+            shortHost.fittingSize.width,
+            150,
+            "Idle capsule must hug its text content tightly rather than expanding to maxWidth (340)"
+        )
+        XCTAssertEqual(shortHost.fittingSize.height, 36, accuracy: 1.0)
+
+        let longHost = NSHostingView(
+            rootView: MaxWidthHuggingLayout(maxWidth: 340) {
+                Text(String(repeating: "Long preview text ", count: 20))
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+            }
+        )
+        longHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(
+            longHost.fittingSize.width,
+            340.5,
+            "Long capsule preview must stay capped at maxWidth"
+        )
+    }
+
+    func testElasticLayoutTiersAndResponsiveGuttersAdaptAcrossNarrowAndWidePanes() {
+        // Sidecar and narrow split panes tighten gutters smoothly
+        XCTAssertEqual(ConversationLayout.responsiveHorizontalPadding(forPaneWidth: 360, isSidecar: true), 10)
+        XCTAssertEqual(ConversationLayout.responsiveHorizontalPadding(forPaneWidth: 430, isSidecar: true), 12)
+        XCTAssertEqual(ConversationLayout.responsiveHorizontalPadding(forPaneWidth: 480, isSidecar: false), 12)
+        XCTAssertEqual(ConversationLayout.responsiveHorizontalPadding(forPaneWidth: 760, isSidecar: false), ConversationLayout.horizontalPadding)
+
+        // Composer density tiers adapt to container width
+        XCTAssertEqual(ComposerLayoutTier.resolve(availableWidth: 340, isSidecar: true), .tight)
+        XCTAssertEqual(ComposerLayoutTier.resolve(availableWidth: 406, isSidecar: true), .compact)
+        XCTAssertEqual(ComposerLayoutTier.resolve(availableWidth: 580, isSidecar: true), .regular)
+        XCTAssertEqual(ComposerLayoutTier.resolve(availableWidth: 680, isSidecar: false), .regular)
+    }
+
+    func testSidecarComposerWithVeryLongModelNameFitsStrictlyWithinNarrowPanel() {
+        let (state, _, sidecar, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let longModel = PiModel(json: .object([
+            "provider": .string("ark"),
+            "id": .string("gpt-6.2-sol-7.5x-ark-agent-plan"),
+            "name": .string("gpt-6.2-sol 7.5x · Ark Agent Plan Ultra Long"),
+            "reasoning": .bool(true),
+            "contextWindow": .number(200_000)
+        ]))
+        sidecar.configureForPreview(
+            sessionName: "Sidecar",
+            sessionId: "stage4-sidecar-1",
+            connection: .connected,
+            model: longModel,
+            thinkingLevel: "high"
+        )
+
+        for targetWidth in [CGFloat(360), CGFloat(430)] {
+            let padding = ConversationLayout.responsiveHorizontalPadding(forPaneWidth: targetWidth, isSidecar: true)
+            let tier = ComposerLayoutTier.resolve(availableWidth: targetWidth - padding * 2, isSidecar: true)
+            let host = NSHostingView(
+                rootView: ComposerView(
+                    state: state,
+                    controller: sidecar,
+                    focusTick: 0,
+                    role: .sidecar
+                )
+                .padding(.horizontal, padding)
+                .environment(\.composerLayoutTier, tier)
+                .frame(width: targetWidth)
+            )
+            host.frame = NSRect(x: 0, y: 0, width: targetWidth, height: 180)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(
+                host.fittingSize.width,
+                targetWidth + 1.0,
+                "Composer must never overflow a \(Int(targetWidth))pt Sidecar panel even with a long model name"
+            )
+        }
+    }
+
+    func testSidecarSessionViewLiveWindowResizeDoesNotCrashOrRecurse() {
+        let (state, _, sidecar, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 430, height: 560),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let host = NSHostingView(
+            rootView: SessionView(
+                state: state,
+                controller: sidecar,
+                composerFocusTick: 0,
+                role: .sidecar
+            )
+        )
+        window.contentView = host
+        window.layoutIfNeeded()
+
+        // Resize across tight, compact, and regular breakpoints inside a live NSWindow
+        for width in [CGFloat(360), CGFloat(430), CGFloat(580)] {
+            window.setContentSize(NSSize(width: width, height: 520))
+            window.layoutIfNeeded()
+            XCTAssertLessThanOrEqual(host.frame.width, width + 1.0)
+        }
+        window.contentView = nil
+    }
+
+    // MARK: - Dual-Controller Isolation
+
+    func testDualControllerDraftKeysAndComposerInsertionAreIsolated() {
+        let (_, main, sidecar, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        XCTAssertFalse(main.isSidecar)
+        XCTAssertTrue(sidecar.isSidecar)
+        XCTAssertNotEqual(main.draftKey, sidecar.draftKey, "Sidecar draft key must be namespaced away from Main")
+
+        _ = main.appendBlockToComposerDraft("Main draft block")
+        XCTAssertEqual(main.composerPrefill, "Main draft block")
+        XCTAssertNil(sidecar.composerPrefill, "Writing to Main composer must not leak into Sidecar")
+
+        _ = sidecar.appendBlockToComposerDraft("Sidecar draft block")
+        XCTAssertEqual(sidecar.composerPrefill, "Sidecar draft block")
+        XCTAssertEqual(main.composerPrefill, "Main draft block", "Writing to Sidecar composer must not leak into Main")
+    }
+
+    // MARK: - Global Pending Annotation Pool & Dual Routing + Undo
+
+    func testGlobalAnnotationPoolRoutesToSidecarAndUndoesCleanly() async {
+        let (state, main, initialSidecar, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        main.addAnnotation(
+            source: .file(filePath: "PiCode/App/AppState.swift", startLine: 40, endLine: 48),
+            quote: "func openSidecar()",
+            body: "Verify focus restore behavior"
+        )
+        main.addAnnotation(
+            source: .terminal(workingDirectory: "/tmp/repo"),
+            quote: "fatal error: unexpectedly found nil",
+            body: "Explain root cause"
+        )
+        XCTAssertEqual(main.reviewAnnotations.count, 2)
+
+        let routedCount = await state.routePendingAnnotations(to: .sidecar, from: main)
+        XCTAssertEqual(routedCount, 2)
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab, "Sidecar opens as a right-inspector tab by default")
+        XCTAssertEqual(state.activeSidecarThreads.count, 2, "Routing annotations creates a new Sidecar thread")
+        guard let routedID = state.activeSidecarID, let routedSidecar = state.activeSidecarController else {
+            XCTFail("Expected newly spawned Sidecar controller")
+            return
+        }
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sidecar(id: routedID))
+        XCTAssertNotEqual(ObjectIdentifier(routedSidecar), ObjectIdentifier(initialSidecar))
+        XCTAssertNil(initialSidecar.composerPrefill, "Existing Sidecar thread must not be overwritten")
+        XCTAssertTrue(main.reviewAnnotations.isEmpty, "Consuming pool clears pending annotations")
+        XCTAssertNotNil(routedSidecar.composerPrefill)
+        XCTAssertTrue(routedSidecar.composerPrefill?.contains("PiCode/App/AppState.swift") == true)
+        XCTAssertTrue(routedSidecar.composerPrefill?.contains("Explain root cause") == true)
+        XCTAssertNil(main.composerPrefill, "Routing to Sidecar must not touch Main composer")
+
+        main.undoLastConsumedAnnotations()
+        XCTAssertEqual(main.reviewAnnotations.count, 2, "Undo must restore consumed annotations to pool")
+        XCTAssertNil(routedSidecar.composerPrefill, "Undo must revert Sidecar composer prefill")
+    }
+
+    func testSendSelectionQuotesDirectlyToSidecarOrMain() async {
+        let (state, main, initialSidecar, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let snapshot = TextSelectionSnapshot(
+            source: .toolOutput(itemID: "tool-1", toolName: "bash"),
+            selectedText: "xcodebuild: error: scheme not found",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+
+        await state.sendSelection(snapshot, note: "Why did this happen?", to: .sidecar)
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab, "Triggering Sidecar opens a new right-inspector tab by default")
+        XCTAssertEqual(state.activeSidecarThreads.count, 2)
+        guard let newID = state.activeSidecarID, let newSidecar = state.activeSidecarController else {
+            XCTFail("Expected new Sidecar thread")
+            return
+        }
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sidecar(id: newID))
+        XCTAssertNotEqual(ObjectIdentifier(newSidecar), ObjectIdentifier(initialSidecar))
+        XCTAssertNil(initialSidecar.composerPrefill, "Previous Sidecar thread must remain untouched")
+        XCTAssertTrue(newSidecar.composerPrefill?.contains("bash") == true)
+        XCTAssertTrue(newSidecar.composerPrefill?.contains("Why did this happen?") == true)
+        XCTAssertNil(main.composerPrefill)
+
+        await state.sendSelection(snapshot, note: "Fix in build script", to: .main)
+        XCTAssertTrue(main.composerPrefill?.contains("Fix in build script") == true)
+    }
+
+    func testSendSidecarConclusionToMainInsertsFormattedReply() {
+        let (state, main, sidecar, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let replyItem = TranscriptItem(
+            id: "sidecar-reply-1",
+            kind: .assistant,
+            text: "Use `SidecarWindowScene.id` in `AppSceneRouter` so `findMainWindow()` ignores it.",
+            isStreaming: false,
+            timestamp: Date()
+        )
+        sidecar.configureForPreview(
+            sessionName: "Sidecar",
+            sessionId: "stage4-sidecar-1",
+            connection: .connected,
+            items: [replyItem]
+        )
+
+        state.sendSidecarConclusionToMain()
+        XCTAssertNotNil(main.composerPrefill)
+        XCTAssertTrue(main.composerPrefill?.contains("SidecarWindowScene.id") == true)
+    }
+
+    // MARK: - Selection Action Panel Geometry & Accessibility
+
+    func testSelectionActionPanelFrameFlipsBelowNearTopAndClampsHorizontally() {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let panelSize = CGSize(width: 240, height: 34)
+
+        // Plenty of room above -> place above anchor
+        let midAnchor = NSRect(x: 600, y: 400, width: 120, height: 20)
+        let aboveFrame = SelectionActionPanelController.panelFrame(
+            relativeTo: midAnchor,
+            visibleScreenFrame: screen,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(aboveFrame.minY, midAnchor.maxY + SelectionActionPanelController.anchorGap)
+        XCTAssertEqual(aboveFrame.midX, midAnchor.midX, accuracy: 0.5)
+
+        // Near top edge -> flip below anchor
+        let topAnchor = NSRect(x: 600, y: 875, width: 120, height: 20)
+        let belowFrame = SelectionActionPanelController.panelFrame(
+            relativeTo: topAnchor,
+            visibleScreenFrame: screen,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(
+            belowFrame.maxY,
+            topAnchor.minY - SelectionActionPanelController.anchorGap,
+            accuracy: 0.5
+        )
+
+        // Near left edge -> clamp inside screen with margin
+        let leftAnchor = NSRect(x: 4, y: 400, width: 20, height: 20)
+        let clampedFrame = SelectionActionPanelController.panelFrame(
+            relativeTo: leftAnchor,
+            visibleScreenFrame: screen,
+            panelSize: panelSize
+        )
+        XCTAssertGreaterThanOrEqual(clampedFrame.minX, screen.minX + 6)
+    }
+
+    func testSelectionActionPanelRespectsReduceTransparency() {
+        XCTAssertTrue(SelectionActionPanelController.usesGlassEffect(reduceTransparency: false))
+        XCTAssertFalse(SelectionActionPanelController.usesGlassEffect(reduceTransparency: true))
+        XCTAssertEqual(SelectionActionPanelController.backdropKind(reduceTransparency: false), .glass)
+        XCTAssertEqual(SelectionActionPanelController.backdropKind(reduceTransparency: true), .solidFallback)
+    }
+
+    // MARK: - Editable Responder Exclusion & Shortcuts Discovery
+
+    func testAnnotationSurfaceRegistryExcludesEditableRespondersOnly() {
+        let editableTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
+        editableTextView.isEditable = true
+        XCTAssertTrue(AnnotationSurfaceRegistry.isExcludedEditableResponder(editableTextView))
+
+        let readOnlyTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
+        readOnlyTextView.isEditable = false
+        XCTAssertFalse(AnnotationSurfaceRegistry.isExcludedEditableResponder(readOnlyTextView))
+
+        let editableField = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        editableField.isEditable = true
+        XCTAssertTrue(AnnotationSurfaceRegistry.isExcludedEditableResponder(editableField))
+
+        let plainView = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        XCTAssertFalse(AnnotationSurfaceRegistry.isExcludedEditableResponder(plainView))
+    }
+
+    func testShortcutsSettingsIncludesStage4SidecarShortcuts() {
+        let commands = ShortcutsSettingsView.inAppShortcutCommands
+        XCTAssertTrue(commands.contains(.toggleSidecar))
+        XCTAssertTrue(commands.contains(.askSidecar))
+        XCTAssertEqual(PaletteCommand.toggleSidecar.shortcutHint, "⌥⌘L")
+        XCTAssertEqual(PaletteCommand.askSidecar.shortcutHint, "⇧⌘L")
+    }
+
+    // MARK: - Streaming Text Fade-In & Tool Group Disclosure
+
+    func testStreamingTextRevealTrackerSkipsHistoricTextAndStaggersStreamedBursts() {
+        // 1. Historical non-streaming block is immediately opaque with zero animation
+        let historic = StreamingTextRevealTracker()
+        historic.recordSliceCount(42, isStreaming: false, now: 100.0)
+        XCTAssertFalse(historic.wasEverStreaming)
+        XCTAssertFalse(historic.isAnimating(at: 100.0))
+        XCTAssertEqual(
+            StreamingTextRevealTracker.opacity(
+                forSliceAt: 0,
+                birthTimes: historic.birthTimes,
+                now: 100.0,
+                hidesUnregisteredTail: false
+            ),
+            1.0
+        )
+
+        // 2. Streaming burst staggers glyph birth times left-to-right and fades smoothly via smoothstep
+        let live = StreamingTextRevealTracker()
+        live.recordSliceCount(6, isStreaming: true, now: 10.0)
+        XCTAssertTrue(live.wasEverStreaming)
+        XCTAssertTrue(live.isAnimating(at: 10.0))
+        XCTAssertEqual(live.birthTimes.count, 6)
+        XCTAssertEqual(live.birthTimes[0], 10.0, accuracy: 0.0001)
+        XCTAssertGreaterThan(live.birthTimes[5], live.birthTimes[0], "Later glyphs in a burst must stagger behind earlier glyphs")
+
+        // At birth instant: 0 opacity; halfway through fadeDuration: 0.5 smoothstep; after fadeUntil: 1.0
+        let midTime = 10.0 + StreamingTextRevealTracker.fadeDuration * 0.5
+        let firstAtStart = StreamingTextRevealTracker.opacity(
+            forSliceAt: 0, birthTimes: live.birthTimes, now: 10.0, hidesUnregisteredTail: true
+        )
+        let firstAtMid = StreamingTextRevealTracker.opacity(
+            forSliceAt: 0, birthTimes: live.birthTimes, now: midTime, hidesUnregisteredTail: true
+        )
+        let lastAtMid = StreamingTextRevealTracker.opacity(
+            forSliceAt: 5, birthTimes: live.birthTimes, now: midTime, hidesUnregisteredTail: true
+        )
+        XCTAssertEqual(firstAtStart, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(firstAtMid, 0.5, accuracy: 0.001)
+        XCTAssertLessThan(lastAtMid, firstAtMid, "Trailing glyph must lag smoothly behind leading glyph")
+
+        // Unregistered tail slices stay hidden while streaming (no 1-frame flash) and visible when not streaming
+        XCTAssertEqual(
+            StreamingTextRevealTracker.opacity(
+                forSliceAt: 6, birthTimes: live.birthTimes, now: midTime, hidesUnregisteredTail: true
+            ),
+            0.0
+        )
+        XCTAssertEqual(
+            StreamingTextRevealTracker.opacity(
+                forSliceAt: 6, birthTimes: live.birthTimes, now: midTime, hidesUnregisteredTail: false
+            ),
+            1.0
+        )
+
+        // 3. Markdown delimiter collapse shrinks count without resetting earlier glyphs
+        live.recordSliceCount(4, isStreaming: true, now: 10.2)
+        XCTAssertEqual(live.birthTimes.count, 4)
+        XCTAssertEqual(live.birthTimes[0], 10.0, accuracy: 0.0001)
+
+        // 4. Final chunk arriving as isStreaming flips false still fades softly instead of snapping
+        live.recordSliceCount(8, isStreaming: false, now: 10.5)
+        XCTAssertEqual(live.birthTimes.count, 8)
+        XCTAssertTrue(live.isAnimating(at: 10.5))
+        XCTAssertFalse(live.isAnimating(at: live.fadeUntil + 0.01))
+        XCTAssertEqual(
+            StreamingTextRevealTracker.opacity(
+                forSliceAt: 7, birthTimes: live.birthTimes, now: live.fadeUntil + 0.01, hidesUnregisteredTail: false
+            ),
+            1.0
+        )
+    }
+
+    func testStreamingFadeSessionMaintainsHeadingContinuityAcrossSlugUpdates() {
+        let session = StreamingFadeSession()
+
+        let t1 = session.acquireHeadingTracker(level: 2, sliceCount: 3, isStreaming: true, now: 20.0)
+        XCTAssertEqual(t1.birthTimes.count, 3)
+
+        // Incremental characters on the same heading level reuse the same tracker without resetting glyphs 0..<3
+        let t2 = session.acquireHeadingTracker(level: 2, sliceCount: 7, isStreaming: true, now: 20.05)
+        XCTAssertTrue(t1 === t2, "Growing heading must reuse tracker across Textual slug ID rebuilds")
+        XCTAssertEqual(t2.birthTimes.count, 7)
+        XCTAssertEqual(t2.birthTimes[0], 20.0, accuracy: 0.0001)
+
+        // A distinct later heading starts a fresh tracker
+        let t3 = session.acquireHeadingTracker(level: 2, sliceCount: 2, isStreaming: true, now: 25.0)
+        XCTAssertFalse(t3 === t1)
+        XCTAssertEqual(t3.birthTimes.count, 2)
+    }
+
+    func testStreamingMarkdownViewAndToolGroupViewMountAndLayoutCleanly() {
+        let (_, main, _, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 420),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+
+        // Mount streaming MarkdownView with heading, prose, list, and code block
+        let sampleMarkdown = """
+        ## Summary
+
+        这段 diff 的意思是：勾选待办时，切换完成状态的行为没变。
+
+        - First `inline` item
+        - Second item
+
+        ```swift
+        let smooth = true
+        ```
+        """
+        let mdHost = NSHostingView(rootView: MarkdownView(text: sampleMarkdown, isStreaming: true))
+        window.contentView = mdHost
+        window.layoutIfNeeded()
+        XCTAssertGreaterThan(mdHost.fittingSize.height, 40)
+
+        // Mount multi-step ToolGroupView (leading disclosure chevron) and verify layout
+        var step1 = TranscriptItem(id: "t-1", kind: .toolCall, text: "read", isStreaming: false, timestamp: Date().addingTimeInterval(-7.2))
+        step1.toolName = "read"
+        step1.toolStatus = .success
+        step1.toolEndedAt = Date().addingTimeInterval(-4.0)
+        var step2 = TranscriptItem(id: "t-2", kind: .toolCall, text: "bash", isStreaming: false, timestamp: Date().addingTimeInterval(-3.5))
+        step2.toolName = "bash"
+        step2.toolStatus = .success
+        step2.toolEndedAt = Date()
+        let groupRow = TranscriptRow.group([step1, step2], isLiveTurn: false, workedFor: 7.2)
+
+        let groupHost = NSHostingView(rootView: ToolGroupView(row: groupRow, controller: main))
+        window.contentView = groupHost
+        window.layoutIfNeeded()
+        XCTAssertGreaterThan(groupHost.fittingSize.height, 14)
+        window.contentView = nil
+    }
+
+    // MARK: - Subagent Read-Only Sessions
+
+    func testSubagentCustomMessagesAndReadOnlyInspectorTabLoadIsolatedJSONL() async throws {
+        let (state, main, _, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        // Create an isolated child JSONL file on disk (mirroring real pi-rs v4 format)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("picode-subagent-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let childPath = tempDir.appendingPathComponent("child-reviewer.jsonl").path
+        let childJSONL = """
+        {"kind":"header","version":4,"id":"child-sess-1","createdAt":1797702346071}
+        {"kind":"entry","lane":"main","id":"e1","seq":1,"parentId":null,"timestamp":1797702346100,"type":"message","message":{"role":"system","content":"Internal reviewer instructions that should stay hidden."}}
+        {"kind":"entry","lane":"main","id":"e2","seq":2,"parentId":"e1","timestamp":1797702346200,"type":"message","message":{"role":"user","content":"Review src/App.tsx for focus regressions."}}
+        {"kind":"entry","lane":"main","id":"e3","seq":3,"parentId":"e2","timestamp":1797702347000,"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"## Review\\n\\n- P1: Focus lost after saving edit."}]}}
+        """
+        try childJSONL.write(toFile: childPath, atomically: true, encoding: .utf8)
+
+        let agentID = "01a28f68-e557-774b-adb8-d6608be270fa"
+
+        // 1. TranscriptBuilder turns agent_message / agent_settled into clean .subagentEvent rows
+        let customMsg = PiMessage(raw: .object([
+            "role": .string("custom"),
+            "customType": .string("agent_settled"),
+            "display": .bool(true),
+            "content": .string("Agent \(agentID) (reviewer) finished with outcome succeeded.\n\n## Review\n\n- P1: Focus lost."),
+            "details": .object([
+                "agentId": .string(agentID),
+                "agent": .string("reviewer"),
+                "report": .object([
+                    "outcome": .string("succeeded"),
+                    "summary": .string("## Review\n\n- P1: Focus lost.")
+                ])
+            ])
+        ]))
+        let built = TranscriptBuilder.items(messages: [customMsg])
+        XCTAssertEqual(built.count, 1)
+        XCTAssertEqual(built[0].kind, .subagentEvent)
+        XCTAssertEqual(built[0].subagentId, agentID)
+        XCTAssertEqual(built[0].subagentProfile, "reviewer")
+        XCTAssertEqual(built[0].subagentEventKind, .settled)
+        XCTAssertFalse(built[0].text.contains("finished with outcome succeeded"))
+
+        // 2. SubagentSessionParser extracts init + update checkpoint with childPath & usage
+        let initEntry = PiSessionEntry(json: .object([
+            "id": .string("c1"),
+            "type": .string("custom"),
+            "customType": .string("pi.subagents.agent"),
+            "data": .object([
+                "version": .number(2),
+                "agentId": .string(agentID),
+                "kind": .string("init"),
+                "agent": .object([
+                    "id": .string(agentID),
+                    "profile": .object(["name": .string("reviewer")]),
+                    "state": .string("starting")
+                ])
+            ])
+        ]))
+        let updateEntry = PiSessionEntry(json: .object([
+            "id": .string("c2"),
+            "type": .string("custom"),
+            "customType": .string("pi.subagents.agent"),
+            "data": .object([
+                "version": .number(2),
+                "agentId": .string(agentID),
+                "kind": .string("update"),
+                "patch": .object([
+                    "childSessionId": .string("child-sess-1"),
+                    "childPath": .string(childPath),
+                    "task": .string("Review src/App.tsx for focus regressions."),
+                    "state": .string("idle"),
+                    "lastReport": .object([
+                        "outcome": .string("succeeded"),
+                        "summary": .string("## Review\n\n- P1: Focus lost after saving edit."),
+                        "usage": .object(["totalTokens": .number(74137)])
+                    ])
+                ])
+            ])
+        ]))
+        let extracted = SubagentSessionParser.extractSessions(
+            from: [initEntry, updateEntry],
+            parentSessionFile: nil,
+            fallbackItems: built
+        )
+        XCTAssertEqual(extracted[agentID]?.profileName, "reviewer")
+        XCTAssertEqual(extracted[agentID]?.childPath, childPath)
+        XCTAssertEqual(extracted[agentID]?.state, .completed)
+        XCTAssertEqual(extracted[agentID]?.totalTokens, 74137)
+
+        // 3. Opening subagent session creates a zero-process read-only controller & opens right-Inspector tab
+        var spawnTool = TranscriptItem(id: "spawn-1", kind: .toolCall, text: "spawn_agent", isStreaming: false, timestamp: Date())
+        spawnTool.toolName = "spawn_agent"
+        spawnTool.toolStatus = .success
+        spawnTool.toolArguments = .object(["agent": .string("reviewer"), "task": .string("Review src/App.tsx")])
+        spawnTool.toolDetails = .object([
+            "agentId": .string(agentID),
+            "agent": .string("reviewer"),
+            "childPath": .string(childPath),
+            "state": .string("idle")
+        ])
+        main.configureForPreview(
+            sessionName: "Main",
+            sessionId: "stage4-main-1",
+            connection: .connected,
+            items: [spawnTool, built[0]]
+        )
+
+        // Clicking spawn_agent tool routes straight to .subagent(id:) tab
+        state.openInInspector(toolId: "spawn-1")
+        XCTAssertTrue(state.isInspectorVisible)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .subagent(id: agentID))
+
+        guard let subController = state.subagentController(for: agentID) else {
+            XCTFail("Expected read-only subagent controller")
+            return
+        }
+        XCTAssertTrue(subController.isReadOnlySubagent)
+        XCTAssertEqual(subController.readOnlySubagentID, agentID)
+
+        // Load child JSONL and verify system prompt is filtered out while user/assistant turns load cleanly
+        await subController.loadReadOnlySubagentSession(summary: extracted[agentID]!, fallbackEvents: built)
+        XCTAssertEqual(subController.items.count, 2, "System prompt must be hidden; user task + assistant review remain")
+        XCTAssertEqual(subController.items[0].kind, .user)
+        XCTAssertEqual(subController.items[1].kind, .assistant)
+        XCTAssertTrue(subController.items[1].text.contains("Focus lost after saving edit"))
+
+        // Send findings to Main composer inserts formatted block
+        state.sendSubagentReportToMain(from: agentID)
+        XCTAssertTrue(main.composerPrefill?.contains("reviewer") == true)
+        XCTAssertTrue(main.composerPrefill?.contains("Focus lost after saving edit") == true)
+
+        // Closing the dynamic subagent tab cleans up the read-only controller
+        state.closeInspectorTab(.subagent(id: agentID))
+        XCTAssertNil(state.subagentController(for: agentID))
+    }
+
+    func testTranscriptHistoryDeduplicatesCustomMessagesAcrossISO8601AndMillisTimestamps() {
+        let agentID = "01a28f68-e557-774b-adb8-d6608be270fa"
+        let msgBody = "Message from agent \(agentID):\nNeed git diff."
+        let settledBody = "Agent \(agentID) (reviewer) finished with outcome succeeded.\n\n## Review"
+
+        // Entries from disk JSONL carry ISO-8601 strings (including 2-digit fractional seconds)
+        let entry1 = PiSessionEntry(json: .object([
+            "id": .string("e1"),
+            "parentId": .null,
+            "timestamp": .string("2026-12-19T17:45:58.725Z"),
+            "type": .string("custom_message"),
+            "customType": .string("agent_message"),
+            "display": .bool(true),
+            "content": .string(msgBody)
+        ]))
+        let entry2 = PiSessionEntry(json: .object([
+            "id": .string("e2"),
+            "parentId": .string("e1"),
+            "timestamp": .string("2026-12-19T17:47:02.57Z"),
+            "type": .string("custom_message"),
+            "customType": .string("agent_settled"),
+            "display": .bool(true),
+            "content": .string(settledBody)
+        ]))
+        let entry3 = PiSessionEntry(json: .object([
+            "id": .string("e3"),
+            "parentId": .string("e2"),
+            "timestamp": .string("2026-12-19T22:37:11.673Z"),
+            "type": .string("message"),
+            "message": .object([
+                "role": .string("user"),
+                "content": .string("ok"),
+                "timestamp": .number(1797719831657)
+            ])
+        ]))
+        let entry4 = PiSessionEntry(json: .object([
+            "id": .string("e4"),
+            "parentId": .string("e3"),
+            "timestamp": .string("2026-12-19T22:37:18.812Z"),
+            "type": .string("message"),
+            "message": .object([
+                "role": .string("assistant"),
+                "content": .array([.object(["type": .string("text"), "text": .string("好的。")])]),
+                "timestamp": .number(1797719834768)
+            ])
+        ]))
+
+        // RPC get_messages returns numeric millisecond timestamps for the exact same messages
+        let ctx1 = PiMessage(raw: .object([
+            "role": .string("custom"),
+            "customType": .string("agent_message"),
+            "display": .bool(true),
+            "content": .string(msgBody),
+            "timestamp": .number(1797702358725)
+        ]))
+        let ctx2 = PiMessage(raw: .object([
+            "role": .string("custom"),
+            "customType": .string("agent_settled"),
+            "display": .bool(true),
+            "content": .string(settledBody),
+            "timestamp": .number(1797702422570)
+        ]))
+        let ctx3 = PiMessage(raw: .object([
+            "role": .string("user"),
+            "content": .string("ok"),
+            "timestamp": .number(1797719831657)
+        ]))
+        let ctx4 = PiMessage(raw: .object([
+            "role": .string("assistant"),
+            "content": .array([.object(["type": .string("text"), "text": .string("好的。")])]),
+            "timestamp": .number(1797719834768)
+        ]))
+
+        let merged = TranscriptHistory.messages(
+            entries: [entry1, entry2, entry3, entry4],
+            leafId: "e4",
+            context: [ctx1, ctx2, ctx3, ctx4]
+        )
+
+        XCTAssertEqual(merged.count, 4, "Custom messages must deduplicate in place instead of appending to the bottom")
+        XCTAssertEqual(merged.map(\.role), ["custom", "custom", "user", "assistant"])
+        XCTAssertEqual(merged.last?.textContent, "好的。")
+    }
+
+    func testSubagentCallsAndEventsFoldIntoToolGroupsAndRouteToSubagentTab() {
+        let (state, main, _, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let agentID = "01a28f68-e557-774b-adb8-d6608be270fa"
+        let t0 = Date(timeIntervalSince1970: 1_797_702_350)
+
+        var spawn = TranscriptItem(id: "spawn-1", kind: .toolCall, text: "spawn_agent", isStreaming: false, timestamp: t0)
+        spawn.toolName = "spawn_agent"
+        spawn.toolStatus = .success
+        spawn.toolArguments = .object(["agent": .string("reviewer"), "task": .string("Review src/App.tsx")])
+        spawn.toolDetails = .object(["agentId": .string(agentID), "agent": .string("reviewer")])
+        spawn.toolEndedAt = t0.addingTimeInterval(0.5)
+
+        var msgEvent = TranscriptItem(
+            id: "sub-msg-1",
+            kind: .subagentEvent,
+            text: "Reviewer tool policy forbids shell commands, so I can inspect files only.",
+            isStreaming: false,
+            timestamp: t0.addingTimeInterval(2.0)
+        )
+        msgEvent.subagentId = agentID
+        msgEvent.subagentEventKind = .message
+
+        var bash = TranscriptItem(id: "bash-1", kind: .toolCall, text: "bash", isStreaming: false, timestamp: t0.addingTimeInterval(3.0))
+        bash.toolName = "bash"
+        bash.toolStatus = .success
+        bash.toolArguments = .object(["command": .string("git diff")])
+        bash.toolEndedAt = t0.addingTimeInterval(4.0)
+
+        var settledEvent = TranscriptItem(
+            id: "sub-settled-1",
+            kind: .subagentEvent,
+            text: "## Review\n\n- P1: Focus lost.",
+            isStreaming: false,
+            timestamp: t0.addingTimeInterval(8.0)
+        )
+        settledEvent.subagentId = agentID
+        settledEvent.subagentProfile = "reviewer"
+        settledEvent.subagentEventKind = .settled
+        settledEvent.subagentOutcome = "succeeded"
+
+        let reply = TranscriptItem(id: "reply-1", kind: .assistant, text: "Done reviewing.", isStreaming: false, timestamp: t0.addingTimeInterval(9.0))
+
+        // 1. QuietFamily recognizes subagent orchestration calls and non-parent callbacks
+        XCTAssertEqual(QuietFamily.of(spawn), .subagent)
+        XCTAssertEqual(QuietFamily.of(msgEvent), .subagent)
+        XCTAssertEqual(QuietFamily.of(settledEvent), .subagent)
+        XCTAssertEqual(QuietFamily.subagent.systemImage, "user-multiple")
+        XCTAssertFalse(spawn.foldedSummary.isEmpty)
+        XCTAssertFalse(msgEvent.foldedSummary.isEmpty)
+        XCTAssertFalse(settledEvent.foldedSummary.isEmpty)
+
+        // 2. Adjacent spawn_agent, agent_message, bash, and agent_settled fold into ONE tool group
+        let rows = TranscriptRows.group([spawn, msgEvent, bash, settledEvent, reply], isWorking: false)
+        XCTAssertEqual(rows.count, 2, "Subagent events must fold seamlessly into the surrounding tool run")
+        guard case .group(let grouped, _, _) = rows[0] else {
+            XCTFail("Expected first row to be a folded tool group")
+            return
+        }
+        XCTAssertEqual(grouped.map(\.id), ["spawn-1", "sub-msg-1", "bash-1", "sub-settled-1"])
+        XCTAssertEqual(rows[0].groupSystemImage, "user-multiple")
+        XCTAssertEqual(rows[1], .item(reply))
+
+        // 3. Parent steer messages inside a child subagent tab must stay unfolded
+        var parentSteer = TranscriptItem(id: "parent-msg-1", kind: .subagentEvent, text: "Check tab sync too.", isStreaming: false, timestamp: t0)
+        parentSteer.subagentId = "parent"
+        parentSteer.subagentEventKind = .message
+        XCTAssertNil(QuietFamily.of(parentSteer))
+        XCTAssertFalse(TranscriptRows.isProcess(parentSteer))
+        let childRows = TranscriptRows.group([parentSteer, bash], isWorking: false)
+        XCTAssertEqual(childRows.count, 2)
+        XCTAssertEqual(childRows[0], .item(parentSteer))
+
+        // 4. Clicking a folded .subagentEvent routes straight to the subagent's read-only right tab
+        main.configureForPreview(
+            sessionName: "Main",
+            sessionId: "stage4-main-fold",
+            connection: .connected,
+            items: [spawn, msgEvent, bash, settledEvent, reply]
+        )
+        let msgSummary = SubagentSessionParser.foldedStepSummary(for: msgEvent, subagentsByID: main.subagentsByID)
+        XCTAssertTrue(msgSummary.contains("reviewer"), "Summary should resolve profile title from controller registry: \(msgSummary)")
+        XCTAssertTrue(msgSummary.contains("Reviewer tool policy"))
+
+        state.openInInspector(toolId: "sub-settled-1")
+        XCTAssertTrue(state.isInspectorVisible)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .subagent(id: agentID))
+
+        // 5. ToolGroupView mounts cleanly for both single-step and multi-step subagent groups
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 320),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let singleHost = NSHostingView(rootView: ToolGroupView(row: .group([settledEvent]), controller: main))
+        window.contentView = singleHost
+        window.layoutIfNeeded()
+        XCTAssertGreaterThan(singleHost.fittingSize.height, 14)
+
+        let multiHost = NSHostingView(rootView: ToolGroupView(row: rows[0], controller: main))
+        window.contentView = multiHost
+        window.layoutIfNeeded()
+        XCTAssertGreaterThan(multiHost.fittingSize.height, 14)
+        window.contentView = nil
+    }
+}

@@ -12,9 +12,12 @@ import Foundation
 enum InspectorTab: Hashable, Identifiable, Sendable {
     case changes
     case context
+    case sidecar(id: UUID)
+    case subagent(id: String)
     case file(path: String)
     case diff(path: String, source: DiffSource)
     case tool(itemId: String)
+    case browser(id: UUID)
 
     static let pinnedTabs: [InspectorTab] = [.changes, .context]
 
@@ -22,17 +25,30 @@ enum InspectorTab: Hashable, Identifiable, Sendable {
         switch self {
         case .changes: return "changes"
         case .context: return "context"
+        case .sidecar(let threadID): return "sidecar:\(threadID.uuidString)"
+        case .subagent(let agentID): return "subagent:\(agentID)"
         case .file(let path): return "file:\(path)"
         case .diff(let path, let source): return "diff:\(source.rawValue):\(path)"
         case .tool(let itemId): return "tool:\(itemId)"
+        case .browser(let id): return "browser:\(id.uuidString)"
         }
     }
 
     var isPinned: Bool {
         switch self {
         case .changes, .context: return true
-        case .file, .diff, .tool: return false
+        case .sidecar, .subagent, .file, .diff, .tool, .browser: return false
         }
+    }
+
+    var sidecarThreadID: UUID? {
+        guard case .sidecar(let id) = self else { return nil }
+        return id
+    }
+
+    var subagentID: String? {
+        guard case .subagent(let id) = self else { return nil }
+        return id
     }
 }
 
@@ -59,6 +75,23 @@ struct InspectorWorkspace: Equatable, Sendable {
 
     var dynamicTabs: [InspectorTab] {
         openTabs.filter { !$0.isPinned }
+    }
+
+    /// Reorders one dynamic tab to the slot of another dynamic tab while keeping
+    /// pinned tabs anchored at the leading edge and preserving `activeTab`.
+    mutating func moveDynamicTab(_ source: InspectorTab, to target: InspectorTab) {
+        guard !source.isPinned, !target.isPinned, source != target else { return }
+        guard let sourceIndex = openTabs.firstIndex(of: source),
+              let targetIndex = openTabs.firstIndex(of: target) else { return }
+        let moved = openTabs.remove(at: sourceIndex)
+        openTabs.insert(moved, at: targetIndex)
+    }
+
+    /// Returns all dynamic tabs positioned after `tab` in current tab order.
+    func dynamicTabsToRight(of tab: InspectorTab) -> [InspectorTab] {
+        let tabs = dynamicTabs
+        guard let index = tabs.firstIndex(of: tab), index + 1 < tabs.count else { return [] }
+        return Array(tabs[(index + 1)...])
     }
 
     mutating func open(_ tab: InspectorTab, highlightLine: Int? = nil) {

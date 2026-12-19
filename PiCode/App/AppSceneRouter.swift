@@ -23,6 +23,10 @@ enum SidecarWindowScene {
     static let id = "sidecar"
 }
 
+enum BrowserWindowScene {
+    static let id = "browser"
+}
+
 @MainActor
 final class AppSceneRouter {
     private var openWindowHandler: ((String) -> Void)?
@@ -129,6 +133,33 @@ final class AppSceneRouter {
         window.close()
     }
 
+    var isBrowserWindowVisible: Bool {
+        guard let window = findBrowserWindow() else { return false }
+        return window.isVisible && !window.isMiniaturized
+    }
+
+    /// Brings the standalone popped-out Browser window to front, or opens it via `openWindow`.
+    func openBrowserWindow() {
+        if isHiddenProvider() {
+            unhideHandler()
+        }
+        NSApp.activate()
+        if let window = findBrowserWindow() {
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        openWindowHandler?(BrowserWindowScene.id)
+    }
+
+    /// Closes the standalone Browser companion window (without destroying underlying `WKWebView` tabs).
+    func closeBrowserWindow() {
+        guard let window = findBrowserWindow() else { return }
+        window.close()
+    }
+
     /// Matches only live (visible or miniaturized) windows so a closed `NSWindow`
     /// retained by AppKit never short-circuits SwiftUI's `openWindow(id:)` reopen path.
     func findMainWindow() -> NSWindow? {
@@ -140,6 +171,7 @@ final class AppSceneRouter {
             !(window is NSPanel)
                 && window.identifier?.rawValue != SettingsWindowScene.id
                 && window.identifier?.rawValue != SidecarWindowScene.id
+                && window.identifier?.rawValue != BrowserWindowScene.id
                 && window.canBecomeMain
         })
     }
@@ -152,5 +184,10 @@ final class AppSceneRouter {
     func findSidecarWindow() -> NSWindow? {
         let liveWindows = windowsProvider().filter { $0.isVisible || $0.isMiniaturized }
         return liveWindows.first(where: { $0.identifier?.rawValue == SidecarWindowScene.id })
+    }
+
+    func findBrowserWindow() -> NSWindow? {
+        let liveWindows = windowsProvider().filter { $0.isVisible || $0.isMiniaturized }
+        return liveWindows.first(where: { $0.identifier?.rawValue == BrowserWindowScene.id })
     }
 }
