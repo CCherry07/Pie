@@ -55,6 +55,7 @@ enum AnnotationSource: Codable, Equatable, Hashable, Sendable {
     case transcript(messageID: String, role: AnnotationTranscriptRole, label: String?)
     case toolOutput(itemID: String, toolName: String)
     case terminal(workingDirectory: String?)
+    case browser(tabID: UUID, url: String, title: String?, selector: String?)
     case selection(surfaceLabel: String)
 
     var filePath: String? {
@@ -89,6 +90,11 @@ enum AnnotationSource: Codable, Equatable, Hashable, Sendable {
             return toolName
         case .terminal:
             return L10n.string("Terminal")
+        case .browser(_, let urlString, _, _):
+            if let url = URL(string: urlString), let host = url.host, !host.isEmpty {
+                return LocalDevURLDetector.compactLabel(for: url)
+            }
+            return L10n.string("Browser")
         case .selection(let label):
             return label
         }
@@ -108,6 +114,14 @@ enum AnnotationSource: Codable, Equatable, Hashable, Sendable {
                 return (dir as NSString).lastPathComponent
             }
             return L10n.string("Terminal")
+        case .browser(_, let urlString, let title, _):
+            if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return title
+            }
+            if let url = URL(string: urlString), let host = url.host, !host.isEmpty {
+                return LocalDevURLDetector.compactLabel(for: url)
+            }
+            return L10n.string("Browser")
         case .selection(let surfaceLabel):
             return surfaceLabel
         }
@@ -337,6 +351,11 @@ enum ReviewAnnotationFormatter {
                 return "### Terminal (`\(dir)`)"
             }
             return "### Terminal"
+        case .browser(_, let url, _, let selector):
+            if let selector, !selector.isEmpty {
+                return "### Browser (`\(url)` · `\(selector)`)"
+            }
+            return "### Browser (`\(url)`)"
         case .selection(let surfaceLabel):
             return "### \(surfaceLabel)"
         }
@@ -359,6 +378,11 @@ enum ReviewAnnotationFormatter {
                 return "Regarding terminal output (`\((dir as NSString).lastPathComponent)`)"
             }
             return "Regarding terminal output"
+        case .browser(_, let url, _, let selector):
+            if let selector, !selector.isEmpty {
+                return "Regarding `\(url)` (`\(selector)`)"
+            }
+            return "Regarding `\(url)`"
         case .selection(let surfaceLabel):
             return "Regarding \(surfaceLabel)"
         }

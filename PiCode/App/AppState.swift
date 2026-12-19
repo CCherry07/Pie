@@ -546,7 +546,7 @@ final class AppState {
             let normalizedPath = normalizedChangePath(for: path)
             normalizedTab = .diff(path: normalizedPath, source: source)
             selectedChangePath = normalizedPath
-        case .changes, .context, .tool:
+        case .changes, .context, .tool, .browser:
             normalizedTab = tab
         }
         workspace.open(normalizedTab, highlightLine: line)
@@ -2076,6 +2076,8 @@ final class AppState {
             if !isTerminalVisible {
                 toggleTerminal()
             }
+        case .browser(let tabID, _, _, _):
+            openInspectorTab(.browser(id: tabID), line: nil)
         case .selection:
             break
         }

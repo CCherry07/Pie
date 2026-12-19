@@ -36,6 +36,8 @@ struct QuickAnnotationOverlayView: View {
             return .orange
         case .terminal:
             return AppTheme.diffAddedAccent
+        case .browser:
+            return .accentColor
         case .selection:
             return .accentColor
         }
@@ -208,6 +210,7 @@ struct QuickAnnotationOverlayView: View {
             case .transcript: "message-01"
             case .toolOutput: "wrench-01"
             case .terminal: "terminal"
+            case .browser: "globe"
             default: "edit-02"
             }
             HugeIcon(name: iconName, size: 13)

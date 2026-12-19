@@ -138,6 +138,12 @@ struct InspectorView: View {
                     )
                 }
             }
+        case .browser:
+            EmptyStateView(
+                systemImage: "globe",
+                title: "Browser",
+                message: "Open a local dev server or web page here."
+            )
         }
     }
 }
@@ -359,6 +365,8 @@ struct InspectorTabBar: View {
                 return item.commandText == nil ? (item.toolName ?? L10n.string("Tool")) : L10n.string("Command")
             }
             return item.toolName ?? L10n.string("Tool result")
+        case .browser:
+            return L10n.string("Browser")
         }
     }
 
@@ -377,7 +385,7 @@ struct InspectorTabBar: View {
             return "\(InspectorPathHelper.relativePath(of: path, from: controller.projectPath)) · \(source.label)"
         case .file(let path):
             return InspectorPathHelper.relativePath(of: path, from: controller.projectPath)
-        case .tool:
+        case .tool, .browser:
             return tabTitle(tab)
         case .changes, .context:
             return tabTitle(tab)
@@ -393,6 +401,8 @@ struct InspectorTabBar: View {
         case .tool(let itemId):
             guard let item = controller.items.first(where: { $0.id == itemId }) else { return "wrench-01" }
             return QuietFamily.of(item)?.systemImage ?? "wrench-01"
+        case .browser:
+            return "globe"
         }
     }
 
@@ -400,7 +410,7 @@ struct InspectorTabBar: View {
         switch tab {
         case .file(let path): return path
         case .diff(let path, _): return path
-        case .changes, .context, .tool: return nil
+        case .changes, .context, .tool, .browser: return nil
         }
     }
 
@@ -414,7 +424,7 @@ struct InspectorTabBar: View {
             guard let item = controller.items.first(where: { $0.id == itemId }),
                   let rawPath = item.toolFilePath else { return nil }
             return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
-        case .changes, .context:
+        case .changes, .context, .browser:
             return nil
         }
     }
@@ -664,7 +674,7 @@ private struct ArtifactSubHeader: View {
             guard let item = controller.items.first(where: { $0.id == itemId }),
                   let rawPath = item.toolFilePath else { return nil }
             return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
-        case .changes, .context:
+        case .changes, .context, .browser:
             return nil
         }
     }
