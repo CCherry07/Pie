@@ -130,37 +130,6 @@ struct SidebarLookDemo: View {
         .listStyle(.sidebar)
         .frame(width: 268, height: 340)
         .background(Color(nsColor: .windowBackgroundColor))
-        // The real sidebar draws this over its own content, ignoring the top safe
-        // area; here there is no toolbar, so it is the same relative mark.
-        .overlay(alignment: .topTrailing) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .frame(width: SidebarStyle.topBarButtonSize, height: SidebarStyle.topBarButtonSize)
-                .padding(.top, SidebarStyle.topBarTopInset)
-                .padding(.trailing, SidebarStyle.topBarTrailingInset)
-        }
-    }
-}
-
-/// The search icon, exactly as `SidebarView.searchButton` draws it: an overlay on
-/// the sidebar's trailing edge that ignores the top safe area. The icon is backed
-/// by a flat marker fill so the pixel reader can find the *button's* frame in the
-/// capture instead of trying to read a grey glyph over a material.
-struct SidebarSearchDemo: View {
-    var body: some View {
-        Color(nsColor: .windowBackgroundColor)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .topTrailing) {
-                ZStack {
-                    Color.yellow
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                }
-                .frame(width: SidebarStyle.topBarButtonSize, height: SidebarStyle.topBarButtonSize)
-                .padding(.top, SidebarStyle.topBarTopInset)
-                .padding(.trailing, SidebarStyle.topBarTrailingInset)
-                .ignoresSafeArea(.container, edges: .top)
-            }
     }
 }
 
@@ -317,59 +286,6 @@ final class SidebarAlignDelegate: NSObject, NSApplicationDelegate {
             } else {
                 print("  note  could not write the look dump")
             }
-            self.measureSearchRow()
-        }
-    }
-
-    /// The search icon is the one control in the sidebar that leaves the content's
-    /// safe area, so "it sits on the titlebar row" is invisible to the capture
-    /// above (which deliberately has no toolbar). It gets its own window here, with
-    /// a real toolbar in the *same compact style the app's hidden-titlebar window
-    /// resolves to*, so the safe area it ignores is the toolbar's own and the
-    /// traffic lights sit where the app's do; its centre is compared to those
-    /// lights read from that live window — not to a constant copied into the test.
-    /// The trailing margin is checked against the column edge for the same reason.
-    private func measureSearchRow() {
-        let search = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 268, height: 160),
-                              styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
-                              backing: .buffered, defer: false)
-        search.toolbarStyle = .unifiedCompact
-        search.toolbar = NSToolbar(identifier: "sidebar-search-harness")
-        search.contentView = NSHostingView(rootView: SidebarSearchDemo())
-        search.orderFrontRegardless()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            guard let content = search.contentView, let pixels = WindowPixels.capture(content) else {
-                self.check(false, "the harness could render the search row")
-                return self.finish()
-            }
-            let scale = pixels.scale
-            var minX = Int.max, maxX = Int.min, minY = Int.max, maxY = Int.min
-            for y in 0..<pixels.height {
-                for x in 0..<pixels.width {
-                    let (r, g, b) = pixels.rgb(x, y)
-                    if r > 200, g > 200, b < 100 {   // the marker fill, not a material
-                        minX = min(minX, x); maxX = max(maxX, x)
-                        minY = min(minY, y); maxY = max(maxY, y)
-                    }
-                }
-            }
-            guard minX != Int.max else {
-                self.check(false, "the search icon is drawn (its marker fill was found)")
-                return self.finish()
-            }
-            let centerY = (Double(minY) + Double(maxY)) / 2 / Double(scale)
-            let trailing = Double(maxX) / Double(scale)
-            var trafficCenter = SidebarStyle.titlebarRowCenter
-            if let close = search.standardWindowButton(.closeButton) {
-                let frame = close.convert(close.bounds, to: nil)
-                trafficCenter = content.bounds.height - frame.midY
-            }
-            self.check(abs(centerY - trafficCenter) <= 1.5,
-                       "the search icon is centred on the traffic lights' row",
-                       String(format: "icon %.1fpt against %.1fpt", centerY, trafficCenter))
-            self.check(abs(content.bounds.width - trailing - SidebarStyle.topBarTrailingInset) <= 1.5,
-                       "the search icon keeps the sidebar's trailing margin",
-                       String(format: "%.1fpt from the edge", content.bounds.width - trailing))
             self.finish()
         }
     }

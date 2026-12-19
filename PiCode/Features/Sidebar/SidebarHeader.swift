@@ -18,9 +18,9 @@ struct SidebarHeader: View {
             Spacer(minLength: 0)
             headerButton("search-01", help: "Search sessions and commands (⇧⌘P)", action: onOpenPalette)
         }
-        .padding(.leading, SidebarStyle.trafficLightColumn - 2)
+        .padding(.leading, SidebarStyle.sidebarMargin + SidebarStyle.projectIconRightShift - 2)
         .padding(.trailing, SidebarStyle.sidebarMargin)
-        .padding(.top, 12)
+        .padding(.top, 4)
         .padding(.bottom, 6)
     }
 

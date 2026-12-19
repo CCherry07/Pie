@@ -117,18 +117,11 @@ enum SidebarStyle {
     /// number directly. `Tools/SmokeTest/run-sidebar-align.sh` measures it.
     static var titleIndent: CGFloat { projectIconSize + iconTextSpacing }
 
-    /// The window's titlebar row — where macOS draws the traffic lights and the
-    /// toolbar's own buttons. The compact unified toolbar configured by
-    /// `PiCodeApp` (`.windowToolbarStyle(.unifiedCompact)`) puts the traffic
-    /// lights' vertical centre at 19pt (matching `WindowChromeMetrics.titlebarRowCenter`).
-    /// `run-sidebar-align.sh` verifies this mark against a live compact-toolbar window.
-    static let titlebarRowCenter: CGFloat = 19
-    /// The square a top-bar icon button draws in. Fixed so the row's geometry is
-    /// known and the icon cannot change the row it shares with the traffic lights.
+    /// The square a row's trailing action icon draws in.
     static let topBarButtonSize: CGFloat = 22
     /// The ink of a row's trailing controls while the pointer is on the row but
     /// not yet on the control: primary at just over half, so the glyph reads as
-    /// something to aim at on the sidebar's dark surface instead of as state.
+    /// something to aim at on the sidebar surface instead of as state.
     /// Hovering the control itself lifts it to full.
     ///
     /// An `opacity` on the control rather than a colour inside its label, for two
@@ -137,16 +130,11 @@ enum SidebarStyle {
     /// `NSColor` there resolves against whichever appearance the body is
     /// evaluated in — which is how these glyphs came out black on a dark sidebar.
     static let actionIdleOpacity = 0.55
-    /// The rendered symbol inside both titlebar controls. Their hit areas stay at
-    /// `topBarButtonSize`; only the glyph is reduced.
+    /// The rendered symbol inside sidebar action controls.
     static let topBarIconSize: CGFloat = 13
     /// The button's inset from the sidebar's trailing edge, the same margin the
     /// footer uses so the icon's edge lines up with the column.
     static var topBarTrailingInset: CGFloat { sidebarMargin }
-    /// The top padding that centres a `topBarButtonSize` square on
-    /// `titlebarRowCenter`. One name for the drawn position, so the view and a
-    /// harness cannot disagree about which number is in force.
-    static var topBarTopInset: CGFloat { titlebarRowCenter - topBarButtonSize / 2 }
 }
 
 /// The highlight pill behind a sidebar row. Every row paints it through here, so a
@@ -247,6 +235,9 @@ struct SidebarView: View {
             SidebarHeader(state: state, onOpenPalette: onOpenPalette)
             if state.phase.isReady {
                 list
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        SidebarFooterBar(state: state, onOpenSettings: onOpenSettings)
+                    }
             } else {
                 VStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -255,12 +246,12 @@ struct SidebarView: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    SidebarFooterBar(state: state, onOpenSettings: onOpenSettings)
+                }
             }
         }
         .frame(maxHeight: .infinity)
-        // The column's own fill: the system material in the light appearance, the
-        // palette's elevated surface in the dark one. See `SidebarColumnBackground`.
-        .modifier(SidebarColumnBackground())
         .dropDestination(for: URL.self) { urls, _ in
             guard let folder = urls.first(where: { url in
                 var isDirectory = ObjCBool(false)

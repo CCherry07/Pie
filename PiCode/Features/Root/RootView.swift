@@ -2,126 +2,128 @@
 //  RootView.swift
 //  PiCode
 //
-//  Window layout: an icon rail on the window chrome, then one rounded card
-//  holding the sessions sidebar, the conversation and the contextual inspector.
-//
-//  The panes are laid out here rather than through `NavigationSplitView`, so
-//  the card is one surface set into the chrome: the sidebar folds away inside
-//  it and the inspector opens inside it, and neither moves the other.
+//  Native macOS 27 window shell: `NavigationSplitView` floating Liquid Glass
+//  sidebar, native `.toolbar` Liquid Glass capsules, opaque high-contrast detail
+//  workspace, and native `.inspector` right panel.
 //
 
+import AppKit
 import SwiftUI
-
-/// The window's frame: the band the traffic lights sit in, and the inset of
-/// the content card from the window's edges.
-enum WindowChromeMetrics {
-    /// The unified toolbar's band. The traffic lights are centred in it, and the
-    /// content card starts just under it.
-    static let titlebarHeight: CGFloat = 40
-    static let titlebarRowCenter: CGFloat = 19
-    /// The card's inset from the window's trailing and bottom edges.
-    static let cardInset: CGFloat = 6
-    static let cardCornerRadius: CGFloat = 12
-    /// Where the sidebar toggle starts: just past the traffic lights.
-    static let sidebarToggleLeading: CGFloat = 84
-}
 
 struct RootView: View {
     @Bindable var state: AppState
 
-    @State private var sidebarWidthAtDragStart: CGFloat?
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var composerFocusTick = 0
     @State private var sheet: RootSheet?
-    @State private var inspectorWidthAtDragStart: CGFloat?
-    @State private var isFullScreen = false
+
     @Environment(\.locale) private var locale
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let _ = locale
-        return HStack(spacing: 0) {
-            AppRail(
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            SidebarView(
                 state: state,
                 onOpenPalette: openPalette,
                 onOpenSettings: { state.openSettings(tab: state.settingsTab) }
             )
-            Group {
-                if state.isSettingsPresented {
-                    settingsCard
-                } else {
-                    contentCard
+            .navigationSplitViewColumnWidth(min: 220, ideal: 268, max: 380)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { newWidth in
+                if newWidth > 0, abs(newWidth - state.sidebarWidth) > 0.5 {
+                    state.sidebarWidth = newWidth
                 }
             }
-                .sheet(isPresented: Binding(
-                    get: { state.isOnboardingPresented && state.phase.isReady },
-                    set: { state.isOnboardingPresented = $0 }
-                )) {
-                    VStack(spacing: 0) {
-                        PiSetupView(state: state)
-                        Divider()
-                        HStack {
-                            Spacer()
-                            Button("Done") {
-                                state.isOnboardingPresented = false
-                            }
-                            .keyboardShortcut(.cancelAction)
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 12)
-                    }
-                    .frame(minWidth: 560, idealWidth: 640, minHeight: 480, idealHeight: 580)
+        } detail: {
+            detailPane
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                // Opaque high-contrast surface for reading, coding, diffing, and terminal.
+                .background(AppTheme.background)
+                .navigationTitle(detailNavigationTitle)
+                .navigationSubtitle(detailNavigationSubtitle)
+                .toolbar {
+                    rootToolbarContent
                 }
-                .padding(.trailing, WindowChromeMetrics.cardInset)
-                .padding(.bottom, WindowChromeMetrics.cardInset)
+                .inspector(isPresented: inspectorPresentedBinding) {
+                    InspectorView(state: state)
+                        .inspectorColumnWidth(
+                            min: AppState.minInspectorWidth,
+                            ideal: state.inspectorPreferredWidth,
+                            max: AppState.maxInspectorWidthCap
+                        )
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            proxy.size.width
+                        } action: { newWidth in
+                            if newWidth > 0, abs(newWidth - state.inspectorWidth) > 0.5 {
+                                state.inspectorWidth = newWidth
+                            }
+                        }
+                        .background(
+                            InspectorSplitWidthSync(
+                                expandRevision: state.splitDiffExpandRevision,
+                                targetWidth: AppState.minSplitDiffInspectorWidth
+                            )
+                        )
+                }
+                .overlay(alignment: .bottom) { toast }
+                .overlay(alignment: .top) { errorBanner }
         }
-        .padding(.top, WindowChromeMetrics.titlebarHeight)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newWidth in
             state.updateWindowWidth(newWidth)
         }
-        .background {
-            // Fullscreen has nothing behind the window for the vibrancy to
-            // sample, so its tint shifts; draw the chrome opaque there.
-            if isFullScreen {
-                AppTheme.chromeOpaque
-            } else {
-                ZStack {
-                    WindowVibrancy()
-                    AppTheme.chrome
-                }
+        .onAppear {
+            state.sceneRouter.registerOpenWindow(openWindow)
+            columnVisibility = state.isSidebarVisible ? .all : .detailOnly
+            if state.consumePendingComposerFocus() {
+                composerFocusTick += 1
             }
         }
-        .overlay(alignment: .top) {
-            TitlebarDragArea()
-                .frame(height: WindowChromeMetrics.titlebarHeight)
+        .onChange(of: state.isSidebarVisible) { _, visible in
+            let desired: NavigationSplitViewVisibility = visible ? .all : .detailOnly
+            if columnVisibility != desired {
+                columnVisibility = desired
+            }
         }
-        .overlay(alignment: .topLeading) { titlebarLeadingControls }
-        .overlay(alignment: .topTrailing) { titlebarTrailingControls }
-        .ignoresSafeArea()
-        // An empty toolbar keeps the window's unified titlebar band, which is
-        // what centres the traffic lights on `titlebarRowCenter`. Everything
-        // drawn in the band is this view's own, so the toolbar draws nothing.
-        .toolbar {
-            ToolbarItem(placement: .navigation) { Color.clear.frame(width: 1, height: 1) }
+        .onChange(of: columnVisibility) { _, visibility in
+            let visible = (visibility != .detailOnly)
+            if state.isSidebarVisible != visible {
+                state.isSidebarVisible = visible
+                state.clampInspectorWidth()
+            }
         }
-        .toolbarBackground(.hidden, for: .windowToolbar)
-        // In fullscreen the toolbar moves to a reveal strip that slides over
-        // this view's own titlebar controls and hides them.
-        .toolbar(isFullScreen ? .hidden : .automatic, for: .windowToolbar)
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
-            isFullScreen = true
+        .onChange(of: state.selectedSessionKey) { _, _ in
+            if state.consumePendingComposerFocus() {
+                composerFocusTick += 1
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
-            isFullScreen = false
+        .sheet(isPresented: Binding(
+            get: { state.isOnboardingPresented && state.phase.isReady },
+            set: { state.isOnboardingPresented = $0 }
+        )) {
+            VStack(spacing: 0) {
+                PiSetupView(state: state)
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("Done") {
+                        state.isOnboardingPresented = false
+                    }
+                    .keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+            }
+            .frame(minWidth: 560, idealWidth: 640, minHeight: 480, idealHeight: 580)
         }
         .task {
             if state.phase == .starting { await state.launch() }
             #if DEBUG
             Task { await DebugRenderBench.runIfRequested(state: state) }
             if let wanted = ProcessInfo.processInfo.environment["PICODE_OPEN_SESSION"] {
-                // The index fills in asynchronously; wait for the session to show up.
-                // Let the restored session settle first so it does not replace this one.
                 try? await Task.sleep(nanoseconds: 4_000_000_000)
                 for _ in 0..<80 {
                     if let session = state.projects.lazy.flatMap(\.sessions)
@@ -188,8 +190,6 @@ struct RootView: View {
                 sheet = .newProject(path)
             }
         }
-        .overlay(alignment: .bottom) { toast }
-        .overlay(alignment: .top) { errorBanner.padding(.top, WindowChromeMetrics.titlebarHeight) }
         .overlay { ExtensionDialogHost(state: state) }
         .alert(
             "Legacy v3 session",
@@ -239,121 +239,56 @@ struct RootView: View {
         sheet = .palette
     }
 
-    // MARK: - Card
+    // MARK: - Inspector binding
 
-    /// The sidebar and the detail pane, set into the window chrome as one
-    /// rounded card. The sidebar is a pane of the card rather than a split-view
-    /// column, so it folds away without the card moving.
-    private var contentCard: some View {
-        HStack(spacing: 0) {
-            if state.isSidebarVisible {
-                SidebarView(
-                    state: state,
-                    onOpenPalette: openPalette,
-                    onOpenSettings: { state.openSettings(tab: state.settingsTab) }
-                )
-                .frame(width: state.sidebarWidth)
-                .layoutPriority(1)
-                .transition(.move(edge: .leading).combined(with: .opacity))
-
-                paneDivider { translation in
-                    if sidebarWidthAtDragStart == nil { sidebarWidthAtDragStart = state.sidebarWidth }
-                    let start = sidebarWidthAtDragStart ?? state.sidebarWidth
-                    state.sidebarWidth = min(380, max(220, start + translation))
-                    state.clampInspectorWidth()
-                } onEnded: {
-                    sidebarWidthAtDragStart = nil
+    private var inspectorPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { state.isInspectorPresentedInDetail },
+            set: { newValue in
+                guard state.phase == .ready, !state.isPackagesVisible else { return }
+                state.isInspectorVisible = newValue
+                if !newValue {
+                    state.isNotificationsVisible = false
+                } else {
+                    state.checkActiveInspectorFileForExternalChange()
                 }
             }
-            detailPane
-                .frame(minWidth: 0, maxWidth: .infinity)
-                // Opaque, unlike the chrome and the sidebar around it: the
-                // transcript keeps full contrast over the window's vibrancy.
-                .background(AppTheme.background)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: WindowChromeMetrics.cardCornerRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: WindowChromeMetrics.cardCornerRadius, style: .continuous)
-                .stroke(AppTheme.cardStroke, lineWidth: 1)
         )
-        .animation(.easeInOut(duration: 0.2), value: state.isSidebarVisible)
     }
 
-    /// Settings take the card's place, so they replace the window's content
-    /// rather than float over it. The rail stays, as the way back.
-    private var settingsCard: some View {
-        SettingsView(state: state)
-            .clipShape(RoundedRectangle(cornerRadius: WindowChromeMetrics.cardCornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: WindowChromeMetrics.cardCornerRadius, style: .continuous)
-                    .stroke(AppTheme.cardStroke, lineWidth: 1)
-            )
+    // MARK: - Navigation title & native toolbar
+
+    private var detailNavigationTitle: String {
+        if state.phase == .ready && state.isPackagesVisible {
+            return L10n.string("Packages")
+        }
+        if state.phase == .ready, let controller = state.activeController {
+            return headerTitle(for: controller)
+        }
+        return "PiCode"
     }
 
-    /// A one-point rule between two panes that can be dragged to resize them.
-    private func paneDivider(
-        onChanged: @escaping (CGFloat) -> Void,
-        onEnded: @escaping () -> Void
-    ) -> some View {
-        Rectangle()
-            .fill(AppTheme.cardStroke)
-            .frame(width: 1)
-            .contentShape(Rectangle().inset(by: -3))
-            .onHover { inside in
-                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-            }
-            .gesture(
-                DragGesture()
-                    .onChanged { onChanged($0.translation.width) }
-                    .onEnded { _ in onEnded() }
-            )
-    }
+    private var detailNavigationSubtitle: String {
+        guard state.phase == .ready, !state.isPackagesVisible, let controller = state.activeController else {
+            return ""
+        }
+        let title = headerTitle(for: controller)
+        let project = controller.projectName
+        let branch = controller.git.branch?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasDistinctProject = !project.isEmpty && project != title
+        let hasBranch = branch?.isEmpty == false
 
-    // MARK: - Titlebar
-
-    /// Back / forward and the sidebar toggle, just past the traffic lights, then
-    /// the chat's title after a rule that lines up with the sidebar's edge.
-    @ViewBuilder
-    private var titlebarLeadingControls: some View {
-        if !state.isSettingsPresented {
-            let buttonTop = WindowChromeMetrics.titlebarRowCenter - TitlebarIconButton.size / 2
-            ZStack(alignment: .topLeading) {
-                HStack(spacing: 2) {
-                    TitlebarIconButton(systemImage: "layout-align-left", help: "Toggle sidebar (⌃⌘S)") {
-                        toggleSidebar()
-                    }
-                    TitlebarIconButton(systemImage: "arrow-left-01", help: "Back", isEnabled: state.canGoBack) {
-                        Task { await state.goBack() }
-                    }
-                    TitlebarIconButton(systemImage: "arrow-right-01", help: "Forward", isEnabled: state.canGoForward) {
-                        Task { await state.goForward() }
-                    }
-                }
-                .padding(.leading, WindowChromeMetrics.sidebarToggleLeading)
-                .padding(.top, buttonTop)
-
-                if state.phase == .ready, !state.isPackagesVisible, let controller = state.activeController {
-                    titlebarTitle(controller)
-                        .padding(.leading, titleLeading)
-                        .padding(.trailing, titleTrailingReserve)
-                        .frame(height: WindowChromeMetrics.titlebarHeight)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+        switch (hasDistinctProject, hasBranch) {
+        case (true, true):
+            return "\(project) · \(branch!)"
+        case (true, false):
+            return project
+        case (false, true):
+            return branch!
+        case (false, false):
+            return ""
         }
     }
-
-    /// Where the title starts: past the sidebar's trailing edge when the sidebar
-    /// is open (so the rule sits on the column boundary), else past the buttons.
-    private var titleLeading: CGFloat {
-        if state.isSidebarVisible {
-            return AppRailMetrics.width + state.sidebarWidth + 1 + 14
-        }
-        return WindowChromeMetrics.sidebarToggleLeading + 3 * TitlebarIconButton.size + 12
-    }
-
-    /// Room kept free for the trailing controls.
-    private var titleTrailingReserve: CGFloat { 150 }
 
     /// The conversation's own title when it has one — its name, else the opening
     /// message the sidebar shows — and the project's name only before either exists.
@@ -367,36 +302,44 @@ struct RootView: View {
         return controller.projectName
     }
 
-    private func titlebarTitle(_ controller: PiSessionController) -> some View {
-        HStack(spacing: 8) {
-            HugeIcon(name: "folder-02")
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
-            Text(headerTitle(for: controller))
-                .font(.system(size: 13, weight: .medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 0)
-        }
-        .frame(maxHeight: .infinity)
-        .overlay(alignment: .leading) {
-            if state.isSidebarVisible {
-                Rectangle()
-                    .fill(AppTheme.cardStroke)
-                    .frame(width: 1, height: 20)
-                    .offset(x: -14 - 1)
-                    .transition(.opacity)
+    @ToolbarContentBuilder
+    private var rootToolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            Button {
+                Task { await state.goBack() }
+            } label: {
+                HugeIcon(name: "arrow-left-01", size: 15)
             }
-        }
-        .allowsHitTesting(false)
-    }
+            .disabled(!state.canGoBack)
+            .help("Back")
+            .accessibilityLabel("Back")
 
-    /// The project's workspace actions and the right panel's toggle, on the
-    /// card's trailing edge.
-    @ViewBuilder
-    private var titlebarTrailingControls: some View {
-        if state.phase == .ready, state.activeController != nil, !state.isPackagesVisible, !state.isSettingsPresented {
-            HStack(spacing: 6) {
+            Button {
+                Task { await state.goForward() }
+            } label: {
+                HugeIcon(name: "arrow-right-01", size: 15)
+            }
+            .disabled(!state.canGoForward)
+            .help("Forward")
+            .accessibilityLabel("Forward")
+        }
+
+        if state.phase == .ready && state.isPackagesVisible {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    state.requestPackagesRefresh()
+                } label: {
+                    HugeIcon(name: "refresh", size: 15)
+                }
+                .help("Reload installed packages and refresh the gallery")
+                .accessibilityLabel("Reload packages")
+
+                Button("Done") {
+                    state.hidePackages()
+                }
+            }
+        } else if state.phase == .ready && state.activeController != nil {
+            ToolbarItemGroup(placement: .primaryAction) {
                 SessionHeaderMenu(
                     isPinned: fallbackDeletionCandidate?.isPinned ?? false,
                     onCommand: perform,
@@ -404,70 +347,49 @@ struct RootView: View {
                         if let session = fallbackDeletionCandidate { state.togglePin(session: session) }
                     }
                 )
-
-                TitlebarNotificationsButton(state: state)
-
-                TitlebarIconButton(
-                    systemImage: "layout-align-right",
-                    help: state.isInspectorVisible ? "Hide the inspector (⌥⌘I)" : "Show the inspector (⌥⌘I)",
-                    isActive: state.isInspectorVisible && !state.isNotificationsVisible
-                ) {
-                    state.toggleInspector()
-                }
             }
-            .padding(.trailing, WindowChromeMetrics.cardInset + 8)
-            .padding(.top, WindowChromeMetrics.titlebarRowCenter - TitlebarIconButton.size / 2)
+
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    state.toggleNotifications()
+                } label: {
+                    HugeIcon(name: "notification-01", size: 15)
+                        .overlay(alignment: .topTrailing) {
+                            if state.unreadNotificationCount > 0 {
+                                Circle()
+                                    .fill(Color.red)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: 2, y: -2)
+                            }
+                        }
+                }
+                .help(state.isShowingNotifications ? LocalizedStringKey("Hide notifications") : LocalizedStringKey("Show notifications"))
+                .accessibilityLabel(state.unreadNotificationCount > 0
+                    ? LocalizedStringKey("Notifications, \(state.unreadNotificationCount) unread")
+                    : LocalizedStringKey("Notifications"))
+
+                Button {
+                    state.toggleInspector()
+                } label: {
+                    HugeIcon(name: "layout-align-right", size: 15)
+                }
+                .help(state.isInspectorVisible ? "Hide the inspector (⌥⌘I)" : "Show the inspector (⌥⌘I)")
+                .accessibilityLabel(state.isInspectorVisible ? "Hide the inspector (⌥⌘I)" : "Show the inspector (⌥⌘I)")
+            }
         }
     }
 
     // MARK: - Detail pane
 
-    /// The conversation and, when it is open, the inspector beside it. The two
-    /// share the card's height, so opening the panel never resizes or shifts the
-    /// sidebar or the transcript.
+    @ViewBuilder
     private var detailPane: some View {
-        Group {
-            // The package browser owns the whole detail pane: the inspector is
-            // about a session's facts, and there is no session on screen.
-            if state.phase == .ready && state.isPackagesVisible {
-                PackagesView(state: state)
-            } else {
-                HStack(spacing: 0) {
-                    detail
-                        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                        .layoutPriority(0)
-
-                    if state.isInspectorVisible {
-                        HStack(spacing: 0) {
-                            paneDivider { translation in
-                                if inspectorWidthAtDragStart == nil {
-                                    inspectorWidthAtDragStart = state.inspectorWidth
-                                }
-                                let startingWidth = inspectorWidthAtDragStart ?? state.inspectorWidth
-                                let maxAllowed = AppState.maxInspectorWidth(
-                                    windowWidth: state.windowWidth,
-                                    sidebarVisible: state.isSidebarVisible,
-                                    sidebarWidth: state.sidebarWidth
-                                )
-                                state.inspectorWidth = min(maxAllowed, max(AppState.minInspectorWidth, startingWidth - translation))
-                            } onEnded: {
-                                inspectorWidthAtDragStart = nil
-                            }
-
-                            InspectorView(state: state)
-                                .frame(width: state.inspectorWidth)
-                                .frame(maxHeight: .infinity)
-                        }
-                        .layoutPriority(1)
-                        .transition(.move(edge: .trailing))
-                    }
-                }
-                .clipped()
-                .background(AppTheme.background)
-                .animation(.easeInOut(duration: 0.22), value: state.isInspectorVisible)
-            }
+        if state.phase == .ready && state.isPackagesVisible {
+            PackagesView(state: state)
+        } else {
+            detail
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder
@@ -491,13 +413,6 @@ struct RootView: View {
         }
     }
 
-    /// The menu command (⌃⌘S) and the command palette share one toggle, so the
-    /// two cannot disagree about which way the sidebar is going.
-    ///
-    /// Animated here rather than only on the card, so the titlebar — which is
-    /// drawn over the window chrome, outside the card — moves with the sidebar:
-    /// the title slides between its two leading positions and the column rule
-    /// fades with the pane it belongs to.
     private func toggleSidebar() {
         withAnimation(.easeInOut(duration: 0.2)) {
             state.isSidebarVisible.toggle()
@@ -593,6 +508,7 @@ struct RootView: View {
             }
 
         case .focusComposer:
+            _ = state.consumePendingComposerFocus()
             composerFocusTick += 1
 
         case .interrupt:
@@ -673,10 +589,6 @@ struct RootView: View {
         return state.selectedProject?.sessions.first { $0.filePath == sessionFile }
     }
 
-    /// Opens a project folder in VS Code (or a compatible fork), telling the user
-    /// when no compatible editor is installed rather than failing silently — the
-    /// workspace menu offers it as a one-click action, so a click that does
-    /// nothing looks like a bug.
     private func openProjectInVSCode(_ path: String) {
         if !WorkspaceLauncher.openInVSCode(at: path) {
             state.showToast(L10n.string("Visual Studio Code isn't installed. Open the folder with another editor."))
@@ -689,6 +601,55 @@ struct RootView: View {
         guard let path = WorkspaceLauncher.chooseSaveLocation(suggestedName: suggested, allowedType: "html") else { return }
         if let output = await controller.exportHTML(to: path) {
             state.showToast(L10n.string("Exported to \(output.abbreviatingHomeDirectory)"))
+        }
+    }
+}
+
+/// Synchronizes an already-open native SwiftUI `.inspector` column to at least
+/// `targetWidth` when Split Diff requests extra width, using standard public
+/// `NSSplitView` divider positioning so users remain free to drag narrower later.
+private struct InspectorSplitWidthSync: NSViewRepresentable {
+    var expandRevision: Int
+    var targetWidth: CGFloat
+
+    final class Coordinator {
+        var lastHandledRevision = 0
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.isHidden = true
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        guard expandRevision != context.coordinator.lastHandledRevision else { return }
+        context.coordinator.lastHandledRevision = expandRevision
+        DispatchQueue.main.async { [weak nsView] in
+            guard let nsView else { return }
+            Self.expandInspectorIfNeeded(from: nsView, targetWidth: targetWidth)
+        }
+    }
+
+    @MainActor
+    private static func expandInspectorIfNeeded(from view: NSView, targetWidth: CGFloat) {
+        var candidate: NSView? = view.superview
+        while let current = candidate {
+            if let splitView = current as? NSSplitView,
+               splitView.isVertical,
+               splitView.arrangedSubviews.count >= 2,
+               let trailing = splitView.arrangedSubviews.last,
+               view.isDescendant(of: trailing) {
+                if trailing.frame.width < targetWidth - 1 {
+                    let dividerIndex = splitView.arrangedSubviews.count - 2
+                    let desiredDividerPos = max(0, splitView.bounds.width - targetWidth - splitView.dividerThickness)
+                    splitView.setPosition(desiredDividerPos, ofDividerAt: dividerIndex)
+                }
+                return
+            }
+            candidate = current.superview
         }
     }
 }
@@ -717,78 +678,6 @@ enum RootSheet: Identifiable {
         case .createProject: return "create-project"
         case .newProject(let path): return "new-project-\(path)"
         }
-    }
-}
-
-/// A plain glyph button for the titlebar band: dimmed until hovered, full ink
-/// while its panel is open.
-struct TitlebarIconButton: View {
-    static let size: CGFloat = 26
-
-    var systemImage: String
-    var help: LocalizedStringKey
-    var isActive: Bool = false
-    var isEnabled: Bool = true
-    var action: () -> Void
-
-    @State private var isHovering = false
-
-    var body: some View {
-        Button(action: action) {
-            // The rail's glyph size, so the titlebar's icons match the
-            // outer left menu's.
-            HugeIcon(name: systemImage, size: AppRailMetrics.iconSize)
-                .frame(width: Self.size, height: Self.size)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isHovering ? AppTheme.railSelection.opacity(0.6) : .clear)
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : 0.35)
-        .foregroundStyle(isActive || isHovering ? Color.primary : Color.secondary)
-        .onHover { isHovering = $0 && isEnabled }
-        .help(help)
-        .accessibilityLabel(help)
-    }
-}
-
-/// The titlebar's notification toggle: the same chrome as `TitlebarIconButton`,
-/// with an unread dot while notifications are waiting.
-struct TitlebarNotificationsButton: View {
-    @Bindable var state: AppState
-
-    @State private var isHovering = false
-
-    var body: some View {
-        Button {
-            state.toggleNotifications()
-        } label: {
-            HugeIcon(name: "notification-01", size: AppRailMetrics.iconSize)
-                .frame(width: TitlebarIconButton.size, height: TitlebarIconButton.size)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isHovering ? AppTheme.railSelection.opacity(0.6) : .clear)
-                )
-                .overlay(alignment: .topTrailing) {
-                    if state.unreadNotificationCount > 0 {
-                        Circle()
-                            .fill(Color.red)
-                            .frame(width: 6, height: 6)
-                            .offset(x: -3, y: 3)
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(state.isShowingNotifications ? Color.primary : Color.secondary)
-        .onHover { isHovering = $0 }
-        .help(state.isShowingNotifications ? LocalizedStringKey("Hide notifications") : LocalizedStringKey("Show notifications"))
-        .accessibilityLabel(state.unreadNotificationCount > 0
-            ? LocalizedStringKey("Notifications, \(state.unreadNotificationCount) unread")
-            : LocalizedStringKey("Notifications"))
     }
 }
 

@@ -210,11 +210,18 @@ final class AppState {
         sidebarVisible: Bool,
         sidebarWidth: CGFloat
     ) -> CGFloat {
-        let chromeWidth = AppRailMetrics.width
-            + WindowChromeMetrics.cardInset
-            + (sidebarVisible ? sidebarWidth + 1 : 0)
-            + 1
-        return max(minInspectorWidth, min(maxInspectorWidthCap, windowWidth - chromeWidth - minCenterColumnWidth))
+        let sidebarAllowance: CGFloat = sidebarVisible ? sidebarWidth : 0
+        return max(
+            minInspectorWidth,
+            min(maxInspectorWidthCap, windowWidth - sidebarAllowance - minCenterColumnWidth)
+        )
+    }
+
+    /// Whether the native `.inspector` column should currently appear in the
+    /// detail pane (temporarily hidden while `PackagesView` owns the detail column
+    /// without discarding the user's `isInspectorVisible` toggle).
+    var isInspectorPresentedInDetail: Bool {
+        phase == .ready && !isPackagesVisible && isInspectorVisible
     }
 
     func updateWindowWidth(_ width: CGFloat) {
@@ -241,6 +248,7 @@ final class AppState {
     @discardableResult
     func requestSplitDiffRoom() -> Bool {
         if inspectorWidth >= Self.minSplitDiffInspectorWidth {
+            inspectorPreferredWidth = max(inspectorPreferredWidth, Self.minSplitDiffInspectorWidth)
             return true
         }
         let currentMax = Self.maxInspectorWidth(
@@ -250,6 +258,8 @@ final class AppState {
         )
         if currentMax >= Self.minSplitDiffInspectorWidth {
             inspectorWidth = Self.minSplitDiffInspectorWidth
+            inspectorPreferredWidth = max(inspectorPreferredWidth, Self.minSplitDiffInspectorWidth)
+            splitDiffExpandRevision += 1
             return true
         }
         if isSidebarVisible {
@@ -261,6 +271,8 @@ final class AppState {
             if expandedMax >= Self.minSplitDiffInspectorWidth {
                 isSidebarVisible = false
                 inspectorWidth = Self.minSplitDiffInspectorWidth
+                inspectorPreferredWidth = max(inspectorPreferredWidth, Self.minSplitDiffInspectorWidth)
+                splitDiffExpandRevision += 1
                 return true
             }
         }
@@ -301,14 +313,12 @@ final class AppState {
     /// Show the package browser in the detail column.
     func showPackages() {
         isPackagesVisible = true
-        isSettingsPresented = false
         isPalettePresented = false
     }
 
     /// Leave the package browser and return to whatever chat was showing.
     func hidePackages() {
         isPackagesVisible = false
-        isSettingsPresented = false
     }
 
     func requestPackagesRefresh() {
@@ -861,10 +871,10 @@ final class AppState {
 
     func toggleTerminal() { isTerminalVisible.toggle() }
 
-    /// Replaces the window content with Settings, on a specific tab.
+    /// Opens the standalone macOS Settings window on a specific tab.
     func openSettings(tab: SettingsTab) {
         settingsTab = tab
-        isSettingsPresented = true
+        sceneRouter.openSettings()
     }
 
     /// Pi reads `models.json` and its model catalog when a process starts, so a
@@ -898,7 +908,6 @@ final class AppState {
         }
         showToast(L10n.string("Restarting \(connected.count) session(s) so the new providers appear."))
     }
-    var isSettingsPresented = false
     /// Which settings tab is showing, so a command can open the relevant one.
     var settingsTab: SettingsTab = .general
     var isOnboardingPresented = false
@@ -1213,7 +1222,6 @@ final class AppState {
         selectedSessionKey = key
         controllers[key]?.markAttentionRead()
         isPackagesVisible = false
-        isSettingsPresented = false
         preferences.lastProjectPath = selectedProjectPath
         preferences.persist()
         await activate(key: key,
@@ -1252,7 +1260,6 @@ final class AppState {
 
     func openSession(forControllerKey key: String) async {
         let resolvedKey = resolveControllerKey(key)
-        isSettingsPresented = false
         isPalettePresented = false
         if let session = projects.lazy.flatMap(\.sessions).first(where: { $0.controllerKey == resolvedKey }) {
             await open(session: session)
@@ -1284,7 +1291,6 @@ final class AppState {
         selectedSessionKey = key
         controllers[key]?.markAttentionRead()
         isPackagesVisible = false
-        isSettingsPresented = false
         preferences.lastProjectPath = canonical
         preferences.persist()
         if project(for: canonical) == nil {

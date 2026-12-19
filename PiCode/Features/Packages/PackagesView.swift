@@ -27,11 +27,12 @@ struct PackagesView: View {
 
     var body: some View {
         let _ = locale
-        return VStack(spacing: 0) {
-            header
-            content
-        }
-        .background(backdrop)
+        content
+            .background(backdrop)
+            .onChange(of: state.packagesRefreshTick) { _, _ in
+                model.reloadInstalled(projectPath: state.selectedProjectPath)
+                Task { await model.performSearch() }
+            }
     }
 
     private var content: some View {
@@ -44,6 +45,7 @@ struct PackagesView: View {
                     browseSection
                     statusArea
                 }
+                .padding(.top, 16)
                 .padding(.bottom, 28)
             }
             .frame(maxWidth: .infinity)
@@ -98,44 +100,6 @@ struct PackagesView: View {
             if let package = pendingRemoval {
                 Text("PiCode asks Pi to remove `\(package.source)` from \(package.scope.detail). Pi and the terminal lose it too.")
             }
-        }
-    }
-
-    // MARK: - Header
-
-    /// The page's own header: the top line of the content card.
-    private var header: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 6) {
-                HugeIcon(name: "package")
-                    .font(.system(size: Typography.baseSize))
-                    .foregroundStyle(.tertiary)
-                Text("Packages")
-                    .font(Typography.body)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            Button {
-                model.reloadInstalled(projectPath: state.selectedProjectPath)
-                Task { await model.performSearch() }
-            } label: {
-                HugeIcon(name: "refresh")
-                    .imageScale(.medium)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .help("Reload installed packages and refresh the gallery")
-            .accessibilityLabel("Reload packages")
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity)
-        .background(backdrop)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color(nsColor: .separatorColor))
-                .frame(height: 1)
         }
     }
 

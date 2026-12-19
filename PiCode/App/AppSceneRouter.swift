@@ -22,6 +22,11 @@ enum SettingsWindowScene {
 @MainActor
 final class AppSceneRouter {
     private var openWindowHandler: ((String) -> Void)?
+    private let windowsProvider: () -> [NSWindow]
+
+    init(windowsProvider: @escaping () -> [NSWindow] = { NSApp.windows }) {
+        self.windowsProvider = windowsProvider
+    }
 
     /// Registers SwiftUI's `@Environment(\.openWindow)` value action.
     /// `OpenWindowAction` is an app-scoped closure safe to call even after
@@ -42,8 +47,8 @@ final class AppSceneRouter {
         return window.isVisible && !window.isMiniaturized
     }
 
-    /// Brings the existing main window to front, deminiaturizing if needed, or
-    /// recreates the single-instance main window via SwiftUI `openWindow`.
+    /// Brings the existing open/miniaturized main window to front, or asks SwiftUI
+    /// `openWindow` to reopen the single-instance main window when closed.
     func showMainWindow() {
         NSApp.activate()
         if let window = findMainWindow() {
@@ -79,11 +84,14 @@ final class AppSceneRouter {
         openWindowHandler?(SettingsWindowScene.id)
     }
 
+    /// Matches only live (visible or miniaturized) windows so a closed `NSWindow`
+    /// retained by AppKit never short-circuits SwiftUI's `openWindow(id:)` reopen path.
     func findMainWindow() -> NSWindow? {
-        if let exact = NSApp.windows.first(where: { $0.identifier?.rawValue == MainWindowScene.id }) {
+        let liveWindows = windowsProvider().filter { $0.isVisible || $0.isMiniaturized }
+        if let exact = liveWindows.first(where: { $0.identifier?.rawValue == MainWindowScene.id }) {
             return exact
         }
-        return NSApp.windows.first(where: { window in
+        return liveWindows.first(where: { window in
             !(window is NSPanel)
                 && window.identifier?.rawValue != SettingsWindowScene.id
                 && window.canBecomeMain
@@ -91,6 +99,7 @@ final class AppSceneRouter {
     }
 
     func findSettingsWindow() -> NSWindow? {
-        NSApp.windows.first(where: { $0.identifier?.rawValue == SettingsWindowScene.id })
+        let liveWindows = windowsProvider().filter { $0.isVisible || $0.isMiniaturized }
+        return liveWindows.first(where: { $0.identifier?.rawValue == SettingsWindowScene.id })
     }
 }

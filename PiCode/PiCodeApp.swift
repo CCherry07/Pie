@@ -52,14 +52,15 @@ final class PiCodeAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
         if let controllerKey {
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                NSApp.activate()
-                if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
-                    if window.isMiniaturized { window.deminiaturize(nil) }
-                    window.makeKeyAndOrderFront(nil)
-                }
                 if let state = self.state {
+                    state.sceneRouter.showMainWindow()
                     state.handleNotificationSelection(controllerKey: controllerKey)
                 } else {
+                    NSApp.activate()
+                    if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
+                        if window.isMiniaturized { window.deminiaturize(nil) }
+                        window.makeKeyAndOrderFront(nil)
+                    }
                     self.pendingNotificationControllerKey = controllerKey
                 }
             }
@@ -123,7 +124,7 @@ struct PiCodeApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        Window("PiCode", id: MainWindowScene.id) {
             if let state {
                 RootView(state: state)
                     .frame(minWidth: 900, minHeight: 560)
@@ -133,18 +134,25 @@ struct PiCodeApp: App {
                 EmptyView()
             }
         }
-        // The content column draws its own header, so the window draws no title
-        // bar or toolbar above it: the content runs to the top of the window and
-        // the transcript's header is the only thing at the top.
-        .windowStyle(.hiddenTitleBar)
-        // The unified row places the traffic lights and the system sidebar
-        // toggle on the project title's vertical centre.
-        .windowToolbarStyle(.unifiedCompact)
+        .windowToolbarStyle(.unified)
         .commands {
             if let state {
                 PiCodeCommands(state: state)
             }
         }
+
+        Window("Settings", id: SettingsWindowScene.id) {
+            if let state {
+                SettingsView(state: state)
+                    .frame(minWidth: 740, idealWidth: 820, minHeight: 520, idealHeight: 600)
+                    .preferredColorScheme(state.preferences.appearance.colorScheme)
+                    .environment(\.locale, state.preferences.effectiveLocale)
+            } else {
+                EmptyView()
+            }
+        }
+        .windowToolbarStyle(.unified)
+        .windowResizability(.contentMinSize)
     }
 }
 

@@ -78,6 +78,14 @@ check_source "$SIDEBAR" 'onOpenPalette' \
     "the search icon raises the command palette"
 check_source "$SIDEBAR" 'SidebarHeader(state: state, onOpenPalette: onOpenPalette)' \
     "search sits in the sidebar's own header line"
+check_source "$SIDEBAR" 'SidebarFooterBar(state: state, onOpenSettings: onOpenSettings)' \
+    "compact sidebar footer bar is mounted via safeAreaInset"
+if grep -qF 'SidebarColumnBackground' "$SIDEBAR"; then
+    echo "  FAIL SidebarColumnBackground should be removed for native NavigationSplitView glass sidebar"
+    fail=1
+else
+    echo "  ok   sidebar uses native NavigationSplitView material (no SidebarColumnBackground)"
+fi
 check_source "$SIDEBAR" 'state.toggleCollapsed(project: project)' \
     "clicking a project folds its chats (no chevron to click)"
 check_source "$SIDEBAR" 'state.showsChats(of: project)' \

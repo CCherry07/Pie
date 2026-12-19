@@ -54,7 +54,6 @@ enum PreviewFixtures {
     static func makeAppState(
         language: AppLanguage = .simplifiedChinese,
         appearance: PreferencesStore.Appearance = .system,
-        isSettingsPresented: Bool = false,
         settingsTab: SettingsTab = .general,
         isInspectorVisible: Bool = false
     ) -> AppState {
@@ -258,7 +257,6 @@ enum PreviewFixtures {
                 pieSession2.controllerKey: secondaryController
             ]
         )
-        state.isSettingsPresented = isSettingsPresented
         state.settingsTab = settingsTab
         state.isInspectorVisible = isInspectorVisible
         return state

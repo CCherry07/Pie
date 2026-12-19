@@ -47,13 +47,9 @@ struct SessionHeaderMenu: View {
                 Label("Delete", huge: "delete-01")
             }
         } label: {
-            HugeIcon(name: "more-horizontal", size: AppRailMetrics.iconSize)
-                .frame(width: TitlebarIconButton.size, height: TitlebarIconButton.size)
-                .contentShape(Rectangle())
+            HugeIcon(name: "more-horizontal", size: 15)
         }
-        .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .fixedSize()
         .help("Chat actions")
         .accessibilityLabel("Chat actions")
     }

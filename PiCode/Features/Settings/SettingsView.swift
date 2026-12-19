@@ -23,7 +23,6 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(AppTheme.background)
         }
-        .onExitCommand { state.isSettingsPresented = false }
     }
 
     // MARK: - Left menu
@@ -51,7 +50,7 @@ struct SettingsView: View {
         }
         .frame(width: 256)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(AppTheme.sidebar)
+        .background(AppTheme.elevated)
     }
 
     private func settingsMenuRow(_ tab: SettingsTab) -> some View {
@@ -783,7 +782,6 @@ struct PayloadLogView: View {
     PreviewHost(
         state: PreviewFixtures.makeAppState(
             language: .simplifiedChinese,
-            isSettingsPresented: true,
             settingsTab: .general
         )
     ) { state in
@@ -796,7 +794,6 @@ struct PayloadLogView: View {
     PreviewHost(
         state: PreviewFixtures.makeAppState(
             language: .english,
-            isSettingsPresented: true,
             settingsTab: .general
         )
     ) { state in
