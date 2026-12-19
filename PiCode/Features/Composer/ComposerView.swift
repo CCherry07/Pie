@@ -503,9 +503,9 @@ struct ComposerView: View {
             } label: {
                 HugeIcon(name: "arrow-up-01")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(canSend ? 1 : 0.55))
+                    .foregroundStyle(canSend ? Color.white : Color.primary)
                     .frame(width: 28, height: 28)
-                    .background(Circle().fill(Color.accentColor.opacity(canSend ? 1 : 0.4)))
+                    .background(Circle().fill(canSend ? Color.accentColor : AppTheme.composerSendDisabledFill))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)

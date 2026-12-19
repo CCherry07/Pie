@@ -49,6 +49,7 @@ struct ConversationMessageRow: View, @MainActor Equatable {
                 hover.responseID = responseHoverID
             } else if hover.responseID == responseHoverID {
                 hover.responseID = nil
+                hover.actionID = nil
             }
         }
     }
@@ -81,8 +82,14 @@ private struct TranscriptResponseFooter: View {
                         HugeIcon(name: "copy-01")
                             .font(.system(size: 13))
                     }
-                    .foregroundStyle(hover.actionID == copyActionID ? Color.white : Color.secondary)
-                    .onHover { hover.actionID = $0 ? copyActionID : nil }
+                    .foregroundStyle(hover.actionID == copyActionID ? Color.primary : Color.secondary)
+                    .onHover { hovering in
+                        if hovering {
+                            hover.actionID = copyActionID
+                        } else if hover.actionID == copyActionID {
+                            hover.actionID = nil
+                        }
+                    }
                     .help("Copy")
                     .accessibilityLabel("Copy")
 
@@ -96,8 +103,14 @@ private struct TranscriptResponseFooter: View {
                             HugeIcon(name: "git-branch")
                                 .font(.system(size: 13))
                         }
-                        .foregroundStyle(hover.actionID == branchActionID ? Color.white : Color.secondary)
-                        .onHover { hover.actionID = $0 ? branchActionID : nil }
+                        .foregroundStyle(hover.actionID == branchActionID ? Color.primary : Color.secondary)
+                        .onHover { hovering in
+                            if hovering {
+                                hover.actionID = branchActionID
+                            } else if hover.actionID == branchActionID {
+                                hover.actionID = nil
+                            }
+                        }
                         .help("Start a new Pi branch from this response")
                         .accessibilityLabel("Branch from response")
                         .disabled(controller.runtime.isBusy || controller.isChangingBranch)

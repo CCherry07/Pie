@@ -52,6 +52,15 @@ enum AppTheme {
             : NSColor(white: 0, alpha: 0.07)
     })
 
+    /// The composer's disabled send circle: soft neutral pill calibrated for
+    /// macOS's `.disabled(true)` dimming so the glyph stays legible in both
+    /// light and dark appearances.
+    static let composerSendDisabledFill = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.22)
+            : NSColor(white: 0, alpha: 0.20)
+    })
+
     /// The emphasised pill button: white on dark, near-black on light.
     static let prominentPillFill = adaptive(dark: 0xFFFFFF, light: NSColor(white: 0.1, alpha: 1))
     static let prominentPillText = adaptive(dark: 0x111111, light: NSColor(white: 1, alpha: 1))

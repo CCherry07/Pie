@@ -195,8 +195,14 @@ struct TranscriptRowView: View {
                             HugeIcon(name: "copy-01")
                                 .font(.system(size: 13))
                         }
-                        .foregroundStyle(hoveredAction == "copy" ? Color.white : Color.secondary)
-                        .onHover { hoveredAction = $0 ? "copy" : nil }
+                        .foregroundStyle(hoveredAction == "copy" ? Color.primary : Color.secondary)
+                        .onHover { hovering in
+                            if hovering {
+                                hoveredAction = "copy"
+                            } else if hoveredAction == "copy" {
+                                hoveredAction = nil
+                            }
+                        }
                         .help("Copy message")
                         .accessibilityLabel("Copy message")
 
@@ -207,8 +213,14 @@ struct TranscriptRowView: View {
                                 HugeIcon(name: "edit-02")
                                     .font(.system(size: 13))
                             }
-                            .foregroundStyle(hoveredAction == "edit" ? Color.white : Color.secondary)
-                            .onHover { hoveredAction = $0 ? "edit" : nil }
+                            .foregroundStyle(hoveredAction == "edit" ? Color.primary : Color.secondary)
+                            .onHover { hovering in
+                                if hovering {
+                                    hoveredAction = "edit"
+                                } else if hoveredAction == "edit" {
+                                    hoveredAction = nil
+                                }
+                            }
                             .help("Edit this message and send it as a new branch")
                             .accessibilityLabel("Edit message")
                             .disabled(controller.runtime.isBusy || controller.isChangingBranch)
@@ -225,7 +237,12 @@ struct TranscriptRowView: View {
         .frame(maxWidth: .infinity, alignment: .trailing)
         .opacity(item.isStreaming ? 0.75 : 1)
         .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
+        .onHover { hovering in
+            isHovering = hovering
+            if !hovering {
+                hoveredAction = nil
+            }
+        }
         .contextMenu {
             Button("Copy Message") { WorkspaceLauncher.copyToPasteboard(item.text) }
             if item.forkEntryId != nil {
