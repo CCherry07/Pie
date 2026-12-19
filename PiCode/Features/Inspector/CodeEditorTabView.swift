@@ -106,6 +106,7 @@ struct CodeEditorTabView: View {
         let canInteractWithSave = buffer != nil && !isReadOnly
 
         return HStack(spacing: 8) {
+            FileTypeIcon(path: canonicalPath, size: 14)
             Text(verbatim: relativeDisplayPath)
                 .font(Typography.inspectorCode)
                 .foregroundStyle(.secondary)

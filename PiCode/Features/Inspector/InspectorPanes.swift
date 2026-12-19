@@ -188,10 +188,14 @@ struct FileTreeRow: View {
                 }
             } label: {
                 HStack(spacing: 5) {
-                    HugeIcon(name: icon)
-                        .imageScale(.small)
-                        .foregroundStyle(node.isDirectory ? Color.accentColor : Color.secondary)
-                        .frame(width: 14)
+                    if node.isDirectory {
+                        HugeIcon(name: expanded.contains(node.path) ? "folder-open" : "folder-02", size: 14)
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 15)
+                    } else {
+                        FileTypeIcon(path: node.path, size: 14)
+                            .frame(width: 15)
+                    }
                     Text(node.name)
                         .font(.callout)
                         .lineLimit(1)
@@ -225,13 +229,6 @@ struct FileTreeRow: View {
             }
         }
         .onAppear { syncExpansion() }
-    }
-
-    private var icon: String {
-        if node.isDirectory {
-            return expanded.contains(node.path) ? "folder-open" : "folder-02"
-        }
-        return node.path.hasSuffix(".swift") ? "swift" : "doc.text"
     }
 
     private func toggle() {
@@ -580,19 +577,55 @@ struct ContextPane: View {
 
     private var modelSection: some View {
         InspectorSection(title: "Model", systemImage: "cpu") {
-            Menu {
-                ForEach(controller.availableModels) { model in
-                    Button("\(model.provider)/\(model.id)") {
-                        Task { await controller.setModel(model) }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Model")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                if controller.availableModels.isEmpty {
+                    Text(verbatim: controller.model?.displayName ?? L10n.string("default"))
+                        .font(.caption)
+                        .multilineTextAlignment(.trailing)
+                        .textSelection(.enabled)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else {
+                    Menu {
+                        ForEach(controller.availableModels) { model in
+                            Button {
+                                Task { await controller.setModel(model) }
+                            } label: {
+                                if model.qualifiedID == controller.model?.qualifiedID {
+                                    Label {
+                                        Text(verbatim: "\(model.provider)/\(model.id)")
+                                    } icon: {
+                                        Image(systemName: "checkmark")
+                                    }
+                                } else {
+                                    Text(verbatim: "\(model.provider)/\(model.id)")
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(verbatim: controller.model?.displayName ?? L10n.string("default"))
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            HugeIcon(name: "arrow-down-01", size: 10)
+                                .foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
                     }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
                 }
-            } label: {
-                KeyValueRow(key: "Model", value: controller.model?.displayName ?? L10n.string("default"))
             }
-            .menuStyle(.borderlessButton)
             KeyValueRow(key: "Provider", value: controller.model?.provider ?? "—")
             KeyValueRow(key: "Thinking", value: controller.thinkingLevel?.localizedReasoningEffort ?? "—")
-            if let window = controller.model?.contextWindow {
+            if let window = controller.resolvedContextWindow {
                 KeyValueRow(key: "Context window", value: L10n.string("\(Format.tokens(window)) tokens"))
             }
         }
@@ -600,14 +633,20 @@ struct ContextPane: View {
 
     private var usageSection: some View {
         InspectorSection(title: "Usage", systemImage: "chart-01") {
+            let budgetSnapshot = controller.contextBudgetSnapshot
+            if let budgetSnapshot {
+                ContextBudgetInspectorView(snapshot: budgetSnapshot)
+            }
             if let stats = controller.stats {
-                if let usage = stats.contextUsage {
-                    ContextUsageBar(usage: usage)
+                if budgetSnapshot != nil {
+                    Divider()
+                        .opacity(0.6)
+                        .padding(.vertical, 2)
                 }
                 // These counters come from `get_session_stats` and cover the whole
                 // session history — every branch, including messages that were
-                // compacted away. `contextUsage` above is the live context window,
-                // the only number that reflects what the model sees right now.
+                // compacted away. The budget view above is the live context window,
+                // reflecting what the model sees right now.
                 Text("Session totals")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -615,12 +654,15 @@ struct ContextPane: View {
                 KeyValueRow(key: "Output", value: Format.tokens(stats.tokens.output))
                 KeyValueRow(key: "Cache read", value: Format.tokens(stats.tokens.cacheRead))
                 KeyValueRow(key: "Cache write", value: Format.tokens(stats.tokens.cacheWrite))
+                if let cacheHit = budgetSnapshot?.sessionSummary?.cacheHitPercent {
+                    KeyValueRow(key: "Cache hit", value: "\(cacheHit)%")
+                }
                 KeyValueRow(key: "Cost", value: stats.cost.currencyString)
                 Text("Totals include compacted history and abandoned branches.")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else {
+            } else if budgetSnapshot == nil {
                 Text("Pi has not reported usage yet.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -697,6 +739,10 @@ struct ContextPane: View {
                 get: { controller.state?.autoRetryEnabled ?? true },
                 set: { value in Task { await controller.setAutoRetry(value) } }
             ))
+            Text("Applies to this session and saves as the default for new sessions.")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .toggleStyle(.switch)
         .controlSize(.small)
@@ -773,37 +819,5 @@ struct KeyValueRow: View {
                 .lineLimit(3)
                 .truncationMode(.middle)
         }
-    }
-}
-
-struct ContextUsageBar: View {
-    var usage: PiContextUsage
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Context")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                Text(label)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            ProgressView(value: fraction)
-                .tint(fraction > 0.85 ? .red : (fraction > 0.6 ? .orange : .accentColor))
-        }
-    }
-
-    private var fraction: Double {
-        min(max((usage.percent ?? 0) / 100, 0), 1)
-    }
-
-    private var label: String {
-        var parts: [String] = []
-        if let tokens = usage.tokens { parts.append(Format.tokens(tokens)) }
-        if let window = usage.contextWindow { parts.append(L10n.string("of \(Format.tokens(window))")) }
-        if let percent = usage.percent { parts.append("(\(Int(percent.rounded()))%)") }
-        return parts.joined(separator: " ")
     }
 }

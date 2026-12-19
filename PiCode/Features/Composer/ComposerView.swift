@@ -343,9 +343,7 @@ struct ComposerView: View {
             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
         } else {
             HStack(spacing: 6) {
-                HugeIcon(name: attachment.systemImage)
-                    .imageScale(.small)
-                    .foregroundStyle(.secondary)
+                FileTypeIcon(path: attachment.fileName, size: 15)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(attachment.fileName)
                         .font(.caption)
@@ -929,6 +927,7 @@ struct ComposerSuggestion: Identifiable, Equatable {
     var subtitle: String?
     var insertion: String
     var systemImage: String
+    var filePath: String? = nil
 
     init(command: PiCommand) {
         id = "command-\(command.name)"
@@ -937,6 +936,7 @@ struct ComposerSuggestion: Identifiable, Equatable {
         subtitle = command.description.isEmpty ? command.sourceLabel : command.description
         insertion = command.invocation + " "
         systemImage = command.source == .skill ? "magic-wand-01" : "slash"
+        filePath = nil
     }
 
     init?(node: FileNode, root: String) {
@@ -948,6 +948,7 @@ struct ComposerSuggestion: Identifiable, Equatable {
         subtitle = node.byteSize > 0 ? ByteCountFormatter.string(fromByteCount: Int64(node.byteSize), countStyle: .file) : nil
         insertion = "@" + relative + " "
         systemImage = "note-01"
+        filePath = node.path
     }
 }
 
@@ -965,10 +966,15 @@ struct ComposerSuggestionList: View {
                     onSelect(suggestion)
                 } label: {
                     HStack(spacing: 8) {
-                        HugeIcon(name: suggestion.systemImage)
-                            .imageScale(.small)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 16)
+                        if let filePath = suggestion.filePath {
+                            FileTypeIcon(path: filePath, size: 15)
+                                .frame(width: 16)
+                        } else {
+                            HugeIcon(name: suggestion.systemImage)
+                                .imageScale(.small)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 16)
+                        }
                         Text(suggestion.title)
                             .font(.callout.monospaced())
                             .lineLimit(1)

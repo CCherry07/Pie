@@ -57,6 +57,7 @@ struct Stage2CoreTest {
         testMarkdownFileLinkPreprocessor()
         testDraftStorePreservingAttachments()
         testContextBudgetSnapshot()
+        testFileIconResolver()
 
         if failures > 0 {
             print("FAILED: \(failures) failure(s) out of \(assertions) assertion(s)")
@@ -1076,5 +1077,114 @@ struct Stage2CoreTest {
         expectEqual(ContextBudgetSnapshot.formatCompactTokens(1_048_576), "1.0M", "1M formats cleanly with M")
         expectEqual(ContextBudgetSnapshot.formatPercent(0.1), "0.1%", "Percent formats single decimal")
         expectEqual(ContextBudgetSnapshot.formatPercent(100.0), "100%", "100% drops redundant .0")
+
+        // 8. Fresh session with zero measured tokens but non-zero live baseline budget
+        let freshWithBaselineStats = PiSessionStats(json: .object([
+            "contextUsage": .object([
+                "tokens": .number(0),
+                "contextWindow": .number(1_048_576),
+                "percent": .number(0.0),
+            ]),
+            "contextBudget": .object([
+                "request": .object([
+                    "model": .string("claude-sonnet-4-5"),
+                    "estimatedTokens": .number(17_000),
+                    "categories": .array([
+                        .object(["category": .string("systemPrompt"), "tokens": .number(1_100), "items": .array([])]),
+                        .object(["category": .string("systemTools"), "tokens": .number(3_900), "items": .array([])]),
+                        .object(["category": .string("skills"), "tokens": .number(12_000), "items": .array([])]),
+                        .object(["category": .string("messages"), "tokens": .number(0), "items": .array([])]),
+                    ]),
+                    "undeclaredMcpTools": .array([]),
+                ]),
+                "contextWindow": .number(1_048_576),
+                "reserveTokens": .number(0),
+                "freeTokens": .number(1_031_576),
+            ]),
+        ]))
+        let freshBaseline = ContextBudgetSnapshot.resolve(stats: freshWithBaselineStats, modelContextWindow: nil)
+        expectEqual(freshBaseline?.usedTokens, 17_000, "Fresh session headline reflects live baseline prompt+tools+skills tokens instead of 0")
+        expectEqual(freshBaseline?.roundedPercent, 2, "Fresh session baseline 17k / 1.05M rounds to 2%")
+        expectEqual(
+            freshBaseline?.segments.map(\.kind),
+            [.systemPrompt, .tools, .skills, .freeSpace],
+            "Fresh session with baseline budget shows systemPrompt, tools, skills, freeSpace"
+        )
+
+        // 9. Measured tokens reconcile Messages so category rows sum cleanly to headline usage
+        let reconciledStats = PiSessionStats(json: .object([
+            "contextUsage": .object([
+                "tokens": .number(54_000),
+                "contextWindow": .number(1_048_576),
+                "percent": .number(5.15),
+            ]),
+            "contextBudget": .object([
+                "request": .object([
+                    "model": .string("claude-sonnet-4-5"),
+                    "estimatedTokens": .number(49_000),
+                    "categories": .array([
+                        .object(["category": .string("systemPrompt"), "tokens": .number(1_100), "items": .array([])]),
+                        .object(["category": .string("systemTools"), "tokens": .number(3_900), "items": .array([])]),
+                        .object(["category": .string("skills"), "tokens": .number(12_000), "items": .array([])]),
+                        .object(["category": .string("messages"), "tokens": .number(32_000), "items": .array([])]),
+                    ]),
+                    "undeclaredMcpTools": .array([]),
+                ]),
+                "contextWindow": .number(1_048_576),
+                "reserveTokens": .number(0),
+                "freeTokens": .number(999_576),
+            ]),
+        ]))
+        let reconciled = ContextBudgetSnapshot.resolve(stats: reconciledStats, modelContextWindow: nil)
+        expectEqual(
+            reconciled?.segments.first(where: { $0.kind == .messages })?.tokens,
+            37_000,
+            "Messages reconciles to measuredTokens - staticTokens (54k - 17k = 37k)"
+        )
+        expectEqual(
+            reconciled?.segments.first(where: { $0.kind == .freeSpace })?.tokens,
+            1_048_576 - 54_000,
+            "Free space stays consistent with reconciled total"
+        )
+    }
+
+    // 13. Material Icon Theme file icon resolver & catalog integrity
+    @MainActor private static func testFileIconResolver() {
+        expectEqual(FileIconResolver.iconName(for: "PiCode/App/AppState.swift"), "swift", "Swift source maps to swift")
+        expectEqual(FileIconResolver.iconName(for: "crates/pi-rpc/src/rpc.rs"), "rust", "Rust source maps to rust")
+        expectEqual(FileIconResolver.iconName(for: "Cargo.toml"), "toml", "Cargo.toml maps to toml")
+        expectEqual(FileIconResolver.iconName(for: "Cargo.lock"), "lock", "Cargo.lock maps to lock")
+        expectEqual(FileIconResolver.iconName(for: "src/index.ts"), "typescript", "TypeScript maps to typescript")
+        expectEqual(FileIconResolver.iconName(for: "src/types.d.ts"), "typescript-def", "Declaration files map to typescript-def")
+        expectEqual(FileIconResolver.iconName(for: "src/Button.tsx"), "react_ts", "TSX maps to react_ts")
+        expectEqual(FileIconResolver.iconName(for: "src/Button.test.tsx"), "test-jsx", "TSX test maps to test-jsx")
+        expectEqual(FileIconResolver.iconName(for: "src/App.test.ts"), "test-ts", "TS test maps to test-ts")
+        expectEqual(FileIconResolver.iconName(for: "src/App.vue"), "vue", "Vue maps to vue")
+        expectEqual(FileIconResolver.iconName(for: "package.json"), "nodejs", "package.json maps to nodejs")
+        expectEqual(FileIconResolver.iconName(for: "tsconfig.build.json"), "tsconfig", "tsconfig variant maps to tsconfig")
+        expectEqual(FileIconResolver.iconName(for: "AGENTS.md"), "agent", "AGENTS.md maps to agent")
+        expectEqual(FileIconResolver.iconName(for: "CLAUDE.md"), "claude", "CLAUDE.md maps to claude")
+        expectEqual(FileIconResolver.iconName(for: "README.md"), "readme", "README.md maps to readme")
+        expectEqual(FileIconResolver.iconName(for: "PiCode/Localizable.xcstrings"), "i18n", "xcstrings maps to i18n")
+        expectEqual(FileIconResolver.iconName(for: ".github/workflows/ci.yml"), "github-actions-workflow", "GitHub Actions workflow maps to github-actions-workflow")
+        expectEqual(FileIconResolver.iconName(for: ".env.local"), "tune", ".env.local maps to tune")
+        expectEqual(FileIconResolver.iconName(for: "Dockerfile.prod"), "docker", "Dockerfile variant maps to docker")
+        expectEqual(FileIconResolver.iconName(for: "pi-napi.darwin-arm64.node"), "hex", "Native node binary maps to hex")
+        expectEqual(FileIconResolver.iconName(for: "scripts/build.sh"), "console", "Shell script maps to console")
+        expectEqual(FileIconResolver.iconName(for: "unknown.foobarxyz"), "file", "Unknown extension falls back to file")
+        expectEqual(FileIconResolver.iconName(for: ""), "file", "Empty path falls back to file")
+
+        // Verify every referenced icon actually exists in Assets.xcassets/FileIcons
+        let fileIconsDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("PiCode/Assets.xcassets/FileIcons", isDirectory: true)
+        if FileManager.default.fileExists(atPath: fileIconsDir.path) {
+            for iconName in FileIconResolver.allReferencedIconNames.sorted() {
+                let imageset = fileIconsDir.appendingPathComponent("\(iconName).imageset/Contents.json")
+                expect(
+                    FileManager.default.fileExists(atPath: imageset.path),
+                    "Bundled Material Icon Theme imageset must exist for '\(iconName)'"
+                )
+            }
+        }
     }
 }

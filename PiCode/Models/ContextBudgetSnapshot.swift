@@ -107,14 +107,15 @@ struct ContextBudgetSnapshot: Equatable, Sendable {
             return nil
         }
 
+        let measuredTokens = positive(usage?.tokens)
         let usedTokens: Int = {
-            if let reported = usage?.tokens { return max(0, reported) }
-            if let estimated = budget?.request.estimatedTokens { return max(0, estimated) }
-            return 0
+            if let measuredTokens { return measuredTokens }
+            if let estimated = budget?.request.estimatedTokens, estimated > 0 { return estimated }
+            return max(0, usage?.tokens ?? 0)
         }()
 
         let percent: Double = {
-            if let raw = usage?.percent, raw.isFinite {
+            if measuredTokens != nil, let raw = usage?.percent, raw.isFinite {
                 return min(max(raw, 0), 100)
             }
             return Self.percentage(tokens: usedTokens, window: window)
@@ -127,7 +128,11 @@ struct ContextBudgetSnapshot: Equatable, Sendable {
         if let budget {
             hasCategoryBreakdown = true
             undeclaredMcpToolCount = budget.request.undeclaredMcpTools.count
-            segments = buildBreakdownSegments(budget: budget, window: window)
+            segments = buildBreakdownSegments(
+                budget: budget,
+                measuredTokens: measuredTokens,
+                window: window
+            )
         } else {
             hasCategoryBreakdown = false
             undeclaredMcpToolCount = 0
@@ -280,6 +285,7 @@ struct ContextBudgetSnapshot: Equatable, Sendable {
 
     private static func buildBreakdownSegments(
         budget: PiContextBudget,
+        measuredTokens: Int?,
         window: Int
     ) -> [ContextBudgetSegment] {
         func usage(for category: PiContextCategory) -> (tokens: Int, itemCount: Int) {
@@ -294,7 +300,20 @@ struct ContextBudgetSnapshot: Equatable, Sendable {
         let mcp = usage(for: .mcpTools)
         let skills = usage(for: .skills)
         let memory = usage(for: .memoryFiles)
-        let messages = usage(for: .messages)
+        let estimatedMessages = usage(for: .messages)
+
+        let staticTokens = sys.tokens + sysTools.tokens + mcp.tokens + skills.tokens + memory.tokens
+        let reconciledMessagesTokens: Int
+        let reconciledTotalTokens: Int
+        if let measuredTokens, measuredTokens > staticTokens {
+            // Reconcile Messages against provider-measured context tokens (mirroring
+            // pi-plugin-starline) so the category rows sum cleanly to the headline usage.
+            reconciledMessagesTokens = measuredTokens - staticTokens
+            reconciledTotalTokens = measuredTokens
+        } else {
+            reconciledMessagesTokens = estimatedMessages.tokens
+            reconciledTotalTokens = staticTokens + estimatedMessages.tokens
+        }
 
         var result: [ContextBudgetSegment] = []
 
@@ -338,12 +357,12 @@ struct ContextBudgetSnapshot: Equatable, Sendable {
                 itemCount: memory.itemCount
             ))
         }
-        if messages.tokens > 0 {
+        if reconciledMessagesTokens > 0 {
             result.append(ContextBudgetSegment(
                 kind: .messages,
-                tokens: messages.tokens,
-                percent: percentage(tokens: messages.tokens, window: window),
-                itemCount: messages.itemCount
+                tokens: reconciledMessagesTokens,
+                percent: percentage(tokens: reconciledMessagesTokens, window: window),
+                itemCount: estimatedMessages.itemCount
             ))
         }
         if budget.reserveTokens > 0 {
@@ -354,8 +373,13 @@ struct ContextBudgetSnapshot: Equatable, Sendable {
             ))
         }
 
-        let freeTokens = budget.freeTokens
-            ?? max(0, window - budget.request.estimatedTokens - budget.reserveTokens)
+        let freeTokens: Int
+        if let measuredTokens, measuredTokens > staticTokens {
+            freeTokens = max(0, window - reconciledTotalTokens - budget.reserveTokens)
+        } else {
+            freeTokens = budget.freeTokens
+                ?? max(0, window - reconciledTotalTokens - budget.reserveTokens)
+        }
         result.append(ContextBudgetSegment(
             kind: .freeSpace,
             tokens: freeTokens,

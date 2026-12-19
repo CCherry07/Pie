@@ -211,7 +211,7 @@ private struct ComposerContextBudgetPopover: View {
     private var waffleGrid: some View {
         LazyVGrid(columns: Self.gridColumns, spacing: 3) {
             ForEach(Array(snapshot.gridCells.enumerated()), id: \.offset) { _, kind in
-                segmentGlyph(for: kind, size: kind == .freeSpace ? 9.5 : 10)
+                ContextBudgetSegmentGlyph(kind: kind, size: kind == .freeSpace ? 9.5 : 10)
                     .frame(width: 11, height: 11)
                     .opacity(cellOpacity(for: kind))
             }
@@ -229,47 +229,10 @@ private struct ComposerContextBudgetPopover: View {
     // MARK: Breakdown Table
 
     private var breakdownList: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(snapshot.segments) { segment in
-                HStack(spacing: 6) {
-                    segmentGlyph(for: segment.kind, size: segment.kind == .freeSpace ? 10 : 10.5)
-                        .frame(width: 12, height: 12)
-
-                    Text(label(for: segment.kind))
-                        .font(.system(size: 11.5, weight: segment.kind == .freeSpace ? .regular : .medium))
-                        .foregroundStyle(segment.kind == .freeSpace || segment.kind == .reserve ? .secondary : .primary)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 6)
-
-                    Text(verbatim: ContextBudgetSnapshot.formatCompactTokens(segment.tokens))
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(segment.kind == .freeSpace ? .secondary : .primary)
-                        .lineLimit(1)
-
-                    Text(verbatim: ContextBudgetSnapshot.formatPercent(segment.percent))
-                        .font(.system(size: 11, weight: .regular, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 40, alignment: .trailing)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(hoveredKind == segment.kind ? AppTheme.sidebarRowHighlight : .clear)
-                )
-                .contentShape(Rectangle())
-                .onHover { hovering in
-                    if hovering {
-                        hoveredKind = segment.kind
-                    } else if hoveredKind == segment.kind {
-                        hoveredKind = nil
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        ContextBudgetBreakdownList(
+            segments: snapshot.segments,
+            hoveredKind: $hoveredKind
+        )
     }
 
     // MARK: Footer
@@ -322,77 +285,6 @@ private struct ComposerContextBudgetPopover: View {
     // MARK: Visual Tokens
 
     private var headerPercentTint: Color {
-        if snapshot.isCritical { return .red }
-        if snapshot.isWarning { return .orange }
-        return ContextBudgetPalette.messages
-    }
-
-    @ViewBuilder
-    private func segmentGlyph(for kind: ContextBudgetSegmentKind, size: CGFloat) -> some View {
-        Image(systemName: symbolName(for: kind))
-            .font(.system(size: size, weight: kind == .freeSpace ? .light : .regular))
-            .foregroundStyle(color(for: kind))
-    }
-
-    private func symbolName(for kind: ContextBudgetSegmentKind) -> String {
-        switch kind {
-        case .systemPrompt: return "gearshape.fill"
-        case .tools: return "wrench.fill"
-        case .mcpTools: return "cube.fill"
-        case .skills: return "puzzlepiece.extension.fill"
-        case .memoryFiles: return "doc.text.fill"
-        case .messages: return "bubble.left.fill"
-        case .used: return "circle.fill"
-        case .reserve: return "circle.dashed"
-        case .freeSpace: return "circle"
-        }
-    }
-
-    private func color(for kind: ContextBudgetSegmentKind) -> Color {
-        switch kind {
-        case .systemPrompt: return ContextBudgetPalette.systemPrompt
-        case .tools: return ContextBudgetPalette.tools
-        case .mcpTools: return ContextBudgetPalette.mcpTools
-        case .skills: return ContextBudgetPalette.skills
-        case .memoryFiles: return ContextBudgetPalette.memoryFiles
-        case .messages: return ContextBudgetPalette.messages
-        case .used: return ContextBudgetPalette.used
-        case .reserve: return ContextBudgetPalette.reserve
-        case .freeSpace: return ContextBudgetPalette.freeSpace
-        }
-    }
-
-    private func label(for kind: ContextBudgetSegmentKind) -> LocalizedStringKey {
-        switch kind {
-        case .systemPrompt: return "System prompt"
-        case .tools: return "Tools"
-        case .mcpTools: return "MCP tools"
-        case .skills: return "Skills"
-        case .memoryFiles: return "Memory files"
-        case .messages: return "Messages"
-        case .used: return "Context used"
-        case .reserve: return "Autocompact buffer"
-        case .freeSpace: return "Free space"
-        }
-    }
-}
-
-private enum ContextBudgetPalette {
-    static let systemPrompt = adaptive(dark: 0x9CA3AF, light: 0x6B7280)
-    static let tools = adaptive(dark: 0x8BA3C7, light: 0x4A6B99)
-    static let mcpTools = adaptive(dark: 0x62B6A5, light: 0x2B7F6E)
-    static let skills = adaptive(dark: 0xE6AD6E, light: 0xC67A2C)
-    static let memoryFiles = adaptive(dark: 0xA894DE, light: 0x6D52B5)
-    static let messages = adaptive(dark: 0xE59A73, light: 0xC8663B)
-    static let used = adaptive(dark: 0xDFA06F, light: 0xBD6D32)
-    static let reserve = adaptive(dark: 0x737882, light: 0x8A909B)
-    static let freeSpace = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(white: 1, alpha: 0.22)
-            : NSColor(white: 0, alpha: 0.20)
-    })
-
-    private static func adaptive(dark: UInt32, light: UInt32) -> Color {
-        AppTheme.adaptive(dark: dark, light: NSColor(rgb: light))
+        ContextBudgetPalette.headlineTint(for: snapshot)
     }
 }

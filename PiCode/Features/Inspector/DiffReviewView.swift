@@ -146,6 +146,7 @@ struct DiffReviewView: View {
 
     private var headerRow: some View {
         HStack(spacing: 8) {
+            FileTypeIcon(path: absolutePath, size: 14)
             Text(verbatim: normalizedPath)
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)

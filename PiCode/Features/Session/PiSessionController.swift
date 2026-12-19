@@ -1045,6 +1045,7 @@ final class PiSessionController {
         do {
             try await request(.setAutoCompaction(enabled: enabled))
             await refreshState()
+            await refreshStats()
             record(
                 kind: .sessionChange,
                 title: enabled ? L10n.string("Auto-compaction enabled") : L10n.string("Auto-compaction disabled")

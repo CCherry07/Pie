@@ -467,9 +467,6 @@
         }
       }
     },
-    "%@/%@" : {
-      "shouldTranslate" : false
-    },
     "%@/mo" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1259,6 +1256,22 @@
         }
       }
     },
+    "Applies to this session and saves as the default for new sessions." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Applies to this session and saves as the default for new sessions."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即对当前会话生效，并保存为新会话的全局默认配置。"
+          }
+        }
+      }
+    },
     "Arguments" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1559,6 +1572,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "缓存 %lld%%"
+          }
+        }
+      }
+    },
+    "Cache hit" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cache hit"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缓存命中率"
           }
         }
       }
@@ -5890,6 +5919,7 @@
       }
     },
     "of %@" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {

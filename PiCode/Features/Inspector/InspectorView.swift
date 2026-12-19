@@ -236,6 +236,7 @@ struct InspectorTabBar: View {
                                     subtitleTag: tabSubtitleTag(tab),
                                     tooltip: tabTooltip(tab),
                                     systemImage: tabIcon(tab),
+                                    fileIconPath: tabFileIconPath(tab),
                                     canReveal: absolutePath(for: tab) != nil,
                                     onSelect: { state.openInspectorTab(tab, line: nil) },
                                     onClose: { state.closeInspectorTab(tab) },
@@ -374,6 +375,14 @@ struct InspectorTabBar: View {
         }
     }
 
+    private func tabFileIconPath(_ tab: InspectorTab) -> String? {
+        switch tab {
+        case .file(let path): return path
+        case .diff(let path, _): return path
+        case .changes, .context, .tool: return nil
+        }
+    }
+
     private func absolutePath(for tab: InspectorTab) -> String? {
         switch tab {
         case .file(let path):
@@ -398,6 +407,7 @@ private struct InspectorDynamicTabChip: View {
     var subtitleTag: String?
     var tooltip: String
     var systemImage: String
+    var fileIconPath: String?
     var canReveal: Bool
     var onSelect: () -> Void
     var onClose: () -> Void
@@ -411,8 +421,12 @@ private struct InspectorDynamicTabChip: View {
         HStack(spacing: 5) {
             Button(action: onSelect) {
                 HStack(spacing: 5) {
-                    HugeIcon(name: systemImage, size: 12)
-                        .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                    if let fileIconPath {
+                        FileTypeIcon(path: fileIconPath, size: 14)
+                    } else {
+                        HugeIcon(name: systemImage, size: 12)
+                            .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                    }
                     Text(verbatim: title)
                         .font(.system(size: 12, weight: isActive ? .medium : .regular))
                         .lineLimit(1)
@@ -917,11 +931,12 @@ struct ChangeRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Button(action: onOpenDiff) {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     Text(change.status.rawValue)
                         .font(.caption.monospaced().weight(.semibold))
                         .foregroundStyle(statusColor)
-                        .frame(width: 20)
+                        .frame(width: 14)
+                    FileTypeIcon(path: change.path, size: 15)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(fileName)
                             .font(.callout)
