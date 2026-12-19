@@ -146,9 +146,12 @@ enum InspectorArtifactRendering {
             || line == "\\ No newline at end of file"
     }
 
+    private static let hunkHeaderExpression = try? NSRegularExpression(
+        pattern: #"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@"#
+    )
+
     private static func hunkStarts(_ line: String) -> (old: Int?, new: Int?) {
-        let pattern = #"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@"#
-        guard let expression = try? NSRegularExpression(pattern: pattern),
+        guard let expression = hunkHeaderExpression,
               let match = expression.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
               let oldRange = Range(match.range(at: 1), in: line),
               let newRange = Range(match.range(at: 2), in: line) else { return (nil, nil) }

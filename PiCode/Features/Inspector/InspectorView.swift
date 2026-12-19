@@ -78,7 +78,7 @@ struct InspectorView: View {
                 state: state,
                 wrapsText: $wrapsText
             )
-            .id("\(path)::\(source.rawValue)")
+            .id("\(ObjectIdentifier(controller))::\(path)::\(source.rawValue)")
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .tool(let itemId):
             VStack(spacing: 0) {

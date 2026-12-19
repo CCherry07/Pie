@@ -298,6 +298,40 @@ struct Stage2CoreTest {
         )
         expect(stagedPartition.anchored.isEmpty, "Working tree comment must not anchor in staged view")
         expect(stagedPartition.stale.isEmpty, "Working tree comment must not appear stale in staged view")
+
+        // Shifted context line must move to stale so it matches commentAnchor(for:) (newLine ?? oldLine)
+        let contextComment = DiffReviewComment(
+            filePath: "Foo.swift",
+            source: .workingTree,
+            side: .context,
+            lineNumber: 10,
+            linePreview: "let unchanged = true",
+            body: "Check shifted context"
+        )
+        let shiftedLines: [GitDiffLine] = [
+            GitDiffLine(id: 0, kind: .context, text: "let unchanged = true", oldLine: 10, newLine: 11)
+        ]
+        let shiftedPartition = DiffCommentFormatter.partition(
+            comments: [contextComment],
+            diffLines: shiftedLines,
+            filePath: "Foo.swift",
+            source: .workingTree
+        )
+        expect(shiftedPartition.anchored.isEmpty, "Shifted context comment must not stay anchored by oldLine alone")
+        expectEqual(shiftedPartition.stale, [contextComment], "Shifted context comment must surface in stale")
+
+        // Context line with nil newLine still falls back to oldLine
+        let oldOnlyLines: [GitDiffLine] = [
+            GitDiffLine(id: 0, kind: .context, text: "let unchanged = true", oldLine: 10, newLine: nil)
+        ]
+        let oldOnlyPartition = DiffCommentFormatter.partition(
+            comments: [contextComment],
+            diffLines: oldOnlyLines,
+            filePath: "Foo.swift",
+            source: .workingTree
+        )
+        expectEqual(oldOnlyPartition.anchored, [contextComment], "Context comment falls back to oldLine when newLine is nil")
+        expect(oldOnlyPartition.stale.isEmpty, "Context comment matching fallback oldLine is not stale")
     }
 
     // 5. DiffCommentFormatter.format

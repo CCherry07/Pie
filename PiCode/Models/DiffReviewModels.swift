@@ -250,7 +250,7 @@ enum DiffCommentFormatter {
             case .new:
                 return line.kind != .metadata && line.kind != .hunk && line.newLine == comment.lineNumber
             case .context:
-                return line.kind == .context && (line.newLine == comment.lineNumber || line.oldLine == comment.lineNumber)
+                return line.kind == .context && (line.newLine ?? line.oldLine) == comment.lineNumber
             }
         }
     }

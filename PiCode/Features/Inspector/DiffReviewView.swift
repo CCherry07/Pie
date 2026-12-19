@@ -21,6 +21,8 @@ struct DiffReviewView: View {
 
     @State private var activeSource: DiffSource
     @State private var diffText: String?
+    @State private var parsedLines: [GitDiffLine] = []
+    @State private var splitRows: [SplitDiffRow] = []
     @State private var loadedSourcePathKey: String?
     @State private var isLoading = true
     @State private var showsStaleComments = false
@@ -29,9 +31,6 @@ struct DiffReviewView: View {
     @State private var composerDraft = ""
     @State private var editingCommentID: UUID?
     @State private var editingDraft = ""
-
-    @State private var hoveredUnifiedLineID: Int?
-    @State private var hoveredSplitCell: SplitCellKey?
 
     init(
         path: String,
@@ -46,11 +45,6 @@ struct DiffReviewView: View {
         self.state = state
         self._wrapsText = wrapsText
         self._activeSource = State(initialValue: source)
-    }
-
-    private struct SplitCellKey: Hashable {
-        let rowID: Int
-        let isNewSide: Bool
     }
 
     private var layoutMode: DiffLayoutMode {
@@ -81,27 +75,23 @@ struct DiffReviewView: View {
         return path
     }
 
-    private var diffLines: [GitDiffLine] {
-        guard let diffText, !diffText.isEmpty else { return [] }
-        return InspectorArtifactRendering.parseDiff(diffText)
-    }
-
     private var commentPartition: (anchored: [DiffReviewComment], stale: [DiffReviewComment]) {
         DiffCommentFormatter.partition(
             comments: controller.diffComments,
-            diffLines: diffLines,
+            diffLines: parsedLines,
             filePath: normalizedPath,
             source: activeSource
         )
     }
 
     private var sourcePathKey: String {
-        "\(activeSource.rawValue)::\(normalizedPath)"
+        "\(ObjectIdentifier(controller))::\(activeSource.rawValue)::\(normalizedPath)"
     }
 
     private var reloadToken: String {
         let change = resolvedChange()
-        return "\(sourcePathKey)::\(change.status.rawValue)::\(change.additions ?? -1)::\(change.deletions ?? -1)::\(controller.recentFileChanges.count)"
+        let gitStamp = controller.git.lastUpdated?.timeIntervalSinceReferenceDate ?? 0
+        return "\(sourcePathKey)::\(change.status.rawValue)::\(change.additions ?? -1)::\(change.deletions ?? -1)::\(gitStamp)::\(controller.recentFileChanges.count)"
     }
 
     var body: some View {
@@ -332,7 +322,7 @@ struct DiffReviewView: View {
             ProgressView()
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if diffLines.isEmpty {
+        } else if parsedLines.isEmpty {
             EmptyStateView(
                 systemImage: "note-01",
                 title: "No text diff",
@@ -370,12 +360,17 @@ struct DiffReviewView: View {
 
         return ScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(diffLines) { line in
+                ForEach(parsedLines) { line in
                     let anchor = Self.commentAnchor(for: line)
                     let lineComments = comments(for: anchor, in: anchoredComments)
 
-                    unifiedRow(line: line, anchor: anchor)
-                        .frame(minWidth: viewportWidth, alignment: .leading)
+                    UnifiedDiffRowView(
+                        line: line,
+                        anchor: anchor,
+                        wrapsText: wrapsText,
+                        onAddComment: { openAddComposer(for: $0) }
+                    )
+                    .frame(minWidth: viewportWidth, alignment: .leading)
 
                     if !lineComments.isEmpty || (anchor != nil && activeComposerAnchor == anchor) {
                         VStack(alignment: .leading, spacing: 0) {
@@ -395,61 +390,19 @@ struct DiffReviewView: View {
         }
     }
 
-    private func unifiedRow(line: GitDiffLine, anchor: DiffCommentAnchor?) -> some View {
-        let isHovered = hoveredUnifiedLineID == line.id
-        return HStack(alignment: .firstTextBaseline, spacing: 0) {
-            commentActionGutter(anchor: anchor, isVisible: isHovered)
-                .background(gutterBackground(for: line.kind))
-
-            Text(line.oldLine.map(String.init) ?? "")
-                .frame(width: 40, alignment: .trailing)
-                .padding(.trailing, 6)
-                .foregroundStyle(.tertiary)
-                .background(gutterBackground(for: line.kind))
-
-            Text(line.newLine.map(String.init) ?? "")
-                .frame(width: 40, alignment: .trailing)
-                .padding(.trailing, 6)
-                .foregroundStyle(.tertiary)
-                .background(gutterBackground(for: line.kind))
-
-            Text(line.marker)
-                .frame(width: 16, alignment: .center)
-                .foregroundStyle(markerColor(for: line.kind))
-
-            Text(line.text)
-                .foregroundStyle(foregroundColor(for: line.kind))
-                .fixedSize(horizontal: !wrapsText, vertical: false)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, 12)
-                .textSelection(.enabled)
-        }
-        .font(Typography.codeBlockCompact)
-        .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-        .background(rowBackground(for: line.kind))
-        .onHover { hovering in
-            if hovering {
-                hoveredUnifiedLineID = line.id
-            } else if hoveredUnifiedLineID == line.id {
-                hoveredUnifiedLineID = nil
-            }
-        }
-    }
-
     // MARK: - Split layout
 
     private func splitDiffView(
         availableWidth: CGFloat,
         anchoredComments: [DiffReviewComment]
     ) -> some View {
-        let rows = DiffCommentFormatter.pairSplitRows(diffLines)
         let viewportWidth = max(0, availableWidth)
         let columnWidth = max(0, (viewportWidth - 1) / 2)
         let contentBottomPadding: CGFloat = controller.diffComments.isEmpty ? 12 : 68
 
         return ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(rows) { row in
+                ForEach(splitRows) { row in
                     switch row.kind {
                     case .metadata(let line), .hunk(let line):
                         splitBannerRow(line: line, width: viewportWidth)
@@ -465,22 +418,24 @@ struct DiffReviewView: View {
                             && (oldAnchor == activeComposerAnchor || newAnchor == activeComposerAnchor)
 
                         HStack(alignment: .top, spacing: 0) {
-                            splitCell(
-                                rowID: row.id,
+                            SplitDiffCellView(
                                 line: oldLine,
                                 anchor: oldAnchor,
                                 isNewSide: false,
-                                width: columnWidth
+                                wrapsText: wrapsText,
+                                width: columnWidth,
+                                onAddComment: { openAddComposer(for: $0) }
                             )
                             Rectangle()
                                 .fill(AppTheme.cardStroke)
                                 .frame(width: 1)
-                            splitCell(
-                                rowID: row.id,
+                            SplitDiffCellView(
                                 line: newLine,
                                 anchor: newAnchor,
                                 isNewSide: true,
-                                width: columnWidth
+                                wrapsText: wrapsText,
+                                width: columnWidth,
+                                onAddComment: { openAddComposer(for: $0) }
                             )
                         }
                         .frame(width: viewportWidth, alignment: .leading)
@@ -507,108 +462,17 @@ struct DiffReviewView: View {
     private func splitBannerRow(line: GitDiffLine, width: CGFloat) -> some View {
         Text(line.text)
             .font(Typography.codeBlockCompact)
-            .foregroundStyle(foregroundColor(for: line.kind))
+            .foregroundStyle(DiffLineStyle.foreground(for: line.kind))
             .lineLimit(1)
             .truncationMode(.tail)
             .textSelection(.enabled)
             .padding(.horizontal, 10)
             .frame(width: width, alignment: .leading)
             .frame(minHeight: 20, alignment: .leading)
-            .background(rowBackground(for: line.kind))
-    }
-
-    private func splitCell(
-        rowID: Int,
-        line: GitDiffLine?,
-        anchor: DiffCommentAnchor?,
-        isNewSide: Bool,
-        width: CGFloat
-    ) -> some View {
-        let key = SplitCellKey(rowID: rowID, isNewSide: isNewSide)
-        let isHovered = hoveredSplitCell == key
-
-        return Group {
-            if let line {
-                let lineNumber = isNewSide ? line.newLine : line.oldLine
-                let marker = (line.kind == .context) ? "" : line.marker
-                HStack(alignment: wrapsText ? .firstTextBaseline : .top, spacing: 0) {
-                    commentActionGutter(anchor: anchor, isVisible: isHovered)
-                        .background(gutterBackground(for: line.kind))
-
-                    Text(lineNumber.map(String.init) ?? "")
-                        .frame(width: 38, alignment: .trailing)
-                        .padding(.trailing, 5)
-                        .foregroundStyle(.tertiary)
-                        .background(gutterBackground(for: line.kind))
-
-                    Text(marker)
-                        .frame(width: 14, alignment: .center)
-                        .foregroundStyle(markerColor(for: line.kind))
-
-                    if wrapsText {
-                        Text(line.text)
-                            .foregroundStyle(foregroundColor(for: line.kind))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.trailing, 8)
-                            .textSelection(.enabled)
-                    } else {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            Text(line.text)
-                                .foregroundStyle(foregroundColor(for: line.kind))
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.trailing, 8)
-                                .textSelection(.enabled)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
-                    }
-                }
-                .font(Typography.codeBlockCompact)
-                .padding(.vertical, 1)
-                .frame(width: width, alignment: .leading)
-                .frame(minHeight: 20, alignment: .leading)
-                .background(rowBackground(for: line.kind))
-                .onHover { hovering in
-                    if hovering {
-                        hoveredSplitCell = key
-                    } else if hoveredSplitCell == key {
-                        hoveredSplitCell = nil
-                    }
-                }
-            } else {
-                Color.primary.opacity(0.025)
-                    .frame(width: width, alignment: .leading)
-                    .frame(minHeight: 20, alignment: .leading)
-            }
-        }
+            .background(DiffLineStyle.rowBackground(for: line.kind))
     }
 
     // MARK: - Inline comment helpers
-
-    private func commentActionGutter(anchor: DiffCommentAnchor?, isVisible: Bool) -> some View {
-        Group {
-            if let anchor {
-                Button {
-                    openAddComposer(for: anchor)
-                } label: {
-                    HugeIcon(name: "add-01", size: 11)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(AppTheme.sidebarRowHighlight.opacity(isVisible ? 1 : 0))
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .opacity(isVisible ? 1 : 0)
-                .help("Add comment")
-                .accessibilityLabel("Add comment")
-            } else {
-                Color.clear.frame(width: 18, height: 18)
-            }
-        }
-        .frame(width: 22, alignment: .center)
-    }
 
     @ViewBuilder
     private func commentCardOrEditor(_ comment: DiffReviewComment, isStale: Bool) -> some View {
@@ -782,7 +646,17 @@ struct DiffReviewView: View {
         }
         let result = await controller.diff(for: resolvedChange(), source: activeSource)
         guard !Task.isCancelled, sourcePathKey == currentKey else { return }
-        diffText = result
+        if diffText != result || loadedSourcePathKey != currentKey {
+            diffText = result
+            if result.isEmpty {
+                parsedLines = []
+                splitRows = []
+            } else {
+                let parsed = InspectorArtifactRendering.parseDiff(result)
+                parsedLines = parsed
+                splitRows = DiffCommentFormatter.pairSplitRows(parsed)
+            }
+        }
         loadedSourcePathKey = currentKey
         isLoading = false
     }
@@ -838,8 +712,146 @@ struct DiffReviewView: View {
         }
         return comments(for: oldAnchor, in: anchored) + comments(for: newAnchor, in: anchored)
     }
+}
 
-    private func foregroundColor(for kind: GitDiffLine.Kind) -> Color {
+// MARK: - Row subviews with localized hover state
+
+private struct UnifiedDiffRowView: View {
+    var line: GitDiffLine
+    var anchor: DiffCommentAnchor?
+    var wrapsText: Bool
+    var onAddComment: (DiffCommentAnchor) -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            DiffCommentActionGutter(anchor: anchor, isVisible: isHovered, onAddComment: onAddComment)
+                .background(DiffLineStyle.gutterBackground(for: line.kind))
+
+            Text(line.oldLine.map(String.init) ?? "")
+                .frame(width: 40, alignment: .trailing)
+                .padding(.trailing, 6)
+                .foregroundStyle(.tertiary)
+                .background(DiffLineStyle.gutterBackground(for: line.kind))
+
+            Text(line.newLine.map(String.init) ?? "")
+                .frame(width: 40, alignment: .trailing)
+                .padding(.trailing, 6)
+                .foregroundStyle(.tertiary)
+                .background(DiffLineStyle.gutterBackground(for: line.kind))
+
+            Text(line.marker)
+                .frame(width: 16, alignment: .center)
+                .foregroundStyle(DiffLineStyle.markerColor(for: line.kind))
+
+            Text(line.text)
+                .foregroundStyle(DiffLineStyle.foreground(for: line.kind))
+                .fixedSize(horizontal: !wrapsText, vertical: false)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 12)
+                .textSelection(.enabled)
+        }
+        .font(Typography.codeBlockCompact)
+        .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+        .background(DiffLineStyle.rowBackground(for: line.kind))
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct SplitDiffCellView: View {
+    var line: GitDiffLine?
+    var anchor: DiffCommentAnchor?
+    var isNewSide: Bool
+    var wrapsText: Bool
+    var width: CGFloat
+    var onAddComment: (DiffCommentAnchor) -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        if let line {
+            let lineNumber = isNewSide ? line.newLine : line.oldLine
+            let marker = (line.kind == .context) ? "" : line.marker
+            HStack(alignment: wrapsText ? .firstTextBaseline : .top, spacing: 0) {
+                DiffCommentActionGutter(anchor: anchor, isVisible: isHovered, onAddComment: onAddComment)
+                    .background(DiffLineStyle.gutterBackground(for: line.kind))
+
+                Text(lineNumber.map(String.init) ?? "")
+                    .frame(width: 38, alignment: .trailing)
+                    .padding(.trailing, 5)
+                    .foregroundStyle(.tertiary)
+                    .background(DiffLineStyle.gutterBackground(for: line.kind))
+
+                Text(marker)
+                    .frame(width: 14, alignment: .center)
+                    .foregroundStyle(DiffLineStyle.markerColor(for: line.kind))
+
+                if wrapsText {
+                    Text(line.text)
+                        .foregroundStyle(DiffLineStyle.foreground(for: line.kind))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.trailing, 8)
+                        .textSelection(.enabled)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(line.text)
+                            .foregroundStyle(DiffLineStyle.foreground(for: line.kind))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.trailing, 8)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
+                }
+            }
+            .font(Typography.codeBlockCompact)
+            .padding(.vertical, 1)
+            .frame(width: width, alignment: .leading)
+            .frame(minHeight: 20, alignment: .leading)
+            .background(DiffLineStyle.rowBackground(for: line.kind))
+            .onHover { isHovered = $0 }
+        } else {
+            Color.primary.opacity(0.025)
+                .frame(width: width, alignment: .leading)
+                .frame(minHeight: 20, alignment: .leading)
+        }
+    }
+}
+
+private struct DiffCommentActionGutter: View {
+    var anchor: DiffCommentAnchor?
+    var isVisible: Bool
+    var onAddComment: (DiffCommentAnchor) -> Void
+
+    var body: some View {
+        Group {
+            if let anchor {
+                Button {
+                    onAddComment(anchor)
+                } label: {
+                    HugeIcon(name: "add-01", size: 11)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(AppTheme.sidebarRowHighlight.opacity(isVisible ? 1 : 0))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .opacity(isVisible ? 1 : 0)
+                .help("Add comment")
+                .accessibilityLabel("Add comment")
+            } else {
+                Color.clear.frame(width: 18, height: 18)
+            }
+        }
+        .frame(width: 22, alignment: .center)
+    }
+}
+
+private enum DiffLineStyle {
+    static func foreground(for kind: GitDiffLine.Kind) -> Color {
         switch kind {
         case .metadata: return .secondary
         case .hunk: return .accentColor
@@ -847,7 +859,7 @@ struct DiffReviewView: View {
         }
     }
 
-    private func markerColor(for kind: GitDiffLine.Kind) -> Color {
+    static func markerColor(for kind: GitDiffLine.Kind) -> Color {
         switch kind {
         case .addition: return AppTheme.diffAddedAccent
         case .deletion: return AppTheme.diffRemovedAccent
@@ -855,7 +867,7 @@ struct DiffReviewView: View {
         }
     }
 
-    private func rowBackground(for kind: GitDiffLine.Kind) -> Color {
+    static func rowBackground(for kind: GitDiffLine.Kind) -> Color {
         switch kind {
         case .addition: return AppTheme.diffAddedFill
         case .deletion: return AppTheme.diffRemovedFill
@@ -865,7 +877,7 @@ struct DiffReviewView: View {
         }
     }
 
-    private func gutterBackground(for kind: GitDiffLine.Kind) -> Color {
+    static func gutterBackground(for kind: GitDiffLine.Kind) -> Color {
         switch kind {
         case .addition: return AppTheme.diffAddedFill
         case .deletion: return AppTheme.diffRemovedFill
