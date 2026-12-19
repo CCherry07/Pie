@@ -38,6 +38,7 @@ final class PiSessionController {
     private let installation: PiInstallation
     private let preferences: PreferencesStore
     let drafts: DraftStore
+    private let sharedDocuments: SharedDocumentStore?
     private let trustService = ProjectTrustService()
     private let gitService = GitStatusService()
     private let sessionHistoryReader = PiSessionHistoryReader()
@@ -284,6 +285,7 @@ final class PiSessionController {
          installation: PiInstallation,
          preferences: PreferencesStore,
          drafts: DraftStore,
+         sharedDocuments: SharedDocumentStore? = nil,
          systemPrompt: String? = nil,
          modelOverride: String? = nil,
          harness: HarnessDescriptor = HarnessDescriptor.descriptor(for: .pi)) {
@@ -293,6 +295,7 @@ final class PiSessionController {
         self.installation = installation
         self.preferences = preferences
         self.drafts = drafts
+        self.sharedDocuments = sharedDocuments
         self.systemPrompt = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.modelOverride = modelOverride
         self.piVersion = installation.version
@@ -988,6 +991,7 @@ final class PiSessionController {
             report(error, context: "Running the command failed")
         }
         recomposeItems()
+        checkExternalChangesForProjectBuffers()
     }
 
     func abortBash() async {
@@ -1409,9 +1413,52 @@ final class PiSessionController {
             let state = await service.repositoryState(for: path)
             if Task.isCancelled { return }
             self?.git = state
+            self?.checkExternalChangesForProjectBuffers()
         }
         gitRefreshTask = task
         await task.value
+    }
+
+    private static let fileModifyingToolNames: Set<String> = [
+        "write", "edit", "multiedit", "patch", "apply_patch"
+    ]
+
+    /// Re-checks open `SharedDocumentStore` buffers belonging to this project
+    /// (plus an optional explicit `touchedPath`, which may lie outside cwd).
+    private func checkExternalChangesForProjectBuffers(touchedPath: String? = nil) {
+        guard let sharedDocuments else { return }
+        var checked: Set<String> = []
+        if let touchedPath, !touchedPath.isEmpty {
+            let expanded = touchedPath.expandedTildePath
+            let absolute = expanded.isAbsolutePath
+                ? expanded
+                : (projectPath as NSString).appendingPathComponent(expanded)
+            let canonical = CanonicalPath.of(absolute)
+            if sharedDocuments.buffer(for: canonical) != nil {
+                sharedDocuments.checkExternalChange(path: canonical)
+                checked.insert(canonical)
+            }
+        }
+
+        let prefix = projectPath.hasSuffix("/") ? projectPath : projectPath + "/"
+        for path in Array(sharedDocuments.buffers.keys) where !checked.contains(path) {
+            if path == projectPath || path.hasPrefix(prefix) {
+                sharedDocuments.checkExternalChange(path: path)
+            }
+        }
+    }
+
+    private func toolFilePath(for toolCallId: String) -> String? {
+        let args = toolRuntime[toolCallId]?.arguments
+            ?? liveTurn?.toolCallsByIndex.values
+                .first(where: { $0.id == toolCallId })
+                .flatMap { decodeArguments($0.argumentJSON) }
+        for key in ["file_path", "path", "filePath"] {
+            if let path = args?.string(key), !path.isEmpty {
+                return path
+            }
+        }
+        return nil
     }
 
     func diff(for change: GitFileChange) async -> String {
@@ -1779,6 +1826,9 @@ final class PiSessionController {
             toolRuntime[toolCallId] = runtime
             ensureLiveToolCall(id: toolCallId, name: toolName, arguments: nil)
             recomposeItems()
+            if Self.fileModifyingToolNames.contains(toolName.lowercased()) {
+                checkExternalChangesForProjectBuffers(touchedPath: toolFilePath(for: toolCallId))
+            }
 
         case .queueUpdate(let steering, let followUp):
             queue.update(steering: steering, followUp: followUp)

@@ -1243,6 +1243,16 @@
         }
       }
     },
+    "Binary files cannot be edited.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二进制文件无法编辑。"
+          }
+        }
+      }
+    },
     "Bookmark label (optional)": {
       "localizations": {
         "zh-Hans": {
@@ -1379,6 +1389,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "取消重试失败"
+          }
+        }
+      }
+    },
+    "Cannot open this file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开此文件"
           }
         }
       }
@@ -3323,6 +3343,36 @@
         }
       }
     },
+    "File is read-only on disk.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件在磁盘上为只读状态。"
+          }
+        }
+      }
+    },
+    "File was removed or cannot be read from disk.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件已从磁盘移除或无法读取。"
+          }
+        }
+      }
+    },
+    "Files larger than 2 MB are read-only in the inspector.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超过 2 MB 的文件在检查器中为只读。"
+          }
+        }
+      }
+    },
     "Files Pi edits during this session appear here.": {
       "localizations": {
         "zh-Hans": {
@@ -3965,6 +4015,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "跳至最新"
+          }
+        }
+      }
+    },
+    "Keep my edits": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留我的编辑"
           }
         }
       }
@@ -4809,6 +4869,16 @@
         }
       }
     },
+    "Non-UTF-8 files cannot be edited.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非 UTF-8 编码的文件无法编辑。"
+          }
+        }
+      }
+    },
     "None": {
       "localizations": {
         "zh-Hans": {
@@ -5115,6 +5185,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开"
+          }
+        }
+      }
+    },
+    "Open in External Editor": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在外部编辑器打开"
           }
         }
       }
@@ -6069,12 +6149,52 @@
         }
       }
     },
+    "Read-only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读"
+          }
+        }
+      }
+    },
+    "Read-only file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读文件"
+          }
+        }
+      }
+    },
+    "Reload from disk": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新加载"
+          }
+        }
+      }
+    },
     "Replace default instructions": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "替换默认说明"
+          }
+        }
+      }
+    },
+    "Retry": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
           }
         }
       }
@@ -6819,6 +6939,16 @@
         }
       }
     },
+    "Save (⌘S)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存 (⌘S)"
+          }
+        }
+      }
+    },
     "Save All": {
       "localizations": {
         "zh-Hans": {
@@ -6855,6 +6985,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "保存批注"
+          }
+        }
+      }
+    },
+    "Saved": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存"
           }
         }
       }
@@ -8255,6 +8395,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "思考中…"
+          }
+        }
+      }
+    },
+    "This file changed on disk": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁盘文件已被外部修改"
           }
         }
       }

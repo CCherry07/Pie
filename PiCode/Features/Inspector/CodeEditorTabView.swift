@@ -1,0 +1,793 @@
+//
+//  CodeEditorTabView.swift
+//  PiCode
+//
+//  Editable inspector code tab backed by `CodeEditSourceEditor` and
+//  `SharedDocumentStore`. This is the only file in PiCode that imports
+//  `CodeEditSourceEditor` and `CodeEditLanguages`.
+//
+
+import AppKit
+import CodeEditLanguages
+import CodeEditSourceEditor
+import SwiftUI
+
+struct CodeEditorTabView: View {
+    var path: String
+    var line: Int?
+    var jumpToken: Int
+    var controller: PiSessionController
+    @Bindable var state: AppState
+    @Binding var wrapsText: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+
+    @State private var editorState = SourceEditorState()
+    @State private var coordinator = CodeEditorCoordinator()
+    @State private var openError: String?
+    @State private var didJustSave = false
+    @State private var saveFeedbackTask: Task<Void, Never>?
+    @State private var reloadRetryCount = 0
+
+    private var canonicalPath: String {
+        CanonicalPath.of(path)
+    }
+
+    private var activeBuffer: DocumentBuffer? {
+        state.sharedDocuments.buffer(for: canonicalPath)
+    }
+
+    private var relativeDisplayPath: String {
+        InspectorPathHelper.relativePath(of: canonicalPath, from: controller.projectPath)
+    }
+
+    private var detectedLanguage: CodeLanguage {
+        CodeEditorLanguageMapper.language(forPath: canonicalPath, content: activeBuffer?.text)
+    }
+
+    private var loadKey: String {
+        "\(canonicalPath)::\(state.activeInspectorWorkspaceKey ?? "active")::\(reloadRetryCount)"
+    }
+
+    var body: some View {
+        let _ = locale
+        let buffer = activeBuffer
+
+        VStack(spacing: 0) {
+            headerRow(buffer: buffer)
+            Rectangle()
+                .fill(AppTheme.cardStroke)
+                .frame(height: 1)
+
+            if let buffer, buffer.hasExternalConflict {
+                externalConflictBanner(buffer: buffer)
+                Rectangle()
+                    .fill(AppTheme.cardStroke)
+                    .frame(height: 1)
+            }
+
+            if let buffer, buffer.isReadOnly, !Self.isDegradedPlaceholder(buffer) {
+                readOnlyStrip(reason: buffer.readOnlyReason)
+                Rectangle()
+                    .fill(AppTheme.cardStroke)
+                    .frame(height: 1)
+            }
+
+            contentArea(buffer: buffer)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(AppTheme.background)
+        .task(id: loadKey) {
+            loadDocument()
+        }
+        .onChange(of: jumpToken) { _, _ in
+            if let line {
+                coordinator.requestJump(toLine: line)
+            }
+        }
+        .onChange(of: activeBuffer?.text) { _, newText in
+            guard let newText else { return }
+            if newText != coordinator.lastKnownEditorText {
+                coordinator.applyExternalText(newText)
+            }
+        }
+        .onDisappear {
+            saveFeedbackTask?.cancel()
+            saveFeedbackTask = nil
+        }
+    }
+
+    // MARK: - Header
+
+    private func headerRow(buffer: DocumentBuffer?) -> some View {
+        let isReadOnly = buffer?.isReadOnly ?? true
+        let isDirty = buffer?.isDirty ?? false
+        let canInteractWithSave = buffer != nil && !isReadOnly
+
+        return HStack(spacing: 8) {
+            Text(verbatim: relativeDisplayPath)
+                .font(Typography.inspectorCode)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(canonicalPath.abbreviatingHomeDirectory)
+
+            if let buffer, buffer.isReadOnly {
+                Text("Read-only")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(AppTheme.sidebarRowHighlight, in: Capsule())
+                    .fixedSize()
+            }
+
+            Spacer(minLength: 4)
+
+            if buffer != nil && !(buffer.map(Self.isDegradedPlaceholder) ?? false) {
+                Text(verbatim: CodeEditorLanguageMapper.displayName(for: detectedLanguage))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+
+            Button(action: saveDocument) {
+                Group {
+                    if didJustSave {
+                        HugeIcon(name: "checkmark-circle-01", size: 13)
+                            .foregroundStyle(.green)
+                    } else {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 12, weight: isDirty ? .semibold : .regular))
+                            .foregroundStyle(isDirty ? Color.accentColor : Color.secondary)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(!canInteractWithSave)
+            .opacity(canInteractWithSave ? (isDirty || didJustSave ? 1 : 0.6) : 0.3)
+            .keyboardShortcut("s", modifiers: .command)
+            .help(didJustSave ? LocalizedStringKey("Saved") : LocalizedStringKey("Save (⌘S)"))
+            .accessibilityLabel("Save")
+
+            Button {
+                WorkspaceLauncher.open(canonicalPath)
+            } label: {
+                HugeIcon(name: "arrow-up-right-01", size: 13)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help("Open in External Editor")
+            .accessibilityLabel("Open in External Editor")
+
+            CopyButton(
+                text: relativeDisplayPath,
+                help: "Copy Relative Path"
+            )
+
+            Button {
+                WorkspaceLauncher.reveal(canonicalPath)
+            } label: {
+                HugeIcon(name: "folder-02", size: 13)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help("Reveal in Finder")
+            .accessibilityLabel("Reveal in Finder")
+
+            Menu {
+                Toggle(isOn: $wrapsText) {
+                    Label("Text Wrap", huge: "text-align-left")
+                }
+            } label: {
+                HugeIcon(name: "settings-02", size: 13)
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Viewer settings")
+            .accessibilityLabel("Viewer settings")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+        .background(AppTheme.background)
+    }
+
+    // MARK: - Banners
+
+    private func externalConflictBanner(buffer: DocumentBuffer) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                conflictLabel
+                Spacer(minLength: 4)
+                conflictActions(buffer: buffer)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                conflictLabel
+                HStack(spacing: 8) {
+                    conflictActions(buffer: buffer)
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.10))
+    }
+
+    private var conflictLabel: some View {
+        HStack(spacing: 6) {
+            HugeIcon(name: "alert-01", size: 12)
+                .foregroundStyle(.orange)
+            Text("This file changed on disk")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+        }
+    }
+
+    private func conflictActions(buffer: DocumentBuffer) -> some View {
+        HStack(spacing: 6) {
+            Button("Reload from disk") {
+                reloadFromDisk()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+
+            if buffer.isDirty && !buffer.isReadOnly {
+                Button("Keep my edits") {
+                    state.sharedDocuments.keepLocalEdits(path: canonicalPath)
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.mini)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func readOnlyStrip(reason: String?) -> some View {
+        let isRemoved = reason == Self.removedReadOnlyReason
+        return HStack(spacing: 8) {
+            HugeIcon(name: "lock", size: 12)
+                .foregroundStyle(.secondary)
+            Text(verbatim: Self.localizedReadOnlyMessage(for: reason))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            if isRemoved {
+                Button("Reveal in Finder") {
+                    WorkspaceLauncher.reveal(canonicalPath)
+                }
+                .buttonStyle(.borderless)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+            } else {
+                Button("Open in External Editor") {
+                    WorkspaceLauncher.open(canonicalPath)
+                }
+                .buttonStyle(.borderless)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(AppTheme.elevated)
+    }
+
+    // MARK: - Main content
+
+    @ViewBuilder
+    private func contentArea(buffer: DocumentBuffer?) -> some View {
+        if let openError {
+            VStack(spacing: 12) {
+                EmptyStateView(
+                    systemImage: "alert-01",
+                    title: "Cannot open this file",
+                    verbatimMessage: openError,
+                    actionTitle: "Reveal in Finder",
+                    action: { WorkspaceLauncher.reveal(canonicalPath) }
+                )
+                Button("Retry") {
+                    reloadRetryCount += 1
+                }
+                .buttonStyle(.borderless)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 20)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let buffer {
+            if Self.isDegradedPlaceholder(buffer) {
+                degradedReadOnlyView(reason: buffer.readOnlyReason)
+            } else {
+                SourceEditor(
+                    textBinding(for: buffer),
+                    language: detectedLanguage,
+                    configuration: editorConfiguration(isEditable: !buffer.isReadOnly),
+                    state: $editorState,
+                    coordinators: [coordinator]
+                )
+            }
+        } else {
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func degradedReadOnlyView(reason: String?) -> some View {
+        let isRemoved = reason == Self.removedReadOnlyReason
+        return VStack(spacing: 0) {
+            EmptyStateView(
+                systemImage: isRemoved ? "alert-01" : "file-01",
+                title: "Read-only file",
+                verbatimMessage: Self.localizedReadOnlyMessage(for: reason),
+                actionTitle: isRemoved ? "Reveal in Finder" : "Open in External Editor",
+                action: {
+                    if isRemoved {
+                        WorkspaceLauncher.reveal(canonicalPath)
+                    } else {
+                        WorkspaceLauncher.open(canonicalPath)
+                    }
+                }
+            )
+            if !isRemoved {
+                Button("Reveal in Finder") {
+                    WorkspaceLauncher.reveal(canonicalPath)
+                }
+                .buttonStyle(.borderless)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 24)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Editor configuration & bindings
+
+    private func textBinding(for initialBuffer: DocumentBuffer) -> Binding<String> {
+        Binding(
+            get: {
+                state.sharedDocuments.buffer(for: canonicalPath)?.text ?? initialBuffer.text
+            },
+            set: { newValue in
+                guard !coordinator.isApplyingExternalText else { return }
+                coordinator.lastKnownEditorText = newValue
+                state.sharedDocuments.updateText(path: canonicalPath, text: newValue)
+            }
+        )
+    }
+
+    private func editorConfiguration(isEditable: Bool) -> SourceEditorConfiguration {
+        SourceEditorConfiguration(
+            appearance: .init(
+                theme: .piCode(for: colorScheme),
+                useThemeBackground: true,
+                font: NSFont.monospacedSystemFont(ofSize: Typography.baseSize - 2, weight: .regular),
+                lineHeightMultiple: 1.35,
+                letterSpacing: 1.0,
+                wrapLines: wrapsText,
+                useSystemCursor: true,
+                tabWidth: 4,
+                bracketPairEmphasis: .flash
+            ),
+            behavior: .init(
+                isEditable: isEditable,
+                isSelectable: true,
+                indentOption: .spaces(count: 4),
+                reformatAtColumn: 100
+            ),
+            layout: .init(
+                editorOverscroll: 0.15,
+                contentInsets: nil,
+                additionalTextInsets: NSEdgeInsets(top: 6, left: 0, bottom: 10, right: 0)
+            ),
+            peripherals: .init(
+                showGutter: true,
+                showMinimap: false,
+                showReformattingGuide: false,
+                showFoldingRibbon: false
+            )
+        )
+    }
+
+    // MARK: - Actions
+
+    private func loadDocument() {
+        let targetPath = canonicalPath
+        coordinator.onFetchLatestText = { [weak state] in
+            state?.sharedDocuments.buffer(for: targetPath)?.text
+        }
+        coordinator.onLineJumpConsumed = { [weak state] in
+            state?.clearPendingHighlightLine(for: targetPath)
+        }
+
+        do {
+            let buffer = try state.openSharedDocument(path: targetPath)
+            openError = nil
+            if buffer.text != coordinator.lastKnownEditorText {
+                coordinator.applyExternalText(buffer.text)
+            }
+            if let line {
+                coordinator.requestJump(toLine: line)
+            }
+        } catch {
+            openError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    private func saveDocument() {
+        guard let buffer = activeBuffer, !buffer.isReadOnly else { return }
+        if let liveText = coordinator.currentEditorText, liveText != buffer.text {
+            coordinator.lastKnownEditorText = liveText
+            state.sharedDocuments.updateText(path: canonicalPath, text: liveText)
+        }
+        guard let latest = activeBuffer, latest.isDirty || latest.hasExternalConflict else { return }
+
+        do {
+            try state.saveSharedDocument(path: canonicalPath)
+            didJustSave = true
+            saveFeedbackTask?.cancel()
+            saveFeedbackTask = Task {
+                try? await Task.sleep(nanoseconds: 1_400_000_000)
+                guard !Task.isCancelled else { return }
+                didJustSave = false
+            }
+        } catch {
+            state.present(error: error.localizedDescription)
+        }
+    }
+
+    private func reloadFromDisk() {
+        do {
+            try state.sharedDocuments.reloadFromDisk(path: canonicalPath)
+            if let updated = state.sharedDocuments.buffer(for: canonicalPath) {
+                coordinator.applyExternalText(updated.text)
+            }
+        } catch {
+            state.present(error: error.localizedDescription)
+        }
+    }
+
+    // MARK: - Read-only classification
+
+    private static let removedReadOnlyReason = "File was removed or cannot be read from disk."
+
+    private static let degradedReadOnlyReasons: Set<String> = [
+        "File is too large to edit in the inspector.",
+        "Binary files cannot be edited.",
+        "Non-UTF-8 files cannot be edited."
+    ]
+
+    private static func isDegradedPlaceholder(_ buffer: DocumentBuffer) -> Bool {
+        guard buffer.isReadOnly else { return false }
+        if let reason = buffer.readOnlyReason, degradedReadOnlyReasons.contains(reason) {
+            return true
+        }
+        return buffer.text.isEmpty && buffer.readOnlyReason == removedReadOnlyReason
+    }
+
+    private static func localizedReadOnlyMessage(for reason: String?) -> String {
+        switch reason {
+        case "File is too large to edit in the inspector.":
+            return L10n.string("Files larger than 2 MB are read-only in the inspector.")
+        case "Binary files cannot be edited.":
+            return L10n.string("Binary files cannot be edited.")
+        case "Non-UTF-8 files cannot be edited.":
+            return L10n.string("Non-UTF-8 files cannot be edited.")
+        case "File is read-only on disk.":
+            return L10n.string("File is read-only on disk.")
+        case "File was removed or cannot be read from disk.":
+            return L10n.string("File was removed or cannot be read from disk.")
+        case let custom? where !custom.isEmpty:
+            return custom
+        default:
+            return L10n.string("File is read-only on disk.")
+        }
+    }
+}
+
+// MARK: - Coordinator (line jump & external text sync)
+
+/// Bridges `TextViewController` for programmatic line jumps (working around
+/// upstream `SourceEditor.swift:164` self-comparison) and external buffer reloads
+/// (`SourceEditor` only propagates its `Binding<String>` one way from the view).
+@MainActor
+private final class CodeEditorCoordinator: TextViewCoordinator {
+    private weak var controller: TextViewController?
+    private var pendingLine: Int?
+    private var hasAppeared = false
+
+    private(set) var isApplyingExternalText = false
+    var lastKnownEditorText = ""
+    var onFetchLatestText: (() -> String?)?
+    var onLineJumpConsumed: (() -> Void)?
+
+    var currentEditorText: String? {
+        guard let controller, controller.isViewLoaded else { return nil }
+        return controller.text
+    }
+
+    nonisolated func prepareCoordinator(controller: TextViewController) {
+        MainActor.assumeIsolated {
+            self.controller = controller
+        }
+    }
+
+    nonisolated func controllerDidAppear(controller: TextViewController) {
+        MainActor.assumeIsolated {
+            self.controller = controller
+            self.hasAppeared = true
+            if let latest = self.onFetchLatestText?(), controller.text != latest {
+                self.applyExternalText(latest)
+            } else {
+                self.lastKnownEditorText = controller.text
+            }
+            if let line = self.pendingLine {
+                self.pendingLine = nil
+                self.scheduleJump(toLine: line, on: controller)
+            }
+        }
+    }
+
+    nonisolated func controllerDidDisappear(controller: TextViewController) {
+        MainActor.assumeIsolated {
+            self.hasAppeared = false
+        }
+    }
+
+    nonisolated func textViewDidChangeText(controller: TextViewController) {
+        MainActor.assumeIsolated {
+            guard !self.isApplyingExternalText else { return }
+            self.lastKnownEditorText = controller.text
+        }
+    }
+
+    nonisolated func destroy() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                self.controller = nil
+                self.hasAppeared = false
+                self.pendingLine = nil
+            }
+        } else {
+            Task { @MainActor [weak self] in
+                self?.controller = nil
+                self?.hasAppeared = false
+                self?.pendingLine = nil
+            }
+        }
+    }
+
+    func requestJump(toLine line: Int?) {
+        guard let line, line > 0 else { return }
+        if hasAppeared, let controller, controller.isViewLoaded {
+            pendingLine = nil
+            scheduleJump(toLine: line, on: controller)
+        } else {
+            pendingLine = line
+        }
+    }
+
+    func applyExternalText(_ newText: String) {
+        guard let controller, controller.isViewLoaded else {
+            lastKnownEditorText = newText
+            return
+        }
+        guard controller.text != newText else {
+            lastKnownEditorText = newText
+            return
+        }
+
+        let previousCursor = controller.cursorPositions.first
+        let previousScrollOrigin = controller.scrollView?.contentView.bounds.origin
+
+        isApplyingExternalText = true
+        lastKnownEditorText = newText
+        controller.setText(newText)
+        isApplyingExternalText = false
+
+        if let previousCursor, previousCursor.start.line > 0 {
+            let lineCount = max(1, Self.lineCount(of: newText))
+            let clampedLine = min(max(1, previousCursor.start.line), lineCount)
+            controller.setCursorPositions(
+                [CursorPosition(line: clampedLine, column: 1)],
+                scrollToVisible: false
+            )
+        }
+
+        if let previousScrollOrigin, let scrollView = controller.scrollView {
+            let documentHeight = scrollView.documentView?.frame.height ?? 0
+            let maxY = max(0, documentHeight - scrollView.contentView.bounds.height)
+            let clampedOrigin = NSPoint(
+                x: max(0, previousScrollOrigin.x),
+                y: min(max(0, previousScrollOrigin.y), maxY)
+            )
+            scrollView.contentView.scroll(to: clampedOrigin)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+    }
+
+    private func scheduleJump(toLine line: Int, on controller: TextViewController) {
+        let onConsumed = onLineJumpConsumed
+        DispatchQueue.main.async { [weak controller] in
+            guard let controller, controller.isViewLoaded else { return }
+            let totalLines = max(1, Self.lineCount(of: controller.text))
+            let targetLine = min(max(1, line), totalLines)
+            controller.setCursorPositions(
+                [CursorPosition(line: targetLine, column: 1)],
+                scrollToVisible: true
+            )
+            onConsumed?()
+        }
+    }
+
+    private static func lineCount(of text: String) -> Int {
+        text.utf8.reduce(1) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
+    }
+}
+
+// MARK: - Language mapping
+
+private enum CodeEditorLanguageMapper {
+    static func language(forPath path: String, content: String?) -> CodeLanguage {
+        let url = URL(fileURLWithPath: path)
+        let ext = url.pathExtension.lowercased()
+        let fileName = url.lastPathComponent.lowercased()
+
+        if let explicit = explicitLanguage(extension: ext, fileName: fileName) {
+            return explicit
+        }
+
+        let byURL = CodeLanguage.detectLanguageFrom(url: url)
+        if byURL.id != .plainText {
+            return byURL
+        }
+
+        guard let content, !content.isEmpty else {
+            return .default
+        }
+        let prefix = String(content.prefix(512))
+        let suffix = content.utf8.count > 512 ? String(content.suffix(512)) : nil
+        return CodeLanguage.detectLanguageFrom(url: url, prefixBuffer: prefix, suffixBuffer: suffix)
+    }
+
+    private static func explicitLanguage(extension ext: String, fileName: String) -> CodeLanguage? {
+        if fileName == "dockerfile" || fileName.hasPrefix("dockerfile.") {
+            return .dockerfile
+        }
+        if fileName == "go.mod" {
+            return .goMod
+        }
+        if ["gemfile", "podfile", "rakefile"].contains(fileName) {
+            return .ruby
+        }
+        if [".zshrc", ".bashrc", ".bash_profile", ".zprofile", ".profile", ".zshenv"].contains(fileName) {
+            return .bash
+        }
+
+        switch ext {
+        case "swift":
+            return .swift
+        case "rs":
+            return .rust
+        case "ts", "cts", "mts":
+            return .typescript
+        case "tsx":
+            return .tsx
+        case "js", "cjs", "mjs":
+            return .javascript
+        case "jsx":
+            return .jsx
+        case "py", "pyi", "pyw":
+            return .python
+        case "go":
+            return .go
+        case "json", "jsonl", "jsonc", "json5", "xcstrings", "geojson":
+            return .json
+        case "yaml", "yml":
+            return .yaml
+        case "toml":
+            return .toml
+        case "md", "markdown", "mdx", "mkd":
+            return .markdown
+        case "sh", "bash", "zsh", "ksh", "command":
+            return .bash
+        case "cxx", "hh", "hxx":
+            return .cpp
+        case "mm":
+            return .objc
+        case "rake", "gemspec", "podspec":
+            return .ruby
+        default:
+            return nil
+        }
+    }
+
+    static func displayName(for language: CodeLanguage) -> String {
+        switch language.id {
+        case .swift: return "Swift"
+        case .rust: return "Rust"
+        case .typescript: return "TypeScript"
+        case .tsx: return "TSX"
+        case .javascript: return "JavaScript"
+        case .jsx: return "JSX"
+        case .python: return "Python"
+        case .go: return "Go"
+        case .goMod: return "Go Mod"
+        case .json: return "JSON"
+        case .yaml: return "YAML"
+        case .toml: return "TOML"
+        case .markdown, .markdownInline: return "Markdown"
+        case .bash: return "Shell"
+        case .c: return "C"
+        case .cpp: return "C++"
+        case .cSharp: return "C#"
+        case .objc: return "Objective-C"
+        case .html: return "HTML"
+        case .css: return "CSS"
+        case .sql: return "SQL"
+        case .dockerfile: return "Dockerfile"
+        case .plainText: return "Plain Text"
+        default: return language.id.rawValue.capitalized
+        }
+    }
+}
+
+// MARK: - Adaptive EditorTheme
+
+@MainActor
+private extension EditorTheme {
+    static func piCode(for colorScheme: ColorScheme) -> EditorTheme {
+        colorScheme == .dark ? piCodeDark : piCodeLight
+    }
+
+    static let piCodeDark = EditorTheme(
+        text: .init(color: NSColor(rgb: 0xE6E6E6)),
+        insertionPoint: NSColor(rgb: 0xFFFFFF),
+        invisibles: .init(color: NSColor(rgb: 0x525252)),
+        background: NSColor(rgb: 0x171717),
+        lineHighlight: NSColor(rgb: 0x212121),
+        selection: NSColor(srgbRed: 0.24, green: 0.45, blue: 0.77, alpha: 0.36),
+        keywords: .init(color: NSColor(rgb: 0xFF7AB2)),
+        commands: .init(color: NSColor(rgb: 0xB281EB)),
+        types: .init(color: NSColor(rgb: 0x6BDFFF)),
+        attributes: .init(color: NSColor(rgb: 0xFFA14F)),
+        variables: .init(color: NSColor(rgb: 0xC7D7F5)),
+        values: .init(color: NSColor(rgb: 0xD9BFFF)),
+        numbers: .init(color: NSColor(rgb: 0xD9C97C)),
+        strings: .init(color: NSColor(rgb: 0xFF8170)),
+        characters: .init(color: NSColor(rgb: 0xD9C97C)),
+        comments: .init(color: NSColor(rgb: 0x7F8C98), italic: true)
+    )
+
+    static let piCodeLight = EditorTheme(
+        text: .init(color: NSColor(rgb: 0x1D1D1F)),
+        insertionPoint: NSColor(rgb: 0x1D1D1F),
+        invisibles: .init(color: NSColor(rgb: 0xC7C7CC)),
+        background: NSColor(white: 1, alpha: 1),
+        lineHighlight: NSColor(rgb: 0xF5F6F8),
+        selection: NSColor(srgbRed: 0.70, green: 0.84, blue: 1.0, alpha: 0.65),
+        keywords: .init(color: NSColor(rgb: 0xAD3DA4)),
+        commands: .init(color: NSColor(rgb: 0x6F42C1)),
+        types: .init(color: NSColor(rgb: 0x1C6E8C)),
+        attributes: .init(color: NSColor(rgb: 0x9A4D00)),
+        variables: .init(color: NSColor(rgb: 0x24527A)),
+        values: .init(color: NSColor(rgb: 0x6F42C1)),
+        numbers: .init(color: NSColor(rgb: 0x1C00CF)),
+        strings: .init(color: NSColor(rgb: 0xC41A16)),
+        characters: .init(color: NSColor(rgb: 0x1C00CF)),
+        comments: .init(color: NSColor(rgb: 0x6A737D), italic: true)
+    )
+}

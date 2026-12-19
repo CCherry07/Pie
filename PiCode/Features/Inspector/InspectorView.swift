@@ -56,20 +56,16 @@ struct InspectorView: View {
         case .tree:
             TreePane(state: state, controller: controller)
         case .file(let path):
-            VStack(spacing: 0) {
-                ArtifactSubHeader(
-                    tab: workspace.activeTab,
-                    controller: controller,
-                    state: state,
-                    wrapsText: $wrapsText
-                )
-                FileArtifactView(
-                    path: path,
-                    line: workspace.pendingHighlightLine,
-                    wrapsText: wrapsText
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            CodeEditorTabView(
+                path: path,
+                line: workspace.pendingHighlightLine,
+                jumpToken: state.fileJumpRevision,
+                controller: controller,
+                state: state,
+                wrapsText: $wrapsText
+            )
+            .id("\(ObjectIdentifier(controller))::\(CanonicalPath.of(path))")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .diff(let path, let source):
             DiffReviewView(
                 path: path,
@@ -707,39 +703,6 @@ struct NotificationsPanel: View {
         case .warning: return .orange
         case .error: return .red
         }
-    }
-}
-
-// MARK: - Artifact views
-
-/// A file on disk, in the numbered, syntax-highlighted viewer.
-struct FileArtifactView: View {
-    var path: String
-    var line: Int?
-    var wrapsText: Bool
-
-    @State private var preview: FilePreview?
-
-    var body: some View {
-        Group {
-            if let preview {
-                if let error = preview.error {
-                    BannerView(level: .error, title: "Cannot preview this file", verbatimMessage: error, onDismiss: nil)
-                        .padding(12)
-                    Spacer(minLength: 0)
-                } else {
-                    CodeViewer(
-                        text: preview.text,
-                        language: preview.language,
-                        highlightLine: line,
-                        wrapsText: wrapsText
-                    )
-                }
-            } else {
-                ProgressView().controlSize(.small)
-            }
-        }
-        .task(id: path) { preview = FilePreviewLoader.load(path: path) }
     }
 }
 

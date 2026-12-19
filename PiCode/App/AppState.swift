@@ -59,7 +59,7 @@ final class AppState {
     let preferences: PreferencesStore
     let drafts: DraftStore
     /// App-wide shared editor buffers keyed by canonical absolute file path.
-    let sharedDocuments = SharedDocumentStore()
+    let sharedDocuments = SharedDocumentStore(maxEditableBytes: 2 * 1024 * 1024)
     /// Bundle-guarded macOS system notification delivery service.
     let systemNotifications = SystemNotificationService()
     /// Controller key from a notification click received before launch finished.
@@ -257,6 +257,9 @@ final class AppState {
     /// Session-scoped multi-tab state for the right inspector panel, keyed by
     /// `controllerKey`.
     private var inspectorWorkspaces: [String: InspectorWorkspace] = [:]
+    /// Incremented whenever a `.file(path)` tab is opened with an explicit line
+    /// target so repeated clicks on the same `path:line` link re-scroll the editor.
+    private(set) var fileJumpRevision = 0
     var pendingDirtyClose: PendingDirtyFileClose?
     private var pendingDirtyCloseQueue: [PendingDirtyFileClose] = []
 
@@ -300,6 +303,10 @@ final class AppState {
         selectedSessionKey ?? (activeController != nil ? "active" : nil)
     }
 
+    var activeInspectorWorkspaceKey: String? {
+        currentWorkspaceKey
+    }
+
     func inspectorWorkspace(for key: String) -> InspectorWorkspace {
         inspectorWorkspaces[key] ?? InspectorWorkspace()
     }
@@ -319,6 +326,13 @@ final class AppState {
             normalizedTab = .file(path: canonical)
             selectedFilePath = canonical
             selectedFileLine = line
+            if line != nil {
+                fileJumpRevision += 1
+            }
+            if sharedDocuments.buffer(for: canonical) != nil {
+                _ = try? sharedDocuments.open(path: canonical, referrerKey: key)
+                sharedDocuments.checkExternalChange(path: canonical)
+            }
         case .diff(let path, let source):
             let normalizedPath = normalizedChangePath(for: path)
             normalizedTab = .diff(path: normalizedPath, source: source)
@@ -330,6 +344,68 @@ final class AppState {
         inspectorWorkspaces[key] = workspace
         isNotificationsVisible = false
         isInspectorVisible = true
+    }
+
+    @discardableResult
+    func openSharedDocument(path: String) throws -> DocumentBuffer {
+        let canonical = CanonicalPath.of(path)
+        let referrer = currentWorkspaceKey ?? "active"
+        let wasOpen = sharedDocuments.buffer(for: canonical) != nil
+        let buffer = try sharedDocuments.open(path: canonical, referrerKey: referrer)
+        if wasOpen {
+            sharedDocuments.checkExternalChange(path: canonical)
+            return sharedDocuments.buffer(for: canonical) ?? buffer
+        }
+        return buffer
+    }
+
+    func saveSharedDocument(path: String) throws {
+        let canonical = CanonicalPath.of(path)
+        try sharedDocuments.save(path: canonical)
+        refreshGitForControllersMatching(filePath: canonical)
+    }
+
+    func refreshGitForControllersMatching(filePath canonicalPath: String) {
+        var matching: [PiSessionController] = []
+        for controller in controllers.values where Self.isPath(canonicalPath, insideProject: controller.projectPath) {
+            matching.append(controller)
+        }
+        if matching.isEmpty, let active = activeController {
+            matching.append(active)
+        }
+        for controller in matching {
+            Task { await controller.refreshGit(immediately: true) }
+        }
+    }
+
+    func checkExternalChangesForOpenDocuments() {
+        for path in Array(sharedDocuments.buffers.keys) {
+            sharedDocuments.checkExternalChange(path: path)
+        }
+    }
+
+    func checkActiveInspectorFileForExternalChange() {
+        guard isInspectorVisible, !isNotificationsVisible else { return }
+        if case .file(let path) = activeInspectorWorkspace.activeTab {
+            sharedDocuments.checkExternalChange(path: path)
+        }
+    }
+
+    func clearPendingHighlightLine(for path: String) {
+        guard let key = currentWorkspaceKey,
+              var workspace = inspectorWorkspaces[key],
+              case .file(let activePath) = workspace.activeTab,
+              CanonicalPath.of(activePath) == CanonicalPath.of(path),
+              workspace.pendingHighlightLine != nil else { return }
+        workspace.pendingHighlightLine = nil
+        inspectorWorkspaces[key] = workspace
+    }
+
+    private static func isPath(_ canonicalPath: String, insideProject projectPath: String) -> Bool {
+        let canonicalRoot = CanonicalPath.of(projectPath)
+        if canonicalPath == canonicalRoot { return true }
+        let prefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        return canonicalPath.hasPrefix(prefix)
     }
 
     func openContextInspector() {
@@ -390,7 +466,7 @@ final class AppState {
     func confirmDirtyCloseSave() {
         guard let pending = pendingDirtyClose else { return }
         do {
-            try sharedDocuments.save(path: pending.path)
+            try saveSharedDocument(path: pending.path)
             performCloseInspectorTab(pending.tab, in: pending.workspaceKey)
             advanceDirtyCloseQueue()
         } catch {
@@ -436,6 +512,9 @@ final class AppState {
             if !stillOpenInWorkspace {
                 sharedDocuments.release(path: canonical, referrerKey: key)
             }
+        }
+        if case .file(let activePath) = workspace.activeTab {
+            sharedDocuments.checkExternalChange(path: activePath)
         }
     }
 
@@ -555,11 +634,14 @@ final class AppState {
             markNotificationsRead()
             isNotificationsVisible = false
             isInspectorVisible = true
+            checkActiveInspectorFileForExternalChange()
             return
         }
         isInspectorVisible.toggle()
         if !isInspectorVisible {
             isNotificationsVisible = false
+        } else {
+            checkActiveInspectorFileForExternalChange()
         }
     }
 
@@ -710,7 +792,10 @@ final class AppState {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.clearCompletionBadge() }
+            Task { @MainActor in
+                self?.clearCompletionBadge()
+                self?.checkExternalChangesForOpenDocuments()
+            }
         }
     }
 
@@ -1087,6 +1172,7 @@ final class AppState {
             installation: installation,
             preferences: preferences,
             drafts: drafts,
+            sharedDocuments: sharedDocuments,
             systemPrompt: systemPrompt,
             modelOverride: qualifiedModel(for: projectPath, harness: harness),
             harness: harness
