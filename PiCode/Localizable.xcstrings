@@ -2159,6 +2159,26 @@
         }
       }
     },
+    "Close All Tabs" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭全部标签页"
+          }
+        }
+      }
+    },
+    "Close Other Tabs" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭其他标签页"
+          }
+        }
+      }
+    },
     "Close Others" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2175,6 +2195,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "关闭旁路对话"
+          }
+        }
+      }
+    },
+    "Close Tab" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭标签页"
+          }
+        }
+      }
+    },
+    "Close Tabs to the Right" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭右侧标签页"
           }
         }
       }
@@ -9975,6 +10015,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "系统提示词"
+          }
+        }
+      }
+    },
+    "Tab actions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标签页操作"
           }
         }
       }

@@ -271,6 +271,44 @@ final class Stage4Tests: XCTestCase {
         XCTAssertFalse(state.activeInspectorWorkspace.openTabs.contains(.sidecar))
     }
 
+    func testInspectorDynamicTabsReorderAndBulkCloseSyncSidecarPresentation() {
+        let (state, _, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let tabA = InspectorTab.diff(path: "Sources/A.swift", source: .workingTree)
+        let tabB = InspectorTab.diff(path: "Sources/B.swift", source: .workingTree)
+        let tabC = InspectorTab.diff(path: "Sources/C.swift", source: .workingTree)
+
+        state.openInspectorTab(tabA, line: nil)
+        state.dockSidecarInInspector()
+        state.openInspectorTab(tabB, line: nil)
+        state.openInspectorTab(tabC, line: nil)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tabA, .sidecar, tabB, tabC])
+
+        // Reorder: move .sidecar to end (after tabC)
+        state.moveInspectorTab(.sidecar, to: tabC)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tabA, tabB, tabC, .sidecar])
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+
+        // Close tabs to the right of tabB -> closes tabC and .sidecar, resetting Sidecar presentation to .hidden
+        state.closeInspectorTabsToRight(of: tabB)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tabA, tabB])
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+
+        // Re-dock Sidecar, then Close Others keeping .sidecar -> removes tabA and tabB while keeping Sidecar live
+        state.dockSidecarInInspector()
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [tabA, tabB, .sidecar])
+        state.closeOtherInspectorTabs(except: .sidecar)
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [.sidecar])
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+
+        // Close All Tabs -> clears all dynamic tabs and hides Sidecar cleanly
+        state.openInspectorTab(tabA, line: nil)
+        state.closeAllDynamicInspectorTabs()
+        XCTAssertTrue(state.activeInspectorWorkspace.dynamicTabs.isEmpty)
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+    }
+
     func testSidecarMinimizedCapsuleTracksAttentionAndExpandsOnSendSelection() async {
         let (state, main, sidecar, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
         defer { cleanup() }

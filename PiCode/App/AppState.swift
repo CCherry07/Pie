@@ -734,8 +734,35 @@ final class AppState {
         performCloseInspectorTab(tab, in: key)
     }
 
+    func moveInspectorTab(_ source: InspectorTab, to target: InspectorTab) {
+        guard let key = currentWorkspaceKey else { return }
+        var workspace = inspectorWorkspace(for: key)
+        let before = workspace.openTabs
+        workspace.moveDynamicTab(source, to: target)
+        guard workspace.openTabs != before else { return }
+        inspectorWorkspaces[key] = workspace
+    }
+
     func closeOtherInspectorTabs(except keptTab: InspectorTab) {
         guard let key = currentWorkspaceKey else { return }
+        let targets = inspectorWorkspace(for: key).dynamicTabs.filter { $0 != keptTab }
+        closeDynamicInspectorTabs(targets, in: key)
+    }
+
+    func closeInspectorTabsToRight(of anchorTab: InspectorTab) {
+        guard let key = currentWorkspaceKey else { return }
+        let targets = inspectorWorkspace(for: key).dynamicTabsToRight(of: anchorTab)
+        closeDynamicInspectorTabs(targets, in: key)
+    }
+
+    func closeAllDynamicInspectorTabs() {
+        guard let key = currentWorkspaceKey else { return }
+        let targets = inspectorWorkspace(for: key).dynamicTabs
+        closeDynamicInspectorTabs(targets, in: key)
+    }
+
+    private func closeDynamicInspectorTabs(_ targets: [InspectorTab], in key: String) {
+        guard !targets.isEmpty else { return }
         dirtyCloseAdvanceTask?.cancel()
         dirtyCloseAdvanceTask = nil
         pendingDirtyCloseDismissTask?.cancel()
@@ -744,7 +771,6 @@ final class AppState {
         pendingDirtyCloseQueue.removeAll()
         pendingDirtyClose = nil
 
-        let targets = inspectorWorkspace(for: key).dynamicTabs.filter { $0 != keptTab }
         var dirtyQueue: [PendingDirtyFileClose] = []
 
         for tab in targets {

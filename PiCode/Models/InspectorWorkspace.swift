@@ -63,6 +63,23 @@ struct InspectorWorkspace: Equatable, Sendable {
         openTabs.filter { !$0.isPinned }
     }
 
+    /// Reorders one dynamic tab to the slot of another dynamic tab while keeping
+    /// pinned tabs anchored at the leading edge and preserving `activeTab`.
+    mutating func moveDynamicTab(_ source: InspectorTab, to target: InspectorTab) {
+        guard !source.isPinned, !target.isPinned, source != target else { return }
+        guard let sourceIndex = openTabs.firstIndex(of: source),
+              let targetIndex = openTabs.firstIndex(of: target) else { return }
+        let moved = openTabs.remove(at: sourceIndex)
+        openTabs.insert(moved, at: targetIndex)
+    }
+
+    /// Returns all dynamic tabs positioned after `tab` in current tab order.
+    func dynamicTabsToRight(of tab: InspectorTab) -> [InspectorTab] {
+        let tabs = dynamicTabs
+        guard let index = tabs.firstIndex(of: tab), index + 1 < tabs.count else { return [] }
+        return Array(tabs[(index + 1)...])
+    }
+
     mutating func open(_ tab: InspectorTab, highlightLine: Int? = nil) {
         if tab.isPinned {
             lastPinnedTab = tab
