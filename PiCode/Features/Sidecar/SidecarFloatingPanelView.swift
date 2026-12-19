@@ -19,7 +19,8 @@ struct SidecarFloatingPanelView: View {
     private static let minHeight: CGFloat = 380
     private static let edgeInset: CGFloat = 14
     private static let outerCornerRadius: CGFloat = 20
-    private static let defaultPillSize = CGSize(width: 152, height: 36)
+    private static let defaultPillSize = CGSize(width: 112, height: 36)
+    static let maxPillWidth: CGFloat = 340
 
     @Namespace private var morphNamespace
     @State private var liveDragTranslation: CGSize = .zero
@@ -273,103 +274,104 @@ private struct SidecarMinimizedPillView: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            // Main clickable & draggable body — expands cleanly on click, moves freely on drag.
-            HStack(spacing: 7) {
-                leadingStatusIndicator
+        MaxWidthHuggingLayout(maxWidth: SidecarFloatingPanelView.maxPillWidth) {
+            HStack(spacing: 6) {
+                // Main clickable & draggable body — expands cleanly on click, moves freely on drag.
+                HStack(spacing: 7) {
+                    leadingStatusIndicator
 
-                pillPrimaryContent
+                    pillPrimaryContent
 
-                if snapshot.pendingAnnotationCount > 0 {
-                    Text(verbatim: "\(snapshot.pendingAnnotationCount)")
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            Capsule()
-                                .fill(Color.accentColor.opacity(0.16))
-                        )
-                } else if snapshot.status == .idle && snapshot.isLinked {
-                    Circle()
-                        .fill(AppTheme.diffAddedAccent.opacity(0.85))
-                        .frame(width: 5, height: 5)
+                    if snapshot.pendingAnnotationCount > 0 {
+                        Text(verbatim: "\(snapshot.pendingAnnotationCount)")
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Capsule()
+                                    .fill(Color.accentColor.opacity(0.16))
+                            )
+                    } else if snapshot.status == .idle && snapshot.isLinked {
+                        Circle()
+                            .fill(AppTheme.diffAddedAccent.opacity(0.85))
+                            .frame(width: 5, height: 5)
+                    }
                 }
-            }
-            .padding(.leading, 12)
-            .padding(.trailing, isHovered ? 4 : 12)
-            .frame(height: 36)
-            .contentShape(Capsule())
-            .gesture(
-                DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                    .onChanged { value in
-                        let distance = hypot(value.translation.width, value.translation.height)
-                        if isDragging || distance >= 4 {
-                            isDragging = true
-                            onDragChanged(value.translation)
+                .padding(.leading, 12)
+                .padding(.trailing, isHovered ? 4 : 12)
+                .frame(height: 36)
+                .contentShape(Capsule())
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                        .onChanged { value in
+                            let distance = hypot(value.translation.width, value.translation.height)
+                            if isDragging || distance >= 4 {
+                                isDragging = true
+                                onDragChanged(value.translation)
+                            }
                         }
-                    }
-                    .onEnded { value in
-                        if isDragging {
-                            onDragEnded(value.translation)
-                            isDragging = false
-                        } else {
-                            state.openSidecar(focusComposer: true)
+                        .onEnded { value in
+                            if isDragging {
+                                onDragEnded(value.translation)
+                                isDragging = false
+                            } else {
+                                state.openSidecar(focusComposer: true)
+                            }
                         }
-                    }
-            )
-            .accessibilityLabel("Expand Sidecar")
-            .help("Click to expand Sidecar (⌥⌘L) · Drag to reposition")
+                )
+                .accessibilityLabel("Expand Sidecar")
+                .help("Click to expand Sidecar (⌥⌘L) · Drag to reposition")
 
-            if isHovered {
-                HStack(spacing: 2) {
-                    if snapshot.canStop {
-                        DiffCircularIconButton(
-                            iconName: "stop",
-                            iconSize: 9.5,
-                            diameter: 22,
-                            hoverTint: AppTheme.diffRemovedAccent,
-                            help: "Stop Sidecar",
-                            accessibilityLabel: "Stop Sidecar"
-                        ) {
-                            Task { await state.interruptActiveSidecar() }
+                if isHovered {
+                    HStack(spacing: 2) {
+                        if snapshot.canStop {
+                            DiffCircularIconButton(
+                                iconName: "stop",
+                                iconSize: 9.5,
+                                diameter: 22,
+                                hoverTint: AppTheme.diffRemovedAccent,
+                                help: "Stop Sidecar",
+                                accessibilityLabel: "Stop Sidecar"
+                            ) {
+                                Task { await state.interruptActiveSidecar() }
+                            }
+                        } else if snapshot.canSendConclusionToMain {
+                            DiffCircularIconButton(
+                                iconName: "arrow-left-02",
+                                iconSize: 11.5,
+                                diameter: 22,
+                                hoverTint: Color.accentColor,
+                                help: "Send latest reply to main composer",
+                                accessibilityLabel: "Send latest reply to main composer"
+                            ) {
+                                state.sendSidecarConclusionToMain()
+                            }
                         }
-                    } else if snapshot.canSendConclusionToMain {
+
                         DiffCircularIconButton(
-                            iconName: "arrow-left-02",
+                            iconName: "arrow-up-right-01",
                             iconSize: 11.5,
                             diameter: 22,
-                            hoverTint: Color.accentColor,
-                            help: "Send latest reply to main composer",
-                            accessibilityLabel: "Send latest reply to main composer"
+                            help: "Pop out Sidecar window"
                         ) {
-                            state.sendSidecarConclusionToMain()
+                            state.popOutSidecar()
+                        }
+
+                        DiffCircularIconButton(
+                            iconName: "cancel-circle",
+                            iconSize: 11.5,
+                            diameter: 22,
+                            help: "Close Sidecar"
+                        ) {
+                            state.closeSidecar()
                         }
                     }
-
-                    DiffCircularIconButton(
-                        iconName: "arrow-up-right-01",
-                        iconSize: 11.5,
-                        diameter: 22,
-                        help: "Pop out Sidecar window"
-                    ) {
-                        state.popOutSidecar()
-                    }
-
-                    DiffCircularIconButton(
-                        iconName: "cancel-circle",
-                        iconSize: 11.5,
-                        diameter: 22,
-                        help: "Close Sidecar"
-                    ) {
-                        state.closeSidecar()
-                    }
+                    .padding(.trailing, 7)
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
                 }
-                .padding(.trailing, 7)
-                .transition(.opacity.combined(with: .scale(scale: 0.85)))
             }
         }
-        .frame(maxWidth: 380)
         .background(
             CapsuleHoverTrackingView(isFrozen: isDragging) { hovering in
                 guard hovering != isHovered else { return }
@@ -623,6 +625,33 @@ private struct SidecarMinimizedPillView: View {
         case .failed: return AppTheme.diffRemovedAccent.opacity(0.5)
         case .idle: return AppTheme.cardStroke
         }
+    }
+}
+
+// MARK: - Content-Hugging Max-Width Layout
+
+/// Proposes at most `maxWidth` to its child and adopts the child's exact returned
+/// size without greedily expanding to `maxWidth` (unlike `.frame(maxWidth:)`).
+struct MaxWidthHuggingLayout: Layout {
+    var maxWidth: CGFloat
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let cappedWidth = min(proposal.width ?? maxWidth, maxWidth)
+        return subview.sizeThatFits(ProposedViewSize(width: cappedWidth, height: proposal.height))
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

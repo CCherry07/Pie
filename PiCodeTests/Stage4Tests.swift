@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Pie
 
@@ -385,6 +386,38 @@ final class Stage4Tests: XCTestCase {
         // Points completely outside the rect are rejected
         XCTAssertFalse(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: -10, y: 18), in: rect))
         XCTAssertFalse(SidecarFloatingPanelView.isPointInsideCapsule(CGPoint(x: 80, y: 50), in: rect))
+    }
+
+    func testMaxWidthHuggingLayoutHugsShortContentWithoutExpandingToMaxWidth() {
+        let shortHost = NSHostingView(
+            rootView: MaxWidthHuggingLayout(maxWidth: 340) {
+                Text("Sidecar")
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+            }
+        )
+        shortHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThan(
+            shortHost.fittingSize.width,
+            150,
+            "Idle capsule must hug its text content tightly rather than expanding to maxWidth (340)"
+        )
+        XCTAssertEqual(shortHost.fittingSize.height, 36, accuracy: 1.0)
+
+        let longHost = NSHostingView(
+            rootView: MaxWidthHuggingLayout(maxWidth: 340) {
+                Text(String(repeating: "Long preview text ", count: 20))
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+            }
+        )
+        longHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(
+            longHost.fittingSize.width,
+            340.5,
+            "Long capsule preview must stay capped at maxWidth"
+        )
     }
 
     // MARK: - Dual-Controller Isolation
