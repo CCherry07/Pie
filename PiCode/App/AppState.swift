@@ -64,6 +64,8 @@ final class AppState {
     let terminalSessions = TerminalSessionManager()
     /// Bundle-guarded macOS system notification delivery service.
     let systemNotifications = SystemNotificationService()
+    /// Single-channel scene router for main and standalone Settings windows.
+    let sceneRouter = AppSceneRouter()
     /// Controller key from a notification click received before launch finished.
     private var pendingNotificationControllerKey: String?
     /// Detects and remembers every coding-agent harness on this Mac.
@@ -187,6 +189,15 @@ final class AppState {
     var isSidebarVisible = true
     var sidebarWidth: CGFloat = 268
     var inspectorWidth: CGFloat = 420
+    /// Preferred ideal inspector width fed to `.inspectorColumnWidth(min:ideal:max:)`.
+    var inspectorPreferredWidth: CGFloat = 420
+    /// Monotonic tick incremented when Split Diff requests widening an open inspector.
+    private(set) var splitDiffExpandRevision = 0
+    /// Set when an external trigger (menu bar or global hotkey) wants composer focus
+    /// once the main window mounts or finishes opening a new chat.
+    var pendingComposerFocus = false
+    /// Monotonic tick triggering `PackagesView` reload from the native toolbar.
+    private(set) var packagesRefreshTick = 0
     var windowWidth: CGFloat = 1280
 
     static let minInspectorWidth: CGFloat = 300
@@ -298,6 +309,67 @@ final class AppState {
     func hidePackages() {
         isPackagesVisible = false
         isSettingsPresented = false
+    }
+
+    func requestPackagesRefresh() {
+        packagesRefreshTick += 1
+    }
+
+    func requestComposerFocus() {
+        pendingComposerFocus = true
+        run(.focusComposer)
+    }
+
+    @discardableResult
+    func consumePendingComposerFocus() -> Bool {
+        guard pendingComposerFocus else { return false }
+        pendingComposerFocus = false
+        return true
+    }
+
+    /// Aggregated, prioritized session snapshot for `MenuBarExtra`.
+    var menuBarSummary: MenuBarSummary {
+        var items: [MenuBarSessionItem] = []
+
+        for (key, controller) in controllers {
+            let effectiveKey: String
+            if controller.harness.id == .pi, let sessionFile = controller.sessionFile {
+                effectiveKey = AppState.key(forSessionPath: sessionFile)
+            } else {
+                effectiveKey = key
+            }
+            let updatedAt = lastAccess[key] ?? Date()
+            items.append(
+                MenuBarSessionItem(
+                    controllerKey: effectiveKey,
+                    title: controller.displayTitle,
+                    projectName: controller.projectName,
+                    attention: controller.sessionAttention,
+                    isRunning: controller.hasPendingWork,
+                    updatedAt: updatedAt,
+                    isEphemeral: controller.sessionFile == nil && key.hasPrefix("new:")
+                )
+            )
+        }
+
+        for project in projects {
+            for session in project.sessions {
+                let key = session.controllerKey
+                items.append(
+                    MenuBarSessionItem(
+                        controllerKey: key,
+                        title: session.displayName,
+                        projectName: project.name,
+                        attention: attention(for: session),
+                        isRunning: isRunning(session),
+                        updatedAt: session.updatedAt,
+                        isEphemeral: session.isEphemeral
+                    )
+                )
+            }
+        }
+
+        return MenuBarSummary.build(from: items)
     }
 
     /// Text the inspector wants appended to the composer (e.g. an `@path`

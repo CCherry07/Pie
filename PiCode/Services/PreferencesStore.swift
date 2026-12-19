@@ -68,6 +68,8 @@ final class PreferencesStore {
     var defaultHarnessID: HarnessID
     var confirmBeforeDeletingSessions: Bool
     var notificationsEnabled: Bool
+    /// Whether PiCode shows its native macOS 27 `MenuBarExtra` status item.
+    var showMenuBarExtra: Bool
     var recordRPCPayloads: Bool
     var extraLaunchArguments: String
     var pinnedProjects: Set<String>
@@ -133,6 +135,7 @@ final class PreferencesStore {
         defaultHarnessID = Self.resolvedHarnessID(storedHarness, available: availableHarnesses)
         confirmBeforeDeletingSessions = defaults.object(forKey: Keys.confirmDelete) as? Bool ?? true
         notificationsEnabled = defaults.object(forKey: Keys.notifications) as? Bool ?? false
+        showMenuBarExtra = defaults.object(forKey: Keys.showMenuBarExtra) as? Bool ?? true
         recordRPCPayloads = defaults.bool(forKey: Keys.recordPayloads)
         extraLaunchArguments = defaults.string(forKey: Keys.extraArguments) ?? ""
         pinnedProjects = Set(defaults.stringArray(forKey: Keys.pinnedProjects) ?? [])
@@ -175,6 +178,7 @@ final class PreferencesStore {
         defaults.set(defaultHarnessID.rawValue, forKey: Keys.defaultHarness)
         defaults.set(confirmBeforeDeletingSessions, forKey: Keys.confirmDelete)
         defaults.set(notificationsEnabled, forKey: Keys.notifications)
+        defaults.set(showMenuBarExtra, forKey: Keys.showMenuBarExtra)
         defaults.set(recordRPCPayloads, forKey: Keys.recordPayloads)
         defaults.set(extraLaunchArguments, forKey: Keys.extraArguments)
         defaults.set(Array(pinnedProjects), forKey: Keys.pinnedProjects)
@@ -251,6 +255,7 @@ final class PreferencesStore {
         static let defaultHarness = "defaultHarnessID"
         static let confirmDelete = "confirmBeforeDeletingSessions"
         static let notifications = "notificationsEnabled"
+        static let showMenuBarExtra = "showMenuBarExtra"
         static let recordPayloads = "recordRPCPayloads"
         static let extraArguments = "extraLaunchArguments"
         static let pinnedProjects = "pinnedProjects"
