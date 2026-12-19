@@ -191,7 +191,8 @@ struct SessionView: View {
                 state: state,
                 controller: controller,
                 focusTick: composerFocusTick,
-                tray: hasTrayContent ? AnyView(trayContent) : nil
+                tray: hasTrayContent ? AnyView(trayContent) : nil,
+                onOpenContext: { state.openContextInspector() }
             )
         }
         .padding(.top, 8)

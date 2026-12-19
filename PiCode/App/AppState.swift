@@ -20,6 +20,15 @@ struct LegacyV3Notice: Identifiable, Equatable {
     var id: String { session.controllerKey }
 }
 
+/// Pending confirmation before closing the last tab holding unsaved editor changes.
+struct PendingDirtyFileClose: Identifiable, Equatable {
+    let id = UUID()
+    let workspaceKey: String
+    let tab: InspectorTab
+    let path: String
+    let fileName: String
+}
+
 @Observable
 @MainActor
 final class AppState {
@@ -35,6 +44,8 @@ final class AppState {
 
     let preferences: PreferencesStore
     let drafts: DraftStore
+    /// App-wide shared editor buffers keyed by canonical absolute file path.
+    let sharedDocuments = SharedDocumentStore()
     /// Detects and remembers every coding-agent harness on this Mac.
     let harnesses = HarnessRegistry()
     /// Runs user-initiated harness installs and streams their output.
@@ -118,6 +129,7 @@ final class AppState {
                 await open(session: session)
             } else if controllers[entry.key] != nil {
                 selectedSessionKey = entry.key
+                if NSApp.isActive { controllers[entry.key]?.markAttentionRead() }
                 if let path = entry.projectPath { selectProject(path) }
                 isPackagesVisible = false
                 lastAccess[entry.key] = Date()
@@ -146,33 +158,97 @@ final class AppState {
     /// intentionally session-only: switching chats keeps an open inspector, but
     /// closing and reopening the window always starts with the panel closed.
     var isInspectorVisible = false
-    /// What the right panel is showing. It is a single viewer, not a set of tabs:
-    /// whatever the user last clicked in the conversation — a file's contents, an
-    /// edit's diff, a command's output, or any other tool's result — is rendered
-    /// there, with its path (or a title when there is no path) along the top.
-    enum InspectorArtifact: Equatable {
-        /// A tool call from the transcript, matched by item id so the panel keeps
-        /// up while the call is still streaming.
-        case tool(id: String)
-        /// A file on disk, optionally highlighted at a line.
-        case file(path: String, line: Int?)
-        /// A file the agent changed, shown as a working-tree diff.
-        case change(path: String)
+
+    /// Window pane dimensions shared between `RootView` and split-diff width
+    /// negotiation so narrow windows can auto-collapse the sidebar cleanly.
+    var isSidebarVisible = true
+    var sidebarWidth: CGFloat = 268
+    var inspectorWidth: CGFloat = 420
+    var windowWidth: CGFloat = 1280
+
+    static let minInspectorWidth: CGFloat = 300
+    static let maxInspectorWidthCap: CGFloat = 720
+    static let minCenterColumnWidth: CGFloat = 320
+    static let minSplitDiffInspectorWidth: CGFloat = 560
+
+    static func maxInspectorWidth(
+        windowWidth: CGFloat,
+        sidebarVisible: Bool,
+        sidebarWidth: CGFloat
+    ) -> CGFloat {
+        let chromeWidth = AppRailMetrics.width
+            + WindowChromeMetrics.cardInset
+            + (sidebarVisible ? sidebarWidth + 1 : 0)
+            + 1
+        return max(minInspectorWidth, min(maxInspectorWidthCap, windowWidth - chromeWidth - minCenterColumnWidth))
     }
 
-    var inspectorArtifact: InspectorArtifact?
+    func updateWindowWidth(_ width: CGFloat) {
+        guard width > 0, abs(width - windowWidth) > 0.5 else { return }
+        windowWidth = width
+        clampInspectorWidth()
+    }
+
+    func clampInspectorWidth() {
+        let maxAllowed = Self.maxInspectorWidth(
+            windowWidth: windowWidth,
+            sidebarVisible: isSidebarVisible,
+            sidebarWidth: sidebarWidth
+        )
+        let clamped = min(max(inspectorWidth, Self.minInspectorWidth), maxAllowed)
+        if clamped != inspectorWidth {
+            inspectorWidth = clamped
+        }
+    }
+
+    /// Ensures at least 560pt of inspector width for Split Diff. On narrow
+    /// windows, collapses the sidebar when doing so frees enough room; returns
+    /// `false` if Split Diff still cannot fit so the caller falls back to Unified.
+    @discardableResult
+    func requestSplitDiffRoom() -> Bool {
+        if inspectorWidth >= Self.minSplitDiffInspectorWidth {
+            return true
+        }
+        let currentMax = Self.maxInspectorWidth(
+            windowWidth: windowWidth,
+            sidebarVisible: isSidebarVisible,
+            sidebarWidth: sidebarWidth
+        )
+        if currentMax >= Self.minSplitDiffInspectorWidth {
+            inspectorWidth = Self.minSplitDiffInspectorWidth
+            return true
+        }
+        if isSidebarVisible {
+            let expandedMax = Self.maxInspectorWidth(
+                windowWidth: windowWidth,
+                sidebarVisible: false,
+                sidebarWidth: sidebarWidth
+            )
+            if expandedMax >= Self.minSplitDiffInspectorWidth {
+                isSidebarVisible = false
+                inspectorWidth = Self.minSplitDiffInspectorWidth
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Session-scoped multi-tab state for the right inspector panel, keyed by
+    /// `controllerKey`.
+    private var inspectorWorkspaces: [String: InspectorWorkspace] = [:]
+    var pendingDirtyClose: PendingDirtyFileClose?
+    private var pendingDirtyCloseQueue: [PendingDirtyFileClose] = []
 
     /// Whether the right panel is showing the notification list instead of the
-    /// selected artifact. The bell in the content header toggles it; opening a
-    /// file, diff, or tool result switches it back to the artifact.
+    /// multi-tab workspace. The bell in the content header toggles it; opening a
+    /// tab switches it back to the workspace.
     var isNotificationsVisible = false
     /// Notification ids the user has already looked at. In-memory only: a badge
     /// means "new since you last opened the bell", not a fact stored about Pi.
     private var readNotificationIDs: Set<UUID> = []
 
     /// The last `path:line` a Markdown link named, and the last path a change chip
-    /// named. Kept beside the artifact so the pane views still compile; the
-    /// artifact is what the panel actually renders.
+    /// named. Kept beside the workspace so `FilesPane` and links still align.
     var selectedFilePath: String?
     var selectedFileLine: Int?
     var selectedChangePath: String?
@@ -199,28 +275,236 @@ final class AppState {
     /// reference). The composer consumes it and clears it.
     var composerInsertion: String?
 
-    func openInInspector(path: String, line: Int? = nil) {
-        selectedFilePath = path
-        selectedFileLine = line
-        inspectorArtifact = .file(path: path, line: line)
+    private var currentWorkspaceKey: String? {
+        selectedSessionKey ?? (activeController != nil ? "active" : nil)
+    }
+
+    func inspectorWorkspace(for key: String) -> InspectorWorkspace {
+        inspectorWorkspaces[key] ?? InspectorWorkspace()
+    }
+
+    var activeInspectorWorkspace: InspectorWorkspace {
+        guard let key = currentWorkspaceKey else { return InspectorWorkspace() }
+        return inspectorWorkspace(for: key)
+    }
+
+    func openInspectorTab(_ tab: InspectorTab, line: Int? = nil) {
+        guard let key = currentWorkspaceKey else { return }
+        var workspace = inspectorWorkspace(for: key)
+        let normalizedTab: InspectorTab
+        switch tab {
+        case .file(let path):
+            let canonical = CanonicalPath.of(path)
+            normalizedTab = .file(path: canonical)
+            selectedFilePath = canonical
+            selectedFileLine = line
+        case .diff(let path, let source):
+            let normalizedPath = normalizedChangePath(for: path)
+            normalizedTab = .diff(path: normalizedPath, source: source)
+            selectedChangePath = normalizedPath
+        case .changes, .context, .tree, .tool:
+            normalizedTab = tab
+        }
+        workspace.open(normalizedTab, highlightLine: line)
+        inspectorWorkspaces[key] = workspace
         isNotificationsVisible = false
         isInspectorVisible = true
     }
 
+    func openContextInspector() {
+        openInspectorTab(.context, line: nil)
+    }
+
+    func closeInspectorTab(_ tab: InspectorTab) {
+        guard !tab.isPinned, let key = currentWorkspaceKey else { return }
+        if case .file(let path) = tab,
+           sharedDocuments.buffer(for: path)?.isDirty == true,
+           fileTabReferenceCount(for: path) <= 1 {
+            pendingDirtyCloseQueue.removeAll()
+            pendingDirtyClose = PendingDirtyFileClose(
+                workspaceKey: key,
+                tab: tab,
+                path: path,
+                fileName: (path as NSString).lastPathComponent
+            )
+            return
+        }
+        performCloseInspectorTab(tab, in: key)
+    }
+
+    func closeOtherInspectorTabs(except keptTab: InspectorTab) {
+        guard let key = currentWorkspaceKey else { return }
+        let targets = inspectorWorkspace(for: key).dynamicTabs.filter { $0 != keptTab }
+        var dirtyQueue: [PendingDirtyFileClose] = []
+
+        for tab in targets {
+            if case .file(let path) = tab,
+               sharedDocuments.buffer(for: path)?.isDirty == true,
+               fileTabReferenceCount(for: path) <= 1 {
+                dirtyQueue.append(PendingDirtyFileClose(
+                    workspaceKey: key,
+                    tab: tab,
+                    path: path,
+                    fileName: (path as NSString).lastPathComponent
+                ))
+            } else {
+                performCloseInspectorTab(tab, in: key)
+            }
+        }
+
+        if let first = dirtyQueue.first {
+            pendingDirtyCloseQueue = Array(dirtyQueue.dropFirst())
+            pendingDirtyClose = first
+        }
+    }
+
+    @discardableResult
+    func closeActiveDynamicInspectorTab() -> Bool {
+        let active = activeInspectorWorkspace.activeTab
+        guard !active.isPinned else { return false }
+        closeInspectorTab(active)
+        return true
+    }
+
+    func confirmDirtyCloseSave() {
+        guard let pending = pendingDirtyClose else { return }
+        do {
+            try sharedDocuments.save(path: pending.path)
+            performCloseInspectorTab(pending.tab, in: pending.workspaceKey)
+            advanceDirtyCloseQueue()
+        } catch {
+            pendingDirtyCloseQueue.removeAll()
+            pendingDirtyClose = nil
+            present(error: error.localizedDescription)
+        }
+    }
+
+    func confirmDirtyCloseDiscard() {
+        guard let pending = pendingDirtyClose else { return }
+        try? sharedDocuments.reloadFromDisk(path: pending.path)
+        performCloseInspectorTab(pending.tab, in: pending.workspaceKey)
+        advanceDirtyCloseQueue()
+    }
+
+    func cancelDirtyClose() {
+        pendingDirtyCloseQueue.removeAll()
+        pendingDirtyClose = nil
+    }
+
+    private func advanceDirtyCloseQueue() {
+        if pendingDirtyCloseQueue.isEmpty {
+            pendingDirtyClose = nil
+        } else {
+            pendingDirtyClose = pendingDirtyCloseQueue.removeFirst()
+        }
+    }
+
+    private func performCloseInspectorTab(_ tab: InspectorTab, in key: String) {
+        var workspace = inspectorWorkspace(for: key)
+        workspace.close(tab)
+        inspectorWorkspaces[key] = workspace
+
+        if case .file(let path) = tab {
+            let canonical = CanonicalPath.of(path)
+            let stillOpenInWorkspace = workspace.openTabs.contains { candidate in
+                if case .file(let candidatePath) = candidate {
+                    return CanonicalPath.of(candidatePath) == canonical
+                }
+                return false
+            }
+            if !stillOpenInWorkspace {
+                sharedDocuments.release(path: canonical, referrerKey: key)
+            }
+        }
+    }
+
+    private func fileTabReferenceCount(for path: String) -> Int {
+        let canonical = CanonicalPath.of(path)
+        var count = 0
+        for workspace in inspectorWorkspaces.values {
+            for tab in workspace.openTabs {
+                if case .file(let tabPath) = tab, CanonicalPath.of(tabPath) == canonical {
+                    count += 1
+                }
+            }
+        }
+        return count
+    }
+
+    private func normalizedChangePath(for path: String) -> String {
+        guard let controller = activeController else { return path }
+        let targetCanonical = CanonicalPath.of(
+            path.isAbsolutePath ? path : (controller.projectPath as NSString).appendingPathComponent(path)
+        )
+        let candidates = controller.git.changes + controller.sessionChanges
+        if let match = candidates.first(where: { candidate in
+            let candidateAbs = candidate.path.isAbsolutePath
+                ? candidate.path
+                : (controller.projectPath as NSString).appendingPathComponent(candidate.path)
+            return candidate.path == path || CanonicalPath.of(candidateAbs) == targetCanonical
+        }) {
+            return match.path
+        }
+        let rootPrefix = controller.projectPath.hasSuffix("/")
+            ? controller.projectPath
+            : controller.projectPath + "/"
+        if path.hasPrefix(rootPrefix) {
+            return String(path.dropFirst(rootPrefix.count))
+        }
+        return path
+    }
+
+    private func defaultDiffSource(for path: String) -> DiffSource {
+        guard let controller = activeController else { return .workingTree }
+        let normalized = normalizedChangePath(for: path)
+        if let gitMatch = controller.git.changes.first(where: { $0.path == normalized }) {
+            if gitMatch.hasStagedChanges && !gitMatch.hasUnstagedChanges {
+                return .staged
+            }
+            return .workingTree
+        }
+        if controller.sessionChanges.contains(where: { $0.path == normalized }) {
+            return .sessionWrite
+        }
+        return .workingTree
+    }
+
+    private func migrateInspectorWorkspace(from oldKey: String, to newKey: String) {
+        guard oldKey != newKey else { return }
+        if let workspace = inspectorWorkspaces.removeValue(forKey: oldKey) {
+            inspectorWorkspaces[newKey] = workspace
+            for tab in workspace.openTabs {
+                if case .file(let path) = tab, sharedDocuments.buffer(for: path) != nil {
+                    _ = try? sharedDocuments.open(path: path, referrerKey: newKey)
+                    sharedDocuments.release(path: path, referrerKey: oldKey)
+                }
+            }
+        }
+    }
+
+    private func releaseInspectorWorkspace(for key: String) {
+        guard let workspace = inspectorWorkspaces.removeValue(forKey: key) else { return }
+        for tab in workspace.openTabs {
+            if case .file(let path) = tab {
+                sharedDocuments.release(path: path, referrerKey: key)
+            }
+        }
+    }
+
+    func openInInspector(path: String, line: Int? = nil) {
+        openInspectorTab(.file(path: path), line: line)
+    }
+
     /// Opens the diff for a file the agent changed.
     func openInChanges(path: String) {
-        selectedChangePath = path
-        inspectorArtifact = .change(path: path)
-        isNotificationsVisible = false
-        isInspectorVisible = true
+        let normalized = normalizedChangePath(for: path)
+        openInspectorTab(.diff(path: normalized, source: defaultDiffSource(for: normalized)), line: nil)
     }
 
     /// Opens a tool call's own content — a command's transcript, a read's file, an
     /// edit's diff, or a generic tool's output — in the right panel.
     func openInInspector(toolId: String) {
-        inspectorArtifact = .tool(id: toolId)
-        isNotificationsVisible = false
-        isInspectorVisible = true
+        openInspectorTab(.tool(itemId: toolId), line: nil)
     }
 
     /// Toggle the artifact viewer. If notifications currently own the one right
@@ -507,6 +791,7 @@ final class AppState {
             })?.key, oldKey != session.controllerKey else { continue }
             controllers[session.controllerKey] = controllers.removeValue(forKey: oldKey)
             lastAccess[session.controllerKey] = lastAccess.removeValue(forKey: oldKey)
+            migrateInspectorWorkspace(from: oldKey, to: session.controllerKey)
             if selectedSessionKey == oldKey { selectedSessionKey = session.controllerKey }
         }
         projects = sort(decorate(loaded))
@@ -682,7 +967,10 @@ final class AppState {
                           systemPrompt: String?,
                           harness: HarnessDescriptor) async {
         if let existing = controllers[key] {
-            existing.onAgentCompleted = { [weak self] in self?.noteAssistantResponseCompleted() }
+            wireAttentionCallbacks(for: existing)
+            if selectedSessionKey == key && NSApp.isActive {
+                existing.markAttentionRead()
+            }
             existing.onLegacyV3Blocked = { [weak self] path in
                 self?.presentLegacyV3Notice(forFilePath: path, fallbackProjectPath: projectPath, harnessID: harness.id)
             }
@@ -705,7 +993,7 @@ final class AppState {
             modelOverride: qualifiedModel(for: projectPath, harness: harness),
             harness: harness
         )
-        controller.onAgentCompleted = { [weak self] in self?.noteAssistantResponseCompleted() }
+        wireAttentionCallbacks(for: controller)
         controllers[key] = controller
         controller.onSessionForked = { [weak self, weak controller] in
             guard let self, let controller, let path = controller.sessionFile else { return }
@@ -715,6 +1003,7 @@ final class AppState {
             for oldKey in oldKeys where oldKey != newKey {
                 self.controllers.removeValue(forKey: oldKey)
                 self.lastAccess.removeValue(forKey: oldKey)
+                self.migrateInspectorWorkspace(from: oldKey, to: newKey)
             }
             self.controllers[newKey] = controller
             self.lastAccess[newKey] = Date()
@@ -884,6 +1173,7 @@ final class AppState {
         controllers[key]?.stop()
         controllers[key] = nil
         lastAccess[key] = nil
+        releaseInspectorWorkspace(for: key)
         if selectedSessionKey == key {
             selectedSessionKey = nil
         }
@@ -893,6 +1183,9 @@ final class AppState {
         for controller in controllers.values { controller.stop() }
         controllers.removeAll()
         lastAccess.removeAll()
+        for key in Array(inspectorWorkspaces.keys) {
+            releaseInspectorWorkspace(for: key)
+        }
     }
 
     /// Removes a session by first asking Pi to end it, then deleting the file.
@@ -917,6 +1210,7 @@ final class AppState {
                 controllers[key] = nil
                 lastAccess[key] = nil
             }
+            releaseInspectorWorkspace(for: key)
             if selectedSessionKey == key { selectedSessionKey = nil }
             dropFromIndex(session.id)
             do {
@@ -1130,7 +1424,25 @@ final class AppState {
         }
     }
 
-    // MARK: - Dock badge
+    // MARK: - Attention & dock badge
+
+    private func wireAttentionCallbacks(for controller: PiSessionController) {
+        controller.onAgentCompleted = { [weak self, weak controller] in
+            guard let self, let controller else { return }
+            let isForeground = NSApp.isActive && self.activeController === controller
+            if !isForeground {
+                controller.recordAttention(.unreadDone)
+            }
+            self.noteAssistantResponseCompleted()
+        }
+        controller.onAgentFailed = { [weak self, weak controller] _ in
+            guard let self, let controller else { return }
+            let isForeground = NSApp.isActive && self.activeController === controller
+            if !isForeground {
+                controller.recordAttention(.failed)
+            }
+        }
+    }
 
     /// A chat message completed. The badge is only useful when the user is looking
     /// at another app, so a completion on screen is not counted; the transcript
@@ -1145,6 +1457,7 @@ final class AppState {
     /// The user is back. The badge has done its job, so it goes away even if some
     /// of the completions were never read.
     func clearCompletionBadge() {
+        activeController?.markAttentionRead()
         guard completionBadgeCount != 0 || NSApp.dockTile.badgeLabel != nil else { return }
         completionBadgeCount = 0
         updateDockBadge()

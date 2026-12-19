@@ -485,10 +485,12 @@ struct TreePane: View {
     @Bindable var state: AppState
     var controller: PiSessionController
 
+    @State private var summaryTarget: PiTreeNode?
+
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
+            Rectangle().fill(AppTheme.cardStroke).frame(height: 1)
             if controller.tree.isEmpty && controller.isLoadingEntries {
                 VStack(spacing: 8) {
                     ProgressView()
@@ -512,13 +514,26 @@ struct TreePane: View {
             } else {
                 List {
                     OutlineGroup(controller.tree, children: \.outlineChildren) { node in
-                        TreeNodeRow(state: state, controller: controller, node: node)
+                        TreeNodeRow(
+                            state: state,
+                            controller: controller,
+                            node: node,
+                            onRequestSummary: { summaryTarget = node }
+                        )
                     }
                 }
                 .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
+                .background(AppTheme.background)
             }
-            Divider()
+            Rectangle().fill(AppTheme.cardStroke).frame(height: 1)
             footer
+        }
+        .background(AppTheme.background)
+        .sheet(item: $summaryTarget) { target in
+            BranchSummarySheet(controller: controller, targetNode: target) {
+                summaryTarget = nil
+            }
         }
         .task {
             if controller.tree.isEmpty && !controller.isLoadingEntries {
@@ -535,10 +550,10 @@ struct TreePane: View {
                     .font(.callout.weight(.semibold))
                 StatusPill(text: "\(count(controller.tree)) entries", tint: .secondary)
                 Spacer(minLength: 0)
-                if controller.isLoadingEntries {
+                if controller.isLoadingEntries || controller.isChangingBranch {
                     ProgressView()
                         .controlSize(.small)
-                        .help("Pi is reading the session history")
+                        .help(controller.isChangingBranch ? "Switching branch…" : "Pi is reading the session history")
                 }
                 Button {
                     Task { await controller.refreshEntries() }
@@ -548,7 +563,7 @@ struct TreePane: View {
                 .buttonStyle(.borderless)
                 .help("Reload the tree from Pi")
             }
-            Text("Read-only: Pi's `/tree` navigation is TUI-only. Fork from any message to branch here instead.")
+            Text("Select any node to switch branches or summarize the branch you leave.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -586,9 +601,15 @@ struct TreeNodeRow: View {
     @Bindable var state: AppState
     var controller: PiSessionController
     var node: PiTreeNode
+    var onRequestSummary: () -> Void
 
     @Environment(\.locale) private var locale
     @State private var isHovering = false
+
+    private var isBusy: Bool { controller.runtime.isBusy || controller.isChangingBranch }
+    private var canForkFromNode: Bool {
+        node.entry.type == "message" && node.entry.message?.isUser == true
+    }
 
     var body: some View {
         let _ = locale
@@ -620,6 +641,20 @@ struct TreeNodeRow: View {
 
             if isCurrentLeaf {
                 StatusPill(text: "leaf", tint: .accentColor)
+            } else if isHovering {
+                Button {
+                    switchToNode()
+                } label: {
+                    Text("Switch")
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(AppTheme.sidebarRowHighlight, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
+                .disabled(isBusy)
+                .help("Switch to this node")
             }
             if node.children.count > 1 {
                 StatusPill(text: "\(node.children.count) branches", tint: .secondary)
@@ -628,10 +663,23 @@ struct TreeNodeRow: View {
         .padding(.vertical, 2)
         .onHover { isHovering = $0 }
         .contextMenu {
-            if node.entry.type == "message" {
+            if !isCurrentLeaf {
+                Button("Switch to This Node") {
+                    switchToNode()
+                }
+                .disabled(isBusy)
+                Button("Switch & Summarize Branch…") {
+                    onRequestSummary()
+                }
+                .disabled(isBusy)
+                Divider()
+            }
+            if canForkFromNode {
                 Button("Fork from This Message") {
                     Task { await controller.fork(fromEntryId: node.entry.id) }
                 }
+                .disabled(isBusy)
+                Divider()
             }
             Button("Copy Entry ID") { state.copyToPasteboard(node.entry.id) }
             if let parentId = node.entry.parentId {
@@ -642,6 +690,18 @@ struct TreeNodeRow: View {
     }
 
     private var isCurrentLeaf: Bool { controller.leafId == node.entry.id }
+
+    private func switchToNode() {
+        Task {
+            await controller.navigateTree(
+                entryId: node.entry.id,
+                summarize: false,
+                customInstructions: nil,
+                replaceInstructions: false,
+                label: nil
+            )
+        }
+    }
 }
 
 extension PiTreeNode {
@@ -657,42 +717,56 @@ struct ContextPane: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
                 if !controller.compatibilityNotices.isEmpty {
-                    InspectorSection(title: "Compatibility", systemImage: "alert-01") {
-                        ForEach(controller.compatibilityNotices) { notice in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(notice.surface)
-                                    .font(.callout.weight(.medium))
-                                Text(notice.detail)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                    card {
+                        InspectorSection(title: "Compatibility", systemImage: "alert-01") {
+                            ForEach(controller.compatibilityNotices) { notice in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(notice.surface)
+                                        .font(.callout.weight(.medium))
+                                    Text(notice.detail)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .padding(.vertical, 2)
                             }
-                            .padding(.vertical, 2)
                         }
                     }
                 }
 
-                sessionSection
-                modelSection
-                usageSection
-                messageSection
+                card { sessionSection }
+                card { modelSection }
+                card { usageSection }
+                card { messageSection }
 
                 if !controller.queue.isEmpty {
-                    queueSection
+                    card { queueSection }
                 }
 
-                modeSection
+                card { modeSection }
 
                 if !controller.extensionStatuses.isEmpty || !controller.extensionWidgets.isEmpty {
-                    extensionSection
+                    card { extensionSection }
                 }
 
-                activitySection
+                card { activitySection }
             }
             .padding(12)
         }
+        .background(AppTheme.background)
+    }
+
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(AppTheme.cardStroke.opacity(0.65), lineWidth: 1)
+            )
     }
 
     // MARK: Sections

@@ -50,6 +50,10 @@ final class PiSessionController {
     /// window-level fact, so the controller reports the completion and `AppState`
     /// decides whether the badge is warranted.
     var onAgentCompleted: (() -> Void)?
+    /// Called when a turn, retry, compaction, or process exits with a failure.
+    /// `AppState` checks whether this session is currently frontmost before
+    /// raising background attention state.
+    var onAgentFailed: ((String) -> Void)?
     var onSessionForked: (() -> Void)?
     var onLegacyV3Blocked: ((String) -> Void)?
     var isChangingBranch = false
@@ -202,6 +206,46 @@ final class PiSessionController {
     private(set) var trustOverride: Bool?
     private var gitRefreshTask: Task<Void, Never>?
     private(set) var recentFileChanges: [FileChange] = []
+
+    // MARK: - Diff review comments
+
+    private(set) var diffComments: [DiffReviewComment] = []
+
+    private struct ConsumedDiffCommentsSnapshot {
+        var comments: [DiffReviewComment]
+        var previousDraftText: String
+        var previousPrefill: String?
+        var appliedText: String
+    }
+
+    private var lastConsumedDiffCommentsSnapshot: ConsumedDiffCommentsSnapshot?
+    private(set) var composerSyncTick = 0
+
+    var canUndoLastConsumedDiffComments: Bool {
+        lastConsumedDiffCommentsSnapshot != nil
+    }
+
+    // MARK: - Attention
+
+    private var storedAttention: SessionAttention = .none
+
+    /// Live attention priority for sidebar badges. Pending extension dialogs
+    /// always take precedence over stored unread completion or failure states.
+    var sessionAttention: SessionAttention {
+        if activeDialog != nil { return .needsInput }
+        return storedAttention
+    }
+
+    func markAttentionRead() {
+        if storedAttention == .unreadDone || storedAttention == .failed {
+            storedAttention = .none
+        }
+    }
+
+    func recordAttention(_ attention: SessionAttention) {
+        guard attention > storedAttention else { return }
+        storedAttention = attention
+    }
 
     // MARK: - Extension UI
 
@@ -753,6 +797,62 @@ final class PiSessionController {
         }
     }
 
+    /// Switches the session's active leaf to `entryId` via `navigate_tree`,
+    /// optionally generating a branch summary and applying a bookmark label.
+    @discardableResult
+    func navigateTree(
+        entryId: String,
+        summarize: Bool = false,
+        customInstructions: String? = nil,
+        replaceInstructions: Bool = false,
+        label: String? = nil
+    ) async -> Bool {
+        guard !runtime.isBusy, !isChangingBranch else { return false }
+        isChangingBranch = true
+        defer { isChangingBranch = false }
+
+        let trimmedInstructions = customInstructions?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedInstructions = (trimmedInstructions?.isEmpty ?? true) ? nil : trimmedInstructions
+        let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedLabel = (trimmedLabel?.isEmpty ?? true) ? nil : trimmedLabel
+        let effectiveReplace = (summarize && normalizedInstructions != nil) ? replaceInstructions : false
+
+        do {
+            let response = try await request(
+                .navigateTree(
+                    entryId: entryId,
+                    summarize: summarize,
+                    customInstructions: normalizedInstructions,
+                    replaceInstructions: effectiveReplace,
+                    label: normalizedLabel
+                ),
+                timeout: summarize ? 3600 : PiRPCClient.defaultTimeout
+            )
+            let result = PiNavigateTreeResult(json: response.data)
+            if result.cancelled {
+                record(kind: .sessionChange, title: L10n.string("Branch navigation cancelled by an extension"))
+                return false
+            }
+
+            record(
+                kind: .sessionChange,
+                title: summarize ? L10n.string("Switched branch with summary") : L10n.string("Switched branch")
+            )
+            await refreshState()
+            await refreshMessages()
+            // `get_entries` returns both new entries (summaries/labels) and the
+            // updated `leafId`, and `refreshEntries()` rebuilds `tree` locally
+            // via `PiTreeNode.buildTree` without stalling on TS Pi's `get_tree`.
+            await refreshEntries()
+            await refreshStats()
+            await refreshForkPoints()
+            return true
+        } catch {
+            report(error, context: "Switching branches failed")
+            return false
+        }
+    }
+
     func switchSession(to path: String) async {
         if harness.id == .pi,
            PiSessionJSONLDecoder.detectFormat(fileURL: URL(fileURLWithPath: path)) == .legacyV3 {
@@ -1278,11 +1378,162 @@ final class PiSessionController {
     }
 
     func diff(for change: GitFileChange) async -> String {
-        await gitService.diff(directory: projectPath, path: change.path, staged: change.isStaged)
+        let source: DiffSource = (change.hasStagedChanges && !change.hasUnstagedChanges) ? .staged : .workingTree
+        return await diff(for: change, source: source)
+    }
+
+    func diff(for change: GitFileChange, source: DiffSource) async -> String {
+        switch source {
+        case .sessionWrite:
+            return SessionWriteDiffBuilder.combinedDiff(for: change.path, in: allBaseItems)
+        case .workingTree, .staged:
+            return await gitService.diff(
+                directory: projectPath,
+                path: change.path,
+                source: source,
+                status: change.status
+            )
+        }
     }
 
     func fullGitDiff() async -> String {
         await gitService.fullDiff(directory: projectPath)
+    }
+
+    /// Files Pi wrote during this session, merged with git metadata when known.
+    /// Reads are excluded so the summary reflects edits only.
+    var sessionChanges: [GitFileChange] {
+        let writes = recentFileChanges.filter { $0.kind != .read }
+        let gitByPath = Dictionary(
+            git.changes.map { ($0.path, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var seen: Set<String> = []
+        var result: [GitFileChange] = []
+        for fileChange in writes.reversed() {
+            guard !seen.contains(fileChange.path) else { continue }
+            seen.insert(fileChange.path)
+            if let match = gitByPath[fileChange.path] {
+                var merged = match
+                if merged.additions == nil { merged.additions = fileChange.additions }
+                if merged.deletions == nil { merged.deletions = fileChange.deletions }
+                result.append(merged)
+            } else {
+                result.append(GitFileChange(
+                    path: fileChange.path,
+                    oldPath: nil,
+                    status: fileChange.kind.gitStatus,
+                    isStaged: false,
+                    hasStagedChanges: false,
+                    hasUnstagedChanges: true,
+                    additions: fileChange.additions,
+                    deletions: fileChange.deletions
+                ))
+            }
+        }
+        return result.sorted { $0.path < $1.path }
+    }
+
+    /// Aggregated line-count diff summary for files touched during this session.
+    var sessionDiffSummary: (additions: Int, deletions: Int)? {
+        let changes = sessionChanges
+        let adds = changes.compactMap(\.additions)
+        let dels = changes.compactMap(\.deletions)
+        guard !adds.isEmpty || !dels.isEmpty else { return nil }
+        let totalAdditions = adds.reduce(0, +)
+        let totalDeletions = dels.reduce(0, +)
+        guard totalAdditions > 0 || totalDeletions > 0 else { return nil }
+        return (additions: totalAdditions, deletions: totalDeletions)
+    }
+
+    // MARK: - Diff review comment pool
+
+    @discardableResult
+    func addDiffComment(
+        filePath: String,
+        source: DiffSource,
+        side: DiffReviewComment.Side,
+        lineNumber: Int,
+        linePreview: String,
+        body: String
+    ) -> DiffReviewComment {
+        let comment = DiffReviewComment(
+            filePath: filePath,
+            source: source,
+            side: side,
+            lineNumber: lineNumber,
+            linePreview: linePreview,
+            body: body
+        )
+        diffComments.append(comment)
+        return comment
+    }
+
+    func updateDiffComment(id: UUID, body: String) {
+        guard let index = diffComments.firstIndex(where: { $0.id == id }) else { return }
+        diffComments[index].body = body
+    }
+
+    func deleteDiffComment(id: UUID) {
+        diffComments.removeAll { $0.id == id }
+    }
+
+    /// Formats all pending diff comments and appends them into the composer draft
+    /// without overwriting existing input or calling `send`. Stores a snapshot so
+    /// the undo toast can restore both comments and the previous draft text.
+    @discardableResult
+    func consumeDiffCommentsToComposer() -> Int {
+        guard !diffComments.isEmpty else { return 0 }
+        let formatted = DiffCommentFormatter.format(diffComments)
+        guard !formatted.isEmpty else { return 0 }
+
+        let existingDraft = drafts.text(for: draftKey)
+        let existingPrefill = composerPrefill
+        let base: String
+        if let existingPrefill, !existingPrefill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            base = existingPrefill
+        } else {
+            base = existingDraft
+        }
+
+        let combined: String
+        if base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            combined = formatted
+        } else {
+            var trimmedBase = base
+            while trimmedBase.hasSuffix("\n") || trimmedBase.hasSuffix("\r") {
+                trimmedBase.removeLast()
+            }
+            combined = trimmedBase + "\n\n" + formatted
+        }
+
+        let consumed = diffComments
+        lastConsumedDiffCommentsSnapshot = ConsumedDiffCommentsSnapshot(
+            comments: consumed,
+            previousDraftText: existingDraft,
+            previousPrefill: existingPrefill,
+            appliedText: combined
+        )
+        diffComments.removeAll()
+        drafts.setText(combined, for: draftKey)
+        composerPrefill = combined
+        composerSyncTick += 1
+        return consumed.count
+    }
+
+    func undoLastConsumedDiffComments() {
+        guard let snapshot = lastConsumedDiffCommentsSnapshot else { return }
+        lastConsumedDiffCommentsSnapshot = nil
+
+        let existingIds = Set(diffComments.map(\.id))
+        let restored = snapshot.comments.filter { !existingIds.contains($0.id) }
+        diffComments = restored + diffComments
+
+        if drafts.text(for: draftKey) == snapshot.appliedText || composerPrefill == snapshot.appliedText {
+            drafts.setText(snapshot.previousDraftText, for: draftKey)
+            composerPrefill = snapshot.previousPrefill
+            composerSyncTick += 1
+        }
     }
 
     // MARK: - Request plumbing
@@ -1314,6 +1565,9 @@ final class PiSessionController {
         recomposeItems()
         record(kind: .connection, title: L10n.string("\(harness.displayName) stopped (\(reasonText))"),
                detail: stderrDiagnostic ?? exitReason, isError: code != 0)
+        if code != 0 {
+            onAgentFailed?(stderrDiagnostic ?? reasonText)
+        }
     }
 
     static func diagnosticHint(forStderr stderr: String) -> String? {
@@ -1364,6 +1618,7 @@ final class PiSessionController {
         lastError = message
         record(kind: .error, title: localizedContext, detail: message, isError: true)
         notifications.append(ExtensionNotification(message: "\(localizedContext): \(message)", level: .error))
+        onAgentFailed?(message)
     }
 
     // MARK: - Event handling
@@ -1507,6 +1762,7 @@ final class PiSessionController {
             if let errorMessage {
                 record(kind: .error, title: L10n.string("Compaction failed"), detail: errorMessage, isError: true)
                 notifications.append(ExtensionNotification(message: L10n.string("Compaction failed: \(errorMessage)"), level: .error))
+                onAgentFailed?(errorMessage)
             } else if aborted {
                 record(kind: .compaction, title: L10n.string("Compaction aborted"), detail: L10n.string("Reason: \(reason)"))
             } else if let result {
@@ -1546,6 +1802,7 @@ final class PiSessionController {
                 let detail = finalError ?? L10n.string("Pi stopped retrying.")
                 record(kind: .error, title: L10n.string("Retry failed"), detail: detail, isError: true)
                 notifications.append(ExtensionNotification(message: detail, level: .error))
+                onAgentFailed?(detail)
             }
 
         case .summarizationRetryScheduled(let attempt, let maxAttempts, let delayMs, let errorMessage):
@@ -2052,6 +2309,9 @@ final class PiSessionController {
         runtime = .idle
         items = []
         recentFileChanges = []
+        diffComments = []
+        lastConsumedDiffCommentsSnapshot = nil
+        storedAttention = .none
     }
 
     // MARK: - Presentation helpers

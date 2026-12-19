@@ -155,6 +155,10 @@ struct ComposerView: View {
             text = newValue
             controller.composerPrefill = nil
         }
+        .onChange(of: controller.composerSyncTick) { _, _ in
+            text = controller.composerPrefill ?? controller.drafts.text(for: controller.draftKey)
+            controller.composerPrefill = nil
+        }
         .onChange(of: state.composerInsertion) { _, newValue in
             guard let newValue, !newValue.isEmpty else { return }
             text = text.isEmpty ? newValue : text + " " + newValue

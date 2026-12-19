@@ -2,15 +2,13 @@
 //  InspectorView.swift
 //  PiCode
 //
-//  The right panel: a single viewer, not a tab bar. Whatever the user last
-//  selected in the conversation — a file's contents, an edit's diff, a command's
-//  output, or any other tool's result — is shown here, with its path (or a title
-//  when there is no path) along the top.
-//
-//  Everything here is read from Pi or from the working tree on disk. The panel
-//  never edits files; Pi is the only actor that changes a project.
+//  The right panel: a session-scoped multi-tab workspace with pinned Changes,
+//  Context, and Tree tabs plus horizontally scrollable dynamic tabs for files,
+//  diffs, and tool artifacts. Clicking the titlebar bell replaces the tab bar
+//  with `NotificationsPanel`.
 //
 
+import AppKit
 import SwiftUI
 
 struct InspectorView: View {
@@ -23,12 +21,19 @@ struct InspectorView: View {
         return Group {
             if state.isNotificationsVisible {
                 NotificationsPanel(state: state)
-            } else if let controller = state.activeController, let artifact = state.inspectorArtifact {
+            } else if let controller = state.activeController {
+                let workspace = state.activeInspectorWorkspace
                 VStack(spacing: 0) {
-                    ArtifactHeader(artifact: artifact, controller: controller, wrapsText: $wrapsText)
-                    ArtifactContentView(artifact: artifact, controller: controller, wrapsText: wrapsText)
+                    InspectorTabBar(state: state, controller: controller, workspace: workspace)
+                    tabContent(workspace: workspace, controller: controller)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .background(
+                    InspectorCloseShortcutMonitor(
+                        isEnabled: !state.isNotificationsVisible,
+                        onCloseTab: { state.closeActiveDynamicInspectorTab() }
+                    )
+                )
             } else {
                 EmptyStateView(
                     systemImage: "layout-align-right",
@@ -40,13 +45,559 @@ struct InspectorView: View {
         .frame(maxHeight: .infinity)
         .background(AppTheme.background)
     }
+
+    @ViewBuilder
+    private func tabContent(workspace: InspectorWorkspace, controller: PiSessionController) -> some View {
+        switch workspace.activeTab {
+        case .changes:
+            ChangesPane(state: state, controller: controller)
+        case .context:
+            ContextPane(state: state, controller: controller)
+        case .tree:
+            TreePane(state: state, controller: controller)
+        case .file(let path):
+            VStack(spacing: 0) {
+                ArtifactSubHeader(
+                    tab: workspace.activeTab,
+                    controller: controller,
+                    state: state,
+                    wrapsText: $wrapsText
+                )
+                FileArtifactView(
+                    path: path,
+                    line: workspace.pendingHighlightLine,
+                    wrapsText: wrapsText
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        case .diff(let path, let source):
+            VStack(spacing: 0) {
+                ArtifactSubHeader(
+                    tab: workspace.activeTab,
+                    controller: controller,
+                    state: state,
+                    wrapsText: $wrapsText
+                )
+                ChangeArtifactView(
+                    path: path,
+                    source: source,
+                    controller: controller,
+                    wrapsText: wrapsText
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        case .tool(let itemId):
+            VStack(spacing: 0) {
+                ArtifactSubHeader(
+                    tab: workspace.activeTab,
+                    controller: controller,
+                    state: state,
+                    wrapsText: $wrapsText
+                )
+                if let item = controller.items.first(where: { $0.id == itemId }) {
+                    InspectorToolArtifactView(item: item, wrapsText: wrapsText)
+                } else {
+                    EmptyStateView(
+                        systemImage: "folder-open",
+                        title: "Not available",
+                        message: "This call is no longer part of the conversation."
+                    )
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Scoped ⌘W handler
+
+/// Intercepts `⌘W` only when keyboard focus or the last pointer interaction is
+/// inside the inspector panel so pressing `⌘W` closes the active dynamic tab
+/// (and never closes pinned tabs) without swallowing window-close elsewhere.
+private struct InspectorCloseShortcutMonitor: NSViewRepresentable {
+    var isEnabled: Bool
+    var onCloseTab: () -> Bool
+
+    func makeNSView(context: Context) -> InspectorMonitorNSView {
+        let view = InspectorMonitorNSView()
+        view.isEnabled = isEnabled
+        view.onCloseTab = onCloseTab
+        return view
+    }
+
+    func updateNSView(_ nsView: InspectorMonitorNSView, context: Context) {
+        nsView.isEnabled = isEnabled
+        nsView.onCloseTab = onCloseTab
+    }
+}
+
+private final class InspectorMonitorNSView: NSView {
+    var isEnabled = true
+    var onCloseTab: (() -> Bool)?
+
+    private var keyMonitor: Any?
+    private var mouseMonitor: Any?
+    private var lastClickInside = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installMonitorsIfNeeded()
+        } else {
+            removeMonitors()
+            lastClickInside = false
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            removeMonitors()
+            lastClickInside = false
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func installMonitorsIfNeeded() {
+        if mouseMonitor == nil {
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else { return event }
+                let rectInWindow = self.convert(self.bounds, to: nil)
+                self.lastClickInside = rectInWindow.contains(event.locationInWindow)
+                return event
+            }
+        }
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.isEnabled, let window = self.window, event.window === window else {
+                    return event
+                }
+                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                guard flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" else {
+                    return event
+                }
+                guard self.isFocusInsideInspector(in: window) else {
+                    return event
+                }
+                _ = self.onCloseTab?()
+                return nil
+            }
+        }
+    }
+
+    private func removeMonitors() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        if let mouseMonitor {
+            NSEvent.removeMonitor(mouseMonitor)
+            self.mouseMonitor = nil
+        }
+    }
+
+    private func isFocusInsideInspector(in window: NSWindow) -> Bool {
+        let inspectorRect = convert(bounds, to: nil)
+        guard !inspectorRect.isEmpty else { return false }
+
+        if let responderView = window.firstResponder as? NSView {
+            let responderRect = responderView.convert(responderView.bounds, to: nil)
+            // Ignore the root hosting view that spans the entire window; rely on
+            // the most recent click location in that case.
+            let spansWholeWindow = responderRect.width >= window.frame.width * 0.9
+            if !spansWholeWindow && !responderRect.isEmpty {
+                return inspectorRect.intersects(responderRect)
+            }
+        }
+        return lastClickInside
+    }
+}
+
+// MARK: - Tab bar
+
+struct InspectorTabBar: View {
+    @Bindable var state: AppState
+    var controller: PiSessionController
+    var workspace: InspectorWorkspace
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 2) {
+                pinnedTab(.changes, title: "Changes", icon: "edit-02", badgeCount: controller.diffComments.count)
+                pinnedTab(.context, title: "Context", icon: "chart-01", badgeCount: 0)
+                pinnedTab(.tree, title: "Tree", icon: "git-branch", badgeCount: 0)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, workspace.dynamicTabs.isEmpty ? 8 : 6)
+            .fixedSize(horizontal: true, vertical: false)
+
+            if !workspace.dynamicTabs.isEmpty {
+                Rectangle()
+                    .fill(AppTheme.cardStroke)
+                    .frame(width: 1, height: 16)
+                    .padding(.trailing, 4)
+
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 2) {
+                            ForEach(workspace.dynamicTabs) { tab in
+                                InspectorDynamicTabChip(
+                                    tab: tab,
+                                    isActive: workspace.activeTab == tab,
+                                    isDirty: isDirty(tab),
+                                    title: tabTitle(tab),
+                                    subtitleTag: tabSubtitleTag(tab),
+                                    tooltip: tabTooltip(tab),
+                                    systemImage: tabIcon(tab),
+                                    canReveal: absolutePath(for: tab) != nil,
+                                    onSelect: { state.openInspectorTab(tab, line: nil) },
+                                    onClose: { state.closeInspectorTab(tab) },
+                                    onCloseOthers: { state.closeOtherInspectorTabs(except: tab) },
+                                    onReveal: {
+                                        if let path = absolutePath(for: tab) {
+                                            WorkspaceLauncher.reveal(path)
+                                        }
+                                    },
+                                    onCopyRelativePath: {
+                                        if let path = absolutePath(for: tab) {
+                                            state.copyToPasteboard(
+                                                InspectorPathHelper.relativePath(of: path, from: controller.projectPath)
+                                            )
+                                        }
+                                    }
+                                )
+                                .id(tab.id)
+                            }
+                        }
+                        .padding(.trailing, 8)
+                    }
+                    .onChange(of: workspace.activeTab) { _, active in
+                        guard !active.isPinned else { return }
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            proxy.scrollTo(active.id, anchor: .center)
+                        }
+                    }
+                }
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(height: 38)
+        .background(AppTheme.elevated)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(AppTheme.cardStroke)
+                .frame(height: 1)
+        }
+    }
+
+    private func pinnedTab(
+        _ tab: InspectorTab,
+        title: LocalizedStringKey,
+        icon: String,
+        badgeCount: Int
+    ) -> some View {
+        let isActive = workspace.activeTab == tab
+        return Button {
+            state.openInspectorTab(tab, line: nil)
+        } label: {
+            HStack(spacing: 4) {
+                HugeIcon(name: icon, size: 13)
+                Text(title)
+                    .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                    .lineLimit(1)
+                if badgeCount > 0 {
+                    Text(verbatim: "\(badgeCount)")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(
+                            Capsule()
+                                .fill(isActive ? AppTheme.railSelection : AppTheme.sidebarRowHighlight)
+                        )
+                }
+            }
+            .foregroundStyle(isActive ? Color.primary : Color.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isActive ? AppTheme.sidebarRowHighlight : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+
+    private func isDirty(_ tab: InspectorTab) -> Bool {
+        guard case .file(let path) = tab else { return false }
+        return state.sharedDocuments.buffer(for: path)?.isDirty == true
+    }
+
+    private func tabTitle(_ tab: InspectorTab) -> String {
+        switch tab {
+        case .changes: return L10n.string("Changes")
+        case .context: return L10n.string("Context")
+        case .tree: return L10n.string("Tree")
+        case .file(let path): return (path as NSString).lastPathComponent
+        case .diff(let path, _): return (path as NSString).lastPathComponent
+        case .tool(let itemId):
+            guard let item = controller.items.first(where: { $0.id == itemId }) else {
+                return L10n.string("Tool")
+            }
+            if item.kind == .toolCall {
+                return item.commandText == nil ? (item.toolName ?? L10n.string("Tool")) : L10n.string("Command")
+            }
+            return item.toolName ?? L10n.string("Tool result")
+        }
+    }
+
+    private func tabSubtitleTag(_ tab: InspectorTab) -> String? {
+        guard case .diff(_, let source) = tab else { return nil }
+        switch source {
+        case .workingTree: return nil
+        case .staged: return L10n.string("Staged")
+        case .sessionWrite: return L10n.string("Session")
+        }
+    }
+
+    private func tabTooltip(_ tab: InspectorTab) -> String {
+        switch tab {
+        case .diff(let path, let source):
+            return "\(InspectorPathHelper.relativePath(of: path, from: controller.projectPath)) · \(source.label)"
+        case .file(let path):
+            return InspectorPathHelper.relativePath(of: path, from: controller.projectPath)
+        case .tool:
+            return tabTitle(tab)
+        case .changes, .context, .tree:
+            return tabTitle(tab)
+        }
+    }
+
+    private func tabIcon(_ tab: InspectorTab) -> String {
+        switch tab {
+        case .changes: return "edit-02"
+        case .context: return "chart-01"
+        case .tree: return "git-branch"
+        case .file: return "note-01"
+        case .diff: return "edit-02"
+        case .tool(let itemId):
+            guard let item = controller.items.first(where: { $0.id == itemId }) else { return "wrench-01" }
+            return QuietFamily.of(item)?.systemImage ?? "wrench-01"
+        }
+    }
+
+    private func absolutePath(for tab: InspectorTab) -> String? {
+        switch tab {
+        case .file(let path):
+            return path
+        case .diff(let path, _):
+            return InspectorPathHelper.absolutePath(for: path, projectPath: controller.projectPath)
+        case .tool(let itemId):
+            guard let item = controller.items.first(where: { $0.id == itemId }),
+                  let rawPath = item.toolFilePath else { return nil }
+            return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
+        case .changes, .context, .tree:
+            return nil
+        }
+    }
+}
+
+private struct InspectorDynamicTabChip: View {
+    var tab: InspectorTab
+    var isActive: Bool
+    var isDirty: Bool
+    var title: String
+    var subtitleTag: String?
+    var tooltip: String
+    var systemImage: String
+    var canReveal: Bool
+    var onSelect: () -> Void
+    var onClose: () -> Void
+    var onCloseOthers: () -> Void
+    var onReveal: () -> Void
+    var onCopyRelativePath: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button(action: onSelect) {
+                HStack(spacing: 5) {
+                    HugeIcon(name: systemImage, size: 12)
+                        .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                    Text(verbatim: title)
+                        .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                        .lineLimit(1)
+                    if let subtitleTag {
+                        Text(verbatim: subtitleTag)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            ZStack {
+                if isHovering || (isActive && !isDirty) {
+                    Button(action: onClose) {
+                        HugeIcon(name: "cancel-circle", size: 12)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Close tab")
+                    .accessibilityLabel("Close tab")
+                } else if isDirty {
+                    Circle()
+                        .fill(Color.primary.opacity(0.8))
+                        .frame(width: 6, height: 6)
+                        .accessibilityLabel("Unsaved changes")
+                }
+            }
+            .frame(width: 14, height: 14)
+        }
+        .foregroundStyle(isActive ? Color.primary : Color.secondary)
+        .padding(.leading, 8)
+        .padding(.trailing, 4)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isActive ? AppTheme.sidebarRowHighlight : (isHovering ? AppTheme.sidebarRowHighlight.opacity(0.55) : .clear))
+        )
+        .onHover { isHovering = $0 }
+        .help(tooltip)
+        .contextMenu {
+            Button("Close", action: onClose)
+            Button("Close Others", action: onCloseOthers)
+            if canReveal {
+                Divider()
+                Button("Reveal in Finder", action: onReveal)
+                Button("Copy Relative Path", action: onCopyRelativePath)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+}
+
+// MARK: - Dynamic artifact sub-header
+
+private struct ArtifactSubHeader: View {
+    var tab: InspectorTab
+    var controller: PiSessionController
+    var state: AppState
+    @Binding var wrapsText: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let subtitle = sourceBadge {
+                Text(verbatim: subtitle)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(AppTheme.sidebarRowHighlight, in: Capsule())
+            }
+
+            Text(verbatim: displayPath)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(displayPath)
+
+            Spacer(minLength: 4)
+
+            if let absolute = absolutePath {
+                if case .diff = tab {
+                    Button {
+                        state.openInspectorTab(.file(path: absolute), line: nil)
+                    } label: {
+                        HugeIcon(name: "note-01", size: 13)
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help("Edit file")
+                    .accessibilityLabel("Edit file")
+                }
+                CopyButton(
+                    text: InspectorPathHelper.relativePath(of: absolute, from: controller.projectPath),
+                    help: "Copy Relative Path"
+                )
+                Button {
+                    WorkspaceLauncher.reveal(absolute)
+                } label: {
+                    HugeIcon(name: "folder-02", size: 13)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Reveal in Finder")
+                .accessibilityLabel("Reveal in Finder")
+            }
+
+            Menu {
+                Toggle(isOn: $wrapsText) {
+                    Label("Text Wrap", huge: "text-align-left")
+                }
+            } label: {
+                HugeIcon(name: "settings-02", size: 13)
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Viewer settings")
+            .accessibilityLabel("Viewer settings")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+        .background(AppTheme.background)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(AppTheme.cardStroke)
+                .frame(height: 1)
+        }
+    }
+
+    private var sourceBadge: String? {
+        guard case .diff(_, let source) = tab else { return nil }
+        return source.label
+    }
+
+    private var absolutePath: String? {
+        switch tab {
+        case .file(let path):
+            return path
+        case .diff(let path, _):
+            return InspectorPathHelper.absolutePath(for: path, projectPath: controller.projectPath)
+        case .tool(let itemId):
+            guard let item = controller.items.first(where: { $0.id == itemId }),
+                  let rawPath = item.toolFilePath else { return nil }
+            return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
+        case .changes, .context, .tree:
+            return nil
+        }
+    }
+
+    private var displayPath: String {
+        if let absolute = absolutePath {
+            return InspectorPathHelper.relativePath(of: absolute, from: controller.projectPath)
+        }
+        if case .tool(let itemId) = tab,
+           let item = controller.items.first(where: { $0.id == itemId }) {
+            return item.commandText == nil ? (item.toolName ?? L10n.string("Tool")) : L10n.string("Command")
+        }
+        return L10n.string("Tool")
+    }
 }
 
 // MARK: - Notifications
 
-/// The notification list, shown where an artifact would be when the content
-/// header's bell is on. It is the same data `PiSessionController` already keeps;
-/// the panel only draws it and lets the user dismiss entries.
+/// The notification list, shown where the tab bar and active pane live when the
+/// content header's bell is on.
 struct NotificationsPanel: View {
     @Bindable var state: AppState
 
@@ -61,8 +612,6 @@ struct NotificationsPanel: View {
         }
     }
 
-    /// Mirrors `ArtifactHeader` and the conversation header, with the title left
-    /// and actions right on the same titlebar-height row.
     private var header: some View {
         HStack(spacing: 8) {
             HugeIcon(name: "notification-01")
@@ -84,11 +633,11 @@ struct NotificationsPanel: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 14)
-        .background(AppTheme.background)
+        .frame(height: 38)
+        .background(AppTheme.elevated)
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(Color(nsColor: .separatorColor))
+                .fill(AppTheme.cardStroke)
                 .frame(height: 1)
         }
     }
@@ -106,7 +655,10 @@ struct NotificationsPanel: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(notifications.reversed()) { notification in
                         row(notification)
-                        Divider().padding(.leading, 38)
+                        Rectangle()
+                            .fill(AppTheme.cardStroke.opacity(0.6))
+                            .frame(height: 1)
+                            .padding(.leading, 38)
                     }
                 }
             }
@@ -164,122 +716,9 @@ struct NotificationsPanel: View {
     }
 }
 
-/// The right panel's header: what is open, and where it lives. A file's path is
-/// the title; a call with no file gets its own name instead. It uses the main
-/// header's padding, background and bottom rule so the two columns meet cleanly.
-struct ArtifactHeader: View {
-    var artifact: AppState.InspectorArtifact
-    var controller: PiSessionController
-    @Binding var wrapsText: Bool
+// MARK: - Artifact views
 
-    var body: some View {
-        HStack(spacing: 8) {
-            HugeIcon(name: systemImage)
-                .imageScale(.small)
-                .foregroundStyle(.secondary)
-                .frame(width: 16, alignment: .center)
-
-            Text(title)
-                .font(Typography.body)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(title)
-
-            Spacer(minLength: 0)
-
-            Menu {
-                Toggle(isOn: $wrapsText) {
-                    Label("Text Wrap", huge: "text-align-left")
-                }
-            } label: {
-                HugeIcon(name: "settings-02")
-                    .imageScale(.medium)
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Viewer settings")
-            .accessibilityLabel("Viewer settings")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 14)
-        .background(AppTheme.background)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color(nsColor: .separatorColor))
-                .frame(height: 1)
-        }
-    }
-
-    /// The file the artifact is about, when it has one.
-    private var path: String? {
-        switch artifact {
-        case .file(let path, _): return path
-        case .change(let path): return path
-        case .tool(let id):
-            guard let item = item(id), item.kind == .toolCall else { return nil }
-            return item.toolFilePath
-        }
-    }
-
-    private var title: String {
-        if let path { return path.abbreviatingHomeDirectory }
-        switch artifact {
-        case .file(let path, _), .change(let path):
-            return (path as NSString).lastPathComponent
-        case .tool(let id):
-            guard let item = item(id) else { return L10n.string("Tool") }
-            if item.kind == .toolCall {
-                return item.commandText == nil ? (item.toolName ?? L10n.string("Tool")) : L10n.string("Command")
-            }
-            return item.toolName ?? L10n.string("Tool result")
-        }
-    }
-
-    private var systemImage: String {
-        switch artifact {
-        case .change: return "edit-02"
-        case .file: return "note-01"
-        case .tool(let id):
-            guard let item = item(id) else { return "wrench-01" }
-            return QuietFamily.of(item)?.systemImage ?? "wrench-01"
-        }
-    }
-
-    private func item(_ id: String) -> TranscriptItem? {
-        controller.items.first { $0.id == id }
-    }
-}
-
-/// The body of the panel: the selected call, file, or diff, with all the room the
-/// column has.
-struct ArtifactContentView: View {
-    var artifact: AppState.InspectorArtifact
-    var controller: PiSessionController
-    var wrapsText: Bool
-
-    var body: some View {
-        switch artifact {
-        case .tool(let id):
-            if let item = controller.items.first(where: { $0.id == id }) {
-                InspectorToolArtifactView(item: item, wrapsText: wrapsText)
-            } else {
-                EmptyStateView(
-                    systemImage: "folder-open",
-                    title: "Not available",
-                    message: "This call is no longer part of the conversation."
-                )
-            }
-        case .file(let path, let line):
-            FileArtifactView(path: path, line: line, wrapsText: wrapsText)
-        case .change(let path):
-            ChangeArtifactView(path: path, controller: controller, wrapsText: wrapsText)
-        }
-    }
-}
-
-/// A file on disk, in the same numbered, highlighted viewer the file browser used.
+/// A file on disk, in the numbered, syntax-highlighted viewer.
 struct FileArtifactView: View {
     var path: String
     var line: Int?
@@ -310,11 +749,10 @@ struct FileArtifactView: View {
     }
 }
 
-/// A file the agent changed, as a working-tree diff. It is resolved against the
-/// same lists the Changes pane used — the session's own writes first, then git —
-/// so a path Pi reported relative to the project still finds its status.
+/// A file diff resolved against the requested `DiffSource`.
 struct ChangeArtifactView: View {
     var path: String
+    var source: DiffSource = .workingTree
     var controller: PiSessionController
     var wrapsText: Bool
 
@@ -331,32 +769,49 @@ struct ChangeArtifactView: View {
                 EmptyStateView(
                     systemImage: "note-01",
                     title: "No text diff",
-                    message: "This file is binary, untracked, or unchanged on disk. Open the edit call itself to see the change Pi made."
+                    message: emptyMessage
                 )
             }
         }
-        .task(id: path) { await load() }
+        .task(id: "\(source.rawValue):\(path)") { await load() }
+    }
+
+    private var emptyMessage: LocalizedStringKey {
+        switch source {
+        case .staged:
+            return "No staged text diff is available for this file."
+        case .sessionWrite:
+            return "No patch output was recorded for this file in the current session."
+        case .workingTree:
+            return "This file is binary or unchanged in the working tree. Open the edit call itself to see the change Pi made."
+        }
     }
 
     private func load() async {
         isLoading = true
-        diff = await controller.diff(for: resolvedChange())
+        diff = await controller.diff(for: resolvedChange(), source: source)
         isLoading = false
     }
 
     private func resolvedChange() -> GitFileChange {
-        let absolute = path.isAbsolutePath
-            ? path
-            : (controller.projectPath as NSString).appendingPathComponent(path)
-        let candidates = controller.git.changes + controller.recentFileChanges.map {
-            GitFileChange(path: $0.path, oldPath: nil, status: $0.kind.gitStatus, isStaged: false,
-                          additions: $0.additions, deletions: $0.deletions)
-        }
-        if let match = candidates.first(where: { $0.path == path || $0.path == absolute }) {
+        let absolute = InspectorPathHelper.absolutePath(for: path, projectPath: controller.projectPath)
+        let candidates = controller.git.changes + controller.sessionChanges
+        if let match = candidates.first(where: { candidate in
+            let candidateAbs = InspectorPathHelper.absolutePath(for: candidate.path, projectPath: controller.projectPath)
+            return candidate.path == path || candidateAbs == absolute
+        }) {
             return match
         }
-        return GitFileChange(path: path, oldPath: nil, status: .modified, isStaged: false,
-                             additions: nil, deletions: nil)
+        return GitFileChange(
+            path: path,
+            oldPath: nil,
+            status: .modified,
+            isStaged: source == .staged,
+            hasStagedChanges: source == .staged,
+            hasUnstagedChanges: source == .workingTree,
+            additions: nil,
+            deletions: nil
+        )
     }
 }
 
@@ -366,32 +821,15 @@ struct ChangesPane: View {
     @Bindable var state: AppState
     var controller: PiSessionController
 
-    @State private var selectedPath: String?
-    @State private var diffText: String?
-    @State private var isLoadingDiff = false
     @State private var showsSessionChanges = true
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
+            Rectangle().fill(AppTheme.cardStroke).frame(height: 1)
             content
         }
-        .task(id: selectedPath) { await loadDiff() }
-        .onAppear { applyRequestedSelection() }
-        // The selection lives here, not in the tool card, so a request from the
-        // transcript has to be matched against this pane's own change list —
-        // Pi reports paths relative to the project and the list may hold either
-        // form.
-        .onChange(of: state.selectedChangePath) { _, _ in applyRequestedSelection() }
-    }
-
-    private func applyRequestedSelection() {
-        guard let requested = state.selectedChangePath else { return }
-        let match = changes.first { change in
-            change.path == requested || absolutePath(for: change) == requested
-        }
-        selectedPath = match?.path ?? requested
+        .background(AppTheme.background)
     }
 
     private var header: some View {
@@ -408,11 +846,13 @@ struct ChangesPane: View {
                     Label(verbatim: branch, huge: "git-branch")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
                 DiffStatView(additions: additions, deletions: deletions)
                 Spacer(minLength: 0)
                 Button {
-                    Task { await refresh() }
+                    Task { await controller.refreshGit(immediately: true) }
                 } label: {
                     HugeIcon(name: "refresh")
                 }
@@ -426,112 +866,135 @@ struct ChangesPane: View {
 
     @ViewBuilder
     private var content: some View {
-        if changes.isEmpty {
-            let emptyTitle: LocalizedStringKey = showsSessionChanges ? "No files touched yet" : "Working tree clean"
-            let emptyMessage: LocalizedStringKey = showsSessionChanges
-                ? "Files Pi edits during this session appear here."
-                : "Nothing to commit in this project."
-            EmptyStateView(
-                systemImage: "checkmark-circle-01",
-                title: emptyTitle,
-                message: emptyMessage
-            )
+        if showsSessionChanges {
+            let items = controller.sessionChanges
+            if items.isEmpty {
+                EmptyStateView(
+                    systemImage: "checkmark-circle-01",
+                    title: "No files touched yet",
+                    message: "Files Pi edits during this session appear here."
+                )
+            } else {
+                changeList(sections: [(title: nil, source: .sessionWrite, items: items)])
+            }
         } else {
-            VStack(spacing: 0) {
-                List(selection: $selectedPath) {
-                    ForEach(changes) { change in
-                        ChangeRow(change: change, occurrences: occurrences[change.path] ?? 1)
-                            .tag(change.path)
-                    }
+            let gitChanges = controller.git.changes
+            if gitChanges.isEmpty {
+                EmptyStateView(
+                    systemImage: "checkmark-circle-01",
+                    title: "Working tree clean",
+                    message: "Nothing to commit in this project."
+                )
+            } else {
+                let stagedItems = gitChanges.filter(\.hasStagedChanges)
+                let unstagedItems = gitChanges.filter {
+                    $0.hasUnstagedChanges || $0.status == .untracked || (!$0.hasStagedChanges && !$0.hasUnstagedChanges)
                 }
-                .listStyle(.inset)
-                .frame(minHeight: 140)
-
-                Divider()
-                diffView
+                let sections: [(title: LocalizedStringKey?, source: DiffSource, items: [GitFileChange])] = {
+                    if !stagedItems.isEmpty && !unstagedItems.isEmpty {
+                        return [
+                            (title: "Staged", source: .staged, items: stagedItems),
+                            (title: "Working Tree", source: .workingTree, items: unstagedItems)
+                        ]
+                    } else if !stagedItems.isEmpty {
+                        return [(title: "Staged", source: .staged, items: stagedItems)]
+                    } else {
+                        return [(title: nil, source: .workingTree, items: unstagedItems)]
+                    }
+                }()
+                changeList(sections: sections)
             }
         }
     }
 
-    @ViewBuilder
-    private var diffView: some View {
-        if let selectedPath, let change = changes.first(where: { $0.path == selectedPath }) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text(change.path)
-                        .font(.caption.monospaced())
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 0)
-                    CopyButton(text: diffText ?? "")
-                    Button {
-                        state.openInInspector(path: absolutePath(for: change))
-                    } label: {
-                        HugeIcon(name: "note-01")
+    private func changeList(
+        sections: [(title: LocalizedStringKey?, source: DiffSource, items: [GitFileChange])]
+    ) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(sections.enumerated()), id: \.offset) { sectionIndex, section in
+                    if let title = section.title {
+                        HStack(spacing: 6) {
+                            Text(title)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Text(verbatim: "\(section.items.count)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, sectionIndex == 0 ? 10 : 14)
+                        .padding(.bottom, 4)
                     }
-                    .buttonStyle(.borderless)
-                    .help("Show this file in the Files tab")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-
-                if isLoadingDiff {
-                    ProgressView().controlSize(.small).padding(10)
-                } else if let diffText, !diffText.isEmpty {
-                    DiffView(diff: diffText)
-                } else {
-                    Text("No text diff available (binary file, untracked file, or no changes on disk).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(10)
+                    ForEach(section.items, id: \.path) { change in
+                        let rowSource = section.source
+                        let absPath = InspectorPathHelper.absolutePath(for: change.path, projectPath: controller.projectPath)
+                        let gitMatch = controller.git.changes.first { $0.path == change.path }
+                        ChangeRow(
+                            change: change,
+                            occurrences: occurrences[change.path] ?? 1,
+                            showsStagedBadge: rowSource == .staged,
+                            isActive: state.activeInspectorWorkspace.activeTab == .diff(path: change.path, source: rowSource),
+                            onOpenDiff: {
+                                state.openInspectorTab(.diff(path: change.path, source: rowSource), line: nil)
+                            },
+                            onOpenFile: {
+                                state.openInspectorTab(.file(path: absPath), line: nil)
+                            }
+                        )
+                        .contextMenu {
+                            if rowSource == .sessionWrite {
+                                Button("View Session Diff") {
+                                    state.openInspectorTab(.diff(path: change.path, source: .sessionWrite), line: nil)
+                                }
+                                if let gitMatch {
+                                    if gitMatch.hasUnstagedChanges || gitMatch.status == .untracked {
+                                        Button("View Working Tree Diff") {
+                                            state.openInspectorTab(.diff(path: change.path, source: .workingTree), line: nil)
+                                        }
+                                    }
+                                    if gitMatch.hasStagedChanges {
+                                        Button("View Staged Diff") {
+                                            state.openInspectorTab(.diff(path: change.path, source: .staged), line: nil)
+                                        }
+                                    }
+                                }
+                            } else {
+                                if change.hasUnstagedChanges || change.status == .untracked {
+                                    Button("View Working Tree Diff") {
+                                        state.openInspectorTab(.diff(path: change.path, source: .workingTree), line: nil)
+                                    }
+                                }
+                                if change.hasStagedChanges {
+                                    Button("View Staged Diff") {
+                                        state.openInspectorTab(.diff(path: change.path, source: .staged), line: nil)
+                                    }
+                                }
+                            }
+                            Button("Edit File") {
+                                state.openInspectorTab(.file(path: absPath), line: nil)
+                            }
+                            Divider()
+                            Button("Reveal in Finder") {
+                                WorkspaceLauncher.reveal(absPath)
+                            }
+                            Button("Copy Relative Path") {
+                                state.copyToPasteboard(change.path)
+                            }
+                        }
+                    }
                 }
             }
-            .frame(maxHeight: .infinity, alignment: .top)
-        } else {
-            Text("Select a file to see its diff.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.vertical, 6)
         }
+        .background(AppTheme.background)
     }
 
     // MARK: - Data
 
-    private var changes: [GitFileChange] {
-        if showsSessionChanges {
-            return sessionChanges
-        }
-        return controller.git.changes
-    }
-
-    /// Files Pi wrote during this session. Reads are intentionally excluded: a
-    /// "changes" list that includes reads is not a changes list.
-    private var sessionChanges: [GitFileChange] {
-        let writes = controller.recentFileChanges.filter { $0.kind != .read }
-        let gitByPath = Dictionary(controller.git.changes.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-        var seen: Set<String> = []
-        var result: [GitFileChange] = []
-        for fileChange in writes.reversed() {
-            guard !seen.contains(fileChange.path) else { continue }
-            seen.insert(fileChange.path)
-            if let match = gitByPath[fileChange.path] {
-                var merged = match
-                if merged.additions == nil { merged.additions = fileChange.additions }
-                if merged.deletions == nil { merged.deletions = fileChange.deletions }
-                result.append(merged)
-            } else {
-                result.append(GitFileChange(
-                    path: fileChange.path,
-                    oldPath: nil,
-                    status: fileChange.kind.gitStatus,
-                    isStaged: false,
-                    additions: fileChange.additions,
-                    deletions: fileChange.deletions
-                ))
-            }
-        }
-        return result.sorted { $0.path < $1.path }
+    private var activeSummaryChanges: [GitFileChange] {
+        showsSessionChanges ? controller.sessionChanges : controller.git.changes
     }
 
     private var occurrences: [String: Int] {
@@ -543,73 +1006,84 @@ struct ChangesPane: View {
     }
 
     private var additions: Int? {
-        let values = changes.compactMap(\.additions)
+        let values = activeSummaryChanges.compactMap(\.additions)
         return values.isEmpty ? nil : values.reduce(0, +)
     }
 
     private var deletions: Int? {
-        let values = changes.compactMap(\.deletions)
+        let values = activeSummaryChanges.compactMap(\.deletions)
         return values.isEmpty ? nil : values.reduce(0, +)
-    }
-
-    private func absolutePath(for change: GitFileChange) -> String {
-        (change.path as NSString).isAbsolutePath
-            ? change.path
-            : (controller.projectPath as NSString).appendingPathComponent(change.path)
-    }
-
-    private func refresh() async {
-        await controller.refreshGit()
-        await loadDiff()
-    }
-
-    private func loadDiff() async {
-        guard let selectedPath, let change = changes.first(where: { $0.path == selectedPath }) else {
-            diffText = nil
-            return
-        }
-        isLoadingDiff = true
-        diffText = await controller.diff(for: change)
-        isLoadingDiff = false
     }
 }
 
 struct ChangeRow: View {
     var change: GitFileChange
     var occurrences: Int = 1
+    var showsStagedBadge: Bool = false
+    var isActive: Bool = false
+    var onOpenDiff: () -> Void = {}
+    var onOpenFile: () -> Void = {}
+
+    @State private var isHovering = false
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(change.status.rawValue)
-                .font(.caption.monospaced().weight(.semibold))
-                .foregroundStyle(statusColor)
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(fileName)
-                    .font(.callout)
-                    .lineLimit(1)
-                Text(directory)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.head)
+            Button(action: onOpenDiff) {
+                HStack(spacing: 8) {
+                    Text(change.status.rawValue)
+                        .font(.caption.monospaced().weight(.semibold))
+                        .foregroundStyle(statusColor)
+                        .frame(width: 20)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(fileName)
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if !directory.isEmpty {
+                            Text(directory)
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    DiffStatView(additions: change.additions, deletions: change.deletions)
+                    if showsStagedBadge {
+                        HugeIcon(name: "seal", size: 12)
+                            .foregroundStyle(.tertiary)
+                            .help("Staged")
+                    }
+                    if occurrences > 1 {
+                        Text("×\(occurrences)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                            .help("Pi touched this file \(occurrences) times this session")
+                    }
+                }
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
-            DiffStatView(additions: change.additions, deletions: change.deletions)
-            if change.isStaged {
-                HugeIcon(name: "seal")
-                    .imageScale(.small)
-                    .foregroundStyle(.tertiary)
-                    .help("Staged")
+            .buttonStyle(.plain)
+
+            Button(action: onOpenFile) {
+                HugeIcon(name: "note-01", size: 12)
+                    .foregroundStyle(isHovering ? Color.primary : Color.secondary.opacity(0.6))
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
             }
-            if occurrences > 1 {
-                Text("×\(occurrences)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-                    .help("Pi touched this file \(occurrences) times this session")
-            }
+            .buttonStyle(.plain)
+            .opacity(isHovering || isActive ? 1 : 0.45)
+            .help("Edit file")
+            .accessibilityLabel("Edit file")
         }
-        .padding(.vertical, 1)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isActive ? AppTheme.sidebarRowHighlight : (isHovering ? AppTheme.sidebarRowHighlight.opacity(0.55) : .clear))
+                .padding(.horizontal, 6)
+        )
+        .onHover { isHovering = $0 }
         .help(change.status.label)
     }
 
@@ -618,12 +1092,37 @@ struct ChangeRow: View {
 
     private var statusColor: Color {
         switch change.status {
-        case .added, .untracked: return .green
-        case .deleted: return .red
+        case .added, .untracked: return AppTheme.diffAddedAccent
+        case .deleted: return AppTheme.diffRemovedAccent
         case .conflicted: return .orange
         case .renamed, .copied: return .blue
         default: return .secondary
         }
+    }
+}
+
+// MARK: - Path helpers
+
+enum InspectorPathHelper {
+    static func absolutePath(for path: String, projectPath: String) -> String {
+        path.isAbsolutePath
+            ? path
+            : (projectPath as NSString).appendingPathComponent(path)
+    }
+
+    static func relativePath(of path: String, from projectPath: String) -> String {
+        guard path.isAbsolutePath else { return path }
+        let root = projectPath.hasSuffix("/") ? projectPath : projectPath + "/"
+        if path.hasPrefix(root) {
+            return String(path.dropFirst(root.count))
+        }
+        let canonicalRoot = CanonicalPath.of(projectPath)
+        let canonicalPath = CanonicalPath.of(path)
+        let prefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        if canonicalPath.hasPrefix(prefix) {
+            return String(canonicalPath.dropFirst(prefix.count))
+        }
+        return path.abbreviatingHomeDirectory
     }
 }
 

@@ -29,12 +29,9 @@ enum WindowChromeMetrics {
 struct RootView: View {
     @Bindable var state: AppState
 
-    @State private var isSidebarVisible = true
-    @State private var sidebarWidth: CGFloat = 268
     @State private var sidebarWidthAtDragStart: CGFloat?
     @State private var composerFocusTick = 0
     @State private var sheet: RootSheet?
-    @State private var inspectorWidth: CGFloat = 360
     @State private var inspectorWidthAtDragStart: CGFloat?
     @State private var isFullScreen = false
     @Environment(\.locale) private var locale
@@ -78,6 +75,11 @@ struct RootView: View {
         }
         .padding(.top, WindowChromeMetrics.titlebarHeight)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            state.updateWindowWidth(newWidth)
+        }
         .background {
             // Fullscreen has nothing behind the window for the vibrancy to
             // sample, so its tint shifts; draw the chrome opaque there.
@@ -207,6 +209,27 @@ struct RootView: View {
         } message: { notice in
             Text("“\(notice.session.displayName)” uses the legacy v3 format, which pi-rs cannot resume. The file remains untouched on disk. Start a new v4 session to continue working in this project.")
         }
+        .alert(
+            "Unsaved changes",
+            isPresented: Binding(
+                get: { state.pendingDirtyClose != nil },
+                set: { if !$0 { state.cancelDirtyClose() } }
+            ),
+            presenting: state.pendingDirtyClose
+        ) { _ in
+            Button("Save") {
+                state.confirmDirtyCloseSave()
+            }
+            .keyboardShortcut(.defaultAction)
+            Button("Discard Changes", role: .destructive) {
+                state.confirmDirtyCloseDiscard()
+            }
+            Button("Cancel", role: .cancel) {
+                state.cancelDirtyClose()
+            }
+        } message: { pending in
+            Text("“\(pending.fileName)” has unsaved changes. Save before closing this tab?")
+        }
     }
 
     private func openPalette() {
@@ -221,20 +244,21 @@ struct RootView: View {
     /// column, so it folds away without the card moving.
     private var contentCard: some View {
         HStack(spacing: 0) {
-            if isSidebarVisible {
+            if state.isSidebarVisible {
                 SidebarView(
                     state: state,
                     onOpenPalette: openPalette,
                     onOpenSettings: { state.openSettings(tab: state.settingsTab) }
                 )
-                .frame(width: sidebarWidth)
+                .frame(width: state.sidebarWidth)
                 .layoutPriority(1)
                 .transition(.move(edge: .leading).combined(with: .opacity))
 
                 paneDivider { translation in
-                    if sidebarWidthAtDragStart == nil { sidebarWidthAtDragStart = sidebarWidth }
-                    let start = sidebarWidthAtDragStart ?? sidebarWidth
-                    sidebarWidth = min(380, max(220, start + translation))
+                    if sidebarWidthAtDragStart == nil { sidebarWidthAtDragStart = state.sidebarWidth }
+                    let start = sidebarWidthAtDragStart ?? state.sidebarWidth
+                    state.sidebarWidth = min(380, max(220, start + translation))
+                    state.clampInspectorWidth()
                 } onEnded: {
                     sidebarWidthAtDragStart = nil
                 }
@@ -250,7 +274,7 @@ struct RootView: View {
             RoundedRectangle(cornerRadius: WindowChromeMetrics.cardCornerRadius, style: .continuous)
                 .stroke(AppTheme.cardStroke, lineWidth: 1)
         )
-        .animation(.easeInOut(duration: 0.2), value: isSidebarVisible)
+        .animation(.easeInOut(duration: 0.2), value: state.isSidebarVisible)
     }
 
     /// Settings take the card's place, so they replace the window's content
@@ -320,8 +344,8 @@ struct RootView: View {
     /// Where the title starts: past the sidebar's trailing edge when the sidebar
     /// is open (so the rule sits on the column boundary), else past the buttons.
     private var titleLeading: CGFloat {
-        if isSidebarVisible {
-            return AppRailMetrics.width + sidebarWidth + 1 + 14
+        if state.isSidebarVisible {
+            return AppRailMetrics.width + state.sidebarWidth + 1 + 14
         }
         return WindowChromeMetrics.sidebarToggleLeading + 3 * TitlebarIconButton.size + 12
     }
@@ -354,7 +378,7 @@ struct RootView: View {
         }
         .frame(maxHeight: .infinity)
         .overlay(alignment: .leading) {
-            if isSidebarVisible {
+            if state.isSidebarVisible {
                 Rectangle()
                     .fill(AppTheme.cardStroke)
                     .frame(width: 1, height: 20)
@@ -415,16 +439,21 @@ struct RootView: View {
                         HStack(spacing: 0) {
                             paneDivider { translation in
                                 if inspectorWidthAtDragStart == nil {
-                                    inspectorWidthAtDragStart = inspectorWidth
+                                    inspectorWidthAtDragStart = state.inspectorWidth
                                 }
-                                let startingWidth = inspectorWidthAtDragStart ?? inspectorWidth
-                                inspectorWidth = min(560, max(280, startingWidth - translation))
+                                let startingWidth = inspectorWidthAtDragStart ?? state.inspectorWidth
+                                let maxAllowed = AppState.maxInspectorWidth(
+                                    windowWidth: state.windowWidth,
+                                    sidebarVisible: state.isSidebarVisible,
+                                    sidebarWidth: state.sidebarWidth
+                                )
+                                state.inspectorWidth = min(maxAllowed, max(AppState.minInspectorWidth, startingWidth - translation))
                             } onEnded: {
                                 inspectorWidthAtDragStart = nil
                             }
 
                             InspectorView(state: state)
-                                .frame(width: inspectorWidth)
+                                .frame(width: state.inspectorWidth)
                                 .frame(maxHeight: .infinity)
                         }
                         .layoutPriority(1)
@@ -469,7 +498,8 @@ struct RootView: View {
     /// fades with the pane it belongs to.
     private func toggleSidebar() {
         withAnimation(.easeInOut(duration: 0.2)) {
-            isSidebarVisible.toggle()
+            state.isSidebarVisible.toggle()
+            state.clampInspectorWidth()
         }
     }
 
