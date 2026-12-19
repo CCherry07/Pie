@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		04C124823057E23900CFC5C2 /* STTextView in Frameworks */ = {isa = PBXBuildFile; productRef = 04C124813057E23900CFC5C2 /* STTextView */; };
+		04C126023057E40000CFC5C2 /* Textual in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126013057E40000CFC5C2 /* Textual */; };
+		04C126323057E40000CFC5C2 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126313057E40000CFC5C2 /* SwiftTerm */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -44,6 +46,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				04C124823057E23900CFC5C2 /* STTextView in Frameworks */,
+				04C126023057E40000CFC5C2 /* Textual in Frameworks */,
+				04C126323057E40000CFC5C2 /* SwiftTerm in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -96,6 +100,8 @@
 			name = PiCode;
 			packageProductDependencies = (
 				04C124813057E23900CFC5C2 /* STTextView */,
+				04C126013057E40000CFC5C2 /* Textual */,
+				04C126313057E40000CFC5C2 /* SwiftTerm */,
 			);
 			productName = PiCode;
 			productReference = 04C124633057E23700CFC5C2 /* Pie.app */;
@@ -155,6 +161,8 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				04C124803057E23900CFC5C2 /* XCRemoteSwiftPackageReference "STTextView" */,
+				04C126003057E40000CFC5C2 /* XCRemoteSwiftPackageReference "textual" */,
+				04C126303057E40000CFC5C2 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 04C124643057E23700CFC5C2 /* Products */;
@@ -472,6 +480,22 @@
 				minimumVersion = 2.4.1;
 			};
 		};
+		04C126003057E40000CFC5C2 /* XCRemoteSwiftPackageReference "textual" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/gonzalezreal/textual";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 0.5.0;
+			};
+		};
+		04C126303057E40000CFC5C2 /* XCRemoteSwiftPackageReference "SwiftTerm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 1.21.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -479,6 +503,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 04C124803057E23900CFC5C2 /* XCRemoteSwiftPackageReference "STTextView" */;
 			productName = STTextView;
+		};
+		04C126013057E40000CFC5C2 /* Textual */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 04C126003057E40000CFC5C2 /* XCRemoteSwiftPackageReference "textual" */;
+			productName = Textual;
+		};
+		04C126313057E40000CFC5C2 /* SwiftTerm */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 04C126303057E40000CFC5C2 /* XCRemoteSwiftPackageReference "SwiftTerm" */;
+			productName = SwiftTerm;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
