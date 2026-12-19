@@ -58,6 +58,10 @@ struct InspectorView: View {
             SidecarChatView(state: state, mode: .inspectorTab, threadID: threadID)
                 .id(threadID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .subagent(let agentID):
+            SubagentSessionView(state: state, agentID: agentID)
+                .id(agentID)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .file(let path):
             CodeEditorTabView(
                 path: path,
@@ -87,7 +91,7 @@ struct InspectorView: View {
                     state: state,
                     wrapsText: $wrapsText
                 )
-                if let item = controller.items.first(where: { $0.id == itemId }) {
+                if let item = state.resolveToolItem(id: itemId, in: controller) {
                     let toolName = item.toolName ?? L10n.string("Tool")
                     InspectorToolArtifactView(item: item, wrapsText: wrapsText)
                         .annotationSurface(
@@ -448,13 +452,22 @@ struct InspectorTabBar: View {
     }
 
     private func statusDotColor(for tab: InspectorTab) -> Color? {
-        guard case .sidecar(let threadID) = tab else { return nil }
-        switch state.sidecarPillStatus(for: threadID) {
-        case .thinking: return Color.accentColor
-        case .replyReady: return AppTheme.diffAddedAccent
-        case .needsInput: return Color.orange
-        case .failed: return AppTheme.diffRemovedAccent
-        case .idle: return nil
+        switch tab {
+        case .sidecar(let threadID):
+            switch state.sidecarPillStatus(for: threadID) {
+            case .thinking: return Color.accentColor
+            case .replyReady: return AppTheme.diffAddedAccent
+            case .needsInput: return Color.orange
+            case .failed: return AppTheme.diffRemovedAccent
+            case .idle: return nil
+            }
+        case .subagent(let agentID):
+            guard let summary = state.subagentSummary(for: agentID, in: controller) else { return nil }
+            if summary.isLive { return Color.accentColor }
+            if summary.state.isFailure { return AppTheme.diffRemovedAccent }
+            return AppTheme.diffAddedAccent
+        default:
+            return nil
         }
     }
 
@@ -463,10 +476,11 @@ struct InspectorTabBar: View {
         case .changes: return L10n.string("Changes")
         case .context: return L10n.string("Context")
         case .sidecar(let threadID): return state.sidecarTitle(for: threadID)
+        case .subagent(let agentID): return state.subagentTitle(for: agentID)
         case .file(let path): return (path as NSString).lastPathComponent
         case .diff(let path, _): return (path as NSString).lastPathComponent
         case .tool(let itemId):
-            guard let item = controller.items.first(where: { $0.id == itemId }) else {
+            guard let item = state.resolveToolItem(id: itemId, in: controller) else {
                 return L10n.string("Tool")
             }
             if item.kind == .toolCall {
@@ -491,6 +505,8 @@ struct InspectorTabBar: View {
             return "\(InspectorPathHelper.relativePath(of: path, from: controller.projectPath)) · \(source.label)"
         case .file(let path):
             return InspectorPathHelper.relativePath(of: path, from: controller.projectPath)
+        case .subagent(let agentID):
+            return "\(state.subagentTitle(for: agentID)) · \(L10n.string("Read-only"))"
         case .tool:
             return tabTitle(tab)
         case .changes, .context, .sidecar:
@@ -503,10 +519,11 @@ struct InspectorTabBar: View {
         case .changes: return "edit-02"
         case .context: return "chart-01"
         case .sidecar: return "message-multiple-01"
+        case .subagent: return "agent"
         case .file: return "note-01"
         case .diff: return "edit-02"
         case .tool(let itemId):
-            guard let item = controller.items.first(where: { $0.id == itemId }) else { return "wrench-01" }
+            guard let item = state.resolveToolItem(id: itemId, in: controller) else { return "wrench-01" }
             return QuietFamily.of(item)?.systemImage ?? "wrench-01"
         }
     }
@@ -515,7 +532,7 @@ struct InspectorTabBar: View {
         switch tab {
         case .file(let path): return path
         case .diff(let path, _): return path
-        case .changes, .context, .sidecar, .tool: return nil
+        case .changes, .context, .sidecar, .subagent, .tool: return nil
         }
     }
 
@@ -526,10 +543,10 @@ struct InspectorTabBar: View {
         case .diff(let path, _):
             return InspectorPathHelper.absolutePath(for: path, projectPath: controller.projectPath)
         case .tool(let itemId):
-            guard let item = controller.items.first(where: { $0.id == itemId }),
+            guard let item = state.resolveToolItem(id: itemId, in: controller),
                   let rawPath = item.toolFilePath else { return nil }
             return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
-        case .changes, .context, .sidecar:
+        case .changes, .context, .sidecar, .subagent:
             return nil
         }
     }
@@ -822,10 +839,10 @@ private struct ArtifactSubHeader: View {
         case .diff(let path, _):
             return InspectorPathHelper.absolutePath(for: path, projectPath: controller.projectPath)
         case .tool(let itemId):
-            guard let item = controller.items.first(where: { $0.id == itemId }),
+            guard let item = state.resolveToolItem(id: itemId, in: controller),
                   let rawPath = item.toolFilePath else { return nil }
             return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
-        case .changes, .context, .sidecar:
+        case .changes, .context, .sidecar, .subagent:
             return nil
         }
     }
@@ -835,7 +852,7 @@ private struct ArtifactSubHeader: View {
             return InspectorPathHelper.relativePath(of: absolute, from: controller.projectPath)
         }
         if case .tool(let itemId) = tab,
-           let item = controller.items.first(where: { $0.id == itemId }) {
+           let item = state.resolveToolItem(id: itemId, in: controller) {
             return item.commandText == nil ? (item.toolName ?? L10n.string("Tool")) : L10n.string("Command")
         }
         return L10n.string("Tool")

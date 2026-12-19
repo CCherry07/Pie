@@ -43,6 +43,11 @@ enum TranscriptExporter {
             case .system:
                 lines.append("## \(item.badge ?? "Note")")
                 lines.append(item.text)
+            case .subagentEvent:
+                let profile = item.subagentProfile?.isEmpty == false ? item.subagentProfile! : "Subagent"
+                let kind = item.subagentEventKind == .settled ? "Report" : "Message"
+                lines.append("## Subagent (\(profile)) — \(kind)")
+                lines.append(item.text)
             case .error:
                 lines.append("## Error")
                 lines.append(item.errorMessage ?? item.text)

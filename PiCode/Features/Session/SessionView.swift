@@ -35,11 +35,15 @@ private struct ComposerTopKey: PreferenceKey {
     }
 }
 
-/// Distinguishes the primary workspace chat from a floating/popped-out Sidecar chat
-/// sharing the same `SessionView` + `ConversationView` + `ComposerView` stack.
+/// Distinguishes the primary workspace chat, interactive Sidecar companion chats,
+/// and read-only subagent session views sharing the same `SessionView` + `ConversationView` stack.
 enum SessionPresentationRole: Equatable, Sendable {
     case main
     case sidecar
+    case subagentReadOnly
+
+    var isReadOnly: Bool { self == .subagentReadOnly }
+    var isCompactPane: Bool { self == .sidecar || self == .subagentReadOnly }
 }
 
 struct SessionView: View {
@@ -74,40 +78,52 @@ struct SessionView: View {
     private var responsiveHorizontalPadding: CGFloat {
         ConversationLayout.responsiveHorizontalPadding(
             forPaneWidth: paneWidth,
-            isSidecar: role == .sidecar
+            isSidecar: role.isCompactPane
         )
     }
 
     private var responsiveComposerTier: ComposerLayoutTier {
-        let effectiveWidth = paneWidth > 0 ? max(0, paneWidth - responsiveHorizontalPadding * 2) : (role == .sidecar ? 406 : 680)
-        return ComposerLayoutTier.resolve(availableWidth: effectiveWidth, isSidecar: role == .sidecar)
+        let effectiveWidth = paneWidth > 0 ? max(0, paneWidth - responsiveHorizontalPadding * 2) : (role.isCompactPane ? 406 : 680)
+        return ComposerLayoutTier.resolve(availableWidth: effectiveWidth, isSidecar: role.isCompactPane)
     }
 
     private var composerBottomPadding: CGFloat {
-        (role == .sidecar || (paneWidth > 0 && paneWidth < 460)) ? 12 : 16
+        (role.isCompactPane || (paneWidth > 0 && paneWidth < 460)) ? 12 : 16
     }
 
     var body: some View {
         let _ = locale
         return VStack(spacing: 0) {
-            if showsConnectionBanner {
+            if !role.isReadOnly && showsConnectionBanner {
                 connectionBanner
                     .padding(.horizontal, responsiveHorizontalPadding)
                     .padding(.top, 10)
             }
 
             ConversationView(state: state, controller: controller,
-                             bottomInset: composerHeight + composerBottomPadding,
+                             bottomInset: role.isReadOnly ? 16 : (composerHeight + composerBottomPadding),
                              role: role)
                 .id(ObjectIdentifier(controller))
                 // Hidden, not removed, while the landing shows and while the
                 // first prompt is in flight: the transcript keeps measuring
                 // itself, and its first row appears exactly where the flying
                 // copy lands.
-                .opacity(isShowingLanding || flyingPrompt != nil ? 0 : 1)
-                .overlay(alignment: .bottom) { composerFade }
-                .overlay { composerLayer }
-                .overlay(alignment: .top) { promptFlight }
+                .opacity((!role.isReadOnly && (isShowingLanding || flyingPrompt != nil)) ? 0 : 1)
+                .overlay(alignment: .bottom) {
+                    if !role.isReadOnly {
+                        composerFade
+                    }
+                }
+                .overlay {
+                    if !role.isReadOnly {
+                        composerLayer
+                    }
+                }
+                .overlay(alignment: .top) {
+                    if !role.isReadOnly {
+                        promptFlight
+                    }
+                }
                 .coordinateSpace(name: Self.paneSpace)
         }
         .environment(\.conversationHorizontalPadding, responsiveHorizontalPadding)
@@ -134,6 +150,7 @@ struct SessionView: View {
     /// An empty chat with nothing left to load: the question and the composer
     /// sit together in the middle of the pane until the first prompt is sent.
     private var isLanding: Bool {
+        if role.isReadOnly { return false }
         let waitingForOpen = role == .main
             && state.sessionOpeningKey == state.selectedSessionKey
             && state.sessionOpenRevision != state.sessionOpenCompletedRevision

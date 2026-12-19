@@ -258,11 +258,19 @@ struct ToolActionRow: View {
 
     private var family: QuietFamily? { QuietFamily.of(item) }
 
-    /// The step's family name: "Run command", "Edited file", "Read file", or
-    /// "Thinking". Every action row carries a label, so an opened run reads as a
-    /// list of actions rather than a list of bare file names.
+    private var isSubagentCall: Bool {
+        guard let name = item.toolName?.lowercased() else { return false }
+        return name == "spawn_agent" || name == "wait_agent" || name == "send_message"
+            || name == "followup_task" || name == "interrupt_agent"
+    }
+
+    /// The step's family name: "Run command", "Edited file", "Read file",
+    /// "Subagent", or "Action". Every action row carries a label, so an opened
+    /// run reads as a list of actions rather than a list of bare file names.
     private var stepLabel: String {
-        family?.stepLabel ?? L10n.string("Action")
+        if let label = family?.stepLabel { return label }
+        if isSubagentCall { return L10n.string("Subagent") }
+        return L10n.string("Action")
     }
 
     /// What the step names, beside its label. A command names itself; a read or an
@@ -273,13 +281,23 @@ struct ToolActionRow: View {
         case .read, .edit:
             return item.toolFileDisplayName
         default:
+            if isSubagentCall,
+               let agentID = SubagentSessionParser.agentID(forToolItem: item),
+               let summary = controller.subagentsByID[agentID] {
+                if let task = summary.task?.trimmingCharacters(in: .whitespacesAndNewlines), !task.isEmpty {
+                    return "\(summary.displayTitle) · \(task.oneLinePreview(limit: 80))"
+                }
+                return summary.displayTitle
+            }
             let text = item.foldedSummary
             return text.isEmpty ? nil : text
         }
     }
 
     private var familyIcon: String {
-        family?.systemImage ?? "wrench-01"
+        if let icon = family?.systemImage { return icon }
+        if isSubagentCall { return "agent" }
+        return "wrench-01"
     }
 
     /// Only the calls that changed something have numbers to show; a read's chip

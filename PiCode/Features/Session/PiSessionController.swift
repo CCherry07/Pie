@@ -39,6 +39,10 @@ final class PiSessionController {
     /// Unique identifier for a parallel Sidecar thread so multiple unsaved Sidecar
     /// threads inside the same workspace keep strictly isolated composer drafts.
     let sidecarThreadID: UUID?
+    /// True when this controller backs a zero-process read-only subagent Inspector tab.
+    let isReadOnlySubagent: Bool
+    /// Associated subagent ID when `isReadOnlySubagent == true`.
+    let readOnlySubagentID: String?
     /// The harness this session runs on. Pi and Oh My Pi share the Pi-family RPC
     /// transport; the descriptor carries the argv differences.
     let harness: HarnessDescriptor
@@ -68,6 +72,8 @@ final class PiSessionController {
     var onLegacyV3Blocked: ((String) -> Void)?
     /// Called whenever Pi reports a persisted `.jsonl` path for this session.
     var onSessionFileDiscovered: ((String) -> Void)?
+    /// Called whenever this session discovers or updates background subagent metadata.
+    var onSubagentRegistryUpdated: (() -> Void)?
     var isChangingBranch = false
 
     /// Per-controller text insertion channel (e.g. `@path` or selection quote) so
@@ -90,7 +96,10 @@ final class PiSessionController {
     /// in their own namespace so they never collide with Main drafts.
     var draftKey: String {
         let scoped: String
-        if isSidecar {
+        if isReadOnlySubagent {
+            let suffix = readOnlySubagentID ?? sessionFile ?? projectPath
+            scoped = "subagent:\(suffix)"
+        } else if isSidecar {
             let suffix = sessionFile ?? sidecarThreadID?.uuidString ?? "new:\(projectPath)"
             scoped = "sidecar:\(suffix)"
         } else {
@@ -370,6 +379,17 @@ final class PiSessionController {
     /// Live execution counters surfaced in the inspector header.
     private(set) var toolCallCount = 0
     private(set) var subagentCount = 0
+    /// Background subagents spawned by this session, keyed by `agentId`.
+    private(set) var subagentsByID: [String: SubagentSessionSummary] = [:]
+
+    var orderedSubagents: [SubagentSessionSummary] {
+        subagentsByID.values.sorted { lhs, rhs in
+            let lDate = lhs.createdAt ?? .distantPast
+            let rDate = rhs.createdAt ?? .distantPast
+            if lDate != rDate { return lDate < rDate }
+            return lhs.id < rhs.id
+        }
+    }
 
     // MARK: - Init
 
@@ -378,6 +398,8 @@ final class PiSessionController {
          sessionDirectory: String? = nil,
          isSidecar: Bool = false,
          sidecarThreadID: UUID? = nil,
+         isReadOnlySubagent: Bool = false,
+         readOnlySubagentID: String? = nil,
          installation: PiInstallation,
          preferences: PreferencesStore,
          drafts: DraftStore,
@@ -390,6 +412,8 @@ final class PiSessionController {
         self.sessionDirectory = sessionDirectory
         self.isSidecar = isSidecar
         self.sidecarThreadID = sidecarThreadID
+        self.isReadOnlySubagent = isReadOnlySubagent
+        self.readOnlySubagentID = readOnlySubagentID
         self.harness = harness
         self.installation = installation
         self.preferences = preferences
@@ -402,7 +426,7 @@ final class PiSessionController {
         self.trustState = trustService.state(for: self.projectPath)
         // The session file is on disk and Pi's process is not: reading it here
         // puts the transcript on screen immediately, while Pi is still booting.
-        if sessionFile != nil {
+        if sessionFile != nil, !isReadOnlySubagent {
             beginLocalHistoryLoad()
         }
     }
@@ -443,8 +467,99 @@ final class PiSessionController {
         self.baseItems = items
         self.items = items
         recomputeRows()
+        recomputeSubagents()
     }
     #endif
+
+    /// Loads or refreshes a zero-process read-only subagent transcript directly from
+    /// its isolated `.jsonl` session file, falling back cleanly to parent-side task &
+    /// event metadata before the child file exists on disk.
+    func loadReadOnlySubagentSession(
+        summary: SubagentSessionSummary,
+        fallbackEvents: [TranscriptItem] = []
+    ) async {
+        guard isReadOnlySubagent else { return }
+        connection = .connected
+        sessionName = summary.displayTitle
+        sessionId = summary.childSessionId ?? summary.id
+        sessionFile = summary.childPath
+        isStreaming = summary.isLive
+        runtime = summary.isLive ? .working : .idle
+
+        var loadedItems: [TranscriptItem] = []
+        if let path = summary.childPath, FileManager.default.fileExists(atPath: path) {
+            let rawValues = await sessionHistoryReader.entries(at: path)
+            let loadedEntries = await Task.detached(priority: .userInitiated) {
+                rawValues.map(PiSessionEntry.init(json:))
+            }.value
+            if !loadedEntries.isEmpty {
+                entries = loadedEntries
+                leafId = loadedEntries.last?.id
+                lastEntryId = loadedEntries.last?.id
+                let messages = TranscriptHistory.messages(
+                    entries: loadedEntries,
+                    leafId: loadedEntries.last?.id,
+                    context: []
+                ).filter { $0.role != "system" }
+                loadedItems = TranscriptBuilder.items(messages: messages)
+            }
+        }
+
+        if loadedItems.isEmpty {
+            loadedItems = Self.synthesizeFallbackSubagentItems(
+                summary: summary,
+                events: fallbackEvents
+            )
+        }
+
+        allBaseItems = loadedItems
+        baseItems = loadedItems
+        items = loadedItems
+        recomputeRows()
+        if let lastAssistant = loadedItems.last(where: { $0.kind == .assistant && !$0.text.isEmpty }) {
+            lastAssistantText = lastAssistant.text
+        } else if let report = summary.lastReportSummary, !report.isEmpty {
+            lastAssistantText = report
+        }
+    }
+
+    private static func synthesizeFallbackSubagentItems(
+        summary: SubagentSessionSummary,
+        events: [TranscriptItem]
+    ) -> [TranscriptItem] {
+        var result: [TranscriptItem] = []
+        if let task = summary.task?.trimmingCharacters(in: .whitespacesAndNewlines), !task.isEmpty {
+            result.append(TranscriptItem(
+                id: "subagent-task-\(summary.id)",
+                kind: .user,
+                text: task,
+                timestamp: summary.createdAt
+            ))
+        }
+        var includedSettled = false
+        for (idx, event) in events.enumerated() where !event.text.isEmpty {
+            if event.subagentEventKind == .settled {
+                includedSettled = true
+            }
+            result.append(TranscriptItem(
+                id: "subagent-fallback-\(summary.id)-\(idx)",
+                kind: .assistant,
+                text: event.text,
+                timestamp: event.timestamp
+            ))
+        }
+        if !includedSettled,
+           let report = summary.lastReportSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !report.isEmpty {
+            result.append(TranscriptItem(
+                id: "subagent-report-\(summary.id)",
+                kind: .assistant,
+                text: report,
+                timestamp: summary.updatedAt
+            ))
+        }
+        return result
+    }
 
     private static func sessionID(fromFile path: String) -> String? {
         let name = (path as NSString).lastPathComponent
@@ -462,6 +577,7 @@ final class PiSessionController {
     // MARK: - Lifecycle
 
     func start() async {
+        guard !isReadOnlySubagent else { return }
         #if DEBUG
         if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return }
         #endif
@@ -2002,6 +2118,9 @@ final class PiSessionController {
             if Self.fileModifyingToolNames.contains(toolName.lowercased()) {
                 checkExternalChangesForProjectBuffers(touchedPath: toolFilePath(for: toolCallId))
             }
+            if Self.subagentToolNames.contains(toolName.lowercased()) {
+                recomputeSubagents()
+            }
 
         case .queueUpdate(let steering, let followUp):
             queue.update(steering: steering, followUp: followUp)
@@ -2096,6 +2215,18 @@ final class PiSessionController {
 
         case .extensionUIRequest(let request):
             handleExtensionRequest(request)
+
+        case .entryAppended(let entry):
+            if !entries.contains(where: { $0.id == entry.id }) {
+                entries.append(entry)
+            }
+            lastEntryId = entry.id
+            leafId = entry.id
+            if entry.type == "custom_message" {
+                rebuildBaseItems()
+            } else {
+                recomputeSubagents()
+            }
 
         case .unknown(let type):
             protocolWarnings.append("Unhandled event type `\(type)`")
@@ -2287,6 +2418,25 @@ final class PiSessionController {
         // of `recomposeItems` so the streaming hot path does not re-aggregate the
         // whole session for a value that cannot have moved.
         recentFileChanges = aggregateFileChanges()
+        recomputeSubagents()
+    }
+
+    private static let subagentToolNames: Set<String> = [
+        "spawn_agent", "wait_agent", "send_message", "followup_task", "interrupt_agent"
+    ]
+
+    private func recomputeSubagents() {
+        guard !isReadOnlySubagent else { return }
+        let sourceItems = allBaseItems.isEmpty ? items : allBaseItems
+        let next = SubagentSessionParser.extractSessions(
+            from: entries,
+            parentSessionFile: sessionFile,
+            fallbackItems: sourceItems
+        )
+        if next != subagentsByID {
+            subagentsByID = next
+            onSubagentRegistryUpdated?()
+        }
     }
 
     private func rebuildVisibleTranscript() {
@@ -2578,6 +2728,7 @@ final class PiSessionController {
         pendingSidecarContextPrefix = nil
         didInjectSidecarContext = false
         storedAttention = .none
+        subagentsByID = [:]
     }
 
     // MARK: - Presentation helpers

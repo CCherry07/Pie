@@ -354,6 +354,31 @@ struct Stage4CoreTest {
         expectEqual(SidecarThread.makeTitle(for: nil, fallbackIndex: 1), SidecarThread.fallbackTitle(index: 1), "Nil snapshot uses fallback title")
         expect(SidecarThread.fallbackTitle(index: 2).hasSuffix(" 2"), "Second unnamed Sidecar thread appends sequence number")
 
+        // Subagent InspectorTab identity and custom message preamble stripping
+        let subTab = InspectorTab.subagent(id: "01a28f68-e557-774b-adb8-d6608be270fa")
+        expectEqual(subTab.isPinned, false, "InspectorTab.subagent is a dynamic tab")
+        expectEqual(subTab.subagentID, "01a28f68-e557-774b-adb8-d6608be270fa", "subagentID extracts agent ID")
+
+        let msgPayload = SubagentSessionParser.parseCustomMessage(
+            customType: "agent_message",
+            text: "Message from agent 01a28f68-e557-774b-adb8-d6608be270fa:\nNeed git diff input.",
+            details: .object(["from": .string("01a28f68-e557-774b-adb8-d6608be270fa")])
+        )
+        expectEqual(msgPayload?.eventKind, .message, "agent_message parses as .message")
+        expectEqual(msgPayload?.agentId, "01a28f68-e557-774b-adb8-d6608be270fa", "agent_message extracts agentId")
+        expectEqual(msgPayload?.body, "Need git diff input.", "agent_message strips UUID preamble")
+
+        let settledPayload = SubagentSessionParser.parseCustomMessage(
+            customType: "agent_settled",
+            text: "Agent 01a28f68-e557-774b-adb8-d6608be270fa (reviewer) finished with outcome succeeded.\n\n## Review\n- P1 finding",
+            details: nil
+        )
+        expectEqual(settledPayload?.eventKind, .settled, "agent_settled parses as .settled")
+        expectEqual(settledPayload?.agentId, "01a28f68-e557-774b-adb8-d6608be270fa", "agent_settled extracts agentId")
+        expectEqual(settledPayload?.profileName, "reviewer", "agent_settled extracts profile name")
+        expectEqual(settledPayload?.outcome, "succeeded", "agent_settled extracts outcome")
+        expectEqual(settledPayload?.body, "## Review\n- P1 finding", "agent_settled strips noisy header preamble")
+
         expectEqual(SidecarPresentation.poppedOutWindow.isVisible, true, "poppedOutWindow is visible")
         expectEqual(SidecarPresentation.poppedOutWindow.isExpanded, true, "poppedOutWindow is expanded")
         expectEqual(SidecarPresentation.poppedOutWindow.isInMainWindowOverlay, false, "poppedOutWindow is not in overlay")

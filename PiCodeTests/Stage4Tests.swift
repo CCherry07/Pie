@@ -1031,4 +1031,144 @@ final class Stage4Tests: XCTestCase {
         XCTAssertGreaterThan(groupHost.fittingSize.height, 14)
         window.contentView = nil
     }
+
+    // MARK: - Subagent Read-Only Sessions
+
+    func testSubagentCustomMessagesAndReadOnlyInspectorTabLoadIsolatedJSONL() async throws {
+        let (state, main, _, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        // Create an isolated child JSONL file on disk (mirroring real pi-rs v4 format)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("picode-subagent-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let childPath = tempDir.appendingPathComponent("child-reviewer.jsonl").path
+        let childJSONL = """
+        {"kind":"header","version":4,"id":"child-sess-1","createdAt":1797702346071}
+        {"kind":"entry","lane":"main","id":"e1","seq":1,"parentId":null,"timestamp":1797702346100,"type":"message","message":{"role":"system","content":"Internal reviewer instructions that should stay hidden."}}
+        {"kind":"entry","lane":"main","id":"e2","seq":2,"parentId":"e1","timestamp":1797702346200,"type":"message","message":{"role":"user","content":"Review src/App.tsx for focus regressions."}}
+        {"kind":"entry","lane":"main","id":"e3","seq":3,"parentId":"e2","timestamp":1797702347000,"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"## Review\\n\\n- P1: Focus lost after saving edit."}]}}
+        """
+        try childJSONL.write(toFile: childPath, atomically: true, encoding: .utf8)
+
+        let agentID = "01a28f68-e557-774b-adb8-d6608be270fa"
+
+        // 1. TranscriptBuilder turns agent_message / agent_settled into clean .subagentEvent rows
+        let customMsg = PiMessage(raw: .object([
+            "role": .string("custom"),
+            "customType": .string("agent_settled"),
+            "display": .bool(true),
+            "content": .string("Agent \(agentID) (reviewer) finished with outcome succeeded.\n\n## Review\n\n- P1: Focus lost."),
+            "details": .object([
+                "agentId": .string(agentID),
+                "agent": .string("reviewer"),
+                "report": .object([
+                    "outcome": .string("succeeded"),
+                    "summary": .string("## Review\n\n- P1: Focus lost.")
+                ])
+            ])
+        ]))
+        let built = TranscriptBuilder.items(messages: [customMsg])
+        XCTAssertEqual(built.count, 1)
+        XCTAssertEqual(built[0].kind, .subagentEvent)
+        XCTAssertEqual(built[0].subagentId, agentID)
+        XCTAssertEqual(built[0].subagentProfile, "reviewer")
+        XCTAssertEqual(built[0].subagentEventKind, .settled)
+        XCTAssertFalse(built[0].text.contains("finished with outcome succeeded"))
+
+        // 2. SubagentSessionParser extracts init + update checkpoint with childPath & usage
+        let initEntry = PiSessionEntry(json: .object([
+            "id": .string("c1"),
+            "type": .string("custom"),
+            "customType": .string("pi.subagents.agent"),
+            "data": .object([
+                "version": .number(2),
+                "agentId": .string(agentID),
+                "kind": .string("init"),
+                "agent": .object([
+                    "id": .string(agentID),
+                    "profile": .object(["name": .string("reviewer")]),
+                    "state": .string("starting")
+                ])
+            ])
+        ]))
+        let updateEntry = PiSessionEntry(json: .object([
+            "id": .string("c2"),
+            "type": .string("custom"),
+            "customType": .string("pi.subagents.agent"),
+            "data": .object([
+                "version": .number(2),
+                "agentId": .string(agentID),
+                "kind": .string("update"),
+                "patch": .object([
+                    "childSessionId": .string("child-sess-1"),
+                    "childPath": .string(childPath),
+                    "task": .string("Review src/App.tsx for focus regressions."),
+                    "state": .string("idle"),
+                    "lastReport": .object([
+                        "outcome": .string("succeeded"),
+                        "summary": .string("## Review\n\n- P1: Focus lost after saving edit."),
+                        "usage": .object(["totalTokens": .number(74137)])
+                    ])
+                ])
+            ])
+        ]))
+        let extracted = SubagentSessionParser.extractSessions(
+            from: [initEntry, updateEntry],
+            parentSessionFile: nil,
+            fallbackItems: built
+        )
+        XCTAssertEqual(extracted[agentID]?.profileName, "reviewer")
+        XCTAssertEqual(extracted[agentID]?.childPath, childPath)
+        XCTAssertEqual(extracted[agentID]?.state, .completed)
+        XCTAssertEqual(extracted[agentID]?.totalTokens, 74137)
+
+        // 3. Opening subagent session creates a zero-process read-only controller & opens right-Inspector tab
+        var spawnTool = TranscriptItem(id: "spawn-1", kind: .toolCall, text: "spawn_agent", isStreaming: false, timestamp: Date())
+        spawnTool.toolName = "spawn_agent"
+        spawnTool.toolStatus = .success
+        spawnTool.toolArguments = .object(["agent": .string("reviewer"), "task": .string("Review src/App.tsx")])
+        spawnTool.toolDetails = .object([
+            "agentId": .string(agentID),
+            "agent": .string("reviewer"),
+            "childPath": .string(childPath),
+            "state": .string("idle")
+        ])
+        main.configureForPreview(
+            sessionName: "Main",
+            sessionId: "stage4-main-1",
+            connection: .connected,
+            items: [spawnTool, built[0]]
+        )
+
+        // Clicking spawn_agent tool routes straight to .subagent(id:) tab
+        state.openInInspector(toolId: "spawn-1")
+        XCTAssertTrue(state.isInspectorVisible)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .subagent(id: agentID))
+
+        guard let subController = state.subagentController(for: agentID) else {
+            XCTFail("Expected read-only subagent controller")
+            return
+        }
+        XCTAssertTrue(subController.isReadOnlySubagent)
+        XCTAssertEqual(subController.readOnlySubagentID, agentID)
+
+        // Load child JSONL and verify system prompt is filtered out while user/assistant turns load cleanly
+        await subController.loadReadOnlySubagentSession(summary: extracted[agentID]!, fallbackEvents: built)
+        XCTAssertEqual(subController.items.count, 2, "System prompt must be hidden; user task + assistant review remain")
+        XCTAssertEqual(subController.items[0].kind, .user)
+        XCTAssertEqual(subController.items[1].kind, .assistant)
+        XCTAssertTrue(subController.items[1].text.contains("Focus lost after saving edit"))
+
+        // Send findings to Main composer inserts formatted block
+        state.sendSubagentReportToMain(from: agentID)
+        XCTAssertTrue(main.composerPrefill?.contains("reviewer") == true)
+        XCTAssertTrue(main.composerPrefill?.contains("Focus lost after saving edit") == true)
+
+        // Closing the dynamic subagent tab cleans up the read-only controller
+        state.closeInspectorTab(.subagent(id: agentID))
+        XCTAssertNil(state.subagentController(for: agentID))
+    }
 }

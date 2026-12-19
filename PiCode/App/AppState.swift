@@ -117,6 +117,12 @@ final class AppState {
     private var sidecarControllersByID: [UUID: PiSessionController] = [:]
     /// Monotonic per-main-session counter for clean default Sidecar numbering.
     private var sidecarSequenceByMainKey: [String: Int] = [:]
+    /// Zero-process read-only controllers backing open `.subagent(id:)` right-Inspector tabs.
+    private var subagentControllersByKey: [String: PiSessionController] = [:]
+    /// Live file-system watchers tailing running subagent `.jsonl` files on disk.
+    private var subagentFileWatchers: [String: DispatchSourceFileSystemObject] = [:]
+    /// Coalesced reload tasks per open subagent tab.
+    private var subagentReloadTasks: [String: Task<Void, Never>] = [:]
     private var lastAccess: [String: Date] = [:]
     /// Redirects retired controller keys (ephemeral or pre-fork) to their latest key
     /// so clicks on previously delivered notifications still resolve after migration.
@@ -708,7 +714,7 @@ final class AppState {
             let normalizedPath = normalizedChangePath(for: path)
             normalizedTab = .diff(path: normalizedPath, source: source)
             selectedChangePath = normalizedPath
-        case .changes, .context, .tool:
+        case .changes, .context, .tool, .subagent:
             normalizedTab = tab
         case .sidecar(let threadID):
             normalizedTab = .sidecar(id: threadID)
@@ -998,6 +1004,10 @@ final class AppState {
             }
         }
 
+        if case .subagent(let agentID) = tab {
+            teardownSubagentTab(agentID: agentID, in: key)
+        }
+
         if case .file(let path) = tab {
             let canonical = CanonicalPath.of(path)
             let stillOpenInWorkspace = workspace.openTabs.contains { candidate in
@@ -1101,7 +1111,11 @@ final class AppState {
     private func releaseInspectorWorkspace(for key: String) {
         guard let workspace = inspectorWorkspaces.removeValue(forKey: key) else { return }
         for tab in workspace.openTabs {
-            if case .file(let path) = tab {
+            if case .subagent(let agentID) = tab {
+            teardownSubagentTab(agentID: agentID, in: key)
+        }
+
+        if case .file(let path) = tab {
                 sharedDocuments.release(path: path, referrerKey: key)
             }
         }
@@ -1118,9 +1132,40 @@ final class AppState {
     }
 
     /// Opens a tool call's own content — a command's transcript, a read's file, an
-    /// edit's diff, or a generic tool's output — in the right panel.
+    /// edit's diff, or a generic tool's output — in the right panel. Subagent
+    /// orchestration calls (`spawn_agent`, etc.) route straight into that subagent's
+    /// read-only session tab.
     func openInInspector(toolId: String) {
+        if let main = activeController,
+           let item = resolveToolItem(id: toolId, in: main),
+           let agentID = SubagentSessionParser.agentID(forToolItem: item) {
+            openSubagentSession(agentID)
+            return
+        }
         openInspectorTab(.tool(itemId: toolId), line: nil)
+    }
+
+    /// Looks up a tool transcript item across the main session, active Sidecar
+    /// threads, and open read-only subagent tabs so clicking a tool step inside
+    /// any companion tab resolves cleanly in the Inspector.
+    func resolveToolItem(id itemId: String, in mainController: PiSessionController) -> TranscriptItem? {
+        if let direct = mainController.items.first(where: { $0.id == itemId }) {
+            return direct
+        }
+        for thread in activeSidecarThreads {
+            if let hit = sidecarControllersByID[thread.id]?.items.first(where: { $0.id == itemId }) {
+                return hit
+            }
+        }
+        if let key = currentWorkspaceKey {
+            let prefix = "\(key)::"
+            for (cacheKey, subController) in subagentControllersByKey where cacheKey.hasPrefix(prefix) {
+                if let hit = subController.items.first(where: { $0.id == itemId }) {
+                    return hit
+                }
+            }
+        }
+        return nil
     }
 
     /// Toggle the artifact viewer. If notifications currently own the one right
@@ -1707,6 +1752,10 @@ final class AppState {
             harness: harness
         )
         wireAttentionCallbacks(for: controller)
+        controller.onSubagentRegistryUpdated = { [weak self, weak controller] in
+            guard let self, let controller else { return }
+            self.refreshOpenSubagentTabs(for: controller)
+        }
         controllers[key] = controller
         controller.onSessionForked = { [weak self, weak controller] in
             guard let self, let controller, let path = controller.sessionFile else { return }
@@ -1920,6 +1969,7 @@ final class AppState {
         controllers[key] = nil
         lastAccess[key] = nil
         teardownSidecar(for: key, deleteBinding: false)
+        teardownAllSubagents(for: key)
         releaseInspectorWorkspace(for: key)
         terminalSessions.terminate(key: key)
         if selectedSessionKey == key {
@@ -1935,9 +1985,218 @@ final class AppState {
         sidecarThreadsByMainKey.removeAll()
         activeSidecarIDByMainKey.removeAll()
         sidecarSequenceByMainKey.removeAll()
+        for source in subagentFileWatchers.values { source.cancel() }
+        subagentFileWatchers.removeAll()
+        for task in subagentReloadTasks.values { task.cancel() }
+        subagentReloadTasks.removeAll()
+        for sub in subagentControllersByKey.values { sub.stop() }
+        subagentControllersByKey.removeAll()
         lastAccess.removeAll()
         for key in Array(inspectorWorkspaces.keys) {
             releaseInspectorWorkspace(for: key)
+        }
+    }
+
+    // MARK: - Read-Only Subagent Inspector Sessions
+
+    private func subagentCacheKey(mainKey: String, agentID: String) -> String {
+        "\(mainKey)::\(agentID)"
+    }
+
+    func subagentSummary(for agentID: String, in explicitController: PiSessionController? = nil) -> SubagentSessionSummary? {
+        let controller = explicitController ?? activeController
+        return controller?.subagentsByID[agentID]
+    }
+
+    func subagentTitle(for agentID: String) -> String {
+        subagentSummary(for: agentID)?.displayTitle ?? L10n.string("Subagent")
+    }
+
+    func subagentController(for agentID: String) -> PiSessionController? {
+        guard let key = currentWorkspaceKey else { return nil }
+        return subagentControllersByKey[subagentCacheKey(mainKey: key, agentID: agentID)]
+    }
+
+    /// Opens a background subagent's session as a read-only dynamic tab in the right
+    /// Inspector panel (mirroring Sidecar tabs, without a composer).
+    func openSubagentSession(_ agentID: String) {
+        guard let mainKey = currentWorkspaceKey, let mainController = activeController else { return }
+        let cacheKey = subagentCacheKey(mainKey: mainKey, agentID: agentID)
+        let summary = mainController.subagentsByID[agentID] ?? SubagentSessionSummary(
+            id: agentID,
+            profileName: "",
+            task: nil,
+            childSessionId: nil,
+            childPath: nil,
+            state: .completed,
+            outcome: nil,
+            lastReportSummary: nil,
+            totalTokens: nil,
+            cost: nil,
+            createdAt: nil,
+            updatedAt: nil
+        )
+
+        if subagentControllersByKey[cacheKey] == nil {
+            let installation = harnesses.installation(for: mainController.harness.id)
+                ?? HarnessInstallation(
+                    harnessID: mainController.harness.id,
+                    executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+                    version: mainController.piVersion,
+                    origin: "subagent-readonly"
+                )
+            let readOnly = PiSessionController(
+                projectPath: mainController.projectPath,
+                sessionFile: summary.childPath,
+                isSidecar: false,
+                isReadOnlySubagent: true,
+                readOnlySubagentID: agentID,
+                installation: installation,
+                preferences: preferences,
+                drafts: drafts,
+                sharedDocuments: sharedDocuments,
+                harness: mainController.harness
+            )
+            subagentControllersByKey[cacheKey] = readOnly
+        }
+
+        openInspectorTab(.subagent(id: agentID), line: nil)
+        scheduleSubagentReload(agentID: agentID, mainKey: mainKey, mainController: mainController)
+    }
+
+    func refreshSubagentSession(_ agentID: String) {
+        guard let mainKey = currentWorkspaceKey, let mainController = activeController else { return }
+        scheduleSubagentReload(agentID: agentID, mainKey: mainKey, mainController: mainController)
+    }
+
+    /// Quotes a subagent's report/conclusion straight into the Main composer with Undo.
+    func sendSubagentReportToMain(_ explicitText: String? = nil, from agentID: String) {
+        guard let mainController = activeController else { return }
+        let subController = subagentController(for: agentID)
+        let summary = subagentSummary(for: agentID)
+        let raw = explicitText
+            ?? subController?.latestAssistantResponseText
+            ?? summary?.lastReportSummary
+        guard let raw else { return }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let title = summary?.displayTitle ?? L10n.string("Subagent")
+        let formatted = "Subagent (`\(title)`) findings:\n\n\(trimmed)"
+        let undo = mainController.appendBlockToComposerDraft(formatted)
+        run(.focusComposer)
+        sceneRouter.showMainWindow()
+        showToast(
+            L10n.string("Inserted subagent report into main composer"),
+            actionTitle: L10n.string("Undo"),
+            duration: 5.0
+        ) {
+            undo?()
+        }
+    }
+
+    private func refreshOpenSubagentTabs(for mainController: PiSessionController) {
+        guard let mainKey = controllers.first(where: { $0.value === mainController })?.key ?? currentWorkspaceKey else {
+            return
+        }
+        let openSubagents = inspectorWorkspace(for: mainKey).openTabs.compactMap(\.subagentID)
+        for agentID in openSubagents {
+            scheduleSubagentReload(agentID: agentID, mainKey: mainKey, mainController: mainController)
+        }
+    }
+
+    private func scheduleSubagentReload(
+        agentID: String,
+        mainKey: String,
+        mainController: PiSessionController
+    ) {
+        let cacheKey = subagentCacheKey(mainKey: mainKey, agentID: agentID)
+        guard let readOnly = subagentControllersByKey[cacheKey] else { return }
+        let summary = mainController.subagentsByID[agentID] ?? SubagentSessionSummary(
+            id: agentID,
+            profileName: "",
+            task: nil,
+            childSessionId: nil,
+            childPath: readOnly.sessionFile,
+            state: .completed,
+            outcome: nil,
+            lastReportSummary: nil,
+            totalTokens: nil,
+            cost: nil,
+            createdAt: nil,
+            updatedAt: nil
+        )
+        let fallbackEvents = mainController.items.filter {
+            $0.kind == .subagentEvent && $0.subagentId == agentID
+        }
+
+        subagentReloadTasks[cacheKey]?.cancel()
+        subagentReloadTasks[cacheKey] = Task { [weak self, weak readOnly] in
+            guard let self, let readOnly else { return }
+            await readOnly.loadReadOnlySubagentSession(summary: summary, fallbackEvents: fallbackEvents)
+            guard !Task.isCancelled else { return }
+            self.syncSubagentFileWatcher(
+                cacheKey: cacheKey,
+                agentID: agentID,
+                mainKey: mainKey,
+                mainController: mainController,
+                summary: summary
+            )
+        }
+    }
+
+    private func syncSubagentFileWatcher(
+        cacheKey: String,
+        agentID: String,
+        mainKey: String,
+        mainController: PiSessionController,
+        summary: SubagentSessionSummary
+    ) {
+        guard summary.isLive,
+              let path = summary.childPath,
+              FileManager.default.fileExists(atPath: path) else {
+            if let existing = subagentFileWatchers.removeValue(forKey: cacheKey) {
+                existing.cancel()
+            }
+            return
+        }
+        if subagentFileWatchers[cacheKey] != nil { return }
+
+        let fd = Darwin.open(path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .extend, .rename, .attrib],
+            queue: .main
+        )
+        source.setEventHandler { [weak self, weak mainController] in
+            guard let self, let mainController else { return }
+            self.scheduleSubagentReload(agentID: agentID, mainKey: mainKey, mainController: mainController)
+        }
+        source.setCancelHandler {
+            Darwin.close(fd)
+        }
+        subagentFileWatchers[cacheKey] = source
+        source.resume()
+    }
+
+    private func teardownSubagentTab(agentID: String, in mainKey: String) {
+        let cacheKey = subagentCacheKey(mainKey: mainKey, agentID: agentID)
+        subagentReloadTasks.removeValue(forKey: cacheKey)?.cancel()
+        subagentFileWatchers.removeValue(forKey: cacheKey)?.cancel()
+        subagentControllersByKey.removeValue(forKey: cacheKey)?.stop()
+    }
+
+    private func teardownAllSubagents(for mainKey: String) {
+        let prefix = "\(mainKey)::"
+        for key in Array(subagentReloadTasks.keys) where key.hasPrefix(prefix) {
+            subagentReloadTasks.removeValue(forKey: key)?.cancel()
+        }
+        for key in Array(subagentFileWatchers.keys) where key.hasPrefix(prefix) {
+            subagentFileWatchers.removeValue(forKey: key)?.cancel()
+        }
+        for key in Array(subagentControllersByKey.keys) where key.hasPrefix(prefix) {
+            subagentControllersByKey.removeValue(forKey: key)?.stop()
         }
     }
 

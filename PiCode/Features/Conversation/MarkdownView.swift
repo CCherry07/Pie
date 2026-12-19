@@ -153,6 +153,40 @@ private struct PiCodeOpenToolKey: EnvironmentKey {
     static let defaultValue = PiCodeOpenToolAction.disabled
 }
 
+/// Called when the user clicks a subagent activity strip or `spawn_agent` step in
+/// the conversation. Opens that subagent's read-only session tab in the right panel.
+struct PiCodeOpenSubagentAction: Equatable, Sendable {
+    var identity: PiCodeActionIdentity = .unique(UUID())
+    var handler: @MainActor @Sendable (String) -> Void
+
+    init(identity: PiCodeActionIdentity = .unique(UUID()),
+         handler: @escaping @MainActor @Sendable (String) -> Void) {
+        self.identity = identity
+        self.handler = handler
+    }
+
+    init(identity: ObjectIdentifier,
+         handler: @escaping @MainActor @Sendable (String) -> Void) {
+        self.identity = .object(identity)
+        self.handler = handler
+    }
+
+    static func == (lhs: PiCodeOpenSubagentAction, rhs: PiCodeOpenSubagentAction) -> Bool {
+        lhs.identity == rhs.identity
+    }
+
+    @MainActor
+    func callAsFunction(_ agentID: String) {
+        handler(agentID)
+    }
+
+    static let disabled = PiCodeOpenSubagentAction(identity: .disabled) { _ in }
+}
+
+private struct PiCodeOpenSubagentKey: EnvironmentKey {
+    static let defaultValue = PiCodeOpenSubagentAction.disabled
+}
+
 /// Invoked from transcript response actions to annotate or route a passage to Sidecar/Main.
 struct PiCodeTranscriptAnnotateAction: Equatable, Sendable {
     var identity: PiCodeActionIdentity = .unique(UUID())
@@ -191,6 +225,11 @@ extension EnvironmentValues {
     var piCodeOpenTool: PiCodeOpenToolAction {
         get { self[PiCodeOpenToolKey.self] }
         set { self[PiCodeOpenToolKey.self] = newValue }
+    }
+
+    var piCodeOpenSubagent: PiCodeOpenSubagentAction {
+        get { self[PiCodeOpenSubagentKey.self] }
+        set { self[PiCodeOpenSubagentKey.self] = newValue }
     }
 
     var piCodeTranscriptAnnotate: PiCodeTranscriptAnnotateAction {

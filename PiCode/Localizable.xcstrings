@@ -2644,6 +2644,22 @@
         }
       }
     },
+    "Copy Content" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Content"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制内容"
+          }
+        }
+      }
+    },
     "Copy Entry ID" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -4706,6 +4722,22 @@
         }
       }
     },
+    "Inserted subagent report into main composer" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inserted subagent report into main composer"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将子代理结论插入主输入框"
+          }
+        }
+      }
+    },
     "Install" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4872,6 +4904,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "中断并恢复队列"
+          }
+        }
+      }
+    },
+    "Interrupted" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interrupted"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已中断"
           }
         }
       }
@@ -5256,6 +5304,22 @@
         }
       }
     },
+    "Main session" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Main session"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主会话"
+          }
+        }
+      }
+    },
     "Manage Account…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5349,6 +5413,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "菜单栏"
+          }
+        }
+      }
+    },
+    "Message" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Message"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发来消息"
           }
         }
       }
@@ -6008,6 +6088,22 @@
         }
       }
     },
+    "No subagent transcript yet" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No subagent transcript yet"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无子代理对话记录"
+          }
+        }
+      }
+    },
     "No text diff" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6546,6 +6642,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在 VS Code 中打开"
+          }
+        }
+      }
+    },
+    "Open read-only subagent session in right tab" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open read-only subagent session in right tab"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在右侧标签页打开只读子代理会话"
           }
         }
       }
@@ -7804,6 +7916,22 @@
         }
       }
     },
+    "Refresh subagent transcript" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh subagent transcript"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新子代理对话记录"
+          }
+        }
+      }
+    },
     "Reload Sessions" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8781,6 +8909,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "将回复填入主输入框"
+          }
+        }
+      }
+    },
+    "Send subagent findings to main composer" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send subagent findings to main composer"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将子代理结论发往主输入框"
           }
         }
       }
@@ -9895,6 +10039,38 @@
         }
       }
     },
+    "Subagent" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subagent"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子代理"
+          }
+        }
+      }
+    },
+    "Subagent is starting…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subagent is starting…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子代理正在启动…"
+          }
+        }
+      }
+    },
     "Subagents" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10516,6 +10692,22 @@
         }
       }
     },
+    "This subagent has not written any visible turns yet." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This subagent has not written any visible turns yet."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此子代理尚未写入可见的对话轮次。"
+          }
+        }
+      }
+    },
     "This tool did not return any displayable content." : {
       "localizations" : {
         "zh-Hans" : {
@@ -10532,6 +10724,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此工具报告失败且未返回输出。"
+          }
+        }
+      }
+    },
+    "Timed out" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Timed out"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已超时"
           }
         }
       }
@@ -11266,12 +11474,44 @@
         }
       }
     },
+    "View Subagent Session" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View Subagent Session"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看子代理会话"
+          }
+        }
+      }
+    },
     "View Working Tree Diff" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "查看工作区差异"
+          }
+        }
+      }
+    },
+    "View session" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View session"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看会话"
           }
         }
       }

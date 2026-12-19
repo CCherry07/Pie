@@ -34,6 +34,7 @@ enum PiEvent: Equatable {
     case summarizationRetryFinished
     case extensionError(extensionPath: String?, event: String?, error: String)
     case extensionUIRequest(ExtensionUIRequest)
+    case entryAppended(PiSessionEntry)
     case unknown(type: String)
 
     init(json: JSONValue) {
@@ -135,6 +136,12 @@ enum PiEvent: Equatable {
             )
         case "extension_ui_request":
             self = .extensionUIRequest(ExtensionUIRequest(json: json))
+        case "entry_appended":
+            if let entry = json.object("entry") {
+                self = .entryAppended(PiSessionEntry(json: entry))
+            } else {
+                self = .unknown(type: type)
+            }
         default:
             self = .unknown(type: type)
         }
@@ -164,6 +171,7 @@ enum PiEvent: Equatable {
         case .summarizationRetryFinished: return "summarization_retry_finished"
         case .extensionError: return "extension_error"
         case .extensionUIRequest: return "extension_ui_request"
+        case .entryAppended: return "entry_appended"
         case .unknown(let type): return type
         }
     }
