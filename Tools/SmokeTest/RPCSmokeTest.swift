@@ -15,9 +15,6 @@
 //    4. Mid-turn `SLOW_TURN` + `steer` + `follow_up`, then `SLOW_TURN` + `abort`.
 //    5. Session evolution: `compact`, `fork`, `switch_session` (valid v4 and
 //       rejected legacy v3 without corrupting the active session).
-//    6. Tree navigation: `navigate_tree` (`summarize: false` leaf switch +
-//       `get_tree` `leafId` check, and `summarize: true` with
-//       `customInstructions` + branch summary verification).
 //
 //  Supports `PI_TEST_BINARY` to override executable discovery (matching
 //  `PiPathsTest.swift`). Zero API credits are spent and the user's real
@@ -504,113 +501,6 @@ func runSmokeTest() async -> Int32 {
         check("original v4 session path available for switch_session", false, "nil")
     }
 
-    print("== phase 5: navigate_tree (branch jump & branch summary) ==")
-    func runQuickTurn(_ message: String, label: String) async -> String? {
-        eventRecorder.reset()
-        guard await request(.prompt(message: message, images: [], behavior: nil), label, timeout: 30) != nil else {
-            return nil
-        }
-        let ended = await waitUntil(timeout: 15) {
-            eventRecorder.count("agent_end") >= 1
-        }
-        check("\(label) emitted agent_end", ended, eventRecorder.summary)
-        let idle = await waitForIdle(timeout: 10)
-        check("\(label) idle", idle != nil)
-        guard let tree = await request(.getTree, "get_tree (\(label))") else { return nil }
-        return tree.string("leafId")
-    }
-
-    let baseLeafId = await runQuickTurn("TREE_BRANCH_BASE_SMOKE", label: "prompt(tree base)")
-    let alphaLeafId = await runQuickTurn("TREE_BRANCH_ALPHA_SMOKE", label: "prompt(tree branch A)")
-    check("branch A advanced tree leaf",
-          baseLeafId != nil && alphaLeafId != nil && baseLeafId != alphaLeafId,
-          "base=\(baseLeafId ?? "nil") alpha=\(alphaLeafId ?? "nil")")
-
-    if let baseLeafId, let alphaLeafId, baseLeafId != alphaLeafId {
-        if let navNoSummary = await request(
-            .navigateTree(
-                entryId: baseLeafId,
-                summarize: false,
-                customInstructions: nil,
-                replaceInstructions: false,
-                label: nil
-            ),
-            "navigate_tree(summarize: false)",
-            timeout: 30
-        ) {
-            check("navigate_tree(summarize: false) not cancelled", navNoSummary.bool("cancelled") == false)
-        }
-        if let treeAfterJump = await request(.getTree, "get_tree (after navigate_tree)") {
-            let currentLeaf = treeAfterJump.string("leafId")
-            check("get_tree leafId matches target after navigate_tree",
-                  currentLeaf == baseLeafId,
-                  "expected=\(baseLeafId) actual=\(currentLeaf ?? "nil")")
-        }
-
-        // Create a second sibling branch from baseLeafId so branch summarization
-        // has real abandoned-branch turns to summarize.
-        let betaLeafId = await runQuickTurn("TREE_BRANCH_BETA_SMOKE", label: "prompt(tree branch B)")
-        check("branch B created distinct sibling leaf",
-              betaLeafId != nil && betaLeafId != baseLeafId && betaLeafId != alphaLeafId,
-              "beta=\(betaLeafId ?? "nil")")
-
-        let beforeBranchSummaryCount = mockServer.snapshotRequests().count
-        let branchInstructions = "Highlight the beta branch smoke findings."
-        let branchLabel = "smoke-branch-summary"
-        if let navWithSummary = await request(
-            .navigateTree(
-                entryId: alphaLeafId,
-                summarize: true,
-                customInstructions: branchInstructions,
-                replaceInstructions: false,
-                label: branchLabel
-            ),
-            "navigate_tree(summarize: true)",
-            timeout: 60
-        ) {
-            check("navigate_tree(summarize: true) not cancelled", navWithSummary.bool("cancelled") == false)
-        }
-
-        let summaryRequests = Array(mockServer.snapshotRequests().dropFirst(beforeBranchSummaryCount))
-        check("mock server received branch summary request with customInstructions",
-              summaryRequests.contains { $0.isCompaction && $0.allText.contains(branchInstructions) },
-              "requests_since=\(summaryRequests.count)")
-
-        var summaryEntryId: String?
-        var labelEntryId: String?
-        if let entriesData = await request(.getEntries(since: nil), "get_entries (after branch summary)") {
-            let entries = entriesData.array("entries") ?? []
-            let summaryEntry = entries.last { entry in
-                entry.string("type") == "branch_summary"
-                    && entry.string("parentId") == alphaLeafId
-                    && (entry.string("summary")?.contains("Mock compaction summary ok") ?? false)
-            }
-            summaryEntryId = summaryEntry?.string("id")
-            check("branch_summary entry recorded under target branch",
-                  summaryEntryId != nil,
-                  summaryEntry.map { "id=\($0.string("id") ?? "-") parent=\($0.string("parentId") ?? "-")" } ?? "missing")
-            let labelEntry = entries.last { entry in
-                entry.string("type") == "label"
-                    && entry.string("label") == branchLabel
-                    && (entry.string("targetId") == summaryEntryId || entry.string("parentId") == summaryEntryId)
-            }
-            labelEntryId = labelEntry?.string("id")
-            check("navigate_tree label recorded on branch summary",
-                  labelEntryId != nil,
-                  labelEntry.map { "id=\($0.string("id") ?? "-") label=\($0.string("label") ?? "-")" } ?? "missing")
-        }
-
-        if let treeAfterSummary = await request(.getTree, "get_tree (after branch summary)") {
-            let currentLeaf = treeAfterSummary.string("leafId")
-            let expectedLeaves = [summaryEntryId, labelEntryId].compactMap { $0 }
-            check("get_tree leafId moved to new branch summary chain",
-                  !expectedLeaves.isEmpty && currentLeaf.map(expectedLeaves.contains) == true,
-                  "leaf=\(currentLeaf ?? "nil") expected=\(expectedLeaves.joined(separator: "|"))")
-        }
-    } else {
-        check("navigate_tree prerequisites satisfied", false, "could not establish two distinct leaves")
-    }
-
     print("== trust & real ~/.pi/agent untouched ==")
     check("no trust decision written in temp PI_AGENT_DIR",
           !FileManager.default.fileExists(atPath: PiPaths.trustFile.path),
@@ -811,9 +701,7 @@ func checkWireFormat(_ report: (String, Bool, String) -> Void) {
         .steer(message: "m", images: []), .followUp(message: "m", images: []),
         .abort, .abortRetry, .abortBash, .clearQueue,
         .newSession(parentSession: "/tmp/p.jsonl"), .switchSession(path: "/tmp/s.jsonl"),
-        .fork(entryId: "e"), .clone,
-        .navigateTree(entryId: "e1", summarize: true, customInstructions: "focus", replaceInstructions: false, label: "lbl"),
-        .compact(customInstructions: "focus"),
+        .fork(entryId: "e"), .clone, .compact(customInstructions: "focus"),
         .exportHTML(outputPath: "/tmp/o.html"), .bash(command: "ls"),
     ]
 
@@ -845,15 +733,6 @@ func checkWireFormat(_ report: (String, Bool, String) -> Void) {
          .object(["id": .string("1"), "type": .string("switch_session"), "sessionPath": .string("/tmp/s.jsonl")])),
         ("fork", .fork(entryId: "e1"),
          .object(["id": .string("1"), "type": .string("fork"), "entryId": .string("e1")])),
-        ("navigate_tree minimal",
-         .navigateTree(entryId: "e1", summarize: false, customInstructions: nil, replaceInstructions: false, label: nil),
-         .object(["id": .string("1"), "type": .string("navigate_tree"), "entryId": .string("e1"),
-                  "summarize": .bool(false), "replaceInstructions": .bool(false)])),
-        ("navigate_tree with summary and instructions",
-         .navigateTree(entryId: "e1", summarize: true, customInstructions: "focus", replaceInstructions: true, label: "bookmark"),
-         .object(["id": .string("1"), "type": .string("navigate_tree"), "entryId": .string("e1"),
-                  "summarize": .bool(true), "customInstructions": .string("focus"),
-                  "replaceInstructions": .bool(true), "label": .string("bookmark")])),
         ("compact", .compact(customInstructions: "focus"),
          .object(["id": .string("1"), "type": .string("compact"), "customInstructions": .string("focus")])),
         ("export_html", .exportHTML(outputPath: "/tmp/o.html"),

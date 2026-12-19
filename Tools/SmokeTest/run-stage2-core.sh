@@ -1,9 +1,8 @@
 #!/bin/bash
 #
-# Verifies Stage 2 zero-dependency core models, navigate_tree RPC encoding,
-# dual-state git status & synthetic untracked diffs, diff review comments,
-# multi-tab inspector workspace, shared document buffer store, and safe
-# notification policy.
+# Verifies Stage 2 zero-dependency core models, dual-state git status &
+# synthetic untracked diffs, diff review comments, multi-tab inspector
+# workspace, shared document buffer store, and safe notification policy.
 #
 #   ./Tools/SmokeTest/run-stage2-core.sh
 set -euo pipefail

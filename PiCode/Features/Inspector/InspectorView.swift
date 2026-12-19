@@ -2,8 +2,8 @@
 //  InspectorView.swift
 //  PiCode
 //
-//  The right panel: a session-scoped multi-tab workspace with pinned Changes,
-//  Context, and Tree tabs plus horizontally scrollable dynamic tabs for files,
+//  The right panel: a session-scoped multi-tab workspace with pinned Changes
+//  and Context tabs plus horizontally scrollable dynamic tabs for files,
 //  diffs, and tool artifacts. Clicking the titlebar bell replaces the tab bar
 //  with `NotificationsPanel`.
 //
@@ -53,8 +53,6 @@ struct InspectorView: View {
             ChangesPane(state: state, controller: controller)
         case .context:
             ContextPane(state: state, controller: controller)
-        case .tree:
-            TreePane(state: state, controller: controller)
         case .file(let path):
             CodeEditorTabView(
                 path: path,
@@ -213,7 +211,6 @@ struct InspectorTabBar: View {
             HStack(spacing: 2) {
                 pinnedTab(.changes, title: "Changes", icon: "edit-02", badgeCount: controller.diffComments.count)
                 pinnedTab(.context, title: "Context", icon: "chart-01", badgeCount: 0)
-                pinnedTab(.tree, title: "Tree", icon: "git-branch", badgeCount: 0)
             }
             .padding(.leading, 8)
             .padding(.trailing, workspace.dynamicTabs.isEmpty ? 8 : 6)
@@ -328,7 +325,6 @@ struct InspectorTabBar: View {
         switch tab {
         case .changes: return L10n.string("Changes")
         case .context: return L10n.string("Context")
-        case .tree: return L10n.string("Tree")
         case .file(let path): return (path as NSString).lastPathComponent
         case .diff(let path, _): return (path as NSString).lastPathComponent
         case .tool(let itemId):
@@ -359,7 +355,7 @@ struct InspectorTabBar: View {
             return InspectorPathHelper.relativePath(of: path, from: controller.projectPath)
         case .tool:
             return tabTitle(tab)
-        case .changes, .context, .tree:
+        case .changes, .context:
             return tabTitle(tab)
         }
     }
@@ -368,7 +364,6 @@ struct InspectorTabBar: View {
         switch tab {
         case .changes: return "edit-02"
         case .context: return "chart-01"
-        case .tree: return "git-branch"
         case .file: return "note-01"
         case .diff: return "edit-02"
         case .tool(let itemId):
@@ -387,7 +382,7 @@ struct InspectorTabBar: View {
             guard let item = controller.items.first(where: { $0.id == itemId }),
                   let rawPath = item.toolFilePath else { return nil }
             return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
-        case .changes, .context, .tree:
+        case .changes, .context:
             return nil
         }
     }
@@ -567,7 +562,7 @@ private struct ArtifactSubHeader: View {
             guard let item = controller.items.first(where: { $0.id == itemId }),
                   let rawPath = item.toolFilePath else { return nil }
             return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
-        case .changes, .context, .tree:
+        case .changes, .context:
             return nil
         }
     }

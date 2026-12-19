@@ -2,10 +2,10 @@
 //  Stage2CoreTest.swift
 //  PiCode Smoke Tests
 //
-//  Standalone Foundation-only test covering Stage 2 core models, navigate_tree
-//  RPC encoding, dual-state git status & synthetic untracked diffs, diff review
-//  comment anchoring/formatting, multi-tab inspector workspace, shared document
-//  buffer store, and safe notification policy.
+//  Standalone Foundation-only test covering Stage 2 core models, dual-state
+//  git status & synthetic untracked diffs, diff review comment anchoring and
+//  formatting, multi-tab inspector workspace, shared document buffer store,
+//  and safe notification policy.
 //
 
 import Foundation
@@ -54,7 +54,6 @@ struct Stage2CoreTest {
         await testSharedDocumentStore()
         testNotificationPolicyAndAttention()
         await testSystemNotificationServiceNoBundle()
-        testNavigateTreeRPC()
         testMarkdownFileLinkPreprocessor()
 
         if failures > 0 {
@@ -419,19 +418,18 @@ struct Stage2CoreTest {
     @MainActor private static func testInspectorWorkspace() {
         var workspace = InspectorWorkspace()
         expectEqual(workspace.activeTab, .changes, "Default active tab is .changes")
-        expectEqual(workspace.openTabs.filter(\.isPinned).count, 3, "Should start with 3 pinned tabs")
+        expectEqual(InspectorTab.pinnedTabs, [.changes, .context], "Pinned tabs should be [.changes, .context]")
+        expectEqual(workspace.openTabs.filter(\.isPinned).count, 2, "Should start with 2 pinned tabs")
 
         // Closing pinned tabs is a no-op
         workspace.close(.changes)
         workspace.close(.context)
-        workspace.close(.tree)
         expect(workspace.openTabs.contains(.changes), ".changes stays open")
         expect(workspace.openTabs.contains(.context), ".context stays open")
-        expect(workspace.openTabs.contains(.tree), ".tree stays open")
 
         // Remember most recent pinned tab
-        workspace.revealPinned(.tree)
-        expectEqual(workspace.activeTab, .tree, "revealPinned should activate .tree")
+        workspace.revealPinned(.context)
+        expectEqual(workspace.activeTab, .context, "revealPinned should activate .context")
 
         let fileA = InspectorTab.file(path: "/repo/A.swift")
         let diffA = InspectorTab.diff(path: "A.swift", source: .workingTree)
@@ -463,9 +461,9 @@ struct Stage2CoreTest {
         workspace.close(fileB)
         expectEqual(workspace.activeTab, fileA, "Closing last dynamic tab on right should fall back to fileA")
 
-        // Close remaining dynamic tab -> fall back to most recent pinned tab (.tree)
+        // Close remaining dynamic tab -> fall back to most recent pinned tab (.context)
         workspace.close(fileA)
-        expectEqual(workspace.activeTab, .tree, "When dynamic tabs are empty, fall back to most recent pinned tab")
+        expectEqual(workspace.activeTab, .context, "When dynamic tabs are empty, fall back to most recent pinned tab")
 
         // closeOthers keeps pinned tabs + target
         workspace.open(fileA)
@@ -473,7 +471,6 @@ struct Stage2CoreTest {
         workspace.closeOthers(except: fileA)
         expect(workspace.openTabs.contains(.changes), "closeOthers retains .changes")
         expect(workspace.openTabs.contains(.context), "closeOthers retains .context")
-        expect(workspace.openTabs.contains(.tree), "closeOthers retains .tree")
         expect(workspace.openTabs.contains(fileA), "closeOthers retains target fileA")
         expect(!workspace.openTabs.contains(fileB), "closeOthers removes fileB")
         expectEqual(workspace.activeTab, fileA, "closeOthers activates target fileA")
@@ -648,39 +645,7 @@ struct Stage2CoreTest {
         expect(!delivered, "deliver should safely return false without .app bundle")
     }
 
-    // 10. RPCCommand.navigateTree JSON encoding & PiNavigateTreeResult decoding
-    @MainActor private static func testNavigateTreeRPC() {
-        let command = RPCCommand.navigateTree(
-            entryId: "entry-42",
-            summarize: true,
-            customInstructions: "Keep summary concise",
-            replaceInstructions: true,
-            label: "checkpoint"
-        )
-        expectEqual(command.name, "navigate_tree", "navigateTree command name")
-        let json = command.json(id: "req-7")
-        expectEqual(json.string("id"), "req-7", "navigateTree id")
-        expectEqual(json.string("type"), "navigate_tree", "navigateTree type")
-        expectEqual(json.string("entryId"), "entry-42", "navigateTree entryId")
-        expectEqual(json.bool("summarize"), true, "navigateTree summarize")
-        expectEqual(json.string("customInstructions"), "Keep summary concise", "navigateTree customInstructions")
-        expectEqual(json.bool("replaceInstructions"), true, "navigateTree replaceInstructions")
-        expectEqual(json.string("label"), "checkpoint", "navigateTree label")
-
-        let expectedKeys: Set<String> = ["id", "type", "entryId", "summarize", "customInstructions", "replaceInstructions", "label"]
-        if case .object(let dict) = json {
-            expectEqual(Set(dict.keys), expectedKeys, "navigateTree JSON keys must match exact contract")
-        } else {
-            expect(false, "navigateTree JSON must be an object")
-        }
-
-        let resultFalse = PiNavigateTreeResult(json: .object(["cancelled": .bool(false)]))
-        expect(!resultFalse.cancelled, "PiNavigateTreeResult decodes cancelled: false")
-        let resultTrue = PiNavigateTreeResult(json: .object(["cancelled": .bool(true)]))
-        expect(resultTrue.cancelled, "PiNavigateTreeResult decodes cancelled: true")
-    }
-
-    // 11. MarkdownFileLinkPreprocessor
+    // 10. MarkdownFileLinkPreprocessor
     @MainActor private static func testMarkdownFileLinkPreprocessor() {
         // 1. Bare path:line in prose is rewritten to picode:// link
         let prose = "Check Sources/Hit.swift:42 and Sources/Plain.swift next."

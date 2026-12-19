@@ -1,7 +1,7 @@
 # Pie（PiCode）面向 `pi-rs` 的 macOS 工作台重构 — 阶段 2 设计文档
 
 - **日期**：2026-12-19
-- **状态**：Approved（已确认，进入阶段 2 实施计划拆解）
+- **状态**：Approved（已确认；**范围修订**：经用户决定，已彻底移除右栏 `Tree` 面板、`BranchSummarySheet` 与 `navigate_tree` RPC，固定右栏 Tab 精简为 `Changes` 与 `Context`）
 - **前置基线**：阶段 1 已完成（分支 `feat/pirs-workbench-stage1`，commit `2fcb790`：单一内置 `pi-rs` 运行时、可扩展 `HarnessID`/`HarnessRegistry` 接口、v4 JSONL + v3 拦截、`flock()` 信任锁、`STTextView` Composer）。
 - **总体路线**：阶段 2（本文档范围）→ 阶段 3（全局快捷键、`MenuBarExtraAccess` 菜单栏常驻、参考 `Luminare` 与 macOS 27 原生材质抛光设置页与浮窗）。
 
@@ -12,7 +12,7 @@
 阶段 1 打稳了 `pi-rs` 运行时基座和重度 Composer，但对照 T3 Code、Orca、Conductor、Craft Agents、Reviu 与 Zed Agent Panel，工作台核心使用闭环仍有五个显著短板：
 
 1. **Markdown 渲染维护面重且质感一般**：自研 `MarkdownView` 虽支持流式安全渲染和 `picode://` 跳转，但代码块、表格、选择复制与长文排版持续需要手写维护。
-2. **右栏是单视图只读查看器，且仓库已有未接线资产**：`InspectorView` 只能看最后点击的单个产物，既不能同时挂多份代码/Diff，也没把已写好的 `ChangesPane`、`ContextPane`、`SessionTreeBuilder` 接出来；同时无法在客户端内直接改几行代码保存，也不能在 Diff 行上留批注一键喂回 `pi-rs`。
+2. **右栏是单视图只读查看器，且仓库已有未接线资产**：`InspectorView` 只能看最后点击的单个产物，既不能同时挂多份代码/Diff，也没把已写好的 `ChangesPane`、`ContextPane` 接出来；同时无法在客户端内直接改几行代码保存，也不能在 Diff 行上留批注一键喂回 `pi-rs`。
 3. **底部终端不是真实 PTY**：`TerminalPanel` 目前只调 `pi-rs` 的 `bash` RPC，跑不了交互式命令（Vim/TUI/SSH/带密码提示/常驻 dev server）。
 4. **后台运行缺少真实提醒**：`SettingsView` 里虽然有 `notificationsEnabled` 开关，但全仓库未接入 `UNUserNotificationCenter`；多会话并行时无法一眼看出哪个后台会话已经完成、报错或停在扩展确认弹窗上。
 5. **视觉细节噪点偏多**：`#303030` inline code 胶囊在密集列表里抢正文视线，Composer 左下角橙色 `Full access` 常亮制造视觉疲劳，深色灰阶（`#181818` / `#212121` / `#343434`）跨度略硬，侧栏缺少极简状态/变更微信息。
@@ -28,8 +28,8 @@
    - 保持 `MarkdownView(text:isStreaming:)` 既有对外签名（当前仅 `TranscriptRowView.swift:246` 与 `ToolGroupView.swift:326` 两个调用点）。
    - 保留 `picode://file?path=...&line=...` 跳转、自定义折叠代码块（含语言标签、一键复制、长代码块默认折叠或手动展开）以及流式输出稳定渲染与原生文本选择。
 2. **右栏升级为统一多 Tab 工作区**：
-   - 固定工具 Tab：**`Changes`**（接通并精简 `ChangesPane`）、**`Context`**（接通 `ContextPane`）、**`Tree`**（基于现有 `SessionTreeBuilder` + 接通 `pi-rs` `navigate_tree` RPC，支持原地切分支、可选分支摘要生成与仅限 user 消息的 `Fork`）。
-   - 通知视图：**`Notifications`** 保持由右上角铃铛切换（打开时替代 Tab 栏并保留与检视器开关的互斥高亮，不作为第 4 个固定 Tab 挤压 Tab 栏宽度 — *我们的工程决策*）。
+   - 固定工具 Tab：**`Changes`**（接通并精简 `ChangesPane`）、**`Context`**（接通 `ContextPane`）。（*范围变更*：原规划的 `Tree` 面板、`BranchSummarySheet` 与 `navigate_tree` RPC 已按用户明确决定彻底砍掉，仅保留既有消息 `Fork` / `Branch` 与底层供既有烟测使用的 `get_tree`/`PiTreeNode`。）
+   - 通知视图：**`Notifications`** 保持由右上角铃铛切换（打开时替代 Tab 栏并保留与检视器开关的互斥高亮，不作为第 3 个固定 Tab 挤压 Tab 栏宽度 — *我们的工程决策*）。
    - 动态可关闭 Tab：点击转录中的文件链接 / 修改卡片 / 工具调用时打开对应 Tab（可编辑文件、Diff 审查、工具输出），避免每次点击覆盖上一个视图；支持关闭、`⌘W`（焦点在右栏时）、中键关闭或右键「关闭其他」。
 3. **可编辑代码 Tab（`CodeEditSourceEditor`）**：
    - 接入 `CodeEditApp/CodeEditSourceEditor`，提供 Tree-sitter 语法高亮、行号、查找替换与直接编辑能力。
@@ -58,6 +58,7 @@
 - 不在本阶段实现 Git Worktree 创建/隔离并行、隐藏 Git ref Checkpoint 一键回滚，以及 Git Stage / Commit / Push / PR 写操作闭环（留给后续独立阶段）。
 - 不在本阶段引入 `Luminare`、`KeyboardShortcuts`、`MenuBarExtraAccess` 或 `Sparkle`（阶段 3 范围）。
 - 不在本阶段做 Daemon 抽离、SSH 远程执行、移动端 Companion、内置浏览器 Design Mode、看板视图或 Slack/Linear Bot 自动化。
+- 不在本阶段提供右栏 `Tree` 面板、`BranchSummarySheet` 与 `navigate_tree` RPC（经用户明确决定已彻底移除）。
 - 不跨仓库修改 `pi-rs` 源码。
 - 不魔改 `CodeEditSourceEditor` 去塞 PR 行级批注，Diff 审查继续基于自研 `GitDiffLine` 视图。
 - 不在 `PiCode/Models/`、`PiCode/Services/`、`PiCode/Shared/` 中引入任何第三方 SPM 依赖。
@@ -85,7 +86,7 @@
 4. **既有可复用资产**：
    - `MarkdownView.swift` 已有 `PiCodeLinkHandler`、`PiCodeOpenFileAction`、`PiCodeOpenChangeAction`、`PiCodeOpenToolAction` 稳定身份机制（`PiCodeActionIdentity`）。
    - `InspectorView.swift:365` 已有 `ChangesPane`；`InspectorPanes.swift:654` 已有 `ContextPane`；`InspectorPanes.swift:310` 已有 `TerminalPane`（`Direct bash`）。
-   - `SessionTreeBuilder.swift` 已完成循环安全构建，`PiSessionController.swift:178-179` 已维护 `tree: [PiTreeNode]`、`leafId: String?`、`isLoadingEntries` 与 `fork(fromEntryId:...)` / `branch(afterUserEntryId:...)`。
+   - `SessionTreeBuilder.swift` 与 `PiTreeNode` 仍保留以兼容既有 `SessionOpenTest` / `RPCSmokeTest` 的 `get_tree` 校验；`PiSessionController` 仅维护 `entries`、`leafId`、`isLoadingEntries` 与 `fork(fromEntryId:...)` / `branch(afterUserEntryId:...)`（不再维护 `tree` 面板状态或 `navigate_tree`）。
    - `InspectorArtifactRenderingUtils.swift:53` 已有 `parseDiff(_:)` 与 `GitDiffLine`。
    - `PreferencesStore.swift:70` 已有 `notificationsEnabled: Bool`（默认 `false`），`SettingsView.swift:238` 已有开关 UI。
 5. **代码已知注意点**：
@@ -98,7 +99,7 @@
 
 | 方案 | 范围与策略 | 优点 | 权衡 |
 | :--- | :--- | :--- | :--- |
-| **方案 1（已选定）** | **三库全量直上 + 统一多 Tab 架构（一次交付）**：同时引入 `Textual`、`CodeEditSourceEditor`、`SwiftTerm`，同步落地多 Tab 右栏、`Changes`/`Context`/`Tree` 接线、Diff 行级批注、底部双模终端、系统通知与视觉降噪 | 架构一步到位、无过渡态包袱、一次完整升级工作台上限 | 改动面广，需通过严格垂直切片与逐库构建冒烟控制 Swift 6 / macOS 27 兼容性风险 |
+| **方案 1（已选定）** | **三库全量直上 + 统一多 Tab 架构（一次交付）**：同时引入 `Textual`、`CodeEditSourceEditor`、`SwiftTerm`，同步落地多 Tab 右栏、`Changes`/`Context` 接线、Diff 行级批注、底部双模终端、系统通知与视觉降噪 | 架构一步到位、无过渡态包袱、一次完整升级工作台上限 | 改动面广，需通过严格垂直切片与逐库构建冒烟控制 Swift 6 / macOS 27 兼容性风险 |
 | **方案 2** | **同架构分 2A / 2B 两批合入**：2A 零新依赖先做 P0 闭环，2B 逐库替换重组件 | 风险解耦最快出可用中间版 | 需要两轮集成验收与短期并存过渡态 |
 | **方案 3** | **极简依赖（仅引 `SwiftTerm`）**：Markdown 继续自研，文件编辑复用阶段 1 的 `STTextView` | 依赖最少、编译最快、包体最轻 | 长期自研 Markdown 维护负担重，编辑体验弱于 Tree-sitter 原生 `CodeEditSourceEditor` |
 
@@ -116,13 +117,13 @@
 
 ```text
 ┌───┬─────────────────┬──────────────────────────────────────┬─────────────────────────────┐
-│   │ Sidebar         │ [folder] project  [≡] [🔔] [▤]       │ Changes | Context | Tree |+ │  ← 固定 + 动态 Tab 栏
+│   │ Sidebar         │ [folder] project  [≡] [🔔] [▤]       │ Changes | Context | +       │  ← 固定 + 动态 Tab 栏
 │   │ + New chat      ├──────────────────────────────────────┼─────────────────────────────┤
 │ R │                 │                                      │ file.swift ●  [Unified|Split]│  ← Tab 内工具栏
 │ a │ Pinned          │  Transcript (Textual StructuredText) │ ─────────────────────────── │
 │ i │  ▸ Pie          │  - 流式 Markdown + 折叠代码块          │  CodeEditSourceEditor       │
 │ l │  ● fix-rpc  +12 │  - picode:// 可点击文件跳转            │  OR 自研 Diff 审查 + [+ 批注]│
-│   │  ○ stage-2  ·   │  - 降噪后的 inline code               │  OR Changes / Context / Tree│
+│   │  ○ stage-2  ·   │  - 降噪后的 inline code               │  OR Changes / Context       │
 │   │                 │                                      ├─────────────────────────────┤
 │   │                 │  ╭─ Composer (STTextView) ─────────╮ │ [💬 3 条 Diff 批注] [填入]   │  ← 批注汇总条（有批注时显示）
 │   │                 │  │ +  Full access  ctx 24%   ↑     │ └─────────────────────────────┘
@@ -168,12 +169,11 @@
    - **固定 Tab（不可关闭，始终在左侧按序展示或紧凑图标+短名排列）**：
      - `changes`：`ChangesPane`（精简为纯文件清单，移除原底部内嵌 `diffView`；点击文件打开或聚焦对应 `diff(path)` Tab）
      - `context`：`ContextPane`（实时 Context %、token/cost 统计、模型、队列、扩展状态与兼容性提示）
-     - `tree`：`TreePane`（基于 `SessionTreeBuilder` 渲染树状历史与当前 `leafId` 标记，接入 `pi-rs` `navigate_tree` RPC 支持**原地跳叶切分支 + 分支摘要生成 UI**，详见 §5.3.4）
    - **动态 Tab（可关闭，位于固定 Tab 右侧分割线后，横向可滚动）**：
      - `file(path: String)`：可编辑源码 Tab（`CodeEditSourceEditor`），记住最近定位行号（`line: Int?` 触发滚动与高亮）。
      - `diff(path: String, source: DiffSource)`：自研 Diff 审查 Tab（支持 Working Tree / Staged / Session Write 来源切换）。
      - `tool(itemId: String)`：工具调用产物 Tab（命令输出 / 读取快照 / 通用 JSON）。
-   - **通知面板**：点击中栏头部铃铛切换到 `NotificationsPanel`（**替代 Tab 栏作为 bell-owned 视图**，不占用第 4 个固定 Tab 槽位，维持右上角「铃铛与检视器开关互斥高亮」— *我们的工程决策*）。
+   - **通知面板**：点击中栏头部铃铛切换到 `NotificationsPanel`（**替代 Tab 栏作为 bell-owned 视图**，不占用固定 Tab 槽位，维持右上角「铃铛与检视器开关互斥高亮」— *我们的工程决策*）。
 2. **去重与聚焦规则**：
    - 再次点击同一个 `file(path)`（即使行号不同）不重复开新 Tab，而是复用现有 Tab 并滚动高亮到新行号。
    - 再次点击同一个 `diff(path)` 或 `tool(itemId)` 同样复用并激活已有 Tab。
@@ -183,19 +183,8 @@
    - 右栏获得焦点时，`⌘W` 关闭当前动态 Tab（固定 Tab 不可关闭）；右栏 Tab 支持右键「关闭」、「关闭其他」、「在 Finder 中显示」、「复制相对路径」。
    - 在 `ChangesPane` 点击某文件：主点击打开 `diff(path)` Tab；提供行内小图标或右键「编辑文件」直开 `file(path)` Tab；在 `diff` 与 `file` 之间顶部提供一键互切按钮。
 
-4. **`Tree` Tab：`navigate_tree` 原地切换与分支摘要（用户已确认选 C）**：
-   - 在 `PiCode/Models/RPCModels.swift` 新增 `navigate_tree` 命令（对齐 `pi-rs/crates/pi-rpc/src/rpc.rs:28-33,108-116,766-800` 线上协议）：
-     - `type: "navigate_tree"`
-     - `entryId: String`
-     - `summarize: Bool`
-     - `customInstructions: String?`
-     - `replaceInstructions: Bool`
-     - `label: String?`
-     - 响应 `{ "cancelled": Bool }`。
-   - **交互流**：
-     - `TreeNodeRow`（非当前叶节点）提供「切换到此节点」（直发 `summarize: false`）与「切换并生成分支摘要…」（弹出轻 Sheet/Popover：勾选/填写 `customInstructions`、可选 `replaceInstructions` 开关、可选节点 `label`）；执行前要求 `!runtime.isBusy`，切换成功后刷新 `get_state` / `get_messages` / `get_entries` / `get_tree` 并更新 `leafId`。
-     - 修正既有 bug：将 `TreeNodeRow` 右键菜单中的「Fork from This Message」收紧到仅 **`user` 消息**（与 `pi-rs` `fork` 契约对齐），不再对 assistant/tool 等任意 `entry.type == "message"` 暴露必然失败的菜单项。
-     - 同步更新 `TreePane` 顶部旧文案（移除已过时的 `"Read-only: Pi's /tree navigation is TUI-only"`）。
+4. **`Tree` 面板与 `navigate_tree`（已移除 — 用户决策）**：
+   - 经用户明确决策，本阶段彻底移除右栏 `Tree` 面板（`InspectorTab.tree`、`TreePane`、`TreeNodeRow`）、`BranchSummarySheet` 以及 `navigate_tree` RPC 封装与烟测；固定右栏 Tab 为 `Changes` 与 `Context`。既有消息级 `Fork` / `Branch` 能力与用于既有烟测的 `get_tree`/`PiTreeNode`/`SessionTreeBuilder` 保持不变。
 
 ---
 
@@ -315,7 +304,7 @@
 - `AppTheme.swift` 深色灰阶与 inline code 透明度的微调最终色值（需在真实深浅双色截图下目视校核对比度）。
 - 长代码块折叠的精确行数阈值（默认建议 `24` 行，可根据排版观感微调至 `20–30`）。
 - 底部 `TerminalPanel` 中 `Shell` 模式是否首版即支持多个内部 PTY tab 或单 PTY + `+` 扩展预留（最少必须支持单会话独立 `Shell` PTY + `Pi bash` 切换）。
-- 右栏 `SessionTreePane` 的树缩进像素、节点摘要截断长度与图标细节，以及 `DiffReviewComment` 撤销填入 Toast 的展示时长。
+- `DiffReviewComment` 撤销填入 Toast 的展示时长。
 - `Tools/SmokeTest/` 新增与升级的测试脚本组织方式（必须保持零第三方依赖，可独立 `swiftc` 跑服务/模型/Diff 批注格式化/通知判定纯逻辑单测）。
 
 ---
@@ -328,7 +317,7 @@
 2. **Markdown（`Textual`）**：
    - 流式输出、未闭合代码块、表格、任务列表、`picode://file?path=...&line=...` 点击跳转右栏并定位行号、代码块折叠/复制、Debug & Release 划词复制全部正常。
 3. **右栏多 Tab + `CodeEditSourceEditor` + 自研 Diff 批注**：
-   - 固定 `Changes` / `Context` / `Tree` 三个 Tab 可用（`Tree` 接入 `pi-rs` `navigate_tree` 支持原地切分支与可选分支摘要生成，`Fork` 仅对 user 消息开放）；`Notifications` 由右上角铃铛互斥切换；动态文件/Diff/工具 Tab 可多开、去重聚焦、关闭（含 `⌘W`）。
+   - 固定 `Changes` / `Context` 两个 Tab 可用（`Tree` 面板、`BranchSummarySheet` 与 `navigate_tree` 经用户决策已彻底移除）；`Notifications` 由右上角铃铛互斥切换；动态文件/Diff/工具 Tab 可多开、去重聚焦、关闭（含 `⌘W`）。
    - `CodeEditSourceEditor` 使用全应用共享 `SharedDocumentStore`，支持语法高亮编辑、脏圆点、`⌘S` 保存并刷新 Git；`pruneControllers` 不丢脏缓冲，关闭最后脏 Tab / 删除会话 / `⌘Q` 退出均有保存确认；外部修改文件时干净状态热重载、脏状态弹出冲突条不丢改动。
    - Diff 支持 Unified / Split（含窄屏宽度钳制保护）、未跟踪文本文件全新增预览、同时存在暂存/未暂存双态文件以及按时间顺序展示 `Session Write` 历次 patch；行级 `+` 添加/编辑/删除批注按 `(filePath, source, side, lineNumber)` 锚定并聚合显示；点击「填入输入框」正确格式化注入 Composer（**不自动发送**）并支持撤销恢复。
 4. **底部 `SwiftTerm` 双模终端**：

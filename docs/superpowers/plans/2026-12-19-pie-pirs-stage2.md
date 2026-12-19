@@ -2,9 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 为 `Pie`（PiCode）一次性补齐 `Textual` 流式 Markdown、多 Tab 右栏工作区（固定 `Changes` / `Context` / `Tree` + 动态 `CodeEditSourceEditor` 可编辑文件、自研 Unified/Split Diff 行级批注与工具产物）、底部双模式 `SwiftTerm` 真实 PTY 终端、`UNUserNotificationCenter` 系统通知与侧栏 Attention 状态点，以及面向 Linear/Zed/Codex 基准的视觉降噪。
+**Goal:** 为 `Pie`（PiCode）一次性补齐 `Textual` 流式 Markdown、多 Tab 右栏工作区（固定 `Changes` / `Context` + 动态 `CodeEditSourceEditor` 可编辑文件、自研 Unified/Split Diff 行级批注与工具产物）、底部双模式 `SwiftTerm` 真实 PTY 终端、`UNUserNotificationCenter` 系统通知与侧栏 Attention 状态点，以及面向 Linear/Zed/Codex 基准的视觉降噪。
 
-**Architecture:** 延续阶段 1 的严格依赖隔离原则：`PiCode/Models/`、`PiCode/Harness/`、`PiCode/Services/`、`PiCode/Shared/` 维持零第三方依赖（兼容 `Tools/SmokeTest/` 独立 `swiftc` 测试），承载 `SharedDocumentStore`（全应用共享缓冲）、`InspectorWorkspace`、`DiffReviewModels`、`SystemNotificationService`、`MarkdownFileLinkPreprocessor` 与 `navigate_tree` RPC 契约；三个新 SPM 库严格限定在对应 `Features/` 子目录（`Textual` → `Conversation/`、`CodeEditSourceEditor` → `Inspector/`、`SwiftTerm` → `Session/`）；`TerminalSessionManager` 与 `SharedDocumentStore` 均挂在 `AppState` 下，独立于 `pruneControllers(limit: 4)` 与 `controller.restart()` 生命周期。
+> **Scope Cut Record（范围变更记录）**：实施后期经用户明确决策，已彻底移除 `Tree` 面板（`InspectorTab.tree`、`TreePane`、`TreeNodeRow`）、`BranchSummarySheet` 以及 `navigate_tree` RPC 封装与烟测；右栏固定 Tab 精简为 `Changes` 与 `Context`。下文原计划条目已同步标注/修订以保持文档真实准确。
+
+**Architecture:** 延续阶段 1 的严格依赖隔离原则：`PiCode/Models/`、`PiCode/Harness/`、`PiCode/Services/`、`PiCode/Shared/` 维持零第三方依赖（兼容 `Tools/SmokeTest/` 独立 `swiftc` 测试），承载 `SharedDocumentStore`（全应用共享缓冲）、`InspectorWorkspace`、`DiffReviewModels`、`SystemNotificationService` 与 `MarkdownFileLinkPreprocessor`；三个新 SPM 库严格限定在对应 `Features/` 子目录（`Textual` → `Conversation/`、`CodeEditSourceEditor` → `Inspector/`、`SwiftTerm` → `Session/`）；`TerminalSessionManager` 与 `SharedDocumentStore` 均挂在 `AppState` 下，独立于 `pruneControllers(limit: 4)` 与 `controller.restart()` 生命周期。
 
 **Tech Stack:** Swift 6.0、SwiftUI + AppKit、macOS 27.0 SDK（Xcode 27.3）、`UserNotifications`、`gonzalezreal/textual`（SPM）、`CodeEditApp/CodeEditSourceEditor`（SPM）、`migueldeicaza/SwiftTerm`（SPM）、`krzyzanowskim/STTextView`（既有 SPM）、`Localizable.xcstrings`（`en` + `zh-Hans`）、`pi-rs` CLI（`--mode rpc`）。
 
@@ -25,7 +27,7 @@
 2. **后台扩展弹窗优先级 + `pruneControllers(limit: 4)` 下的 PTY 存活**：后台会话在运行中到达扩展弹窗（`select`/`confirm`），同时另一会话运行 `dev server` PTY 并打开第 5 个会话触发 `pruneControllers(limit: 4)`；预期侧栏 `11pt` 前导槽位以 `.needsInput` 琥珀点替代 spinner 并立即发送系统通知，`dev server` PTY 进程不被杀死（Task 1、Task 5 与 Task 9 验证覆盖）。
 3. **裸 `path:line` 预处理边界与流式代码块稳定性**：流式输出同时包含围栏代码块（内有 `Sources/Ignored.swift:9`）、行内代码（`` `Sources/AlsoIgnored.swift:3` ``）、正文裸路径（`Sources/Hit.swift:42`）以及未闭合代码围栏；预期仅正文中的 `Hit.swift:42` 被转为 `picode://file?path=Sources/Hit.swift&line=42`，代码块与行内代码保持原样，且流式未闭合长代码块不抖动折叠（Task 7 测试覆盖）。
 4. **双态 Git 文件与跨 `DiffSource` 批注锚定**：同一文件同时有暂存与未暂存修改，且用户在 `Working Tree` 与 `Staged` 下各添加一条批注；预期 `parsePorcelain` 同时标记 `hasStagedChanges` 与 `hasUnstagedChanges`，切换来源不误判另一来源批注失效，点击「填入输入框」合并并标注来源/行号/代码引用且不自动发送（Task 1 与 Task 4 测试覆盖）。
-5. **`Tree` 节点操作守卫与非 bundle 通知安全**：对 assistant/tool 消息右键不得出现必然失败的 `Fork` 菜单；`navigate_tree`（含 `summarize: true` 与 `customInstructions`）执行前须校验 `!runtime.isBusy`；在独立 `swiftc` 冒烟脚本（无 `.app` bundle）中调用 `SystemNotificationService` 不得崩溃（Task 1、Task 3 与 Task 10 测试覆盖）。
+5. **非 bundle 通知安全与固定 Tab 精简**：在独立 `swiftc` 冒烟脚本（无 `.app` bundle）中调用 `SystemNotificationService` 不得崩溃；固定右栏 Tab 为 `[.changes, .context]`（原 `Tree` 面板、`BranchSummarySheet` 与 `navigate_tree` 已按用户决策彻底移除）。
 
 ---
 
@@ -34,15 +36,15 @@
 | 区域 | 变更类型 | 文件路径 | 职责 |
 | :--- | :--- | :--- | :--- |
 | 零依赖模型与服务 | Modify | `PiCode/Services/GitStatusService.swift` | `parsePorcelain` 暴露 `hasStagedChanges`/`hasUnstagedChanges`、未跟踪 UTF-8 文本合成全 `+` Diff |
-| 零依赖模型与服务 | Modify | `PiCode/Models/Project.swift`、`PiCode/Models/RPCModels.swift` | `GitFileChange` 双态字段、`navigate_tree` 命令与响应解码、`SessionAttention` 枚举 |
+| 零依赖模型与服务 | Modify | `PiCode/Models/Project.swift` | `GitFileChange` 双态字段、`SessionAttention` 枚举（`RPCModels.swift` 中的 `navigate_tree` 已按用户决策移除） |
 | 零依赖模型与服务 | Create | `PiCode/Models/DiffReviewModels.swift` | 迁移纯值类型 `GitDiffLine`，新增 `DiffSource`、`DiffReviewComment`、锚定匹配与 `DiffCommentFormatter`、`SessionWriteDiffBuilder`、`SplitDiffRow` |
 | 零依赖模型与服务 | Create | `PiCode/Services/SharedDocumentStore.swift` | 按 `CanonicalPath` 全应用共享的 `DocumentBuffer`、原子保存、外部 mtime/hash 冲突判定 |
-| 零依赖模型与服务 | Create | `PiCode/Models/InspectorWorkspace.swift` | `InspectorTab`（固定 `changes`/`context`/`tree` + 动态 `file`/`diff`/`tool`）、去重聚焦与回退 |
+| 零依赖模型与服务 | Create | `PiCode/Models/InspectorWorkspace.swift` | `InspectorTab`（固定 `changes`/`context` + 动态 `file`/`diff`/`tool`）、去重聚焦与回退 |
 | 零依赖模型与服务 | Create | `PiCode/Services/SystemNotificationService.swift` | 纯决策谓词、`.app` bundle 安全守卫、`UNUserNotificationCenter` 授权与发送封装 |
 | 视觉令牌与 Composer | Modify | `PiCode/Shared/UI/AppTheme.swift`、`PiCode/Features/Composer/ComposerView.swift`、`PiCode/Features/Composer/ComposerContextStrip.swift` | 深色灰阶阶梯、`inlineCodeFill` 降噪、低饱和 Diff 令牌、默认提示色中性化、`ctx XX%` 指示环 |
-| 右栏多 Tab / Tree / 批注 | Modify | `PiCode/App/AppState.swift`、`PiCode/Features/Session/PiSessionController.swift`、`PiCode/Features/Root/RootView.swift` | 挂载 `sharedDocuments` / `terminalSessions` / `inspectorWorkspaces`、`navigateTree` RPC、宽度动态钳制、`diffComments` 撤销消费 |
-| 右栏多 Tab / Tree / 批注 | Modify | `PiCode/Features/Inspector/InspectorView.swift`、`PiCode/Features/Inspector/InspectorPanes.swift`、`PiCode/Features/Inspector/InspectorArtifactTypes.swift` | 多 Tab 栏、精简 `ChangesPane`、挂载 `ContextPane`、升级 `TreePane`（`navigate_tree` + 分支摘要弹窗 + 仅 user 可 fork）、`Notifications` 铃铛互斥（`InspectorArtifactTypes.swift` 仅保留 `GitDiffLine` 的 SwiftUI 颜色扩展） |
-| 右栏多 Tab / Tree / 批注 | Create | `PiCode/Features/Inspector/DiffReviewView.swift`、`PiCode/Features/Inspector/DiffCommentComposer.swift`、`PiCode/Features/Inspector/BranchSummarySheet.swift` | 自研 Unified/Split Diff + 行级批注内联输入与底部汇总条 + 分支摘要生成表单 |
+| 右栏多 Tab / 批注 | Modify | `PiCode/App/AppState.swift`、`PiCode/Features/Session/PiSessionController.swift`、`PiCode/Features/Root/RootView.swift` | 挂载 `sharedDocuments` / `terminalSessions` / `inspectorWorkspaces`、宽度动态钳制、`diffComments` 撤销消费 |
+| 右栏多 Tab / 批注 | Modify | `PiCode/Features/Inspector/InspectorView.swift`、`PiCode/Features/Inspector/InspectorPanes.swift`、`PiCode/Features/Inspector/InspectorArtifactTypes.swift` | 多 Tab 栏、精简 `ChangesPane`、挂载 `ContextPane`、移除 `TreePane`/`TreeNodeRow`、`Notifications` 铃铛互斥（`InspectorArtifactTypes.swift` 仅保留 `GitDiffLine` 的 SwiftUI 颜色扩展） |
+| 右栏多 Tab / 批注 | Create | `PiCode/Features/Inspector/DiffReviewView.swift`、`PiCode/Features/Inspector/DiffCommentComposer.swift` | 自研 Unified/Split Diff + 行级批注内联输入与底部汇总条（原 `BranchSummarySheet.swift` 已按用户决策删除） |
 | 通知与侧栏状态点 | Modify | `PiCode/PiCodeApp.swift`、`PiCode/Features/Settings/SettingsView.swift`、`PiCode/Features/Sidebar/SidebarView.swift` | `NSApplicationDelegateAdaptor`（通知点击直跳、退出前脏缓冲确认、退出清理 PTY）、系统通知设置文案与权限引导、`11pt` 前导优先级槽位与微统计 |
 | SPM 依赖集成 | Modify | `PiCode.xcodeproj/project.pbxproj` | 接入 `Textual`、`CodeEditSourceEditor`、`SwiftTerm`（保留 `DEVELOPMENT_TEAM`） |
 | Markdown 升级 | Create | `PiCode/Shared/Text/MarkdownFileLinkPreprocessor.swift` | 围栏/行内代码感知的裸 `path:line` 自动链接预处理器（零三方依赖） |
@@ -50,7 +52,7 @@
 | 可编辑代码 Tab | Create | `PiCode/Features/Inspector/CodeEditorTabView.swift` | 唯一导入 `CodeEditSourceEditor` / `CodeEditLanguages`：共享缓冲、主题/语言映射、`⌘S` 保存、大文件/二进制降级、外部冲突条 |
 | 底部双模 PTY 终端 | Create | `PiCode/Features/Session/TerminalSessionManager.swift`、`PiCode/Features/Session/PTYTerminalView.swift` | 按 `controllerKey` 懒托管 `SwiftTerm.LocalProcessTerminalView`，login shell、深浅配色、退出状态与重启 |
 | 底部双模 PTY 终端 | Modify | `PiCode/Features/Session/TerminalPanel.swift` | `Shell`（PTY）\| `Pi bash`（复用 `TerminalPane`）分段切换与稳定性挂载 |
-| 自动化验证与本地化 | Create / Modify | `Tools/SmokeTest/Stage2CoreTest.swift`、`Tools/SmokeTest/run-stage2-core.sh`、`Tools/SmokeTest/RPCSmokeTest.swift`、`Tools/SmokeTest/run-sidebar-align.sh`、`PiCode/Localizable.xcstrings` | 零依赖核心回归、真实 `pi-rs` `navigate_tree` RPC 回归、侧栏对齐回归、双语同步校验 |
+| 自动化验证与本地化 | Create / Modify | `Tools/SmokeTest/Stage2CoreTest.swift`、`Tools/SmokeTest/run-stage2-core.sh`、`Tools/SmokeTest/run-sidebar-align.sh`、`PiCode/Localizable.xcstrings` | 零依赖核心回归、侧栏对齐回归、双语同步校验（`RPCSmokeTest.swift` 中的 `navigate_tree` 烟测已按用户决策移除，保留既有 Phases 1–4 与 `get_tree`） |
 
 ---
 
@@ -71,12 +73,12 @@
 - Produces:
   - `GitFileChange`: 新增 `var hasStagedChanges: Bool`、`var hasUnstagedChanges: Bool`（保留 `isStaged` 计算/字段兼容既有调用）
   - `GitStatusService.diff(directory: String, path: String, source: DiffSource, status: GitFileChange.Status) async -> String`（对 `.untracked` 且 UTF-8 文本小于 `maxDiffBytes` 合成全 `+` unified diff）
-  - `RPCCommand.navigateTree(entryId: String, summarize: Bool, customInstructions: String?, replaceInstructions: Bool, label: String?)` 与 `PiNavigateTreeResult { let cancelled: Bool }`
+  - ~~`RPCCommand.navigateTree(...)` 与 `PiNavigateTreeResult`~~（已按用户决策移除）
   - `enum DiffSource: String, Codable, Hashable, Sendable { case workingTree, staged, sessionWrite }`
   - `struct DiffReviewComment: Identifiable, Equatable, Sendable { id, filePath, source, side, lineNumber, linePreview, body }`
   - `enum DiffCommentFormatter { static func format(_ comments: [DiffReviewComment]) -> String; static func partition(comments: [DiffReviewComment], diffLines: [GitDiffLine], filePath: String, source: DiffSource) -> (anchored: [DiffReviewComment], stale: [DiffReviewComment]) }`
   - `enum SessionWriteDiffBuilder { static func combinedDiff(for path: String, in items: [TranscriptItem]) -> String }`
-  - `enum InspectorTab: Hashable, Identifiable, Sendable`（`.changes`, `.context`, `.tree`, `.file(path: String)`, `.diff(path: String, source: DiffSource)`, `.tool(itemId: String)`）及 `struct InspectorWorkspace`（`openTabs`, `activeTab`, `pendingHighlightLine`, `open(_:)`, `close(_:)`, `closeOthers(except:)`, `revealPinned(_:)`）
+  - `enum InspectorTab: Hashable, Identifiable, Sendable`（`.changes`, `.context`, `.file(path: String)`, `.diff(path: String, source: DiffSource)`, `.tool(itemId: String)`；原 `.tree` 已按用户决策移除）及 `struct InspectorWorkspace`（`openTabs`, `activeTab`, `pendingHighlightLine`, `open(_:)`, `close(_:)`, `closeOthers(except:)`, `revealPinned(_:)`）
   - `@Observable @MainActor final class SharedDocumentStore`（`DocumentBuffer` 含 `canonicalPath`, `text`, `savedSnapshot`, `diskMtime`, `diskContentHash`, `isDirty`, `hasExternalConflict`, `isReadOnly`, `readOnlyReason`, `referrerKeys: Set<String>`；方法 `open(path:referrerKey:)`, `updateText(path:text:)`, `save(path:)`, `reloadFromDisk(path:)`, `keepLocalEdits(path:)`, `checkExternalChange(path:)`, `release(path:referrerKey:)`, `dirtyBuffers(forReferrer:)`, `allDirtyBuffers()`）
   - `enum SessionAttention: Int, Comparable, Sendable { case none, unreadDone, failed, needsInput }`
   - `enum NotificationPolicy { static func shouldDeliver(event: NotificationEventKind, enabled: Bool, isAppActive: Bool, isSelectedSession: Bool, turnDuration: TimeInterval?) -> Bool }` + `@MainActor final class SystemNotificationService`
@@ -159,7 +161,7 @@ git commit -m "style: apply stage 2 dark hierarchy, inline code softening, and n
 
 ---
 
-### Task 3: 右栏多 Tab 工作区、`ChangesPane` 精简、`ContextPane` 挂载与 `TreePane`（`navigate_tree` + 分支摘要）
+### Task 3: 右栏多 Tab 工作区、`ChangesPane` 精简与 `ContextPane` 挂载（原 `TreePane` / `BranchSummarySheet` / `navigate_tree` 已按用户决策移除）
 
 **Files:**
 - Modify: `PiCode/App/AppState.swift`
@@ -198,11 +200,7 @@ git commit -m "style: apply stage 2 dark hierarchy, inline code softening, and n
 - `ChangesPane` 移除底部内嵌 `diffView` 与旧 Files 跳转按钮，改为干净文件清单（主点击打开 `diff(path, source)` Tab，行内小按钮或右键「编辑文件」直开 `file(path)` Tab，双态文件分别支持在 Working Tree / Staged 视图查看）。
 - 挂载既有 `ContextPane`（并同步刷新其文案与深色令牌）。
 
-- [ ] **Step 4: 升级 `TreePane` 与新建 `BranchSummarySheet.swift`**
-
-- 移除旧文案 `"Read-only: Pi's /tree navigation is TUI-only"`。
-- 非当前叶节点提供「切换到此节点」（直发 `summarize: false`）与「切换并生成分支摘要…」（弹出 `BranchSummarySheet`：可填 `customInstructions`、`replaceInstructions` 开关与可选 `label`）。
-- 将 `TreeNodeRow` 右键菜单中的「Fork from This Message」收紧到仅 `node.entry.message?.isUser == true`（与 `pi-rs` `fork` 契约一致）。
+- **Step 4（已按用户决策撤回）**：`TreePane`、`TreeNodeRow`、`BranchSummarySheet.swift` 及 `PiSessionController.navigateTree` 与未使用的 `tree` 属性已彻底移除，固定 Tab 保持 `[.changes, .context]`。
 
 - [ ] **Step 5: 更新 `RootView.swift` 右栏宽度动态钳制 + `Localizable.xcstrings` 同步**
 
@@ -493,7 +491,9 @@ git commit -m "feat: upgrade bottom TerminalPanel to SwiftTerm PTY with Pi bash 
 
 ---
 
-### Task 10: 全链路验收、RPC `navigate_tree` 冒烟、依赖边界检查与视觉截图核对
+### Task 10: 全链路验收、依赖边界检查与视觉截图核对
+
+> **Scope Cut Note**：原 `RPCSmokeTest.swift` 中新增的 Phase 5 `navigate_tree` 冒烟与线格式用例已随 `navigate_tree` 一同移除，保留原有 Phases 1–4 与 `get_tree` 回归。
 
 **Files:**
 - Modify: `Tools/SmokeTest/RPCSmokeTest.swift`（新增真实 `pi-rs` `navigate_tree` 与 `summarize: true` 回归）
@@ -546,6 +546,6 @@ git commit -m "test: add pi-rs navigate_tree RPC smoke coverage for stage 2"
 
 ## Self-Review Check
 
-- **Spec coverage**：§5.2（Textual + 预处理器 + 折叠代码块）→ Task 6/7；§5.3（多 Tab 右栏 + `Changes`/`Context`/`Tree` + `navigate_tree` + 分支摘要 + `Notifications` 互斥）→ Task 1/3；§5.4（`CodeEditSourceEditor` + `SharedDocumentStore` + 并发冲突 + 退出确认）→ Task 1/5/6/8；§5.5（Unified/Split Diff + 双态 porcelain + untracked 合成 + Session Write 拼接 + 行级批注）→ Task 1/4；§5.6（`SwiftTerm` PTY + `Pi bash` + 独立 `TerminalSessionManager`）→ Task 6/9；§5.7（`UNUserNotificationCenter` + 侧栏优先级状态点 + 微统计）→ Task 1/5；§5.8（视觉降噪令牌 + Context %）→ Task 2；§7（验收标准）→ Task 10。无遗漏。
+- **Spec coverage**：§5.2（Textual + 预处理器 + 折叠代码块）→ Task 6/7；§5.3（多 Tab 右栏 + `Changes`/`Context` + `Notifications` 互斥；`Tree`/`BranchSummarySheet`/`navigate_tree` 按用户决策移除）→ Task 1/3；§5.4（`CodeEditSourceEditor` + `SharedDocumentStore` + 并发冲突 + 退出确认）→ Task 1/5/6/8；§5.5（Unified/Split Diff + 双态 porcelain + untracked 合成 + Session Write 拼接 + 行级批注）→ Task 1/4；§5.6（`SwiftTerm` PTY + `Pi bash` + 独立 `TerminalSessionManager`）→ Task 6/9；§5.7（`UNUserNotificationCenter` + 侧栏优先级状态点 + 微统计）→ Task 1/5；§5.8（视觉降噪令牌 + Context %）→ Task 2；§7（验收标准）→ Task 10。无遗漏。
 - **Type consistency**：`SharedDocumentStore`、`TerminalSessionManager`、`InspectorWorkspace`、`InspectorTab`、`DiffSource`、`DiffReviewComment`、`DiffCommentFormatter`、`SessionWriteDiffBuilder`、`SessionAttention`、`NotificationPolicy`、`SystemNotificationService`、`MarkdownFileLinkPreprocessor` 在产生与消费任务间名称签名完全一致。
 - **Proportion**：聚焦接口契约、测试断言、边界条件与校验命令，未将实现代码全文粘贴进计划。

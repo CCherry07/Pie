@@ -182,12 +182,10 @@ final class PiSessionController {
 
     private(set) var state: PiSessionState?
     private(set) var entries: [PiSessionEntry] = []
-    private(set) var tree: [PiTreeNode] = []
     private(set) var leafId: String?
     /// Last entry id PiCode has seen; the cursor for cheap incremental refreshes.
     private var lastEntryId: String?
-    /// True while Pi is walking a long session history. The tree pane shows this
-    /// because a first load on a big session takes tens of seconds.
+    /// True while Pi is walking a long session history.
     private(set) var isLoadingEntries = false
     private var entriesRefreshTask: Task<Void, Never>?
     private var needsAnotherEntriesRefresh = false
@@ -810,62 +808,6 @@ final class PiSessionController {
         }
     }
 
-    /// Switches the session's active leaf to `entryId` via `navigate_tree`,
-    /// optionally generating a branch summary and applying a bookmark label.
-    @discardableResult
-    func navigateTree(
-        entryId: String,
-        summarize: Bool = false,
-        customInstructions: String? = nil,
-        replaceInstructions: Bool = false,
-        label: String? = nil
-    ) async -> Bool {
-        guard !runtime.isBusy, !isChangingBranch else { return false }
-        isChangingBranch = true
-        defer { isChangingBranch = false }
-
-        let trimmedInstructions = customInstructions?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedInstructions = (trimmedInstructions?.isEmpty ?? true) ? nil : trimmedInstructions
-        let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedLabel = (trimmedLabel?.isEmpty ?? true) ? nil : trimmedLabel
-        let effectiveReplace = (summarize && normalizedInstructions != nil) ? replaceInstructions : false
-
-        do {
-            let response = try await request(
-                .navigateTree(
-                    entryId: entryId,
-                    summarize: summarize,
-                    customInstructions: normalizedInstructions,
-                    replaceInstructions: effectiveReplace,
-                    label: normalizedLabel
-                ),
-                timeout: summarize ? 3600 : PiRPCClient.defaultTimeout
-            )
-            let result = PiNavigateTreeResult(json: response.data)
-            if result.cancelled {
-                record(kind: .sessionChange, title: L10n.string("Branch navigation cancelled by an extension"))
-                return false
-            }
-
-            record(
-                kind: .sessionChange,
-                title: summarize ? L10n.string("Switched branch with summary") : L10n.string("Switched branch")
-            )
-            await refreshState()
-            await refreshMessages()
-            // `get_entries` returns both new entries (summaries/labels) and the
-            // updated `leafId`, and `refreshEntries()` rebuilds `tree` locally
-            // via `PiTreeNode.buildTree` without stalling on TS Pi's `get_tree`.
-            await refreshEntries()
-            await refreshStats()
-            await refreshForkPoints()
-            return true
-        } catch {
-            report(error, context: "Switching branches failed")
-            return false
-        }
-    }
-
     func switchSession(to path: String) async {
         if harness.id == .pi,
            PiSessionJSONLDecoder.detectFormat(fileURL: URL(fileURLWithPath: path)) == .legacyV3 {
@@ -1302,12 +1244,11 @@ final class PiSessionController {
         stats = PiSessionStats(json: response.data)
     }
 
-    /// Loads the session's entries and rebuilds the tree from them.
+    /// Loads the session's entries and active leaf id.
     ///
-    /// PiCode deliberately never calls `get_tree`: it is derived here instead.
-    /// Pi's `get_tree` walks the whole session and took ~32s on a 787-entry
-    /// session, and because Pi answers one request at a time that stall also
-    /// delays the user's next prompt.
+    /// PiCode deliberately never calls `get_tree`: `get_tree` walks the whole
+    /// session and took ~32s on a 787-entry session, and because Pi answers one
+    /// request at a time that stall also delays the user's next prompt.
     ///
     /// A *full* `get_entries` is expensive too (~20s for the same 787 entries,
     /// and Pi does not cache it), so it only happens once per session — after
@@ -1355,7 +1296,6 @@ final class PiSessionController {
                     lastEntryId = newEntries.last?.id
                 }
                 leafId = data.string("leafId") ?? leafId
-                tree = PiTreeNode.buildTree(from: entries, leafId: leafId)
                 rebuildBaseItems()
                 return
             }
@@ -1373,7 +1313,6 @@ final class PiSessionController {
         entries = response.data?.array("entries")?.map(PiSessionEntry.init(json:)) ?? []
         leafId = response.data?.string("leafId")
         lastEntryId = entries.last?.id
-        tree = PiTreeNode.buildTree(from: entries, leafId: leafId)
         rebuildBaseItems()
     }
 
@@ -2169,7 +2108,6 @@ final class PiSessionController {
             self.entries = loaded
             self.leafId = loaded.last?.id
             self.lastEntryId = loaded.last?.id
-            self.tree = PiTreeNode.buildTree(from: loaded, leafId: self.leafId)
             self.rebuildBaseItems()
         }
     }
@@ -2376,7 +2314,6 @@ final class PiSessionController {
         liveTurn = nil
         liveCompaction = false
         entries = []
-        tree = []
         leafId = nil
         lastEntryId = nil
         stats = nil

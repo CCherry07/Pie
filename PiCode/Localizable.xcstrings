@@ -1253,16 +1253,6 @@
         }
       }
     },
-    "Bookmark label (optional)": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "书签标签（可选）"
-          }
-        }
-      }
-    },
     "Branch from This Response…": {
       "localizations": {
         "zh-Hans": {
@@ -1279,16 +1269,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "从此回复分叉"
-          }
-        }
-      }
-    },
-    "Branch navigation cancelled by an extension": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分支切换已被扩展取消"
           }
         }
       }
@@ -2673,16 +2653,6 @@
         }
       }
     },
-    "Custom instructions (optional)": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自定义摘要说明（可选）"
-          }
-        }
-      }
-    },
     "Custom providers": {
       "localizations": {
         "zh-Hans": {
@@ -3423,16 +3393,6 @@
         }
       }
     },
-    "For example: before refactor": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "例如：重构前"
-          }
-        }
-      }
-    },
     "Forget Hidden Sessions": {
       "localizations": {
         "zh-Hans": {
@@ -4115,16 +4075,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "启动参数"
-          }
-        }
-      }
-    },
-    "Leave empty to use Pi's default branch summary prompt.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "留空则使用 Pi 默认的分支摘要提示。"
           }
         }
       }
@@ -5679,16 +5629,6 @@
         }
       }
     },
-    "Pi summarizes the branch you are leaving before switching the active leaf to this node. All history stays intact in the session tree.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pi 会先为你离开的分支生成摘要，再将当前叶节点切换到此节点。所有历史记录仍保留在会话树中。"
-          }
-        }
-      }
-    },
     "Pi summarizes the conversation, keeping what you describe here. Your existing messages stay in the session file.": {
       "localizations": {
         "zh-Hans": {
@@ -6195,16 +6135,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新加载"
-          }
-        }
-      }
-    },
-    "Replace default instructions": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "替换默认说明"
           }
         }
       }
@@ -7189,16 +7119,6 @@
         }
       }
     },
-    "Select any node to switch branches or summarize the branch you leave.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择任意节点以切换分支，或在离开当前分支时生成摘要。"
-          }
-        }
-      }
-    },
     "Send": {
       "localizations": {
         "zh-Hans": {
@@ -8049,112 +7969,12 @@
         }
       }
     },
-    "Switch": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换"
-          }
-        }
-      }
-    },
-    "Switch & Summarize": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换并生成摘要"
-          }
-        }
-      }
-    },
-    "Switch & Summarize Branch": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换并生成分支摘要"
-          }
-        }
-      }
-    },
-    "Switch & Summarize Branch…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换并生成分支摘要…"
-          }
-        }
-      }
-    },
     "Switch between Unified and Split diff layouts.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "在单栏与双栏差异布局之间切换。"
-          }
-        }
-      }
-    },
-    "Switch to This Node": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换到此节点"
-          }
-        }
-      }
-    },
-    "Switch to this node": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换到此节点"
-          }
-        }
-      }
-    },
-    "Switched branch": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已切换分支"
-          }
-        }
-      }
-    },
-    "Switched branch with summary": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已切换分支并生成摘要"
-          }
-        }
-      }
-    },
-    "Switching branches failed": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换分支失败"
-          }
-        }
-      }
-    },
-    "Switching branch…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在切换分支…"
           }
         }
       }
@@ -8175,16 +7995,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换会话失败"
-          }
-        }
-      }
-    },
-    "Switching…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换中…"
           }
         }
       }
@@ -8765,16 +8575,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "累计值包含已压缩的历史记录与废弃分支。"
-          }
-        }
-      }
-    },
-    "Tree": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "树"
           }
         }
       }

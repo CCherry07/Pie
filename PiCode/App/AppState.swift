@@ -339,7 +339,7 @@ final class AppState {
             let normalizedPath = normalizedChangePath(for: path)
             normalizedTab = .diff(path: normalizedPath, source: source)
             selectedChangePath = normalizedPath
-        case .changes, .context, .tree, .tool:
+        case .changes, .context, .tool:
             normalizedTab = tab
         }
         workspace.open(normalizedTab, highlightLine: line)
