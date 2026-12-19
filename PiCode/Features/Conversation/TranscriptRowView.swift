@@ -92,13 +92,15 @@ struct TranscriptRowView: View {
     var controller: PiSessionController
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @State private var isHovering = false
     @State private var hoveredAction: String?
     @State private var isEditing = false
     @State private var isShowingFullUserText = false
 
     var body: some View {
-        Group {
+        let _ = locale
+        return Group {
             switch item.kind {
             case .user:
                 if isEditing, let entryId = item.forkEntryId {

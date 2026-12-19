@@ -92,6 +92,20 @@ private func run() async -> Int32 {
     check("prefers NSGlobalDomain zh-Hans over stale en fallback",
           zhFromGlobal.identifier.hasPrefix("zh-Hans"), zhFromGlobal.identifier)
 
+    let secondaryZh = AppLocalization.resolveSystemLocale(
+        globalPreferredLanguages: ["ja-JP", "zh-Hans-CN"],
+        fallback: Locale(identifier: "en")
+    )
+    check("resolves secondary supported language zh-Hans when primary is unsupported",
+          secondaryZh.identifier.hasPrefix("zh-Hans"), secondaryZh.identifier)
+
+    let secondaryEn = AppLocalization.resolveSystemLocale(
+        globalPreferredLanguages: ["fr-FR", "en-GB"],
+        fallback: Locale(identifier: "zh-Hans")
+    )
+    check("resolves secondary supported language en when primary is unsupported",
+          secondaryEn.identifier.hasPrefix("en"), secondaryEn.identifier)
+
     let fallbackUsed = AppLocalization.resolveSystemLocale(
         globalPreferredLanguages: nil,
         fallback: Locale(identifier: "en_GB")
@@ -211,6 +225,19 @@ private func run() async -> Int32 {
                   zhCompact == "压缩上下文" && zhCompact.contains("压缩")
                     && PaletteCommand.compactContext.matches(query: "compact"),
                   zhCompact)
+
+            check("zh-Hans Format-backed strings resolve cleanly from compiled bundle",
+                  L10n.string("now", locale: zh, bundle: appBundle) == "刚刚"
+                    && L10n.string("Today", locale: zh, bundle: appBundle) == "今天"
+                    && L10n.string("Yesterday", locale: zh, bundle: appBundle) == "昨天"
+                    && L10n.string("1 line", locale: zh, bundle: appBundle) == "1 行"
+                    && L10n.string("\("42") lines", locale: zh, bundle: appBundle) == "42 行")
+
+            check("zh-Hans review-pass additions resolve cleanly from compiled bundle",
+                  L10n.string("Show Pinned", locale: zh, bundle: appBundle) == "显示已置顶"
+                    && L10n.string("Hide Projects", locale: zh, bundle: appBundle) == "隐藏项目"
+                    && L10n.string("Compacted context", locale: zh, bundle: appBundle) == "已压缩上下文"
+                    && L10n.string("Could not read \("demo.txt").", locale: zh, bundle: appBundle) == "无法读取 demo.txt。")
         }
     } else {
         print("  skip --bundle not provided (pass --bundle /path/to/Pie.app to verify compiled catalog)")

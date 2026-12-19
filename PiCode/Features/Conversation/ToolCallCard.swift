@@ -20,11 +20,13 @@ struct ToolCallCard: View {
     var item: TranscriptItem
     var controller: PiSessionController
 
+    @Environment(\.locale) private var locale
     @State private var isInputExpanded = false
     @State private var isDetailsExpanded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = locale
+        return VStack(alignment: .leading, spacing: 8) {
             header
 
             if !isInputExpanded, !item.toolInputSummary.isEmpty {

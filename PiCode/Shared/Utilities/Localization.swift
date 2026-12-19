@@ -69,16 +69,26 @@ enum AppLocalization {
         }
     }
 
+    static let supportedLocalizations = ["en", "zh-Hans"]
+
     /// Resolves macOS's actual system language independent of any app-level
-    /// `AppleLanguages` override left over from an earlier launch.
+    /// `AppleLanguages` override left over from an earlier launch, honoring
+    /// secondary preferred languages when the primary macOS language isn't
+    /// directly localized by the app.
     static func resolveSystemLocale(
         globalPreferredLanguages: [String]?,
+        supportedLocalizations: [String] = supportedLocalizations,
         fallback: Locale = .autoupdatingCurrent
     ) -> Locale {
-        if let preferred = globalPreferredLanguages?.first(where: { !$0.isEmpty }) {
-            return Locale(identifier: preferred)
+        let preferred = (globalPreferredLanguages ?? []).filter { !$0.isEmpty }
+        guard !preferred.isEmpty else { return fallback }
+        if let matched = Bundle.preferredLocalizations(
+            from: supportedLocalizations,
+            forPreferences: preferred
+        ).first {
+            return Locale(identifier: matched)
         }
-        return fallback
+        return Locale(identifier: preferred[0])
     }
 
     static func setLanguage(_ language: AppLanguage) {

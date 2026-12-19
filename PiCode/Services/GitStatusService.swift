@@ -91,7 +91,7 @@ struct GitStatusService {
         arguments.append(contentsOf: ["--", path])
         let result = await git(arguments)
         if result.exitCode != 0, !result.stderr.isEmpty {
-            return "Could not read the diff for \(path):\n\(result.stderr)"
+            return L10n.string("Could not read the diff for \(path):\n\(result.stderr)")
         }
         return truncate(result.stdout)
     }
@@ -103,17 +103,17 @@ struct GitStatusService {
         let stagedText = await staged.stdout
         let unstagedText = await unstaged.stdout
         if !stagedText.isEmpty {
-            text += "# Staged\n" + stagedText
+            text += "# \(L10n.string("Staged"))\n" + stagedText
         }
         if !unstagedText.isEmpty {
             if !text.isEmpty { text += "\n" }
-            text += "# Working tree\n" + unstagedText
+            text += "# \(L10n.string("Working tree"))\n" + unstagedText
         }
         if text.isEmpty {
             let status = await git(["-C", directory, "status", "--porcelain=v1", "--untracked-files=all"])
             let untracked = Self.parsePorcelain(status.stdout).filter { $0.status == .untracked }
             if !untracked.isEmpty {
-                text = "Untracked files are not part of the diff view:\n"
+                text = L10n.string("Untracked files are not part of the diff view:") + "\n"
                     + untracked.map { "  \($0.path)" }.joined(separator: "\n")
             }
         }

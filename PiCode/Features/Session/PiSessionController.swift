@@ -607,7 +607,7 @@ final class PiSessionController {
         runtime = .stopping
         do {
             try await request(.abort, timeout: 120)
-            record(kind: .agentEnd, title: "Aborted by you")
+            record(kind: .agentEnd, title: L10n.string("Aborted by you"))
         } catch {
             report(error, context: "Aborting failed")
         }
@@ -617,7 +617,7 @@ final class PiSessionController {
     func abortRetry() async {
         do {
             try await request(.abortRetry)
-            record(kind: .retry, title: "Retry cancelled")
+            record(kind: .retry, title: L10n.string("Retry cancelled"))
         } catch {
             report(error, context: "Cancelling the retry failed")
         }
@@ -629,11 +629,11 @@ final class PiSessionController {
         do {
             let response = try await request(.newSession(parentSession: sessionFile))
             if response.data?.bool("cancelled") == true {
-                record(kind: .sessionChange, title: "New session cancelled by an extension")
+                record(kind: .sessionChange, title: L10n.string("New session cancelled by an extension"))
                 return
             }
             resetSessionState()
-            record(kind: .sessionChange, title: "Started a new session")
+            record(kind: .sessionChange, title: L10n.string("Started a new session"))
             await refreshAll()
         } catch {
             report(error, context: "Starting a new session failed")
@@ -644,11 +644,11 @@ final class PiSessionController {
         do {
             let response = try await request(.clone)
             if response.data?.bool("cancelled") == true {
-                record(kind: .sessionChange, title: "Clone cancelled by an extension")
+                record(kind: .sessionChange, title: L10n.string("Clone cancelled by an extension"))
                 return
             }
             resetSessionState()
-            record(kind: .sessionChange, title: "Cloned the current branch")
+            record(kind: .sessionChange, title: L10n.string("Cloned the current branch"))
             await refreshState()
             onSessionForked?()
             await refreshAll()
@@ -665,7 +665,7 @@ final class PiSessionController {
         do {
             let response = try await request(.fork(entryId: entryId))
             if response.data?.bool("cancelled") == true {
-                record(kind: .sessionChange, title: "Fork cancelled by an extension")
+                record(kind: .sessionChange, title: L10n.string("Fork cancelled by an extension"))
                 return false
             }
             let forkedText = response.data?.string("text")
@@ -681,7 +681,7 @@ final class PiSessionController {
                 drafts.setText(text, for: draftKey)
                 if editedText == nil { composerPrefill = text }
             }
-            record(kind: .sessionChange, title: "Forked from an earlier message")
+            record(kind: .sessionChange, title: L10n.string("Forked from an earlier message"))
             if let editedText {
                 await refreshMessages()
                 let sent = await send(text: editedText)
@@ -701,13 +701,13 @@ final class PiSessionController {
         do {
             let response = try await request(.switchSession(path: path))
             if response.data?.bool("cancelled") == true {
-                record(kind: .sessionChange, title: "Session switch cancelled by an extension")
+                record(kind: .sessionChange, title: L10n.string("Session switch cancelled by an extension"))
                 return
             }
             resetSessionState()
             sessionFile = path
             sessionId = Self.sessionID(fromFile: path)
-            record(kind: .sessionChange, title: "Opened \(URL(fileURLWithPath: path).lastPathComponent)")
+            record(kind: .sessionChange, title: L10n.string("Opened \(URL(fileURLWithPath: path).lastPathComponent)"))
             await refreshAll()
         } catch {
             report(error, context: "Switching sessions failed")
@@ -720,7 +720,7 @@ final class PiSessionController {
             try await request(.setSessionName(name: trimmed))
             sessionName = trimmed.isEmpty ? nil : trimmed
             record(kind: .sessionChange,
-                   title: trimmed.isEmpty ? "Cleared the session name" : "Named the session \(trimmed)")
+                   title: trimmed.isEmpty ? L10n.string("Cleared the session name") : L10n.string("Named the session \(trimmed)"))
             await refreshState()
         } catch {
             report(error, context: "Naming the session failed")
@@ -767,8 +767,8 @@ final class PiSessionController {
             )
             if let data = response.data {
                 let result = PiCompactionResult(json: data)
-                record(kind: .compaction, title: "Compacted context",
-                       detail: "\(Format.tokens(result.tokensBefore ?? 0)) → \(Format.tokens(result.estimatedTokensAfter ?? 0)) tokens")
+                record(kind: .compaction, title: L10n.string("Compacted context"),
+                       detail: L10n.string("\(Format.tokens(result.tokensBefore ?? 0)) → \(Format.tokens(result.estimatedTokensAfter ?? 0)) tokens"))
             }
         } catch {
             report(error, context: "Compaction failed")
@@ -784,7 +784,7 @@ final class PiSessionController {
             let response = try await request(.exportHTML(outputPath: path), timeout: 600)
             let outputPath = response.data?.string("path")
             if let outputPath {
-                record(kind: .sessionChange, title: "Exported the session", detail: outputPath)
+                record(kind: .sessionChange, title: L10n.string("Exported the session"), detail: outputPath)
             }
             return outputPath
         } catch {
@@ -854,7 +854,7 @@ final class PiSessionController {
             // harness-aware session path. It must never receive an OMP model.
             if harness.id == .pi { preferences.defaultModelQualifiedID = model.qualifiedID }
             preferences.persist()
-            record(kind: .sessionChange, title: "Model set to \(model.displayName)")
+            record(kind: .sessionChange, title: L10n.string("Model set to \(model.displayName)"))
             await refreshState()
             await refreshThinkingLevels()
         } catch {
@@ -866,9 +866,9 @@ final class PiSessionController {
         do {
             let response = try await request(.cycleModel)
             if let modelJSON = response.data?["model"], let model = PiModel(json: modelJSON) {
-                record(kind: .sessionChange, title: "Model cycled to \(model.displayName)")
+                record(kind: .sessionChange, title: L10n.string("Model cycled to \(model.displayName)"))
             } else if response.data?["model"]?.isNull ?? true {
-                record(kind: .sessionChange, title: "Only one model is available")
+                record(kind: .sessionChange, title: L10n.string("Only one model is available"))
             }
             await refreshState()
             await refreshThinkingLevels()
@@ -883,7 +883,7 @@ final class PiSessionController {
             preferences.defaultThinkingLevel = level
             preferences.persist()
             await refreshState()
-            record(kind: .sessionChange, title: "Thinking level set to \(level)")
+            record(kind: .sessionChange, title: L10n.string("Thinking level set to \(level.localizedReasoningEffort)"))
         } catch {
             report(error, context: "Setting the thinking level failed")
         }
@@ -893,7 +893,7 @@ final class PiSessionController {
         do {
             let response = try await request(.cycleThinkingLevel)
             if let level = response.data?.string("level") {
-                record(kind: .sessionChange, title: "Thinking level cycled to \(level)")
+                record(kind: .sessionChange, title: L10n.string("Thinking level cycled to \(level.localizedReasoningEffort)"))
             }
             await refreshState()
         } catch {
@@ -923,7 +923,10 @@ final class PiSessionController {
         do {
             try await request(.setAutoCompaction(enabled: enabled))
             await refreshState()
-            record(kind: .sessionChange, title: "Auto-compaction \(enabled ? "enabled" : "disabled")")
+            record(
+                kind: .sessionChange,
+                title: enabled ? L10n.string("Auto-compaction enabled") : L10n.string("Auto-compaction disabled")
+            )
         } catch {
             report(error, context: "Changing auto-compaction failed")
         }
@@ -933,7 +936,10 @@ final class PiSessionController {
         do {
             try await request(.setAutoRetry(enabled: enabled))
             await refreshState()
-            record(kind: .sessionChange, title: "Auto-retry \(enabled ? "enabled" : "disabled")")
+            record(
+                kind: .sessionChange,
+                title: enabled ? L10n.string("Auto-retry enabled") : L10n.string("Auto-retry disabled")
+            )
         } catch {
             report(error, context: "Changing auto-retry failed")
         }
@@ -981,8 +987,8 @@ final class PiSessionController {
         guard dialogs.contains(where: { $0.id == id }) else { return }
         dialogs.removeAll { $0.id == id }
         record(kind: .extensionRequest,
-               title: "Extension request expired",
-               detail: "Nobody answered, so Pi resolved it after \(Format.duration(seconds)).")
+               title: L10n.string("Extension request expired"),
+               detail: L10n.string("Nobody answered, so Pi resolved it after \(Format.duration(seconds))."))
     }
 
     func dismissNotification(_ id: UUID) {
@@ -1084,7 +1090,7 @@ final class PiSessionController {
             modelCatalogError = nil
         } catch {
             modelCatalogError = error.localizedDescription
-            record(kind: .connection, title: "Could not load \(harness.displayName) models",
+            record(kind: .connection, title: L10n.string("Could not load \(harness.displayName) models"),
                    detail: error.localizedDescription, isError: true)
         }
     }
@@ -1238,7 +1244,7 @@ final class PiSessionController {
     // MARK: - Process-level failures
 
     private func handleExit(code: Int32, reason: Process.TerminationReason) {
-        let reasonText = exitReason ?? (reason == .uncaughtSignal ? "signal" : "exit code \(code)")
+        let reasonText = exitReason ?? (reason == .uncaughtSignal ? L10n.string("signal") : L10n.string("exit code \(code)"))
         connection = .disconnected(reason: reasonText)
         runtime = .disconnected
         isStreaming = false
@@ -1246,7 +1252,7 @@ final class PiSessionController {
         liveTurn = nil
         liveCompaction = false
         recomposeItems()
-        record(kind: .connection, title: "\(harness.displayName) stopped (\(reasonText))",
+        record(kind: .connection, title: L10n.string("\(harness.displayName) stopped (\(reasonText))"),
                detail: exitReason, isError: code != 0)
     }
 
@@ -1266,21 +1272,22 @@ final class PiSessionController {
     private func handleProtocolError(_ message: String) {
         protocolWarnings.append(message)
         if protocolWarnings.count > 40 { protocolWarnings.removeFirst() }
-        record(kind: .error, title: "Protocol problem", detail: message, isError: true)
+        record(kind: .error, title: L10n.string("Protocol problem"), detail: message, isError: true)
     }
 
     private func handleUnmatchedResponse(_ response: RPCResponse) {
         if !response.success {
-            record(kind: .error, title: "`\(response.command)` failed",
+            record(kind: .error, title: L10n.string("`\(response.command)` failed"),
                    detail: response.error, isError: true)
         }
     }
 
-    private func report(_ error: Error, context: String) {
+    private func report(_ error: Error, context: LocalizedStringResource) {
+        let localizedContext = L10n.string(context)
         let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         lastError = message
-        record(kind: .error, title: context, detail: message, isError: true)
-        notifications.append(ExtensionNotification(message: "\(context): \(message)", level: .error))
+        record(kind: .error, title: localizedContext, detail: message, isError: true)
+        notifications.append(ExtensionNotification(message: "\(localizedContext): \(message)", level: .error))
     }
 
     // MARK: - Event handling
@@ -1292,7 +1299,7 @@ final class PiSessionController {
             isStreaming = true
             currentTurnStartedAt = Date()
             beginLiveTurn()
-            record(kind: .agentStart, title: "Agent started")
+            record(kind: .agentStart, title: L10n.string("Agent started"))
 
         case .agentEnd(let messages, let willRetry):
             lastTurnDuration = currentTurnStartedAt.map { Date().timeIntervalSince($0) }
@@ -1304,8 +1311,8 @@ final class PiSessionController {
                 baseMessages = messages
                 rebuildBaseItems()
             }
-            record(kind: .agentEnd, title: "Agent finished",
-                   detail: willRetry ? "A retry will follow" : nil)
+            record(kind: .agentEnd, title: L10n.string("Agent finished"),
+                   detail: willRetry ? L10n.string("A retry will follow") : nil)
             // A finished turn that ended on Pi's own words is the “message
             // completed” the dock badge counts. A retry is not finished, and a
             // turn that ended on a tool result has no answer to announce.
@@ -1323,7 +1330,7 @@ final class PiSessionController {
             isCompacting = false
             retryDescription = nil
             summarizationNote = nil
-            record(kind: .settled, title: "Session settled")
+            record(kind: .settled, title: L10n.string("Session settled"))
             recomposeItems()
             Task { [weak self] in
                 guard let self else { return }
@@ -1338,12 +1345,12 @@ final class PiSessionController {
 
         case .turnStart:
             currentTurnStartedAt = currentTurnStartedAt ?? Date()
-            record(kind: .turn, title: "Turn started")
+            record(kind: .turn, title: L10n.string("Turn started"))
 
         case .turnEnd(_, let toolResults):
             lastTurnDuration = currentTurnStartedAt.map { Date().timeIntervalSince($0) }
-            record(kind: .turn, title: "Turn finished",
-                   detail: toolResults.isEmpty ? nil : "\(toolResults.count) tool result(s)")
+            record(kind: .turn, title: L10n.string("Turn finished"),
+                   detail: toolResults.isEmpty ? nil : L10n.string("\(toolResults.count) tool result(s)"))
 
         case .messageStart(let message):
             if message.isAssistant {
@@ -1407,14 +1414,14 @@ final class PiSessionController {
 
         case .queueUpdate(let steering, let followUp):
             queue.update(steering: steering, followUp: followUp)
-            record(kind: .queue, title: "Queue changed",
-                   detail: "\(steering.count) steering, \(followUp.count) follow-up")
+            record(kind: .queue, title: L10n.string("Queue changed"),
+                   detail: L10n.string("\(steering.count) steering, \(followUp.count) follow-up"))
 
         case .compactionStart(let reason):
             isCompacting = true
             liveCompaction = true
             runtime = .compacting
-            record(kind: .compaction, title: "Compacting context", detail: "Reason: \(reason)")
+            record(kind: .compaction, title: L10n.string("Compacting context"), detail: L10n.string("Reason: \(reason)"))
             recomposeItems()
 
         case .compactionEnd(let reason, let result, let aborted, let errorMessage, let willRetry):
@@ -1422,13 +1429,13 @@ final class PiSessionController {
             liveCompaction = false
             runtime = willRetry ? .working : .idle
             if let errorMessage {
-                record(kind: .error, title: "Compaction failed", detail: errorMessage, isError: true)
-                notifications.append(ExtensionNotification(message: "Compaction failed: \(errorMessage)", level: .error))
+                record(kind: .error, title: L10n.string("Compaction failed"), detail: errorMessage, isError: true)
+                notifications.append(ExtensionNotification(message: L10n.string("Compaction failed: \(errorMessage)"), level: .error))
             } else if aborted {
-                record(kind: .compaction, title: "Compaction aborted", detail: "Reason: \(reason)")
+                record(kind: .compaction, title: L10n.string("Compaction aborted"), detail: L10n.string("Reason: \(reason)"))
             } else if let result {
-                record(kind: .compaction, title: "Compacted context",
-                       detail: "\(Format.tokens(result.tokensBefore ?? 0)) → \(Format.tokens(result.estimatedTokensAfter ?? 0)) tokens")
+                record(kind: .compaction, title: L10n.string("Compacted context"),
+                       detail: L10n.string("\(Format.tokens(result.tokensBefore ?? 0)) → \(Format.tokens(result.estimatedTokensAfter ?? 0)) tokens"))
             }
             recomposeItems()
             Task { [weak self] in
@@ -1485,9 +1492,9 @@ final class PiSessionController {
             record(kind: .summarizationRetry, title: L10n.string("Summarization retry finished"))
 
         case .extensionError(let extensionPath, let event, let error):
-            let name = extensionPath.map { ($0 as NSString).lastPathComponent } ?? "extension"
-            record(kind: .extensionError, title: "\(name) reported an error",
-                   detail: "\(event ?? "unknown event"): \(error)", isError: true)
+            let name = extensionPath.map { ($0 as NSString).lastPathComponent } ?? L10n.string("extension")
+            record(kind: .extensionError, title: L10n.string("\(name) reported an error"),
+                   detail: "\(event ?? L10n.string("unknown event")): \(error)", isError: true)
             notifications.append(ExtensionNotification(
                 message: "\(name): \(error.oneLinePreview(limit: 200))",
                 level: .error,
@@ -1621,8 +1628,8 @@ final class PiSessionController {
                 scheduleDialogTimeout(id: request.id, seconds: seconds)
             }
             record(kind: .extensionRequest,
-                   title: "\(dialog.title) requested by an extension",
-                   detail: request.timeoutSeconds.map { "Pi will resolve this itself after \(Format.duration($0)) if nobody answers." })
+                   title: L10n.string("\(dialog.title) requested by an extension"),
+                   detail: request.timeoutSeconds.map { L10n.string("Pi will resolve this itself after \(Format.duration($0)) if nobody answers.") })
 
         case .notify:
             let level = ExtensionNotification.Level(rawValue: request.notifyType ?? "info") ?? .info
@@ -1661,11 +1668,11 @@ final class PiSessionController {
             if !compatibilityNotices.contains(where: { $0.surface == name }) {
                 compatibilityNotices.append(ExtensionCompatibilityNotice(
                     surface: name,
-                    detail: "Pi sent an extension UI request PiCode does not render yet. The extension keeps running; this request was ignored."
+                    detail: L10n.string("Pi sent an extension UI request PiCode does not render yet. The extension keeps running; this request was ignored.")
                 ))
             }
-            record(kind: .extensionError, title: "Unsupported extension request `\(name)`",
-                   detail: "Ignored. Pi's TUI may support this surface.", isError: false)
+            record(kind: .extensionError, title: L10n.string("Unsupported extension request `\(name)`"),
+                   detail: L10n.string("Ignored. Pi's TUI may support this surface."), isError: false)
         }
     }
 

@@ -580,25 +580,25 @@ struct PiSessionEntry: Identifiable, Equatable {
     var displayLabel: String {
         switch type {
         case "message":
-            guard let message else { return "message" }
+            guard let message else { return L10n.string("message") }
             switch message.role {
-            case "user": return "User: " + message.textContent.oneLinePreview(limit: 80)
-            case "assistant": return "Assistant: " + message.textContent.oneLinePreview(limit: 80)
-            case "toolResult": return "Tool result: \(message.toolName ?? "tool")"
-            case "bashExecution": return "Bash: " + (message.command ?? "").oneLinePreview(limit: 60)
-            case "branchSummary": return "Branch summary"
-            case "compactionSummary": return "Compaction summary"
-            case "custom": return "Extension: \(message.customType ?? "custom")"
+            case "user": return L10n.string("User: \(message.textContent.oneLinePreview(limit: 80))")
+            case "assistant": return L10n.string("Assistant: \(message.textContent.oneLinePreview(limit: 80))")
+            case "toolResult": return L10n.string("Tool result: \(message.toolName ?? L10n.string("tool"))")
+            case "bashExecution": return L10n.string("Bash: \((message.command ?? "").oneLinePreview(limit: 60))")
+            case "branchSummary": return L10n.string("Branch summary")
+            case "compactionSummary": return L10n.string("Compaction summary")
+            case "custom": return L10n.string("Extension: \(message.customType ?? L10n.string("custom"))")
             default: return message.role
             }
-        case "model_change": return "Model: \(provider ?? "?")/\(modelId ?? "?")"
-        case "thinking_level_change": return "Thinking: \(thinkingLevel ?? "?")"
-        case "compaction": return "Compaction (\(tokensBefore ?? 0) tokens before)"
-        case "branch_summary": return "Branch summary"
-        case "custom": return "Extension state: \(customType ?? "custom")"
-        case "custom_message": return "Extension message: \(customType ?? "custom")"
-        case "label": return "Label: \(label ?? "(cleared)")"
-        case "session_info": return "Session name: \(name ?? "")"
+        case "model_change": return L10n.string("Model: \(provider ?? "?")/\(modelId ?? "?")")
+        case "thinking_level_change": return L10n.string("Thinking: \(thinkingLevel ?? "?")")
+        case "compaction": return L10n.string("Compaction (\(tokensBefore ?? 0) tokens before)")
+        case "branch_summary": return L10n.string("Branch summary")
+        case "custom": return L10n.string("Extension state: \(customType ?? L10n.string("custom"))")
+        case "custom_message": return L10n.string("Extension message: \(customType ?? L10n.string("custom"))")
+        case "label": return L10n.string("Label: \(label ?? L10n.string("(cleared)"))")
+        case "session_info": return L10n.string("Session name: \(name ?? "")")
         default: return type
         }
     }

@@ -587,10 +587,12 @@ struct TreeNodeRow: View {
     var controller: PiSessionController
     var node: PiTreeNode
 
+    @Environment(\.locale) private var locale
     @State private var isHovering = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 7) {
+        let _ = locale
+        return HStack(alignment: .top, spacing: 7) {
             HugeIcon(name: node.entry.systemImage)
                 .imageScale(.small)
                 .foregroundStyle(isCurrentLeaf ? Color.accentColor : Color.secondary)

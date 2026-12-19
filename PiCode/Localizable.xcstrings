@@ -120,6 +120,36 @@
         }
       }
     },
+    "%@ is larger than %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 超过了 %@ 的大小限制。"
+          }
+        }
+      }
+    },
+    "%@ is larger than %@. Use an @path reference instead.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 超过了 %@ 的大小限制，请改用 @path 引用。"
+          }
+        }
+      }
+    },
+    "%@ is not an image or a text file.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 不是图片或文本文件。"
+          }
+        }
+      }
+    },
     "%@ is not installed.": {
       "localizations": {
         "zh-Hans": {
@@ -156,6 +186,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 独立管理自己的服务商配置和模型目录。发起对话后，可在输入框中选择它上报的模型。"
+          }
+        }
+      }
+    },
+    "%@ reported an error": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 报告了一个错误"
+          }
+        }
+      }
+    },
+    "%@ requested by an extension": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展请求：%@"
           }
         }
       }
@@ -229,6 +279,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ — 新对话默认使用的 Harness"
+          }
+        }
+      }
+    },
+    "%@ → %@ tokens": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ → %@ tokens"
           }
         }
       }
@@ -422,6 +482,26 @@
         }
       }
     },
+    "%lld steering, %lld follow-up": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条中途引导，%lld 条排队追问"
+          }
+        }
+      }
+    },
+    "%lld tool result(s)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条工具结果"
+          }
+        }
+      }
+    },
     "%lld.": {
       "shouldTranslate": false
     },
@@ -441,6 +521,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 秒前"
+          }
+        }
+      }
+    },
+    "(cleared)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "（已清除）"
           }
         }
       }
@@ -530,6 +620,16 @@
         }
       }
     },
+    "A retry will follow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稍后将自动重试"
+          }
+        }
+      }
+    },
     "API": {
       "shouldTranslate": false
     },
@@ -559,6 +659,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "API 密钥 + 环境变量"
+          }
+        }
+      }
+    },
+    "Aborted by you": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已由你中止"
+          }
+        }
+      }
+    },
+    "Aborting failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中止失败"
+          }
+        }
+      }
+    },
+    "Aborting the command failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中止命令失败"
           }
         }
       }
@@ -733,6 +863,16 @@
         }
       }
     },
+    "Agent finished": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体已完成"
+          }
+        }
+      }
+    },
     "Agent runtime": {
       "localizations": {
         "zh-Hans": {
@@ -749,6 +889,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "此项目中新对话使用的智能体运行时。"
+          }
+        }
+      }
+    },
+    "Agent started": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体已启动"
           }
         }
       }
@@ -863,6 +1013,16 @@
         }
       }
     },
+    "Assistant: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助手：%@"
+          }
+        }
+      }
+    },
     "Attach images or text files — drag and drop works too": {
       "localizations": {
         "zh-Hans": {
@@ -913,12 +1073,52 @@
         }
       }
     },
+    "Auto-compaction disabled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭自动压缩"
+          }
+        }
+      }
+    },
+    "Auto-compaction enabled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启自动压缩"
+          }
+        }
+      }
+    },
     "Auto-retry": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "自动重试"
+          }
+        }
+      }
+    },
+    "Auto-retry disabled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭自动重试"
+          }
+        }
+      }
+    },
+    "Auto-retry enabled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启自动重试"
           }
         }
       }
@@ -949,6 +1149,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "基础 URL"
+          }
+        }
+      }
+    },
+    "Bash: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bash：%@"
           }
         }
       }
@@ -1073,12 +1283,62 @@
         }
       }
     },
+    "Cancelling the retry failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消重试失败"
+          }
+        }
+      }
+    },
     "Cannot preview this file": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "无法预览此文件"
+          }
+        }
+      }
+    },
+    "Changing auto-compaction failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改自动压缩设置失败"
+          }
+        }
+      }
+    },
+    "Changing auto-retry failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改自动重试设置失败"
+          }
+        }
+      }
+    },
+    "Changing the follow-up mode failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改排队追问模式失败"
+          }
+        }
+      }
+    },
+    "Changing the steering mode failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改中途引导模式失败"
           }
         }
       }
@@ -1363,6 +1623,16 @@
         }
       }
     },
+    "Cleared the session name": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清除会话名称"
+          }
+        }
+      }
+    },
     "Click a change, a file, a command, or a tool result in the conversation to open it here.": {
       "localizations": {
         "zh-Hans": {
@@ -1413,12 +1683,42 @@
         }
       }
     },
+    "Clone cancelled by an extension": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "克隆已被扩展取消"
+          }
+        }
+      }
+    },
     "Clone this chat": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "克隆此对话"
+          }
+        }
+      }
+    },
+    "Cloned the current branch": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已克隆当前分支"
+          }
+        }
+      }
+    },
+    "Cloning the session failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "克隆会话失败"
           }
         }
       }
@@ -1543,12 +1843,32 @@
         }
       }
     },
+    "Compacted context": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已压缩上下文"
+          }
+        }
+      }
+    },
     "Compacting": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "正在压缩"
+          }
+        }
+      }
+    },
+    "Compacting context": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在压缩上下文"
           }
         }
       }
@@ -1569,6 +1889,56 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在压缩…"
+          }
+        }
+      }
+    },
+    "Compaction (%lld tokens before)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上下文压缩（压缩前 %lld tokens）"
+          }
+        }
+      }
+    },
+    "Compaction aborted": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上下文压缩已中止"
+          }
+        }
+      }
+    },
+    "Compaction failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上下文压缩失败"
+          }
+        }
+      }
+    },
+    "Compaction failed: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上下文压缩失败：%@"
+          }
+        }
+      }
+    },
+    "Compaction summary": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩摘要"
           }
         }
       }
@@ -1993,12 +2363,52 @@
         }
       }
     },
+    "Could not load %@ models": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载 %@ 模型列表"
+          }
+        }
+      }
+    },
     "Could not open Terminal. Check that Terminal.app is available.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "无法打开终端，请检查 Terminal.app 是否可用。"
+          }
+        }
+      }
+    },
+    "Could not read %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取 %@。"
+          }
+        }
+      }
+    },
+    "Could not read %@: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取 %@：%@"
+          }
+        }
+      }
+    },
+    "Could not read the diff for %@:\n%@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取 %@ 的差异：\n%@"
           }
         }
       }
@@ -2099,6 +2509,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换思考深度"
+          }
+        }
+      }
+    },
+    "Cycling models failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换模型失败"
+          }
+        }
+      }
+    },
+    "Cycling thinking levels failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换思考深度失败"
           }
         }
       }
@@ -2513,12 +2943,32 @@
         }
       }
     },
+    "Exported the session": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导出会话"
+          }
+        }
+      }
+    },
     "Exported to %@": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "已导出至 %@"
+          }
+        }
+      }
+    },
+    "Exporting the session failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出会话失败"
           }
         }
       }
@@ -2533,12 +2983,52 @@
         }
       }
     },
+    "Extension message: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展消息：%@"
+          }
+        }
+      }
+    },
     "Extension request": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "扩展请求"
+          }
+        }
+      }
+    },
+    "Extension request expired": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展请求已超时"
+          }
+        }
+      }
+    },
+    "Extension state: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展状态：%@"
+          }
+        }
+      }
+    },
+    "Extension: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展：%@"
           }
         }
       }
@@ -2653,6 +3143,16 @@
         }
       }
     },
+    "Fork cancelled by an extension": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分叉已被扩展取消"
+          }
+        }
+      }
+    },
     "Fork from This Message": {
       "localizations": {
         "zh-Hans": {
@@ -2669,6 +3169,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "从最后一条消息分叉…"
+          }
+        }
+      }
+    },
+    "Forked from an earlier message": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从较早消息分叉"
+          }
+        }
+      }
+    },
+    "Forking failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分叉失败"
           }
         }
       }
@@ -2769,12 +3289,22 @@
         }
       }
     },
-    "Hide %@": {
+    "Hide Pinned": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "隐藏 %@"
+            "value": "隐藏已置顶"
+          }
+        }
+      }
+    },
+    "Hide Projects": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏项目"
           }
         }
       }
@@ -2909,12 +3439,22 @@
         }
       }
     },
+    "Ignored. Pi's TUI may support this surface.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已忽略。Pi 的 TUI 可能支持此界面。"
+          }
+        }
+      }
+    },
     "Images are sent to Pi as image content. Text files are inlined as @path references.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "图片会作为图像内容发送给 Pi，文本文件会以内联 `@path` 引用方式发送。"
+            "value": "图片会作为图像内容发送给 Pi，文本文件会以内联 @path 引用方式发送。"
           }
         }
       }
@@ -3155,6 +3695,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "密钥引用"
+          }
+        }
+      }
+    },
+    "Label: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标签：%@"
           }
         }
       }
@@ -3419,12 +3969,42 @@
         }
       }
     },
+    "Model cycled to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型已切换至 %@"
+          }
+        }
+      }
+    },
     "Model ids": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "模型 ID"
+          }
+        }
+      }
+    },
+    "Model set to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型已设为 %@"
+          }
+        }
+      }
+    },
+    "Model: %@/%@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型：%@/%@"
           }
         }
       }
@@ -3485,6 +4065,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "名称"
+          }
+        }
+      }
+    },
+    "Named the session %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话已命名为 %@"
+          }
+        }
+      }
+    },
+    "Naming the session failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重命名会话失败"
           }
         }
       }
@@ -3555,6 +4155,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "新会话"
+          }
+        }
+      }
+    },
+    "New session cancelled by an extension": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建会话已被扩展取消"
           }
         }
       }
@@ -3825,6 +4435,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有写入 %@ 的权限。"
+          }
+        }
+      }
+    },
+    "Nobody answered, so Pi resolved it after %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂未收到响应，Pi 已在 %@ 后自动处理。"
           }
         }
       }
@@ -4119,6 +4739,16 @@
         }
       }
     },
+    "Only one model is available": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前仅有一个可用模型"
+          }
+        }
+      }
+    },
     "Open": {
       "localizations": {
         "zh-Hans": {
@@ -4255,6 +4885,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "OpenCode 将使用其本地凭据库中的服务商和订阅。"
+          }
+        }
+      }
+    },
+    "Opened %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已打开 %@"
           }
         }
       }
@@ -4519,6 +5159,16 @@
         }
       }
     },
+    "Pi sent an extension UI request PiCode does not render yet. The extension keeps running; this request was ignored.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pi 发送了 PiCode 暂不支持渲染的扩展界面请求。扩展将继续运行，此请求已被忽略。"
+          }
+        }
+      }
+    },
     "Pi stopped retrying.": {
       "localizations": {
         "zh-Hans": {
@@ -4595,6 +5245,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "未找到 Pi，无法安装或移除扩展包。"
+          }
+        }
+      }
+    },
+    "Pi will resolve this itself after %@ if nobody answers.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "若无人响应，Pi 将在 %@ 后自动处理。"
           }
         }
       }
@@ -4869,6 +5529,16 @@
         }
       }
     },
+    "Protocol problem": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "协议异常"
+          }
+        }
+      }
+    },
     "Provider": {
       "localizations": {
         "zh-Hans": {
@@ -4969,6 +5639,16 @@
         }
       }
     },
+    "Queue changed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "队列已更新"
+          }
+        }
+      }
+    },
     "Queued": {
       "localizations": {
         "zh-Hans": {
@@ -5055,6 +5735,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在读取此会话的历史记录…"
+          }
+        }
+      }
+    },
+    "Reason: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原因：%@"
           }
         }
       }
@@ -5389,6 +6079,16 @@
         }
       }
     },
+    "Retry cancelled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试已取消"
+          }
+        }
+      }
+    },
     "Retry failed": {
       "localizations": {
         "zh-Hans": {
@@ -5625,6 +6325,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "运行中"
+          }
+        }
+      }
+    },
+    "Running the command failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行命令失败"
           }
         }
       }
@@ -5879,6 +6589,16 @@
         }
       }
     },
+    "Sending the prompt failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送提示词失败"
+          }
+        }
+      }
+    },
     "Sending…": {
       "localizations": {
         "zh-Hans": {
@@ -5935,6 +6655,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "会话名称"
+          }
+        }
+      }
+    },
+    "Session name: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话名称：%@"
+          }
+        }
+      }
+    },
+    "Session settled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话已就绪"
+          }
+        }
+      }
+    },
+    "Session switch cancelled by an extension": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换会话已被扩展取消"
           }
         }
       }
@@ -6009,6 +6759,16 @@
         }
       }
     },
+    "Setting the thinking level failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置思考深度失败"
+          }
+        }
+      }
+    },
     "Settings": {
       "localizations": {
         "zh-Hans": {
@@ -6069,22 +6829,32 @@
         }
       }
     },
-    "Show %@": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "显示 %@"
-          }
-        }
-      }
-    },
     "Show %lld more lines": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "展开其余 %lld 行"
+          }
+        }
+      }
+    },
+    "Show Pinned": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示已置顶"
+          }
+        }
+      }
+    },
+    "Show Projects": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示项目"
           }
         }
       }
@@ -6359,12 +7129,32 @@
         }
       }
     },
+    "Started a new session": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启新会话"
+          }
+        }
+      }
+    },
     "Starting": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "启动中"
+          }
+        }
+      }
+    },
+    "Starting a new session failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启新会话失败"
           }
         }
       }
@@ -6539,6 +7329,26 @@
         }
       }
     },
+    "Switching models failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换模型失败"
+          }
+        }
+      }
+    },
+    "Switching sessions failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换会话失败"
+          }
+        }
+      }
+    },
     "System": {
       "localizations": {
         "zh-Hans": {
@@ -6659,6 +7469,36 @@
         }
       }
     },
+    "The login shell did not report a `%@` executable.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录 Shell 未找到 `%@` 可执行文件。"
+          }
+        }
+      }
+    },
+    "The login shell did not report a `pi` executable.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录 Shell 未找到 `pi` 可执行文件。"
+          }
+        }
+      }
+    },
+    "The login shell reported %@ but it could not be executed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录 Shell 找到了 %@，但无法执行。"
+          }
+        }
+      }
+    },
     "The panel with the session's changes and context.": {
       "localizations": {
         "zh-Hans": {
@@ -6735,6 +7575,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "思考深度"
+          }
+        }
+      }
+    },
+    "Thinking level cycled to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "思考深度已切换至 %@"
+          }
+        }
+      }
+    },
+    "Thinking level set to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "思考深度已设为 %@"
+          }
+        }
+      }
+    },
+    "Thinking: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "思考深度：%@"
           }
         }
       }
@@ -7139,6 +8009,26 @@
         }
       }
     },
+    "Turn finished": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本轮已结束"
+          }
+        }
+      }
+    },
+    "Turn started": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本轮已开始"
+          }
+        }
+      }
+    },
     "Type a qualified model id, or leave blank to use the harness default and pick one in the composer.": {
       "localizations": {
         "zh-Hans": {
@@ -7249,12 +8139,32 @@
         }
       }
     },
+    "Unsupported extension request `%@`": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持的扩展请求 `%@`"
+          }
+        }
+      }
+    },
     "Untracked": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "未跟踪"
+          }
+        }
+      }
+    },
+    "Untracked files are not part of the diff view:": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未跟踪的文件不显示在差异视图中："
           }
         }
       }
@@ -7355,6 +8265,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "用户消息"
+          }
+        }
+      }
+    },
+    "User: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用户：%@"
           }
         }
       }
@@ -7499,6 +8419,16 @@
         }
       }
     },
+    "Working tree": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作区"
+          }
+        }
+      }
+    },
     "Working tree clean": {
       "localizations": {
         "zh-Hans": {
@@ -7545,6 +8475,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "昨天"
+          }
+        }
+      }
+    },
+    "`%@` failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "`%@` 执行失败"
           }
         }
       }
@@ -7622,6 +8562,16 @@
         }
       }
     },
+    "custom": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义"
+          }
+        }
+      }
+    },
     "deepseek": {
       "shouldTranslate": false
     },
@@ -7678,6 +8628,26 @@
         }
       }
     },
+    "exit code %d": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出码 %d"
+          }
+        }
+      }
+    },
+    "extension": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展"
+          }
+        }
+      }
+    },
     "https://api.deepseek.com/v1": {
       "shouldTranslate": false
     },
@@ -7713,6 +8683,16 @@
     },
     "ls -la": {
       "shouldTranslate": false
+    },
+    "message": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息"
+          }
+        }
+      }
     },
     "missing": {
       "localizations": {
@@ -7920,6 +8900,16 @@
         }
       }
     },
+    "signal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信号"
+          }
+        }
+      }
+    },
     "site": {
       "localizations": {
         "zh-Hans": {
@@ -8019,6 +9009,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "未知"
+          }
+        }
+      }
+    },
+    "unknown event": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未知事件"
           }
         }
       }

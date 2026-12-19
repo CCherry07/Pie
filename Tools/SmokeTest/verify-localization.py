@@ -87,17 +87,34 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--xcstrings", default="PiCode/Localizable.xcstrings")
     parser.add_argument("--stringsdata-dir", default=None)
+    parser.add_argument(
+        "--allow-no-stringsdata",
+        action="store_true",
+        help="Allow validating xcstrings structure/specifiers without compiler .stringsdata files",
+    )
     parser.add_argument("--dump-keys", default=None, help="Optional JSON output of extracted keys")
     args = parser.parse_args()
 
     stringsdata_dir = args.stringsdata_dir or find_default_stringsdata_dir()
     extracted: dict[str, list[str]] = {}
+    if args.stringsdata_dir and not os.path.isdir(args.stringsdata_dir):
+        print(f"FAIL: --stringsdata-dir does not exist: {args.stringsdata_dir}", file=sys.stderr)
+        return 1
     if stringsdata_dir and os.path.isdir(stringsdata_dir):
         extracted = collect_stringsdata_keys(stringsdata_dir)
+        if not extracted and not args.allow_no_stringsdata:
+            print(f"FAIL: no .stringsdata Localizable keys found in {stringsdata_dir}", file=sys.stderr)
+            return 1
         if args.dump_keys:
             with open(args.dump_keys, "w", encoding="utf-8") as f:
                 json.dump(extracted, f, ensure_ascii=False, indent=2, sort_keys=True)
             print(f"Dumped {len(extracted)} extracted keys to {args.dump_keys}")
+    elif not args.allow_no_stringsdata:
+        print(
+            "FAIL: no DerivedData .stringsdata directory found. Run an Xcode Debug build first or pass --stringsdata-dir (or --allow-no-stringsdata).",
+            file=sys.stderr,
+        )
+        return 1
 
     if not os.path.isfile(args.xcstrings):
         print(f"FAIL: {args.xcstrings} not found", file=sys.stderr)

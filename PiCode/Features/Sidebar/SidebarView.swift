@@ -326,7 +326,12 @@ struct SidebarView: View {
             if !state.projects.isEmpty {
                 if !pinnedProjects.isEmpty {
                     let pinned = capped(pinnedProjects, showingAll: showsAllPinnedProjects)
-                    sectionLabel(L10n.string("Pinned"), isCollapsed: $isPinnedCollapsed)
+                    sectionLabel(
+                        L10n.string("Pinned"),
+                        showHelp: "Show Pinned",
+                        hideHelp: "Hide Pinned",
+                        isCollapsed: $isPinnedCollapsed
+                    )
                     if !isPinnedCollapsed {
                         ForEach(pinned.rows) { project in
                             ProjectRow(state: state, project: project, showsPin: false)
@@ -420,15 +425,25 @@ struct SidebarView: View {
     /// quiet label and not a heading; it takes air above and none below, so the
     /// first project under it keeps the list's own pitch, the same as between two
     /// chats.
-    private func sectionLabel(_ title: String, isCollapsed: Binding<Bool>) -> some View {
-        collapseToggle(title, isCollapsed: isCollapsed)
+    private func sectionLabel(
+        _ title: String,
+        showHelp: LocalizedStringKey,
+        hideHelp: LocalizedStringKey,
+        isCollapsed: Binding<Bool>
+    ) -> some View {
+        collapseToggle(title, showHelp: showHelp, hideHelp: hideHelp, isCollapsed: isCollapsed)
             .padding(.top, SidebarStyle.sectionLabelTopPadding)
             .padding(.bottom, SidebarStyle.sectionLabelBottomPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// The heading text with a chevron; clicking it folds or unfolds its group.
-    private func collapseToggle(_ title: String, isCollapsed: Binding<Bool>) -> some View {
+    private func collapseToggle(
+        _ title: String,
+        showHelp: LocalizedStringKey,
+        hideHelp: LocalizedStringKey,
+        isCollapsed: Binding<Bool>
+    ) -> some View {
         Button {
             isCollapsed.wrappedValue.toggle()
         } label: {
@@ -450,14 +465,19 @@ struct SidebarView: View {
         .accessibilityLabel(isCollapsed.wrappedValue
             ? L10n.string("\(title), collapsed")
             : L10n.string("\(title), expanded"))
-        .help(isCollapsed.wrappedValue ? L10n.string("Show \(title)") : L10n.string("Hide \(title)"))
+        .help(isCollapsed.wrappedValue ? showHelp : hideHelp)
     }
 
     /// The refresh action belongs to the project collection, so it sits at the
     /// trailing end of that collection's label instead of occupying a footer row.
     private var projectsSectionLabel: some View {
         HStack(spacing: 8) {
-            collapseToggle(L10n.string("Projects"), isCollapsed: $isProjectsCollapsed)
+            collapseToggle(
+                L10n.string("Projects"),
+                showHelp: "Show Projects",
+                hideHelp: "Hide Projects",
+                isCollapsed: $isProjectsCollapsed
+            )
 
             Spacer(minLength: 0)
 

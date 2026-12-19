@@ -91,7 +91,8 @@ enum Format {
     }
 
     static func lineCount(_ count: Int) -> String {
-        count == 1 ? L10n.string("1 line") : L10n.string("\(count.formatted()) lines")
+        let formatted = count.formatted(.number.locale(AppLocalization.effectiveLocale))
+        return count == 1 ? L10n.string("1 line") : L10n.string("\(formatted) lines")
     }
 
     /// Compact token counts: 1.2k, 34.5k, 1.1M.

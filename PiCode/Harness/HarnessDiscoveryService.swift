@@ -54,9 +54,9 @@ struct HarnessDiscoveryService {
             ) {
                 return .found(installation)
             }
-            detail = "The login shell reported \(located) but it could not be executed."
+            detail = L10n.string("The login shell reported \(located) but it could not be executed.")
         } else {
-            detail = "The login shell did not report a `\(descriptor.binaryName)` executable."
+            detail = L10n.string("The login shell did not report a `\(descriptor.binaryName)` executable.")
         }
 
         for candidate in fallbackCandidates(shellPath: shellPath) {

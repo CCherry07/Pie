@@ -651,10 +651,11 @@ enum AttachmentLoader {
 
         if FileClassification.isImage(path: path) {
             guard size <= maxImageBytes else {
-                return .failure(Failure(message: "\(name) is larger than \(ByteCountFormatter.string(fromByteCount: Int64(maxImageBytes), countStyle: .file))."))
+                let limit = ByteCountFormatter.string(fromByteCount: Int64(maxImageBytes), countStyle: .file)
+                return .failure(Failure(message: L10n.string("\(name) is larger than \(limit).")))
             }
             guard let data = try? Data(contentsOf: url) else {
-                return .failure(Failure(message: "Could not read \(name)."))
+                return .failure(Failure(message: L10n.string("Could not read \(name).")))
             }
             return .success(Attachment(
                 kind: .image,
@@ -670,11 +671,12 @@ enum AttachmentLoader {
 
         if FileClassification.isTextLike(path: path) {
             guard size <= maxTextBytes else {
-                return .failure(Failure(message: "\(name) is larger than \(ByteCountFormatter.string(fromByteCount: Int64(maxTextBytes), countStyle: .file)). Use an @path reference instead."))
+                let limit = ByteCountFormatter.string(fromByteCount: Int64(maxTextBytes), countStyle: .file)
+                return .failure(Failure(message: L10n.string("\(name) is larger than \(limit). Use an @path reference instead.")))
             }
             let preview = FilePreviewLoader.load(path: path)
             if let error = preview.error {
-                return .failure(Failure(message: "Could not read \(name): \(error)"))
+                return .failure(Failure(message: L10n.string("Could not read \(name): \(error)")))
             }
             return .success(Attachment(
                 kind: .text,
@@ -688,6 +690,6 @@ enum AttachmentLoader {
             ))
         }
 
-        return .failure(Failure(message: "\(name) is not an image or a text file."))
+        return .failure(Failure(message: L10n.string("\(name) is not an image or a text file.")))
     }
 }
