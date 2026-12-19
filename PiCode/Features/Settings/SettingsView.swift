@@ -283,6 +283,72 @@ struct GeneralSettings: View {
                 }
             }
 
+            SettingsSection("Browser") {
+                SettingsRow(
+                    "Open links in built-in browser",
+                    detail: "Choose which links clicked in conversations or the terminal open inside Pie's browser panel."
+                ) {
+                    Picker("", selection: Binding(
+                        get: { state.preferences.browserLinkRoutingPolicy },
+                        set: { policy in
+                            state.preferences.browserLinkRoutingPolicy = policy
+                            state.preferences.persist()
+                        }
+                    )) {
+                        ForEach(BrowserLinkRoutingPolicy.allCases) { policy in
+                            Text(policy.label).tag(policy)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 220)
+                }
+                SettingsRow(
+                    "Default browser storage",
+                    detail: "Keep cookies and logins isolated per project, or start every browser tab with temporary storage."
+                ) {
+                    Picker("", selection: Binding(
+                        get: { state.preferences.browserDefaultProfileMode },
+                        set: { mode in
+                            state.preferences.browserDefaultProfileMode = mode
+                            state.preferences.persist()
+                        }
+                    )) {
+                        ForEach(BrowserProfileMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 220)
+                }
+                SettingsRow(
+                    "Detect local dev server URLs in terminal",
+                    detail: "Surface one-click preview chips when the embedded terminal or bash tool prints a localhost URL."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { state.preferences.detectTerminalDevServerURLs },
+                        set: { enabled in
+                            state.preferences.detectTerminalDevServerURLs = enabled
+                            state.preferences.persist()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+                SettingsRow(
+                    "Keep popped-out Browser window on top",
+                    detail: "Float the popped-out standalone Browser window above other windows."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { state.isBrowserAlwaysOnTop },
+                        set: { enabled in
+                            state.setBrowserAlwaysOnTop(enabled)
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+            }
+
             SettingsSection("Workspace") {
                 SettingsRow("Show inspector", detail: "The panel with the session's changes and context.") {
                     Toggle("", isOn: Binding(

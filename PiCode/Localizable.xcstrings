@@ -923,6 +923,16 @@
         }
       }
     },
+    "Actual Size (⌘0)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "实际大小 (⌘0)"
+          }
+        }
+      }
+    },
     "Adapter planned" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1057,6 +1067,26 @@
         }
       }
     },
+    "Added browser element to annotations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将浏览器元素加入批注池"
+          }
+        }
+      }
+    },
+    "Address bar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地址栏"
+          }
+        }
+      }
+    },
     "Agent" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1124,6 +1154,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所有受支持的 Harness 均已安装。"
+          }
+        }
+      }
+    },
+    "All web links" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有网页链接"
+          }
+        }
+      }
+    },
+    "Always use default browser" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "始终使用系统默认浏览器"
           }
         }
       }
@@ -1255,6 +1305,16 @@
         }
       }
     },
+    "Ask Sidecar About Errors" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "向旁路对话询问这些错误"
+          }
+        }
+      }
+    },
     "Ask Sidecar about selection or file" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1311,6 +1371,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "附加图片或文本文件——也支持直接拖放"
+          }
+        }
+      }
+    },
+    "Attached browser capture to Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将浏览器截图附入旁路对话"
+          }
+        }
+      }
+    },
+    "Attached browser capture to main composer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将浏览器截图附入主输入框"
           }
         }
       }
@@ -1442,6 +1522,16 @@
         }
       }
     },
+    "Back (⌘[)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "后退 (⌘[)"
+          }
+        }
+      }
+    },
     "Back to chat" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1488,6 +1578,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "二进制文件无法编辑。"
+          }
+        }
+      }
+    },
+    "Blocked unsupported URL scheme: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拦截不支持的 URL 协议：%@"
           }
         }
       }
@@ -1542,6 +1642,16 @@
         }
       }
     },
+    "Bring Back Here" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收回此处"
+          }
+        }
+      }
+    },
     "Bring PiCode to the front, start a new chat, and focus the composer." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1558,6 +1668,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "浏览"
+          }
+        }
+      }
+    },
+    "Browser" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浏览器"
+          }
+        }
+      }
+    },
+    "Browser Preview" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浏览器预览"
+          }
+        }
+      }
+    },
+    "Browser tab is no longer open." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该浏览器标签页已关闭。"
           }
         }
       }
@@ -1654,6 +1794,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法预览此文件"
+          }
+        }
+      }
+    },
+    "Capture screenshot for AI" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "截取页面发送给 AI"
           }
         }
       }
@@ -1955,6 +2105,16 @@
         }
       }
     },
+    "Choose which links clicked in conversations or the terminal open inside Pie's browser panel." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择在对话或终端中点击哪些链接时，在 Pie 内置浏览器面板中打开。"
+          }
+        }
+      }
+    },
     "Choose…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2024,6 +2184,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "清空队列"
+          }
+        }
+      }
+    },
+    "Clear Site Data & Reload" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除站点数据并刷新"
+          }
+        }
+      }
+    },
+    "Clear captured logs" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清空已捕获的日志"
           }
         }
       }
@@ -2165,6 +2345,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "关闭旁路对话"
+          }
+        }
+      }
+    },
+    "Close find bar (Esc)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭查找栏 (Esc)"
           }
         }
       }
@@ -2490,6 +2680,26 @@
         }
       }
     },
+    "Console & Network (%lld errors)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "控制台与网络（%lld 个错误）"
+          }
+        }
+      }
+    },
+    "Console (%lld)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "控制台 (%lld)"
+          }
+        }
+      }
+    },
     "Context" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2543,6 +2753,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已复制"
+          }
+        }
+      }
+    },
+    "Copied screenshot PNG" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已复制 PNG 截图"
           }
         }
       }
@@ -2619,6 +2839,16 @@
         }
       }
     },
+    "Copy Page URL" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制页面链接"
+          }
+        }
+      }
+    },
     "Copy Parent ID" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -2656,6 +2886,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制回复"
+          }
+        }
+      }
+    },
+    "Copy Screenshot PNG" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制 PNG 截图"
           }
         }
       }
@@ -2872,6 +3112,16 @@
         }
       }
     },
+    "Could not encode browser screenshot as PNG." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法将浏览器截图编码为 PNG。"
+          }
+        }
+      }
+    },
     "Could not encode the RPC command: %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2888,6 +3138,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法加载 %@ 模型列表"
+          }
+        }
+      }
+    },
+    "Could not load page" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载页面"
           }
         }
       }
@@ -3184,6 +3444,16 @@
         }
       }
     },
+    "Default browser storage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认浏览器存储"
+          }
+        }
+      }
+    },
     "Default model" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3284,12 +3554,52 @@
         }
       }
     },
+    "Desktop (1280)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "桌面端 (1280)"
+          }
+        }
+      }
+    },
+    "Detect local dev server URLs in terminal" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动识别终端中的本地开发地址"
+          }
+        }
+      }
+    },
+    "Detected Dev Servers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检测到的本地开发服务"
+          }
+        }
+      }
+    },
     "Diagnostics" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "诊断"
+          }
+        }
+      }
+    },
+    "Diagnostics section" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "诊断分栏"
           }
         }
       }
@@ -3406,6 +3716,26 @@
         }
       }
     },
+    "Dock Back" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收回主窗"
+          }
+        }
+      }
+    },
+    "Dock back into Inspector" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收回至右侧检查器"
+          }
+        }
+      }
+    },
     "Dock inside main window" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3493,6 +3823,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "清空 Pi 队列中的全部任务"
+          }
+        }
+      }
+    },
+    "Duplicate Tab" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制标签页"
           }
         }
       }
@@ -3627,6 +3967,16 @@
         }
       }
     },
+    "Enter URL or :port (e.g. :5173)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入网址或 :端口（如 :5173）"
+          }
+        }
+      }
+    },
     "Enter a valid HTTP or HTTPS endpoint." : {
       "localizations" : {
         "zh-Hans" : {
@@ -3637,12 +3987,42 @@
         }
       }
     },
+    "Enter a valid http(s) URL or local port (for example :5173)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入有效的 http(s) 网址或本地端口（例如 :5173）"
+          }
+        }
+      }
+    },
     "Enter a value" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "请输入内容"
+          }
+        }
+      }
+    },
+    "Ephemeral" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "临时"
+          }
+        }
+      }
+    },
+    "Errors" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅错误"
           }
         }
       }
@@ -3887,12 +4267,32 @@
         }
       }
     },
+    "Filter" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "筛选"
+          }
+        }
+      }
+    },
     "Find in Diff (⌘F)" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "在差异中查找 (⌘F)"
+          }
+        }
+      }
+    },
+    "Find in Page (⌘F)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "页内查找 (⌘F)"
           }
         }
       }
@@ -3907,12 +4307,42 @@
         }
       }
     },
+    "Find in page" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在页面中查找"
+          }
+        }
+      }
+    },
+    "Fit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自适应"
+          }
+        }
+      }
+    },
     "Float the popped-out Sidecar window above other windows while reviewing code." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "评审代码时让弹出的旁路窗口始终置顶显示。"
+          }
+        }
+      }
+    },
+    "Float the popped-out standalone Browser window above other windows." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "让弹出的独立浏览器窗口始终置顶于其他窗口之上。"
           }
         }
       }
@@ -3933,6 +4363,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "聚焦输入框"
+          }
+        }
+      }
+    },
+    "Focus Window" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换至独立窗口"
           }
         }
       }
@@ -4098,6 +4538,26 @@
         }
       }
     },
+    "Forward (⌘])" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前进 (⌘])"
+          }
+        }
+      }
+    },
+    "Found" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已找到"
+          }
+        }
+      }
+    },
     "Free space" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4188,6 +4648,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "隐藏"
+          }
+        }
+      }
+    },
+    "Hide Diagnostics Drawer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏诊断抽屉"
           }
         }
       }
@@ -4429,6 +4899,16 @@
         }
       }
     },
+    "Include screenshot" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "附带元素截图"
+          }
+        }
+      }
+    },
     "Indexing sessions…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4555,6 +5035,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已将旁路结论填入主输入框"
+          }
+        }
+      }
+    },
+    "Inserted browser context into Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将浏览器上下文插入旁路对话"
+          }
+        }
+      }
+    },
+    "Inserted browser context into main composer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将浏览器上下文插入主输入框"
           }
         }
       }
@@ -4729,6 +5229,16 @@
         }
       }
     },
+    "Isolated per project" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按项目隔离持久化"
+          }
+        }
+      }
+    },
     "It asks your login shell first, then falls back to common install locations." : {
       "localizations" : {
         "zh-Hans" : {
@@ -4755,6 +5265,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "跳至最新"
+          }
+        }
+      }
+    },
+    "Keep Browser window floating above other windows" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保持浏览器独立窗口置顶"
           }
         }
       }
@@ -4789,12 +5309,32 @@
         }
       }
     },
+    "Keep cookies and logins isolated per project, or start every browser tab with temporary storage." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按项目隔离保存 Cookie 与登录态，或每次新建标签页都使用临时无痕存储。"
+          }
+        }
+      }
+    },
     "Keep my edits" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "保留我的编辑"
+          }
+        }
+      }
+    },
+    "Keep popped-out Browser window on top" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "弹出浏览器窗口保持置顶"
           }
         }
       }
@@ -4989,6 +5529,16 @@
         }
       }
     },
+    "Local" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地"
+          }
+        }
+      }
+    },
     "Local Claude credentials" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -5018,6 +5568,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "本地账号已就绪"
+          }
+        }
+      }
+    },
+    "Local development URLs only" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅本地开发地址（localhost / .local）"
           }
         }
       }
@@ -5247,6 +5807,16 @@
         }
       }
     },
+    "Mobile (390)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移动端 (390)"
+          }
+        }
+      }
+    },
     "Model" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5409,12 +5979,52 @@
         }
       }
     },
+    "Network (%lld)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网络 (%lld)"
+          }
+        }
+      }
+    },
+    "New Browser Tab" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建浏览器标签页"
+          }
+        }
+      }
+    },
+    "New Browser Tab (⌥⌘B)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建浏览器标签页 (⌥⌘B)"
+          }
+        }
+      }
+    },
     "New Chat" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "新建对话"
+          }
+        }
+      }
+    },
+    "New Ephemeral Browser Tab" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建临时无痕标签页"
           }
         }
       }
@@ -5559,6 +6169,16 @@
         }
       }
     },
+    "No Browser Tab Open" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未打开浏览器标签页"
+          }
+        }
+      }
+    },
     "No Pi account credentials configured." : {
       "localizations" : {
         "zh-Hans" : {
@@ -5599,6 +6219,26 @@
         }
       }
     },
+    "No console messages captured yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未捕获到控制台日志。"
+          }
+        }
+      }
+    },
+    "No console messages match the current filter." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配当前筛选条件的控制台日志。"
+          }
+        }
+      }
+    },
     "No custom providers" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5615,6 +6255,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "当前没有活跃的扩展界面。"
+          }
+        }
+      }
+    },
+    "No fetch or XHR requests captured yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未捕获到 fetch 或 XHR 请求。"
           }
         }
       }
@@ -5681,6 +6331,16 @@
         }
       }
     },
+    "No match" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无匹配"
+          }
+        }
+      }
+    },
     "No matches" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5717,6 +6377,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂无可用模型"
+          }
+        }
+      }
+    },
+    "No network requests match the current filter." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配当前筛选条件的网络请求。"
           }
         }
       }
@@ -6303,6 +6973,16 @@
         }
       }
     },
+    "Open a local dev server or create a new tab to preview beside your workspace." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开本地开发服务或新建标签页，在工作区旁实时预览。"
+          }
+        }
+      }
+    },
     "Open a project folder" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6329,6 +7009,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开任意会话即可选择默认模型；在此之前将使用所选 Harness 的默认模型。"
+          }
+        }
+      }
+    },
+    "Open in Default Browser" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在默认浏览器中打开"
           }
         }
       }
@@ -6369,6 +7059,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在 VS Code 中打开"
+          }
+        }
+      }
+    },
+    "Open links in built-in browser" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在内置浏览器中打开链接"
           }
         }
       }
@@ -7004,6 +7704,26 @@
         }
       }
     },
+    "Pick Element for AI" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拾取页面元素给 AI"
+          }
+        }
+      }
+    },
+    "Pick Element for AI (⇧⌘C)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拾取页面元素给 AI (⇧⌘C)"
+          }
+        }
+      }
+    },
     "Pick a file to preview it. Pi can open the same file from a `path:line` link in its answer." : {
       "localizations" : {
         "zh-Hans" : {
@@ -7044,12 +7764,32 @@
         }
       }
     },
+    "Pop Out to Window" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "弹出为独立窗口"
+          }
+        }
+      }
+    },
     "Pop out Sidecar window" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "弹出为独立旁路窗口"
+          }
+        }
+      }
+    },
+    "Pop out to standalone Browser window" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "弹出到独立浏览器窗口"
           }
         }
       }
@@ -7070,6 +7810,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "预设"
+          }
+        }
+      }
+    },
+    "Preview %@ in Browser panel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在浏览器面板中预览 %@"
+          }
+        }
+      }
+    },
+    "Preview detected local dev servers in Browser panel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在浏览器面板中预览检测到的本地开发服务"
+          }
+        }
+      }
+    },
+    "Preview local dev servers or docs beside your conversation. Type a URL or shorthand port like :5173 in the address bar." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在对话旁预览本地开发服务或文档。可在地址栏输入完整网址或端口简写（如 :5173）。"
           }
         }
       }
@@ -7384,6 +8154,16 @@
         }
       }
     },
+    "Quick Ports" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "常用端口"
+          }
+        }
+      }
+    },
     "Quit PiCode" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7567,6 +8347,16 @@
         }
       }
     },
+    "Recent in This Project" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本项目最近访问"
+          }
+        }
+      }
+    },
     "Record RPC payloads" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7623,6 +8413,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "刷新变更"
+          }
+        }
+      }
+    },
+    "Reload (⌘R)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新 (⌘R)"
+          }
+        }
+      }
+    },
+    "Reload Ignoring Cache (⇧⌘R)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "忽略缓存强制刷新 (⇧⌘R)"
           }
         }
       }
@@ -7868,6 +8678,16 @@
         }
       }
     },
+    "Responsive" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自适应视口"
+          }
+        }
+      }
+    },
     "Restart" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8024,6 +8844,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Return 发送，Shift+Return 换行"
+          }
+        }
+      }
+    },
+    "Return this browser tab to the main window Inspector" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将该浏览器标签页收回主窗口检查器"
           }
         }
       }
@@ -8558,12 +9388,62 @@
         }
       }
     },
+    "Send Errors" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送错误"
+          }
+        }
+      }
+    },
+    "Send Errors to Main" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送错误到主对话"
+          }
+        }
+      }
+    },
+    "Send Screenshot to Main" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送截图到主对话"
+          }
+        }
+      }
+    },
+    "Send Screenshot to Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送截图到旁路对话"
+          }
+        }
+      }
+    },
     "Send all pending annotations to Sidecar Chat" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "将所有待处理批注发送到旁路对话"
+          }
+        }
+      }
+    },
+    "Send captured browser errors to Main Chat or Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将已捕获的浏览器错误发送到主对话或旁路对话"
           }
         }
       }
@@ -8604,6 +9484,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "将此选中内容与批注发送到旁路对话"
+          }
+        }
+      }
+    },
+    "Send to Main" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送到主对话"
           }
         }
       }
@@ -9150,6 +10040,16 @@
         }
       }
     },
+    "Show only errors and warnings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅显示错误和警告"
+          }
+        }
+      }
+    },
     "Show or hide the PiCode window from anywhere." : {
       "localizations" : {
         "zh-Hans" : {
@@ -9253,6 +10153,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在检查器中查看"
+          }
+        }
+      }
+    },
+    "Showing in standalone Browser window" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在独立浏览器窗口中显示"
           }
         }
       }
@@ -9575,6 +10485,36 @@
         }
       }
     },
+    "Stop Picking Element" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止拾取元素"
+          }
+        }
+      }
+    },
+    "Stop Picking Element (⇧⌘C)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止拾取元素 (⇧⌘C)"
+          }
+        }
+      }
+    },
+    "Stop loading" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止加载"
+          }
+        }
+      }
+    },
     "Stop the Agent" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9705,6 +10645,16 @@
         }
       }
     },
+    "Surface one-click preview chips when the embedded terminal or bash tool prints a localhost URL." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当嵌入式终端或 bash 工具输出 localhost 地址时，显示一键预览芯片。"
+          }
+        }
+      }
+    },
     "Switch between Unified and Split diff layouts." : {
       "localizations" : {
         "zh-Hans" : {
@@ -9771,6 +10721,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "系统提示词"
+          }
+        }
+      }
+    },
+    "Tablet (768)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "平板端 (768)"
+          }
+        }
+      }
+    },
+    "Temp" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "临时"
+          }
+        }
+      }
+    },
+    "Temporary (ephemeral)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "临时无痕"
           }
         }
       }
@@ -10085,6 +11065,16 @@
         }
       }
     },
+    "This browser tab is no longer available." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该浏览器标签页已不可用。"
+          }
+        }
+      }
+    },
     "This call is no longer part of the conversation." : {
       "localizations" : {
         "zh-Hans" : {
@@ -10286,6 +11276,36 @@
         }
       }
     },
+    "Toggle Browser" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换浏览器面板"
+          }
+        }
+      }
+    },
+    "Toggle Browser (⌥⌘B)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换浏览器面板 (⌥⌘B)"
+          }
+        }
+      }
+    },
+    "Toggle Console & Network Drawer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换控制台与网络诊断抽屉"
+          }
+        }
+      }
+    },
     "Toggle Inspector" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10434,12 +11454,32 @@
         }
       }
     },
+    "Trust for Session" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本次会话信任"
+          }
+        }
+      }
+    },
     "Trust for This Session" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "仅本次会话信任"
+          }
+        }
+      }
+    },
+    "Trust local development certificate?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "信任本地开发证书？"
           }
         }
       }
@@ -11016,6 +12056,26 @@
         }
       }
     },
+    "Viewport" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "视口预设"
+          }
+        }
+      }
+    },
+    "Viewport, zoom, and browser options" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "视口、缩放与浏览器选项"
+          }
+        }
+      }
+    },
     "Visual Studio Code isn't installed. Open the folder with another editor." : {
       "localizations" : {
         "zh-Hans" : {
@@ -11082,6 +12142,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已忽略空白"
+          }
+        }
+      }
+    },
+    "Window" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "独立窗"
           }
         }
       }
@@ -11202,6 +12272,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有 %lld 个未保存的文件"
+          }
+        }
+      }
+    },
+    "Zoom (%lld%%)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩放 (%lld%%)"
+          }
+        }
+      }
+    },
+    "Zoom In (⌘+)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大 (⌘+)"
+          }
+        }
+      }
+    },
+    "Zoom Out (⌘-)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩小 (⌘-)"
           }
         }
       }
@@ -11815,6 +12915,16 @@
     },
     "×%lld" : {
       "shouldTranslate" : false
+    },
+    "“%@:%lld” presented a self-signed HTTPS certificate. Trust it for this browser tab session?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@:%lld” 提供了自签名 HTTPS 证书。是否在当前浏览器标签页会话中信任它？"
+          }
+        }
+      }
     },
     "“%@” has unsaved changes. Save before closing this tab?" : {
       "localizations" : {
