@@ -116,15 +116,13 @@ struct SidecarFloatingPanelView: View {
                                     edgeInset: Self.edgeInset
                                 )
                                 livePillDragTranslation = .zero
+                            },
+                            onRestingSizeChanged: { newSize in
+                                if newSize.width > 0 && newSize.height > 0 {
+                                    measuredPillSize = newSize
+                                }
                             }
                         )
-                        .onGeometryChange(for: CGSize.self) { proxy in
-                            proxy.size
-                        } action: { newSize in
-                            if newSize.width > 0 && newSize.height > 0 {
-                                measuredPillSize = newSize
-                            }
-                        }
                         .piGlassMorphID("sidecar-shell", in: morphNamespace)
                         .padding(.trailing, Self.edgeInset - clampedPillOffset.width)
                         .padding(.bottom, Self.edgeInset - clampedPillOffset.height)
@@ -265,6 +263,7 @@ private struct SidecarMinimizedPillView: View {
     @Bindable var state: AppState
     var onDragChanged: (CGSize) -> Void
     var onDragEnded: (CGSize) -> Void
+    var onRestingSizeChanged: (CGSize) -> Void
 
     @State private var isHovered = false
     @State private var isDragging = false
@@ -375,11 +374,18 @@ private struct SidecarMinimizedPillView: View {
         .background(
             CapsuleHoverTrackingView(isFrozen: isDragging) { hovering in
                 guard hovering != isHovered else { return }
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                withAnimation(.easeOut(duration: 0.18)) {
                     isHovered = hovering
                 }
             }
         )
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { newSize in
+            if !isHovered {
+                onRestingSizeChanged(newSize)
+            }
+        }
         .clipShape(Capsule())
         .contentShape(Capsule())
         .overlay {
@@ -681,11 +687,14 @@ private struct CapsuleHoverTrackingView: NSViewRepresentable {
     }
 
     final class TrackingNSView: NSView {
+        private static let exitGraceSeconds: TimeInterval = 0.14
+
         var isFrozen = false
         var onHoverChanged: ((Bool) -> Void)?
 
-        private var trackingArea: NSTrackingArea?
+        private var hasInstalledTrackingArea = false
         private var lastReportedHover = false
+        nonisolated(unsafe) private var pendingExitWorkItem: DispatchWorkItem?
         nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
 
         override func hitTest(_ point: NSPoint) -> NSView? {
@@ -694,18 +703,19 @@ private struct CapsuleHoverTrackingView: NSViewRepresentable {
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
-            if let trackingArea {
-                removeTrackingArea(trackingArea)
-            }
+            // Install a single `.inVisibleRect` tracking area once. AppKit keeps
+            // `.inVisibleRect` synced automatically during frame animations without
+            // tearing down and re-adding the area (which would emit synthetic
+            // `mouseExited`/`mouseEntered` events on every animation frame and cause jitter).
+            guard !hasInstalledTrackingArea else { return }
             let options: NSTrackingArea.Options = [
                 .mouseEnteredAndExited,
                 .mouseMoved,
                 .activeInKeyWindow,
                 .inVisibleRect
             ]
-            let area = NSTrackingArea(rect: bounds, options: options, owner: self, userInfo: nil)
-            addTrackingArea(area)
-            trackingArea = area
+            addTrackingArea(NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil))
+            hasInstalledTrackingArea = true
         }
 
         override func viewDidMoveToWindow() {
@@ -721,15 +731,18 @@ private struct CapsuleHoverTrackingView: NSViewRepresentable {
                     queue: .main
                 ) { [weak self] _ in
                     MainActor.assumeIsolated {
+                        self?.cancelPendingExit()
                         self?.report(false)
                     }
                 }
             } else {
+                cancelPendingExit()
                 report(false)
             }
         }
 
         deinit {
+            pendingExitWorkItem?.cancel()
             if let resignObserver {
                 NotificationCenter.default.removeObserver(resignObserver)
             }
@@ -744,26 +757,70 @@ private struct CapsuleHoverTrackingView: NSViewRepresentable {
         }
 
         override func mouseExited(with event: NSEvent) {
-            report(false)
+            guard !isFrozen else { return }
+            // Verify pointer is actually outside the capsule before scheduling exit;
+            // synthetic exits fired during width expansion are ignored cleanly.
+            if isCurrentPointerInside(gracePadding: 3) {
+                cancelPendingExit()
+                return
+            }
+            scheduleExit()
         }
 
         func reconcilePointerState() {
             guard let window, window.isKeyWindow else {
+                cancelPendingExit()
                 report(false)
                 return
             }
             reconcile(locationInWindow: window.mouseLocationOutsideOfEventStream)
         }
 
+        private func isCurrentPointerInside(gracePadding: CGFloat) -> Bool {
+            guard let window, window.isKeyWindow else { return false }
+            let localPoint = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            let checkRect = gracePadding > 0 ? bounds.insetBy(dx: -gracePadding, dy: -gracePadding) : bounds
+            return SidecarFloatingPanelView.isPointInsideCapsule(localPoint, in: checkRect)
+        }
+
         private func reconcile(locationInWindow: NSPoint) {
             guard !isFrozen else { return }
             guard let window, window.isKeyWindow else {
+                cancelPendingExit()
                 report(false)
                 return
             }
             let localPoint = convert(locationInWindow, from: nil)
-            let inside = SidecarFloatingPanelView.isPointInsideCapsule(localPoint, in: bounds)
-            report(inside)
+            // Strict capsule check for entering; 3pt hysteresis cushion while already hovered.
+            let checkRect = lastReportedHover ? bounds.insetBy(dx: -3, dy: -3) : bounds
+            let inside = SidecarFloatingPanelView.isPointInsideCapsule(localPoint, in: checkRect)
+            if inside {
+                cancelPendingExit()
+                report(true)
+            } else if lastReportedHover {
+                scheduleExit()
+            }
+        }
+
+        private func scheduleExit() {
+            guard lastReportedHover, pendingExitWorkItem == nil else { return }
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.pendingExitWorkItem = nil
+                    guard !self.isFrozen else { return }
+                    if !self.isCurrentPointerInside(gracePadding: 2) {
+                        self.report(false)
+                    }
+                }
+            }
+            pendingExitWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.exitGraceSeconds, execute: work)
+        }
+
+        private func cancelPendingExit() {
+            pendingExitWorkItem?.cancel()
+            pendingExitWorkItem = nil
         }
 
         private func report(_ hovering: Bool) {
