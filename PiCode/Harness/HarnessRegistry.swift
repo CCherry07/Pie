@@ -81,4 +81,12 @@ final class HarnessRegistry {
             missingDetail[id] = detail
         }
     }
+
+    #if DEBUG
+    func installPreviewInstallations(_ previewInstallations: [HarnessID: HarnessInstallation]) {
+        installations = previewInstallations
+        missingDetail = [:]
+        lastRefreshedAt = Date()
+    }
+    #endif
 }

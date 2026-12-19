@@ -27,8 +27,8 @@ final class AppState {
 
     // MARK: - Dependencies
 
-    let preferences = PreferencesStore()
-    let drafts = DraftStore()
+    let preferences: PreferencesStore
+    let drafts: DraftStore
     /// Detects and remembers every coding-agent harness on this Mac.
     let harnesses = HarnessRegistry()
     /// Runs user-initiated harness installs and streams their output.
@@ -47,7 +47,7 @@ final class AppState {
     private let index = SessionIndex()
     /// Fast, rebuildable cache of the session list. The sidebar reads it at
     /// launch so chats appear before the disk scan finishes.
-    private let catalog = SessionCatalogDatabase()
+    private let catalog: SessionCatalogDatabase
 
     // MARK: - Launch
 
@@ -359,7 +359,14 @@ final class AppState {
     private(set) var commandTick = 0
     private(set) var lastCommand: PaletteCommand?
 
-    init() {
+    init(
+        preferences: PreferencesStore = PreferencesStore(),
+        drafts: DraftStore = DraftStore(),
+        catalog: SessionCatalogDatabase = SessionCatalogDatabase()
+    ) {
+        self.preferences = preferences
+        self.drafts = drafts
+        self.catalog = catalog
         expandedProjects = preferences.expandedProjects
         activationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
@@ -369,6 +376,27 @@ final class AppState {
             Task { @MainActor in self?.clearCompletionBadge() }
         }
     }
+
+    #if DEBUG
+    func configureForPreview(
+        phase: LaunchPhase = .ready,
+        activeHarness: HarnessDescriptor = .descriptor(for: .pi),
+        projects: [ProjectGroup],
+        expandedProjects: Set<String>,
+        selectedProjectPath: String?,
+        selectedSessionKey: String?,
+        controllers: [String: PiSessionController]
+    ) {
+        self.phase = phase
+        self.activeHarness = activeHarness
+        self.projects = projects
+        self.expandedProjects = expandedProjects
+        self.selectedProjectPath = selectedProjectPath
+        self.selectedSessionKey = selectedSessionKey
+        self.controllers = controllers
+        self.lastIndexedAt = Date()
+    }
+    #endif
 
     // MARK: - Launch sequence
 

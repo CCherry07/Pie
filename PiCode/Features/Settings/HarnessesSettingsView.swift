@@ -276,6 +276,9 @@ private struct InstallLogSheet: View {
 extension AppState {
     /// Looks up the newest version of every installed harness.
     func checkHarnessUpdates() async {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return }
+        #endif
         let entries = harnesses.descriptors.compactMap { descriptor in
             harnesses.installation(for: descriptor.id).map { (descriptor: descriptor, installed: $0.version) }
         }

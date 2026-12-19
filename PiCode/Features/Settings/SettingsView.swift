@@ -521,3 +521,31 @@ struct PayloadLogView: View {
 
     @Environment(\.dismiss) private var dismiss
 }
+
+#if DEBUG
+#Preview("Settings · 简体中文") {
+    PreviewHost(
+        state: PreviewFixtures.makeAppState(
+            language: .simplifiedChinese,
+            isSettingsPresented: true,
+            settingsTab: .general
+        )
+    ) { state in
+        SettingsView(state: state)
+    }
+    .frame(width: 960, height: 640)
+}
+
+#Preview("Settings · English") {
+    PreviewHost(
+        state: PreviewFixtures.makeAppState(
+            language: .english,
+            isSettingsPresented: true,
+            settingsTab: .general
+        )
+    ) { state in
+        SettingsView(state: state)
+    }
+    .frame(width: 960, height: 640)
+}
+#endif

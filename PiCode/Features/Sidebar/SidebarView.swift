@@ -1051,3 +1051,19 @@ private struct ClearHoverOnScroll: ViewModifier {
         }
     }
 }
+
+#if DEBUG
+#Preview("Sidebar · 简体中文") {
+    PreviewHost(state: PreviewFixtures.makeAppState(language: .simplifiedChinese)) { state in
+        SidebarView(state: state, onOpenPalette: {}, onOpenSettings: {})
+    }
+    .frame(width: 280, height: 680)
+}
+
+#Preview("Sidebar · English") {
+    PreviewHost(state: PreviewFixtures.makeAppState(language: .english)) { state in
+        SidebarView(state: state, onOpenPalette: {}, onOpenSettings: {})
+    }
+    .frame(width: 280, height: 680)
+}
+#endif

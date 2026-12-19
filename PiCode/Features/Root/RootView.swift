@@ -696,3 +696,19 @@ struct TitlebarNotificationsButton: View {
             : LocalizedStringKey("Notifications"))
     }
 }
+
+#if DEBUG
+#Preview("Workspace · 简体中文") {
+    PreviewHost(state: PreviewFixtures.makeAppState(language: .simplifiedChinese)) { state in
+        RootView(state: state)
+    }
+    .frame(width: 1280, height: 800)
+}
+
+#Preview("Workspace · English") {
+    PreviewHost(state: PreviewFixtures.makeAppState(language: .english)) { state in
+        RootView(state: state)
+    }
+    .frame(width: 1280, height: 800)
+}
+#endif

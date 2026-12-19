@@ -253,6 +253,45 @@ final class PiSessionController {
         }
     }
 
+    #if DEBUG
+    func configureForPreview(
+        sessionName: String? = nil,
+        sessionId: String? = nil,
+        connection: ConnectionState = .connected,
+        runtime: AgentRuntimeState = .idle,
+        model: PiModel? = nil,
+        availableModels: [PiModel] = [],
+        thinkingLevel: String? = "medium",
+        thinkingLevels: [String] = ["off", "low", "medium", "high"],
+        items: [TranscriptItem] = [],
+        git: GitRepositoryState = GitRepositoryState(isRepository: false),
+        recentFileChanges: [FileChange] = [],
+        isStreaming: Bool = false
+    ) {
+        self.sessionName = sessionName
+        if let sessionId { self.sessionId = sessionId }
+        self.connection = connection
+        self.runtime = runtime
+        var sessionState = PiSessionState(json: nil)
+        sessionState.model = model
+        sessionState.thinkingLevel = thinkingLevel
+        sessionState.sessionName = sessionName
+        sessionState.sessionId = self.sessionId
+        sessionState.isStreaming = isStreaming
+        sessionState.messageCount = items.filter { $0.kind.isMessage }.count
+        self.state = sessionState
+        self.availableModels = availableModels
+        self.thinkingLevels = thinkingLevels
+        self.git = git
+        self.recentFileChanges = recentFileChanges
+        self.isStreaming = isStreaming
+        self.allBaseItems = items
+        self.baseItems = items
+        self.items = items
+        recomputeRows()
+    }
+    #endif
+
     private static func sessionID(fromFile path: String) -> String? {
         let name = (path as NSString).lastPathComponent
         guard name.contains("_") else { return nil }
@@ -269,6 +308,9 @@ final class PiSessionController {
     // MARK: - Lifecycle
 
     func start() async {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return }
+        #endif
         guard !connection.isConnected else { return }
         connection = .starting
         runtime = .starting
@@ -1009,7 +1051,7 @@ final class PiSessionController {
     /// first, and the session history walk (which can take tens of seconds on a
     /// long session) happens last so the conversation is readable immediately.
     func refreshAll() async {
-        guard connection.isConnected else { return }
+        guard connection.isConnected, client != nil else { return }
         refreshTask?.cancel()
         let task = Task { [weak self] in
             guard let self else { return }
