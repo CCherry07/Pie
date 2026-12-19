@@ -23,3 +23,11 @@ swiftc -Onone -g -sdk "$SDK" -target "$(uname -m)-apple-macos27.0" -swift-versio
   Tools/SmokeTest/Stage3CoreTest.swift $SOURCES
 
 "$OUT/picode-stage3-core" "$@"
+
+echo "== Stage 3 SPM isolation checks =="
+if grep -rn "import KeyboardShortcuts" "$APP/Models" "$APP/Harness" "$APP/Services" "$APP/Shared" "$APP/App/AppState.swift" >/dev/null 2>&1; then
+    echo "  FAIL KeyboardShortcuts leaked into zero-dependency layers or AppState.swift"
+    exit 1
+else
+    echo "  ok   KeyboardShortcuts is strictly isolated from zero-dependency layers and AppState"
+fi

@@ -105,6 +105,7 @@ final class PiCodeAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
 struct PiCodeApp: App {
     @NSApplicationDelegateAdaptor(PiCodeAppDelegate.self) private var appDelegate
     @State private var state: AppState?
+    private let shortcutsManager = GlobalShortcutsManager()
 
     private static let isRunningUnitTests =
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -117,6 +118,7 @@ struct PiCodeApp: App {
         let appState = AppState()
         _state = State(initialValue: appState)
         appDelegate.attach(state: appState)
+        shortcutsManager.install(state: appState)
         #if DEBUG
         DebugSnapshot.scheduleIfRequested()
         DebugScrollBench.scheduleIfRequested()

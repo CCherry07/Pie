@@ -165,4 +165,27 @@ final class Stage3Tests: XCTestCase {
         XCTAssertFalse(state.pendingComposerFocus, "must not queue composer focus before phase.isReady")
         XCTAssertNil(state.selectedSessionKey, "must not start a broken session before phase.isReady")
     }
+
+    func testGlobalShortcutNamesHaveNoInitialConflictDefault() {
+        XCTAssertFalse(
+            GlobalShortcutsManager.hasInitialShortcutBindings,
+            "global hotkeys must ship unbound (initial: nil) so they never hijack existing user shortcuts"
+        )
+    }
+
+    func testGlobalShortcutsDispatchRoutesThroughAppState() {
+        let router = AppSceneRouter(windowsProvider: { [] })
+        var openedIDs: [String] = []
+        router.registerOpenWindowHandler { id in
+            openedIDs.append(id)
+        }
+        let (state, cleanup) = makeIsolatedAppState(sceneRouter: router)
+        defer { cleanup() }
+
+        GlobalShortcutsManager.dispatchToggleMainWindow(state: state)
+        GlobalShortcutsManager.dispatchQuickNewChat(state: state)
+
+        XCTAssertEqual(openedIDs, [MainWindowScene.id, MainWindowScene.id])
+        XCTAssertFalse(state.pendingComposerFocus, "quickNewChat respects phase.isReady guard")
+    }
 }
