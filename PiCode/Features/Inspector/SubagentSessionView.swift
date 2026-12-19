@@ -72,7 +72,7 @@ struct SubagentSessionView: View {
 
     private var headerBar: some View {
         HStack(spacing: 7) {
-            HugeIcon(name: "agent", size: 13.5)
+            HugeIcon(name: "user-multiple", size: 13.5)
                 .foregroundStyle(.secondary)
 
             Text(verbatim: titleText)
@@ -188,7 +188,7 @@ struct SubagentSessionView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             EmptyStateView(
-                systemImage: "agent",
+                systemImage: "user-multiple",
                 title: "No subagent transcript yet",
                 message: "This subagent has not written any visible turns yet."
             )

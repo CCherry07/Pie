@@ -443,7 +443,7 @@ struct TranscriptRowView: View {
                     .frame(width: 18, height: 18)
             }
         } else {
-            HugeIcon(name: "agent", size: 14)
+            HugeIcon(name: "user-multiple", size: 14)
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 18, height: 18)
         }

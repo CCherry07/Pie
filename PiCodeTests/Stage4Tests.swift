@@ -1171,4 +1171,88 @@ final class Stage4Tests: XCTestCase {
         state.closeInspectorTab(.subagent(id: agentID))
         XCTAssertNil(state.subagentController(for: agentID))
     }
+
+    func testTranscriptHistoryDeduplicatesCustomMessagesAcrossISO8601AndMillisTimestamps() {
+        let agentID = "01a28f68-e557-774b-adb8-d6608be270fa"
+        let msgBody = "Message from agent \(agentID):\nNeed git diff."
+        let settledBody = "Agent \(agentID) (reviewer) finished with outcome succeeded.\n\n## Review"
+
+        // Entries from disk JSONL carry ISO-8601 strings (including 2-digit fractional seconds)
+        let entry1 = PiSessionEntry(json: .object([
+            "id": .string("e1"),
+            "parentId": .null,
+            "timestamp": .string("2026-12-19T17:45:58.725Z"),
+            "type": .string("custom_message"),
+            "customType": .string("agent_message"),
+            "display": .bool(true),
+            "content": .string(msgBody)
+        ]))
+        let entry2 = PiSessionEntry(json: .object([
+            "id": .string("e2"),
+            "parentId": .string("e1"),
+            "timestamp": .string("2026-12-19T17:47:02.57Z"),
+            "type": .string("custom_message"),
+            "customType": .string("agent_settled"),
+            "display": .bool(true),
+            "content": .string(settledBody)
+        ]))
+        let entry3 = PiSessionEntry(json: .object([
+            "id": .string("e3"),
+            "parentId": .string("e2"),
+            "timestamp": .string("2026-12-19T22:37:11.673Z"),
+            "type": .string("message"),
+            "message": .object([
+                "role": .string("user"),
+                "content": .string("ok"),
+                "timestamp": .number(1797719831657)
+            ])
+        ]))
+        let entry4 = PiSessionEntry(json: .object([
+            "id": .string("e4"),
+            "parentId": .string("e3"),
+            "timestamp": .string("2026-12-19T22:37:18.812Z"),
+            "type": .string("message"),
+            "message": .object([
+                "role": .string("assistant"),
+                "content": .array([.object(["type": .string("text"), "text": .string("好的。")])]),
+                "timestamp": .number(1797719834768)
+            ])
+        ]))
+
+        // RPC get_messages returns numeric millisecond timestamps for the exact same messages
+        let ctx1 = PiMessage(raw: .object([
+            "role": .string("custom"),
+            "customType": .string("agent_message"),
+            "display": .bool(true),
+            "content": .string(msgBody),
+            "timestamp": .number(1797702358725)
+        ]))
+        let ctx2 = PiMessage(raw: .object([
+            "role": .string("custom"),
+            "customType": .string("agent_settled"),
+            "display": .bool(true),
+            "content": .string(settledBody),
+            "timestamp": .number(1797702422570)
+        ]))
+        let ctx3 = PiMessage(raw: .object([
+            "role": .string("user"),
+            "content": .string("ok"),
+            "timestamp": .number(1797719831657)
+        ]))
+        let ctx4 = PiMessage(raw: .object([
+            "role": .string("assistant"),
+            "content": .array([.object(["type": .string("text"), "text": .string("好的。")])]),
+            "timestamp": .number(1797719834768)
+        ]))
+
+        let merged = TranscriptHistory.messages(
+            entries: [entry1, entry2, entry3, entry4],
+            leafId: "e4",
+            context: [ctx1, ctx2, ctx3, ctx4]
+        )
+
+        XCTAssertEqual(merged.count, 4, "Custom messages must deduplicate in place instead of appending to the bottom")
+        XCTAssertEqual(merged.map(\.role), ["custom", "custom", "user", "assistant"])
+        XCTAssertEqual(merged.last?.textContent, "好的。")
+    }
 }

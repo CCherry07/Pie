@@ -295,7 +295,7 @@ struct ToolActionRow: View {
 
     private var familyIcon: String {
         if let icon = family?.systemImage { return icon }
-        if isSubagentCall { return "agent" }
+        if isSubagentCall { return "user-multiple" }
         return "wrench-01"
     }
 

@@ -519,7 +519,7 @@ struct InspectorTabBar: View {
         case .changes: return "edit-02"
         case .context: return "chart-01"
         case .sidecar: return "message-multiple-01"
-        case .subagent: return "agent"
+        case .subagent: return "user-multiple"
         case .file: return "note-01"
         case .diff: return "edit-02"
         case .tool(let itemId):
