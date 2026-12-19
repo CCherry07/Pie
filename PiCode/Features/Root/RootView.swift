@@ -156,7 +156,10 @@ struct RootView: View {
         }
         .onChange(of: state.pendingNewProjectPath) { _, path in
             guard let path else { return }
-            sheet = .newProject(path)
+            state.pendingNewProjectPath = nil
+            if state.harnesses.usableHarnesses.count > 1 {
+                sheet = .newProject(path)
+            }
         }
         .overlay(alignment: .bottom) { toast }
         .overlay(alignment: .top) { errorBanner.padding(.top, WindowChromeMetrics.titlebarHeight) }

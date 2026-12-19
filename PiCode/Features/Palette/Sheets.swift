@@ -251,7 +251,9 @@ struct ProjectSettingsSheet: View {
                 var settings = state.projectSettings(for: project)
                 settings.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
                 settings.directory = directory.trimmingCharacters(in: .whitespacesAndNewlines)
-                settings.systemPrompt = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                if selectedDescriptor.capabilities.contains(.cliSystemPromptAppend) {
+                    settings.systemPrompt = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
                 settings.harness = harnessID
                 settings.providerID = provider.isEmpty ? nil : provider
                 settings.modelID = model.isEmpty ? nil : model
@@ -279,7 +281,7 @@ struct ProjectSettingsSheet: View {
                     }
                 }
 
-                if !state.harnesses.usableHarnesses.isEmpty {
+                if state.harnesses.usableHarnesses.count > 1 {
                     field("Harness", caption: "Agent runtime new chats in this project use.") {
                         Dropdown(
                             selection: $harnessID,
@@ -317,11 +319,31 @@ struct ProjectSettingsSheet: View {
                     }
                 }
 
-                field("System prompt", caption: "Appended to the agent's system prompt for new sessions in this project.") {
-                    TextEditor(text: $systemPrompt)
-                        .font(.system(.body, design: .monospaced))
-                        .frame(minHeight: 110)
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+                if selectedDescriptor.capabilities.contains(.cliSystemPromptAppend) {
+                    field("System prompt", caption: "Appended to the agent's system prompt for new sessions in this project.") {
+                        TextEditor(text: $systemPrompt)
+                            .font(.system(.body, design: .monospaced))
+                            .frame(minHeight: 110)
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+                    }
+                } else {
+                    field("System prompt", caption: "Per-project system prompt flags are not supported by \(selectedDescriptor.displayName). Place instructions in .pi/APPEND_SYSTEM.md inside the project folder.") {
+                        HStack(spacing: 8) {
+                            Text(verbatim: ".pi/APPEND_SYSTEM.md")
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                            if FileManager.default.fileExists(atPath: appendSystemPromptFile.path) {
+                                Button("Reveal in Finder") {
+                                    WorkspaceLauncher.reveal(appendSystemPromptFile.path)
+                                }
+                                .buttonStyle(.settingsPill)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+                    }
                 }
             }
             .onAppear {
@@ -334,6 +356,16 @@ struct ProjectSettingsSheet: View {
                 model = settings.modelID ?? ""
             }
         }
+    }
+
+    private var selectedDescriptor: HarnessDescriptor {
+        state.harnesses.descriptor(for: harnessID)
+    }
+
+    private var appendSystemPromptFile: URL {
+        URL(fileURLWithPath: project.launchDirectory)
+            .appendingPathComponent(".pi", isDirectory: true)
+            .appendingPathComponent("APPEND_SYSTEM.md")
     }
 
     private var providerOptions: [String] {

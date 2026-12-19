@@ -9148,6 +9148,109 @@
           }
         }
       }
+    },
+    "%@ runtime": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 运行时"
+          }
+        }
+      }
+    },
+    "%@ — right-click to open Pi settings": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ — 右键打开 Pi 设置"
+          }
+        }
+      }
+    },
+    "API credentials": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API 凭证"
+          }
+        }
+      }
+    },
+    "Install using a package manager or inspect the install log.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用包管理器安装，或查看安装日志。"
+          }
+        }
+      }
+    },
+    "Managed outside PiCode. In-app updates are disabled.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由外部环境管理，已禁用应用内更新。"
+          }
+        }
+      }
+    },
+    "No harness with a PiCode adapter is installed yet. Install one in Settings → Pi.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未安装带 PiCode 适配器的运行时。请前往“设置 → Pi”安装。"
+          }
+        }
+      }
+    },
+    "Per-project system prompt flags are not supported by %@. Place instructions in .pi/APPEND_SYSTEM.md inside the project folder.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 不支持通过启动参数追加项目级系统提示词。请在项目目录的 .pi/APPEND_SYSTEM.md 中放置附加说明。"
+          }
+        }
+      }
+    },
+    "Pi": {
+      "shouldTranslate": false
+    },
+    "Pi Settings…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pi 设置…"
+          }
+        }
+      }
+    },
+    "Setup Help": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装帮助"
+          }
+        }
+      }
+    },
+    "Stored in auth.json inside Pi's agent folder.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存在 Pi 智能体目录的 auth.json 中。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

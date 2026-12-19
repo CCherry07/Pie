@@ -76,10 +76,12 @@ struct ComposerModelPicker: View {
     private var rootList: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                pickerRow(title: "Harness",
-                          value: controller.harness.displayName,
-                          systemImage: "package") {
-                    navigate(to: .harness)
+                if state.harnesses.usableHarnesses.count > 1 {
+                    pickerRow(title: "Harness",
+                              value: controller.harness.displayName,
+                              systemImage: "package") {
+                        navigate(to: .harness)
+                    }
                 }
 
                 pickerRow(title: "Provider",

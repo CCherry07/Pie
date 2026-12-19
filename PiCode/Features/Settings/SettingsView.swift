@@ -84,11 +84,10 @@ struct SettingsView: View {
             Group {
                 switch state.settingsTab {
                 case .general: GeneralSettings(state: state)
-                case .harnesses: HarnessesSettingsView(state: state)
-                case .providers: ProvidersSettingsView(state: state)
                 case .composer: ComposerSettings(state: state)
-                case .sessions: SessionSettings(state: state)
                 case .pi: PiSettingsTab(state: state)
+                case .providers: ProvidersSettingsView(state: state)
+                case .sessions: SessionSettings(state: state)
                 }
             }
             .scrollContentBackground(.hidden)
@@ -108,7 +107,9 @@ struct SettingsView: View {
             Text(state.settingsTab.title)
                 .font(.system(size: 30, weight: .semibold))
             Spacer(minLength: 12)
-            if state.settingsTab == .harnesses { UpdateAllHarnessesButton(state: state) }
+            if state.settingsTab == .pi && state.harnesses.descriptors.count > 1 {
+                UpdateAllHarnessesButton(state: state)
+            }
         }
         .padding(.horizontal, 40)
         .frame(height: SettingsMetrics.headerHeight)
@@ -135,11 +136,10 @@ struct SettingsView: View {
 /// instead of dropping the user on General.
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
-    case harnesses
-    case providers
     case composer
-    case sessions
     case pi
+    case providers
+    case sessions
 
     var id: String { rawValue }
 
@@ -160,30 +160,28 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var group: Group {
         switch self {
         case .general, .composer: return .personal
-        case .harnesses, .providers: return .integrations
-        case .sessions, .pi: return .coding
+        case .pi, .providers: return .integrations
+        case .sessions: return .coding
         }
     }
 
     var title: String {
         switch self {
         case .general: return L10n.string("General")
-        case .harnesses: return L10n.string("Harnesses")
-        case .providers: return L10n.string("Providers")
         case .composer: return L10n.string("Composer")
+        case .pi: return L10n.string("Pi")
+        case .providers: return L10n.string("Providers")
         case .sessions: return L10n.string("Sessions")
-        case .pi: return L10n.string("Diagnostics")
         }
     }
 
     var systemImage: String {
         switch self {
         case .general: return "settings-02"
-        case .harnesses: return "package"
-        case .providers: return "key-01"
         case .composer: return "edit-02"
+        case .pi: return "package"
+        case .providers: return "key-01"
         case .sessions: return "message-multiple-01"
-        case .pi: return "stethoscope"
         }
     }
 }
@@ -404,28 +402,34 @@ struct PiSettingsTab: View {
     @Bindable var state: AppState
 
     @State private var showsPayloadLog = false
+    @State private var logHarness: HarnessID?
+
+    private var descriptors: [HarnessDescriptor] {
+        state.harnesses.descriptors
+    }
+
+    private var isSingleRuntime: Bool {
+        descriptors.count <= 1
+    }
 
     var body: some View {
         SettingsPage {
-            SettingsSection("\(state.activeHarness.displayName) installation") {
-                if let installation = state.installation {
-                    SettingsRow("Version") {
-                        Text(installation.version).foregroundStyle(.secondary)
-                    }
-                    SettingsRow("Path", verbatimDetail: installation.displayPath)
-                } else {
-                    SettingsRow("Not found", verbatimDetail: state.discoveryDetail ?? L10n.string("No harness was found yet.")) {
-                        Button("Search Again") { Task { await state.retryDiscovery() } }
-                            .buttonStyle(.settingsPill)
+            if isSingleRuntime, let descriptor = descriptors.first {
+                runtimeSection(descriptor, multiRuntime: false)
+
+                SettingsSection("API credentials", caption: "Stored in auth.json inside Pi's agent folder.") {
+                    SettingsBlock {
+                        HarnessAPISettingsView(state: state, descriptor: descriptor)
                     }
                 }
-                SettingsRow("Version check") {
-                    Button("Check \(state.activeHarness.displayName) Version") { state.run(.checkForPiUpdates) }
-                        .buttonStyle(.settingsPill)
-                }
-                SettingsRow("Setup instructions") {
-                    Button("Show") { state.run(.showPiSetup) }
-                        .buttonStyle(.settingsPill)
+            } else {
+                Text("Installed harnesses run coding sessions and keep their own API and account configuration.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, -14)
+
+                ForEach(descriptors) { descriptor in
+                    runtimeSection(descriptor, multiRuntime: true)
                 }
             }
 
@@ -473,9 +477,222 @@ struct PiSettingsTab: View {
                 }
             }
         }
+        .task { await state.checkHarnessUpdates() }
         .sheet(isPresented: $showsPayloadLog) {
             PayloadLogView()
         }
+        .sheet(item: $logHarness) { id in
+            InstallLogSheet(state: state, harnessID: id) { logHarness = nil }
+        }
+    }
+
+    @ViewBuilder
+    private func runtimeSection(_ descriptor: HarnessDescriptor, multiRuntime: Bool) -> some View {
+        let sectionTitle = multiRuntime ? descriptor.displayName : L10n.string("\(descriptor.displayName) runtime")
+        SettingsSection(verbatim: sectionTitle) {
+            let installation = state.harnesses.installation(for: descriptor.id)
+            let isDefault = state.preferences.defaultHarnessID == descriptor.id
+            let note = descriptor.localizedSupportNote.flatMap { descriptor.isBuiltIn ? nil : $0 }
+
+            if multiRuntime {
+                SettingsRow(
+                    verbatim: descriptor.displayName,
+                    verbatimDetail: [descriptor.localizedTagline, note].compactMap { $0 }.joined(separator: "\n")
+                ) {
+                    HStack(spacing: 6) {
+                        if descriptor.isBuiltIn { badge("Built-in") }
+                        if isDefault && descriptor.hasAdapter { badge("Default") }
+                        if !descriptor.hasAdapter { badge("Adapter planned") }
+                        if installation != nil {
+                            Text("Installed")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.green)
+                        } else {
+                            Text("Not installed")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            if let installation {
+                SettingsRow(
+                    "Version",
+                    detail: installation.supportsInAppUpdate ? nil : "Managed outside PiCode. In-app updates are disabled."
+                ) {
+                    HStack(spacing: 8) {
+                        installSourceBadge(installation.installSource)
+                        if installation.supportsInAppUpdate {
+                            updateStatus(for: descriptor.id)
+                        }
+                        Text(installation.version).foregroundStyle(.secondary)
+                        if installation.supportsInAppUpdate,
+                           case .available = state.harnessUpdates.status(for: descriptor.id) {
+                            let isUpdating = state.updatingHarnesses.contains(descriptor.id) || state.installs.isInstalling(descriptor.id)
+                            let updateLabel: LocalizedStringKey = isUpdating ? "Updating…" : "Update"
+                            Button(updateLabel) {
+                                Task { await state.updateHarness(descriptor) }
+                            }
+                            .buttonStyle(.settingsPillProminent)
+                            .disabled(isUpdating)
+                        }
+                    }
+                }
+
+                SettingsRow("Path", verbatimDetail: pathDetail(for: installation)) {
+                    Button("Reveal") { WorkspaceLauncher.reveal(installation.resolvedExecutableURL.path) }
+                        .buttonStyle(.settingsPill)
+                }
+            } else {
+                SettingsRow(
+                    "Not found",
+                    verbatimDetail: state.harnesses.missingDetail[descriptor.id]
+                        ?? state.discoveryDetail
+                        ?? L10n.string("No harness was found yet.")
+                ) {
+                    Button("Search Again") {
+                        Task {
+                            await state.retryDiscovery()
+                            await state.checkHarnessUpdates()
+                        }
+                    }
+                    .buttonStyle(.settingsPill)
+                }
+
+                if !descriptor.installMethods.isEmpty {
+                    SettingsRow("Install", detail: "Install using a package manager or inspect the install log.") {
+                        HStack(spacing: 8) {
+                            ForEach(descriptor.installMethods) { method in
+                                Button("Install with \(method.label)") {
+                                    install(descriptor, method: method)
+                                }
+                                .buttonStyle(.settingsPillProminent)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if multiRuntime || installation != nil || state.installs.run(for: descriptor.id) != nil || descriptor.isBuiltIn {
+                SettingsRow("Actions") {
+                    HStack(spacing: 8) {
+                        if multiRuntime {
+                            if descriptor.hasAdapter {
+                                let defaultLabel: LocalizedStringKey = isDefault ? "Default Harness" : "Set as Default"
+                                Button(defaultLabel) {
+                                    state.preferences.defaultHarnessID = descriptor.id
+                                    state.preferences.persist()
+                                }
+                                .buttonStyle(.settingsPill)
+                                .disabled(isDefault)
+                            } else {
+                                Text("Session adapter not implemented")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if installation != nil {
+                            Button("Check Again") {
+                                Task {
+                                    await state.harnesses.refresh(descriptor.id)
+                                    state.synchronizeProviders()
+                                    await state.checkHarnessUpdates()
+                                }
+                            }
+                            .buttonStyle(.settingsPill)
+                        }
+
+                        if state.installs.run(for: descriptor.id) != nil {
+                            Button("View Log") { logHarness = descriptor.id }
+                                .buttonStyle(.settingsPill)
+                        }
+
+                        if descriptor.isBuiltIn {
+                            Button("Setup Help") { state.run(.showPiSetup) }
+                                .buttonStyle(.settingsPill)
+                        }
+                    }
+                }
+            }
+
+            if multiRuntime {
+                SettingsBlock {
+                    HarnessAPISettingsView(state: state, descriptor: descriptor)
+                }
+            }
+        }
+    }
+
+    private func pathDetail(for installation: HarnessInstallation) -> String {
+        if installation.resolvedExecutableURL.path != installation.executableURL.path {
+            return "\(installation.displayPath) → \(installation.resolvedExecutableURL.path.abbreviatingHomeDirectory)"
+        }
+        return installation.displayPath
+    }
+
+    @ViewBuilder
+    private func installSourceBadge(_ source: HarnessInstallation.InstallSource) -> some View {
+        switch source {
+        case .localBinary:
+            badge("Local install")
+        case .npm:
+            badge(verbatim: "npm")
+        case .bun:
+            badge(verbatim: "bun")
+        }
+    }
+
+    @ViewBuilder
+    private func updateStatus(for id: HarnessID) -> some View {
+        switch state.harnessUpdates.status(for: id) {
+        case .checking:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                Text("Checking for updates…").foregroundStyle(.secondary)
+            }
+            .font(.caption)
+        case .available(let latest):
+            Text("Update available: \(latest)")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.orange)
+        case .upToDate:
+            Text("Up to date").font(.caption).foregroundStyle(.secondary)
+        case .localInstall:
+            Text("Local install").font(.caption).foregroundStyle(.secondary)
+        case .unknown, nil:
+            EmptyView()
+        }
+    }
+
+    private func install(_ descriptor: HarnessDescriptor, method: HarnessInstallMethod) {
+        logHarness = descriptor.id
+        Task {
+            _ = await state.installs.install(descriptor, using: method)
+            await state.harnesses.refresh(descriptor.id)
+            state.synchronizeProviders()
+            if case .needsPi = state.phase, !state.harnesses.usableHarnesses.isEmpty {
+                await state.launch()
+            }
+            await state.checkHarnessUpdates()
+        }
+    }
+
+    private func badge(_ text: LocalizedStringKey) -> some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(.quaternary, in: Capsule())
+    }
+
+    private func badge(verbatim text: String) -> some View {
+        Text(verbatim: text)
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(.quaternary, in: Capsule())
     }
 
     private var configFiles: [URL] {

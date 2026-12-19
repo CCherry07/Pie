@@ -47,7 +47,7 @@ struct NewProjectSheet: View {
 
                 Section("Harness") {
                     if state.harnesses.usableHarnesses.isEmpty {
-                        Text("No harness with a PiCode adapter is installed yet. Install one in Settings → Harnesses.")
+                        Text("No harness with a PiCode adapter is installed yet. Install one in Settings → Pi.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {

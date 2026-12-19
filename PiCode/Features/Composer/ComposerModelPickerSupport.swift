@@ -30,7 +30,8 @@ enum ComposerModelPickerLayout {
 
         switch level {
         case .root:
-            height = reasoningCount > 0 ? 202 : 174
+            let harnessRowHeight: CGFloat = harnessCount > 1 ? 34 : 0
+            height = (reasoningCount > 0 ? 168 : 140) + harnessRowHeight
         case .harness:
             // Header + rows (which carry subtitles) + the explanatory footer.
             height = 44 + CGFloat(max(harnessCount, 1)) * 47 + 68

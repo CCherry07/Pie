@@ -1017,7 +1017,8 @@ final class AppState {
     }
 
     /// Register a folder supplied without the picker (for example, a Finder
-    /// drop), then ask for the harness/provider/model before the first chat.
+    /// drop). With a single usable runtime, open a new session right away; when
+    /// multiple runtimes are installed, ask which harness/provider/model to use.
     func addProject(path: String) async {
         let canonical = CanonicalPath.of(path)
         await refreshIndex()
@@ -1037,9 +1038,14 @@ final class AppState {
             projects.insert(placeholder, at: 0)
         }
         selectProject(canonical)
-        // A brand-new project asks which harness, provider, and model its chats
-        // should use before the first session starts.
-        pendingNewProjectPath = canonical
+        if harnesses.usableHarnesses.count > 1 {
+            // Multiple runtimes: ask which harness, provider, and model its chats
+            // should use before the first session starts.
+            pendingNewProjectPath = canonical
+        } else {
+            pendingNewProjectPath = nil
+            await startNewSession(projectPath: canonical)
+        }
     }
 
     /// Applies the harness/provider/model chosen for a new project and starts its
