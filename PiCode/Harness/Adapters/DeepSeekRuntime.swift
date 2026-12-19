@@ -18,7 +18,7 @@
 
 import Foundation
 
-final class DeepSeekRuntime: BufferedAgentRuntime {
+final class DeepSeekRuntime: BufferedAgentRuntime, @unchecked Sendable {
     private var process: PiProcess?
     private var requestCounter = 0
     private var pending: [Int: CheckedContinuation<JSONValue, Error>] = [:]

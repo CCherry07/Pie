@@ -14,8 +14,8 @@
 import AppKit
 import SwiftUI
 
-struct SyntaxLanguage: Hashable {
-    enum Family: String {
+struct SyntaxLanguage: Hashable, Sendable {
+    enum Family: String, Sendable {
         case swift, cLike, javascript, python, ruby, shell, json, yaml, toml, markup, css, sql, markdown, diff, plain
     }
 

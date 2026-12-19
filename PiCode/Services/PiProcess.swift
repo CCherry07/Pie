@@ -34,7 +34,7 @@ final class PiProcess: @unchecked Sendable {
 
     /// Delivered on `callbackQueue` (a private serial queue), never on the main
     /// thread. Owners hop to the main actor themselves.
-    var onEvent: ((Event) -> Void)?
+    var onEvent: (@Sendable (Event) -> Void)?
 
     private let configuration: Configuration
     private let callbackQueue = DispatchQueue(label: "dev.picode.pi-process.callbacks")

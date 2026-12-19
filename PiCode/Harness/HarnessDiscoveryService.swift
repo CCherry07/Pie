@@ -11,6 +11,7 @@
 //
 
 import Foundation
+import Synchronization
 
 enum HarnessDiscoveryResult: Equatable {
     case found(HarnessInstallation)
@@ -209,19 +210,21 @@ struct HarnessDiscoveryService {
                 process.standardError = errPipe
                 process.standardInput = FileHandle.nullDevice
 
-                var stdout = Data()
-                var stderr = Data()
+                let stdout = Mutex(Data())
+                let stderr = Mutex(Data())
                 let group = DispatchGroup()
                 // Readers match the waiting thread's QoS; a lower class here
                 // would cause a priority inversion on `group.wait`.
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
-                    stdout = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
+                    let data = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
+                    stdout.withLock { $0 = data }
                     group.leave()
                 }
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
-                    stderr = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
+                    let data = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
+                    stderr.withLock { $0 = data }
                     group.leave()
                 }
 
@@ -231,13 +234,16 @@ struct HarnessDiscoveryService {
                     process.waitUntilExit()
                     exitCode = process.terminationStatus
                 } catch {
-                    stderr.append(Data(error.localizedDescription.utf8))
+                    let message = Data(error.localizedDescription.utf8)
+                    stderr.withLock { $0.append(message) }
                 }
                 _ = group.wait(timeout: .now() + 5)
 
+                let outData = stdout.withLock { $0 }
+                let errData = stderr.withLock { $0 }
                 continuation.resume(returning: CommandResult(
-                    stdout: String(data: stdout, encoding: .utf8) ?? "",
-                    stderr: String(data: stderr, encoding: .utf8) ?? "",
+                    stdout: String(data: outData, encoding: .utf8) ?? "",
+                    stderr: String(data: errData, encoding: .utf8) ?? "",
                     exitCode: exitCode
                 ))
             }

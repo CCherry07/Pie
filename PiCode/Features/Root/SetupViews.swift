@@ -66,9 +66,8 @@ struct BuildPromptHero: View {
 
     private var title: Text {
         guard let projectName else { return Text("What should we build?") }
-        return Text("What should we build in ")
-            + Text(projectName).underline(true, pattern: .dot, color: .secondary)
-            + Text("?")
+        let styledProject = Text(verbatim: projectName).underline(true, pattern: .dot, color: .secondary)
+        return Text("What should we build in \(styledProject)?")
     }
 }
 

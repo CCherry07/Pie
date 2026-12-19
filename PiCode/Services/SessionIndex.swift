@@ -205,7 +205,7 @@ struct SessionIndex: @unchecked Sendable {
                     cwd = value.string("cwd")
                     parentSession = value.string("parentSession")
                     if let iso = value.string("timestamp"),
-                       let date = ISO8601DateFormatter.piCode.date(from: iso) {
+                       let date = PiCodeISO8601.date(from: iso) {
                         createdAt = date
                     }
                 }

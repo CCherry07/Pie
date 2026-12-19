@@ -14,7 +14,7 @@
 import Foundation
 import SwiftUI
 
-enum MarkdownBlock: Equatable, Identifiable {
+enum MarkdownBlock: Equatable, Identifiable, Sendable {
     case heading(level: Int, text: String)
     case paragraph(String)
     case bulletList([MarkdownListItem])
@@ -42,7 +42,7 @@ enum MarkdownBlock: Equatable, Identifiable {
     }
 }
 
-struct MarkdownListItem: Equatable, Identifiable {
+struct MarkdownListItem: Equatable, Identifiable, Sendable {
     var id: String { "\(depth)-\(marker)-\(text)" }
     var depth: Int
     var marker: String

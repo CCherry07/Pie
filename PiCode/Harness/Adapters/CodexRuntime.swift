@@ -13,7 +13,7 @@
 
 import Foundation
 
-final class CodexRuntime: BufferedAgentRuntime {
+final class CodexRuntime: BufferedAgentRuntime, @unchecked Sendable {
     private var process: PiProcess?
     private var threadId: String?
     private var turnText = ""

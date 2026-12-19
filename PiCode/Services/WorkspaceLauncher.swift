@@ -93,6 +93,7 @@ enum WorkspaceLauncher {
         NSWorkspace.shared.open(url)
     }
 
+    @MainActor
     static func chooseDirectory(prompt: String = "Choose a project folder") -> String? {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -104,6 +105,7 @@ enum WorkspaceLauncher {
         return panel.runModal() == .OK ? panel.url?.path : nil
     }
 
+    @MainActor
     static func chooseSaveLocation(suggestedName: String, allowedType: String? = nil) -> String? {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = suggestedName

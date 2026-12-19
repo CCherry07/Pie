@@ -352,10 +352,8 @@ final class AppState {
     /// window, and it is cleared the moment the app comes back to the front — the
     /// badge is a nudge, not an inbox.
     private(set) var completionBadgeCount = 0
-    /// The observer token is torn down from `deinit`, which is not actor-isolated,
-    /// so the storage is marked unsafe rather than isolated. The token itself is
-    /// immutable once set in `init` and only removed once, from `deinit`.
-    nonisolated(unsafe) private var activationObserver: NSObjectProtocol?
+    /// Held for the lifetime of `AppState` to clear the dock badge on activation.
+    @ObservationIgnored private var activationObserver: NSObjectProtocol?
 
     /// Incremented whenever a menu command should reach the focused view.
     private(set) var commandTick = 0

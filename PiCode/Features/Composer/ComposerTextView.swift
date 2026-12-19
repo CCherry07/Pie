@@ -73,6 +73,7 @@ struct ComposerTextView: NSViewRepresentable {
     var onMoveSuggestion: (Int) -> Void
     var onAcceptSuggestion: () -> Void
 
+    @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         /// Command-Return does not reach a text view as a newline command at all
         /// — measured, it arrives as `noop:`, a selector AppKit does not declare

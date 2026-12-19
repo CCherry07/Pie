@@ -14,7 +14,7 @@
 
 import Foundation
 
-final class ClaudeCodeRuntime: BufferedAgentRuntime {
+final class ClaudeCodeRuntime: BufferedAgentRuntime, @unchecked Sendable {
     private var process: PiProcess?
     private var sessionIdentifier: String?
     private var sawStreamEventsThisTurn = false

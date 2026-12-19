@@ -176,7 +176,7 @@ enum DebugRenderBench {
             // pending SwiftUI transactions (state set by geometry callbacks),
             // layout, and display.
             let t1 = CACurrentMediaTime()
-            RunLoop.main.run(mode: .default, before: Date())
+            drainMainRunLoopOnce()
             let t2 = CACurrentMediaTime()
             window.layoutIfNeeded()
             let t3 = CACurrentMediaTime()
@@ -239,6 +239,10 @@ enum DebugRenderBench {
         }
         try? log.joined(separator: "\n").write(toFile: "\(prefix).txt", atomically: true, encoding: .utf8)
         NSApp.terminate(nil)
+    }
+
+    private static func drainMainRunLoopOnce() {
+        RunLoop.main.run(mode: .default, before: Date())
     }
 
     private static func kind(of row: TranscriptRow) -> String {

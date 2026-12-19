@@ -162,7 +162,7 @@ final class SessionCatalogDatabase: @unchecked Sendable {
     // MARK: - Saving
 
     private func saveLocked(_ projects: [ProjectGroup]) {
-        guard let database else { return }
+        guard database != nil else { return }
         execute("BEGIN IMMEDIATE;")
         execute("DELETE FROM sessions;")
         execute("DELETE FROM projects;")

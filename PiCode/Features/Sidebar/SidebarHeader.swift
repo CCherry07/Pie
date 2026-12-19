@@ -48,15 +48,15 @@ struct SidebarHeader: View {
         } label: {
             // One `Text`, because a borderless menu snapshots its label and lays
             // an `HStack`'s parts out in its own order.
-            (Text(currentHarness.displayName)
+            let nameText = Text(verbatim: currentHarness.displayName)
                 .font(.system(size: 17, weight: .semibold))
-                + Text("  ")
-                + Text(hugeIconImage("arrow-down-01"))
+            let chevronText = Text(hugeIconImage("arrow-down-01"))
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(.secondary))
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .contentShape(Rectangle())
+                .foregroundColor(.secondary)
+            Text("\(nameText)  \(chevronText)")
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

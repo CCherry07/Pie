@@ -11,7 +11,7 @@ import SwiftUI
 /// `TranscriptResponseFooter` does. Hover is one shared observable, so a row
 /// that read it would be invalidated (content and all) every time the pointer
 /// crossed any turn; reading it in the footer keeps that to a line of buttons.
-struct ConversationMessageRow: View, Equatable {
+struct ConversationMessageRow: View, @MainActor Equatable {
     var row: TranscriptRow
     var response: TranscriptResponseMetadata?
     var controller: PiSessionController

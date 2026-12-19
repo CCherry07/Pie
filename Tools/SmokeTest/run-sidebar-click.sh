@@ -99,7 +99,7 @@ fi
 echo
 echo "== click a real row, and measure the pills =="
 SDK="$(xcrun --show-sdk-path --sdk macosx)"
-swiftc -sdk "$SDK" -target "$(uname -m)-apple-macos14.0" -swift-version 5 \
+swiftc -sdk "$SDK" -target "$(uname -m)-apple-macos27.0" -swift-version 6 \
     "$WORK/SidebarStyle.swift" "$ROOT/Tools/SmokeTest/WindowPixels.swift" \
     "$ROOT/Tools/SmokeTest/SidebarClickTest.swift" \
     -o "$WORK/sidebar-click" 2>&1 | grep -v "deprecated in macOS 14" || true

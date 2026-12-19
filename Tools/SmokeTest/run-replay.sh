@@ -20,7 +20,7 @@ SOURCES=$(find "$APP/Models" "$APP/Services" "$APP/Shared" -name '*.swift')
 
 # `TranscriptRows.swift` is the folding rule, and is Foundation-only on purpose:
 # it compiles here so its checks run against every session on disk.
-swiftc -Onone -g -sdk "$SDK" -target arm64-apple-macos14.0 -swift-version 5 \
+swiftc -Onone -g -sdk "$SDK" -target "$(uname -m)-apple-macos27.0" -swift-version 6 \
   -o "$OUT/picode-replay" \
   Tools/SmokeTest/SessionReplayTest.swift \
   "$APP/Features/Session/TranscriptBuilder.swift" \

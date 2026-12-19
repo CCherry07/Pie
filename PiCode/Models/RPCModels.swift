@@ -189,7 +189,7 @@ struct PiMessage: Equatable {
         if let millis = raw.double("timestamp") {
             timestamp = Date(timeIntervalSince1970: millis / 1000)
         } else if let iso = raw.string("timestamp") {
-            timestamp = ISO8601DateFormatter.piCode.date(from: iso)
+            timestamp = PiCodeISO8601.date(from: iso)
         }
 
         provider = raw.string("provider")
@@ -562,7 +562,7 @@ struct PiSessionEntry: Identifiable, Equatable {
         type = json.string("type") ?? "unknown"
         raw = json
         if let iso = json.string("timestamp") {
-            timestamp = ISO8601DateFormatter.piCode.date(from: iso)
+            timestamp = PiCodeISO8601.date(from: iso)
         }
         if let messageJSON = json.object("message") { message = PiMessage(raw: messageJSON) }
         summary = json.string("summary")
@@ -647,7 +647,7 @@ struct PiTreeNode: Identifiable, Equatable {
         children = json.array("children")?.map(PiTreeNode.init(json:)) ?? []
         label = json.string("label")
         if let iso = json.string("labelTimestamp") {
-            labelTimestamp = ISO8601DateFormatter.piCode.date(from: iso)
+            labelTimestamp = PiCodeISO8601.date(from: iso)
         }
     }
 
@@ -812,12 +812,13 @@ struct ExtensionCompatibilityNotice: Identifiable, Equatable {
 
 // MARK: - Date helpers
 
-extension ISO8601DateFormatter {
-    static let piCode: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
+enum PiCodeISO8601 {
+    private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let wholeSeconds = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
+    static func date(from string: String) -> Date? {
+        (try? fractional.parse(string)) ?? (try? wholeSeconds.parse(string))
+    }
 }
 
 extension String {

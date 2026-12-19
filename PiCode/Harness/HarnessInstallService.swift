@@ -9,6 +9,7 @@
 
 import Foundation
 import Observation
+import Synchronization
 
 @Observable
 @MainActor
@@ -117,32 +118,33 @@ final class HarnessInstallService {
             process.standardError = pipe
             process.standardInput = FileHandle.nullDevice
 
-            var buffer = Data()
-            let lock = NSLock()
+            let buffer = Mutex(Data())
 
             pipe.fileHandleForReading.readabilityHandler = { handle in
                 let data = handle.availableData
                 guard !data.isEmpty else { return }
-                lock.lock()
-                buffer.append(data)
-                var lines: [String] = []
-                while let range = buffer.range(of: Data([0x0A])) {
-                    let lineData = buffer.subdata(in: buffer.startIndex..<range.lowerBound)
-                    buffer.removeSubrange(buffer.startIndex...range.lowerBound)
-                    if let line = String(data: lineData, encoding: .utf8) {
-                        lines.append(line)
+                let lines = buffer.withLock { dataBuffer -> [String] in
+                    dataBuffer.append(data)
+                    var extracted: [String] = []
+                    while let range = dataBuffer.range(of: Data([0x0A])) {
+                        let lineData = dataBuffer.subdata(in: dataBuffer.startIndex..<range.lowerBound)
+                        dataBuffer.removeSubrange(dataBuffer.startIndex...range.lowerBound)
+                        if let line = String(data: lineData, encoding: .utf8) {
+                            extracted.append(line)
+                        }
                     }
+                    return extracted
                 }
-                lock.unlock()
                 for line in lines { onLine(line) }
             }
 
             process.terminationHandler = { process in
                 pipe.fileHandleForReading.readabilityHandler = nil
-                lock.lock()
-                let remaining = buffer
-                buffer.removeAll()
-                lock.unlock()
+                let remaining = buffer.withLock { dataBuffer -> Data in
+                    let copy = dataBuffer
+                    dataBuffer.removeAll()
+                    return copy
+                }
                 if !remaining.isEmpty, let line = String(data: remaining, encoding: .utf8) {
                     onLine(line)
                 }

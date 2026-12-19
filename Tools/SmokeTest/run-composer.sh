@@ -146,7 +146,7 @@ struct PreferencesStore {
 SWIFT
 
 SDK="$(xcrun --show-sdk-path --sdk macosx)"
-swiftc -sdk "$SDK" -target "$(uname -m)-apple-macos14.0" -swift-version 5 \
+swiftc -sdk "$SDK" -target "$(uname -m)-apple-macos27.0" -swift-version 6 \
     "$ROOT/PiCode/Shared/UI/Typography.swift" \
     "$WORK/SendKeyStub.swift" "$WORK/ComposerMetrics.swift" \
     "$ROOT/PiCode/Features/Composer/ComposerTextView.swift" \

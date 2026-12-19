@@ -49,3 +49,5 @@ final class RenderCache<Value> {
         return value
     }
 }
+
+extension RenderCache: @unchecked Sendable where Value: Sendable {}

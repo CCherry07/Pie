@@ -102,7 +102,7 @@ enum HarnessSessionIndex {
             id: "\(harness.rawValue):\(id)", sessionId: id, filePath: url.path,
             name: records.last(where: { $0.string("type") == "custom-title" })?.string("customTitle"),
             cwd: cwd,
-            createdAt: header.string("timestamp").flatMap { ISO8601DateFormatter.piCode.date(from: $0) } ?? modified,
+            createdAt: header.string("timestamp").flatMap { PiCodeISO8601.date(from: $0) } ?? modified,
             updatedAt: modified, messageCount: messages.count,
             firstUserMessage: messages.first(where: \.isUser)?.textContent,
             parentSession: nil, harnessID: harness

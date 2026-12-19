@@ -68,7 +68,7 @@ private struct InlineCodePillRenderer: TextRenderer {
     }
 }
 
-@available(macOS 15.0, *)
+@MainActor
 private extension MarkdownInline {
     static let roundedCodeCache = RenderCache<Text>(totalCostLimit: 2_000_000)
 
@@ -91,7 +91,7 @@ private extension MarkdownInline {
             var content = AttributedString(attributed[run.range])
             if isCode {
                 if !pending.characters.isEmpty {
-                    result = result + Text(pending)
+                    result = Text("\(result)\(Text(pending))")
                     pending = AttributedString()
                 }
                 content.backgroundColor = nil
@@ -100,13 +100,13 @@ private extension MarkdownInline {
                 var pad = AttributedString("\u{2004}")
                 pad.font = Typography.body
                 content = pad + content + pad
-                result = result + Text(content).customAttribute(InlineCodeTextAttribute())
+                result = Text("\(result)\(Text(content).customAttribute(InlineCodeTextAttribute()))")
             } else {
                 pending.append(content)
             }
         }
         if !pending.characters.isEmpty {
-            result = result + Text(pending)
+            result = Text("\(result)\(Text(pending))")
         }
         return result
     }

@@ -22,7 +22,7 @@ mkdir -p "$OUT"
 # shellcheck disable=SC2046
 SOURCES=$(find "$APP/Models" "$APP/Services" "$APP/Shared" -name '*.swift')
 
-swiftc -Onone -g -sdk "$SDK" -target arm64-apple-macos14.0 -swift-version 5 \
+swiftc -Onone -g -sdk "$SDK" -target "$(uname -m)-apple-macos27.0" -swift-version 6 \
   -o "$OUT/picode-smoke" \
   Tools/SmokeTest/RPCSmokeTest.swift $SOURCES
 

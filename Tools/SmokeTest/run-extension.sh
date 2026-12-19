@@ -25,7 +25,7 @@ export PI_CODING_AGENT_DIR="$OUT/agent"
 # shellcheck disable=SC2046
 SOURCES=$(find "$APP/Models" "$APP/Services" "$APP/Shared" -name '*.swift')
 
-swiftc -Onone -g -sdk "$SDK" -target arm64-apple-macos14.0 -swift-version 5 \
+swiftc -Onone -g -sdk "$SDK" -target "$(uname -m)-apple-macos27.0" -swift-version 6 \
   -o "$OUT/picode-extension" \
   Tools/SmokeTest/ExtensionUITest.swift \
   "$APP/Features/Session/PiSessionController.swift" \
