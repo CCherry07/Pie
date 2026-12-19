@@ -52,6 +52,7 @@ struct ConversationView: View {
     /// whether the transcript is short (nothing to scroll) or long (auto-scrolled
     /// while a turn streams).
     var bottomInset: CGFloat = 0
+    var role: SessionPresentationRole = .main
 
     @State var isPinnedToBottom = true
     @State var isOpeningSession = true
@@ -214,10 +215,20 @@ struct ConversationView: View {
                 virtualizer.update(topGap: scrollState.topGap, viewportHeight: scrollState.viewportHeight)
             }
             .onChange(of: state.sessionOpenRevision) { _, _ in
+                guard role == .main else { return }
                 beginOpeningSession(proxy)
             }
             .onChange(of: state.sessionOpenCompletedRevision) { _, _ in
+                guard role == .main else { return }
                 followLatestWhileOpening(proxy)
+            }
+            .onChange(of: state.transcriptScrollRevision) { _, _ in
+                guard role == .main,
+                      let targetID = state.transcriptScrollTargetMessageID,
+                      !targetID.isEmpty else { return }
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    proxy.scrollTo(targetID, anchor: .center)
+                }
             }
             .onDisappear {
                 scrollState.generation = UUID()

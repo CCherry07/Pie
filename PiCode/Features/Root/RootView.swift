@@ -536,6 +536,12 @@ struct RootView: View {
         case .toggleSidebar:
             toggleSidebar()
 
+        case .toggleSidecar:
+            state.toggleSidecar()
+
+        case .askSidecar:
+            state.openSidecar(focusComposer: true)
+
         case .copyTranscript:
             guard let controller else { return }
             state.copyToPasteboard(TranscriptExporter.plainText(controller.items))

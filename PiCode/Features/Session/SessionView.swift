@@ -35,10 +35,18 @@ private struct ComposerTopKey: PreferenceKey {
     }
 }
 
+/// Distinguishes the primary workspace chat from a floating/popped-out Sidecar chat
+/// sharing the same `SessionView` + `ConversationView` + `ComposerView` stack.
+enum SessionPresentationRole: Equatable, Sendable {
+    case main
+    case sidecar
+}
+
 struct SessionView: View {
     @Bindable var state: AppState
     var controller: PiSessionController
     var composerFocusTick: Int
+    var role: SessionPresentationRole = .main
 
     @State private var composerHeight: CGFloat = 0
     @State private var composerTop: CGFloat = 0
@@ -72,7 +80,8 @@ struct SessionView: View {
             }
 
             ConversationView(state: state, controller: controller,
-                             bottomInset: composerHeight + 16)
+                             bottomInset: composerHeight + 16,
+                             role: role)
                 .id(ObjectIdentifier(controller))
                 // Hidden, not removed, while the landing shows and while the
                 // first prompt is in flight: the transcript keeps measuring
@@ -99,7 +108,8 @@ struct SessionView: View {
     /// An empty chat with nothing left to load: the question and the composer
     /// sit together in the middle of the pane until the first prompt is sent.
     private var isLanding: Bool {
-        let waitingForOpen = state.sessionOpeningKey == state.selectedSessionKey
+        let waitingForOpen = role == .main
+            && state.sessionOpeningKey == state.selectedSessionKey
             && state.sessionOpenRevision != state.sessionOpenCompletedRevision
         return controller.items.isEmpty
             && !controller.isLoadingTranscriptHistory
@@ -144,9 +154,18 @@ struct SessionView: View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             if isShowingLanding {
-                BuildPromptHero(projectName: controller.projectName)
-                    .padding(.bottom, 6)
-                    .transition(.opacity.combined(with: .offset(y: -16)))
+                if role == .sidecar {
+                    SidecarPromptHero(
+                        projectName: controller.projectName,
+                        isLinkedToMain: state.isActiveSidecarLinkedToMain
+                    )
+                    .padding(.bottom, 8)
+                    .transition(.opacity.combined(with: .offset(y: -10)))
+                } else {
+                    BuildPromptHero(projectName: controller.projectName)
+                        .padding(.bottom, 6)
+                        .transition(.opacity.combined(with: .offset(y: -16)))
+                }
             }
             ConversationColumn { composerStack }
                 .onPreferenceChange(ComposerHeightKey.self) { composerHeight = $0 }
@@ -197,6 +216,7 @@ struct SessionView: View {
                 state: state,
                 controller: controller,
                 focusTick: composerFocusTick,
+                role: role,
                 tray: hasTrayContent ? AnyView(trayContent) : nil,
                 onOpenContext: { state.openContextInspector() }
             )
@@ -459,5 +479,32 @@ private struct FlyingPromptBubble: View {
         .onAppear {
             withAnimation(animation) { landed = true }
         }
+    }
+}
+
+private struct SidecarPromptHero: View {
+    var projectName: String
+    var isLinkedToMain: Bool
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                HugeIcon(name: "sparkles", size: 15)
+                    .foregroundStyle(.secondary)
+                Text("Sidecar")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.primary)
+            }
+            Text(
+                isLinkedToMain
+                    ? "Explore questions alongside \(projectName) without crowding your main chat."
+                    : "Standalone workspace thread for \(projectName)."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 300)
+        }
+        .padding(.horizontal, 18)
     }
 }

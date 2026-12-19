@@ -64,8 +64,10 @@ final class AppState {
     let terminalSessions = TerminalSessionManager()
     /// Bundle-guarded macOS system notification delivery service.
     let systemNotifications = SystemNotificationService()
-    /// Single-channel scene router for main and standalone Settings windows.
+    /// Single-channel scene router for main, standalone Settings, and popped-out Sidecar windows.
     let sceneRouter: AppSceneRouter
+    /// Persisted per-main-session Sidecar bindings (`mainKey -> SidecarBinding`).
+    let sidecarStore: SidecarSessionStore
     /// Controller key from a notification click received before launch finished.
     private var pendingNotificationControllerKey: String?
     /// Detects and remembers every coding-agent harness on this Mac.
@@ -104,6 +106,8 @@ final class AppState {
     private(set) var isIndexing = false
     private(set) var lastIndexedAt: Date?
     private var controllers: [String: PiSessionController] = [:]
+    /// Per-main-session bound Sidecar controllers, keyed by parent main controller key.
+    private var sidecarControllers: [String: PiSessionController] = [:]
     private var lastAccess: [String: Date] = [:]
     /// Redirects retired controller keys (ephemeral or pre-fork) to their latest key
     /// so clicks on previously delivered notifications still resolve after migration.
@@ -437,9 +441,48 @@ final class AppState {
         return controller.projectName
     }
 
-    /// Text the inspector wants appended to the composer (e.g. an `@path`
-    /// reference). The composer consumes it and clears it.
-    var composerInsertion: String?
+    /// Presentation mode of the floating/popped-out companion Sidecar chat.
+    var sidecarPresentation: SidecarPresentation = .hidden
+    /// Whether the popped-out standalone Sidecar window floats above normal windows.
+    var isSidecarAlwaysOnTop = false
+    /// In-window floating Sidecar panel dimensions (clamped to main window bounds).
+    var sidecarPanelSize: CGSize = CGSize(width: 430, height: 560)
+    /// User drag offset of the in-window floating Sidecar panel from bottom-trailing anchor.
+    var sidecarPanelOffset: CGSize = .zero
+    /// Incremented to focus the Sidecar composer independently from the Main composer.
+    private(set) var sidecarComposerFocusTick = 0
+    /// Target message ID when jumping to a transcript annotation from the global queue.
+    private(set) var transcriptScrollTargetMessageID: String?
+    private(set) var transcriptScrollRevision = 0
+
+    /// Active Sidecar controller bound to the current main session, if already spawned.
+    var activeSidecarController: PiSessionController? {
+        guard let key = selectedSessionKey else { return nil }
+        return sidecarControllers[key]
+    }
+
+    var isActiveSidecarBusy: Bool {
+        activeSidecarController?.hasPendingWork == true
+    }
+
+    var activeSidecarHasAttention: Bool {
+        guard let sidecar = activeSidecarController else { return false }
+        return sidecar.sessionAttention != .none
+    }
+
+    var isActiveSidecarLinkedToMain: Bool {
+        guard let key = selectedSessionKey else { return preferences.sidecarLinkMainContext }
+        return sidecarStore.binding(for: key)?.includeMainContextSummary ?? preferences.sidecarLinkMainContext
+    }
+
+    var canPromoteActiveSidecar: Bool {
+        guard let path = activeSidecarController?.sessionFile, !path.isEmpty else { return false }
+        return FileManager.default.fileExists(atPath: path)
+    }
+
+    var activeSidecarLatestConclusion: String? {
+        activeSidecarController?.latestAssistantResponseText
+    }
 
     private var currentWorkspaceKey: String? {
         selectedSessionKey ?? (activeController != nil ? "active" : nil)
@@ -999,12 +1042,15 @@ final class AppState {
         preferences: PreferencesStore = PreferencesStore(),
         drafts: DraftStore = DraftStore(),
         catalog: SessionCatalogDatabase = SessionCatalogDatabase(),
-        sceneRouter: AppSceneRouter = AppSceneRouter()
+        sceneRouter: AppSceneRouter = AppSceneRouter(),
+        sidecarStore: SidecarSessionStore = SidecarSessionStore()
     ) {
         self.preferences = preferences
         self.drafts = drafts
         self.catalog = catalog
         self.sceneRouter = sceneRouter
+        self.sidecarStore = sidecarStore
+        self.isSidecarAlwaysOnTop = preferences.sidecarAlwaysOnTop
         expandedProjects = preferences.expandedProjects
         activationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
@@ -1151,6 +1197,7 @@ final class AppState {
             lastAccess[session.controllerKey] = lastAccess.removeValue(forKey: oldKey)
             migrateInspectorWorkspace(from: oldKey, to: session.controllerKey)
             terminalSessions.migrate(from: oldKey, to: session.controllerKey)
+            migrateSidecar(from: oldKey, to: session.controllerKey)
             recordControllerKeyMigration(from: oldKey, to: session.controllerKey)
             if selectedSessionKey == oldKey { selectedSessionKey = session.controllerKey }
         }
@@ -1432,6 +1479,7 @@ final class AppState {
                 self.lastAccess.removeValue(forKey: oldKey)
                 self.migrateInspectorWorkspace(from: oldKey, to: newKey)
                 self.terminalSessions.migrate(from: oldKey, to: newKey)
+                self.migrateSidecar(from: oldKey, to: newKey)
                 self.recordControllerKeyMigration(from: oldKey, to: newKey)
             }
             self.controllers[newKey] = controller
@@ -1632,6 +1680,7 @@ final class AppState {
         controllers[key]?.stop()
         controllers[key] = nil
         lastAccess[key] = nil
+        teardownSidecar(for: key, deleteBinding: false)
         releaseInspectorWorkspace(for: key)
         terminalSessions.terminate(key: key)
         if selectedSessionKey == key {
@@ -1642,9 +1691,421 @@ final class AppState {
     func stopAllSessions() {
         for controller in controllers.values { controller.stop() }
         controllers.removeAll()
+        for sidecar in sidecarControllers.values { sidecar.stop() }
+        sidecarControllers.removeAll()
         lastAccess.removeAll()
         for key in Array(inspectorWorkspaces.keys) {
             releaseInspectorWorkspace(for: key)
+        }
+    }
+
+    // MARK: - Sidecar Companion Chat Lifecycle & Dual Annotation Routing
+
+    #if DEBUG
+    func registerSidecarControllerForTesting(_ controller: PiSessionController, forMainKey key: String) {
+        sidecarControllers[key] = controller
+    }
+    #endif
+
+    /// Lazily creates and starts the Sidecar `PiSessionController` bound to the
+    /// active main session, persisting its isolated `.jsonl` file under
+    /// `PiPaths.sidecarSessionsDirectory` so the left sidebar remains uncluttered.
+    @discardableResult
+    func ensureSidecarController() async -> PiSessionController? {
+        guard let mainKey = selectedSessionKey, let mainController = activeController else { return nil }
+        if let existing = sidecarControllers[mainKey] {
+            if !existing.connection.isConnected && existing.connection != .starting {
+                await existing.start()
+            }
+            return existing
+        }
+
+        let harness = mainController.harness
+        guard let installation = harnesses.installation(for: harness.id) else {
+            present(error: L10n.string("\(harness.displayName) is not installed."))
+            return nil
+        }
+
+        let projectPath = mainController.projectPath
+        let binding = sidecarStore.binding(for: mainKey)
+        let savedPath: String? = binding?.sidecarSessionFile.flatMap { path in
+            FileManager.default.fileExists(atPath: path) ? path : nil
+        }
+        let sidecarDirURL = PiPaths.sidecarSessionDirectory(for: projectPath)
+        try? FileManager.default.createDirectory(at: sidecarDirURL, withIntermediateDirectories: true)
+
+        let sidecar = PiSessionController(
+            projectPath: projectPath,
+            sessionFile: savedPath,
+            sessionDirectory: savedPath == nil ? sidecarDirURL.path : nil,
+            isSidecar: true,
+            installation: installation,
+            preferences: preferences,
+            drafts: drafts,
+            sharedDocuments: sharedDocuments,
+            systemPrompt: preferences.projectSettings(for: projectPath).systemPrompt,
+            modelOverride: qualifiedModel(for: projectPath, harness: harness),
+            harness: harness
+        )
+
+        sidecar.onSessionFileDiscovered = { [weak self, weak sidecar] path in
+            guard let self, let sidecar else { return }
+            if let owningMainKey = self.sidecarControllers.first(where: { $0.value === sidecar })?.key {
+                self.sidecarStore.updateSessionFile(
+                    path,
+                    for: owningMainKey,
+                    defaultLinkedContext: self.preferences.sidecarLinkMainContext
+                )
+            }
+        }
+        sidecar.onAgentCompleted = { [weak self, weak sidecar] in
+            guard let self, let sidecar else { return }
+            let isVisibleNow = self.sidecarPresentation.isVisible && self.activeSidecarController === sidecar
+            if !isVisibleNow {
+                sidecar.recordAttention(.unreadDone)
+            }
+        }
+        sidecar.onAgentFailed = { [weak self, weak sidecar] _ in
+            guard let self, let sidecar else { return }
+            let isVisibleNow = self.sidecarPresentation.isVisible && self.activeSidecarController === sidecar
+            if !isVisibleNow {
+                sidecar.recordAttention(.failed)
+            }
+        }
+
+        if savedPath == nil, (binding?.includeMainContextSummary ?? preferences.sidecarLinkMainContext) {
+            sidecar.pendingSidecarContextPrefix = buildMainContextSummary(for: mainController)
+        }
+
+        sidecarControllers[mainKey] = sidecar
+        await sidecar.start()
+        return sidecar
+    }
+
+    func openSidecar(focusComposer: Bool = true) {
+        guard activeController != nil else { return }
+        if sidecarPresentation == .hidden {
+            sidecarPresentation = .dockedFloating
+        } else if sidecarPresentation == .poppedOutWindow {
+            sceneRouter.openSidecarWindow()
+        }
+        activeSidecarController?.markAttentionRead()
+        if focusComposer {
+            sidecarComposerFocusTick += 1
+        }
+        Task { [weak self] in
+            _ = await self?.ensureSidecarController()
+            if focusComposer {
+                self?.sidecarComposerFocusTick += 1
+            }
+        }
+    }
+
+    func toggleSidecar() {
+        guard activeController != nil else { return }
+        if sidecarPresentation.isVisible {
+            closeSidecar()
+        } else {
+            openSidecar(focusComposer: true)
+        }
+    }
+
+    func closeSidecar() {
+        let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+        sidecarPresentation = .hidden
+        if wasPoppedOut {
+            sceneRouter.closeSidecarWindow()
+        }
+    }
+
+    /// Transitions the live Sidecar session into a standalone companion window
+    /// without restarting its underlying `PiSessionController`.
+    func popOutSidecar() {
+        guard activeController != nil else { return }
+        sidecarPresentation = .poppedOutWindow
+        activeSidecarController?.markAttentionRead()
+        sceneRouter.openSidecarWindow()
+        Task { [weak self] in
+            _ = await self?.ensureSidecarController()
+            self?.sidecarComposerFocusTick += 1
+        }
+    }
+
+    /// Docks the popped-out companion window back into the main window's
+    /// floating Liquid Glass panel without interrupting any running turn.
+    func dockSidecar() {
+        let wasPoppedOut = sidecarPresentation == .poppedOutWindow
+        sidecarPresentation = .dockedFloating
+        if wasPoppedOut {
+            sceneRouter.closeSidecarWindow()
+        }
+        sceneRouter.showMainWindow()
+        sidecarComposerFocusTick += 1
+    }
+
+    func handleSidecarWindowDidClose() {
+        if sidecarPresentation == .poppedOutWindow {
+            sidecarPresentation = .hidden
+        }
+    }
+
+    func toggleSidecarAlwaysOnTop() {
+        isSidecarAlwaysOnTop.toggle()
+        preferences.sidecarAlwaysOnTop = isSidecarAlwaysOnTop
+        preferences.persist()
+    }
+
+    func toggleSidecarLinkedContext() {
+        guard let mainKey = selectedSessionKey else { return }
+        let next = !isActiveSidecarLinkedToMain
+        sidecarStore.setIncludeMainContext(next, for: mainKey)
+        if let sidecar = sidecarControllers[mainKey] {
+            if next, !sidecar.didInjectSidecarContext, let mainController = activeController {
+                sidecar.pendingSidecarContextPrefix = buildMainContextSummary(for: mainController)
+            } else if !next {
+                sidecar.pendingSidecarContextPrefix = nil
+            }
+        }
+    }
+
+    func syncMainContextToSidecar() {
+        guard let mainController = activeController, let sidecar = activeSidecarController else { return }
+        if let summary = buildMainContextSummary(for: mainController) {
+            sidecar.pendingSidecarContextPrefix = summary
+            showToast(L10n.string("Main chat context queued for next Sidecar message"), duration: 2.5)
+        }
+    }
+
+    /// Stops and clears the active Sidecar thread, deletes its isolated `.jsonl`,
+    /// and starts a clean fresh Sidecar bound to the current main session.
+    func resetActiveSidecar() async {
+        guard let mainKey = selectedSessionKey else { return }
+        let keepLinked = isActiveSidecarLinkedToMain
+        if let existing = sidecarControllers.removeValue(forKey: mainKey) {
+            let fileToRemove = existing.sessionFile
+            existing.stop()
+            if let fileToRemove {
+                sidecarStore.deleteSidecarFile(at: fileToRemove)
+            }
+        }
+        if let removed = sidecarStore.removeBinding(for: mainKey), let file = removed.sidecarSessionFile {
+            sidecarStore.deleteSidecarFile(at: file)
+        }
+        sidecarStore.setIncludeMainContext(keepLinked, for: mainKey)
+        _ = await ensureSidecarController()
+        sidecarComposerFocusTick += 1
+        showToast(L10n.string("Started a fresh Sidecar thread"), duration: 2.2)
+    }
+
+    /// Promotes the active Sidecar `.jsonl` into Pi's main sessions directory and
+    /// opens it as a regular sidebar session.
+    func promoteActiveSidecarToMainSession() async {
+        guard let mainKey = selectedSessionKey,
+              let sidecar = sidecarControllers[mainKey],
+              let sidecarFile = sidecar.sessionFile else {
+            return
+        }
+        let projectPath = sidecar.projectPath
+        let harnessID = sidecar.harness.id
+        sidecar.stop()
+        sidecarControllers.removeValue(forKey: mainKey)
+        sidecarStore.removeBinding(for: mainKey)
+
+        do {
+            let promotedURL = try sidecarStore.promoteSidecarFile(
+                at: sidecarFile,
+                projectPath: projectPath
+            )
+            closeSidecar()
+            await refreshIndex()
+            if let matched = projects.lazy.flatMap(\.sessions).first(where: { $0.filePath == promotedURL.path }) {
+                await open(session: matched)
+            } else {
+                let fallback = SessionRef(
+                    id: promotedURL.deletingPathExtension().lastPathComponent,
+                    sessionId: nil,
+                    filePath: promotedURL.path,
+                    name: nil,
+                    cwd: projectPath,
+                    createdAt: Date(),
+                    updatedAt: Date(),
+                    messageCount: 0,
+                    firstUserMessage: nil,
+                    parentSession: nil,
+                    harnessID: harnessID,
+                    formatVersion: .v4
+                )
+                await open(session: fallback)
+            }
+            showToast(L10n.string("Promoted Sidecar to a regular session"), duration: 2.8)
+        } catch {
+            present(error: L10n.string("Could not promote Sidecar session: \(error.localizedDescription)"))
+        }
+    }
+
+    /// Inserts the latest (or explicit) Sidecar assistant response into Main Composer
+    /// without auto-sending, with an Undo toast.
+    func sendSidecarConclusionToMain(_ explicitText: String? = nil) {
+        guard let mainController = activeController else { return }
+        let raw = explicitText ?? activeSidecarLatestConclusion ?? ""
+        let formatted = ReviewAnnotationFormatter.formatSidecarConclusion(raw)
+        guard !formatted.isEmpty else { return }
+        let undo = mainController.appendBlockToComposerDraft(formatted)
+        run(.focusComposer)
+        sceneRouter.showMainWindow()
+        showToast(
+            L10n.string("Inserted Sidecar conclusion into main composer"),
+            actionTitle: L10n.string("Undo"),
+            duration: 5.0
+        ) {
+            undo?()
+        }
+    }
+
+    /// Routes all pending review annotations from `sourceController` to either Main or Sidecar.
+    @discardableResult
+    func routePendingAnnotations(
+        to target: AnnotationRouteTarget,
+        from sourceController: PiSessionController
+    ) async -> Int {
+        switch target {
+        case .main:
+            let count = sourceController.consumeAnnotations(to: sourceController)
+            guard count > 0 else { return 0 }
+            run(.focusComposer)
+            let message = count == 1
+                ? L10n.string("Inserted 1 comment into composer")
+                : L10n.string("Inserted \(count) comments into composer")
+            showToast(message, actionTitle: L10n.string("Undo"), duration: 5.0) { [weak sourceController] in
+                sourceController?.undoLastConsumedAnnotations()
+            }
+            return count
+
+        case .sidecar:
+            openSidecar(focusComposer: true)
+            guard let sidecar = await ensureSidecarController() else { return 0 }
+            let count = sourceController.consumeAnnotations(to: sidecar)
+            guard count > 0 else { return 0 }
+            sidecarComposerFocusTick += 1
+            let message = count == 1
+                ? L10n.string("Inserted 1 annotation into Sidecar")
+                : L10n.string("Inserted \(count) annotations into Sidecar")
+            showToast(message, actionTitle: L10n.string("Undo"), duration: 5.0) { [weak sourceController] in
+                sourceController?.undoLastConsumedAnnotations()
+            }
+            return count
+        }
+    }
+
+    /// Formats a captured selection (with optional note) and routes it cleanly to Main or Sidecar.
+    func sendSelection(
+        _ snapshot: TextSelectionSnapshot,
+        note: String? = nil,
+        to target: AnnotationRouteTarget
+    ) async {
+        let formatted = ReviewAnnotationFormatter.formatDirectQuote(snapshot, note: note)
+        guard !formatted.isEmpty else { return }
+
+        switch target {
+        case .main:
+            guard let mainController = activeController else { return }
+            let undo = mainController.appendBlockToComposerDraft(formatted)
+            run(.focusComposer)
+            showToast(
+                L10n.string("Quoted selection in main composer"),
+                actionTitle: L10n.string("Undo"),
+                duration: 4.0
+            ) {
+                undo?()
+            }
+
+        case .sidecar:
+            openSidecar(focusComposer: true)
+            guard let sidecar = await ensureSidecarController() else { return }
+            let undo = sidecar.appendBlockToComposerDraft(formatted)
+            sidecarComposerFocusTick += 1
+            showToast(
+                L10n.string("Quoted selection in Sidecar"),
+                actionTitle: L10n.string("Undo"),
+                duration: 4.0
+            ) {
+                undo?()
+            }
+        }
+    }
+
+    /// Navigates the workspace straight to an annotation's originating surface.
+    func jumpToAnnotation(_ annotation: ReviewAnnotation) {
+        guard let controller = activeController else { return }
+        switch annotation.source {
+        case .diff(let filePath, let diffSource, _, _, _):
+            openInspectorTab(.diff(path: filePath, source: diffSource), line: nil)
+        case .file(let filePath, let startLine, _):
+            let absPath = InspectorPathHelper.absolutePath(for: filePath, projectPath: controller.projectPath)
+            openInspectorTab(.file(path: absPath), line: startLine)
+        case .toolOutput(let itemID, _):
+            openInspectorTab(.tool(itemId: itemID), line: nil)
+        case .transcript(let messageID, _, _):
+            transcriptScrollTargetMessageID = messageID
+            transcriptScrollRevision += 1
+        case .terminal:
+            if !isTerminalVisible {
+                toggleTerminal()
+            }
+        case .selection:
+            break
+        }
+    }
+
+    private func buildMainContextSummary(for controller: PiSessionController) -> String? {
+        let turns: [SidecarTurnDigest] = controller.items.compactMap { item in
+            switch item.kind {
+            case .user:
+                return SidecarTurnDigest(role: .user, text: item.text)
+            case .assistant:
+                return SidecarTurnDigest(role: .assistant, text: item.text)
+            default:
+                return nil
+            }
+        }
+        let activeFile: String? = {
+            switch activeInspectorWorkspace.activeTab {
+            case .file(let path):
+                return InspectorPathHelper.relativePath(of: path, from: controller.projectPath)
+            case .diff(let path, _):
+                return path
+            default:
+                return nil
+            }
+        }()
+        return SidecarContextBuilder.buildContextPrefix(
+            from: SidecarContextSummaryInput(
+                projectName: controller.projectName,
+                gitBranch: controller.git.branch,
+                activeFilePath: activeFile,
+                recentTurns: turns
+            )
+        )
+    }
+
+    private func migrateSidecar(from oldKey: String, to newKey: String) {
+        guard oldKey != newKey else { return }
+        if let existing = sidecarControllers.removeValue(forKey: oldKey) {
+            sidecarControllers[newKey] = existing
+        }
+        sidecarStore.migrate(from: oldKey, to: newKey)
+    }
+
+    private func teardownSidecar(for mainKey: String, deleteBinding: Bool) {
+        if let sidecar = sidecarControllers.removeValue(forKey: mainKey) {
+            let file = sidecar.sessionFile
+            sidecar.stop()
+            if deleteBinding, let file {
+                sidecarStore.deleteSidecarFile(at: file)
+            }
+        }
+        if deleteBinding, let removed = sidecarStore.removeBinding(for: mainKey), let file = removed.sidecarSessionFile {
+            sidecarStore.deleteSidecarFile(at: file)
         }
     }
 
@@ -1714,6 +2175,7 @@ final class AppState {
 
         if let path = session.filePath {
             closeSession(key: key)
+            teardownSidecar(for: key, deleteBinding: true)
             dropFromIndex(session.id)
             do {
                 try FileManager.default.removeItem(atPath: path)

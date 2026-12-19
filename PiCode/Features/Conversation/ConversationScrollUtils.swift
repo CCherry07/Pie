@@ -116,7 +116,8 @@ extension ConversationView {
             while !Task.isCancelled, generation == scrollState.generation {
                 do { try await Task.sleep(nanoseconds: 50_000_000) }
                 catch { return }
-                let waitingForOpen = state.sessionOpeningKey == state.selectedSessionKey
+                let waitingForOpen = role == .main
+                    && state.sessionOpeningKey == state.selectedSessionKey
                     && state.sessionOpenRevision != state.sessionOpenCompletedRevision
                 // Saved local history is enough to display the conversation;
                 // model lists and tree metadata can continue refreshing later.

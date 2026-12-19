@@ -32,6 +32,10 @@ final class PiSessionController {
     /// Model a new session should start on, chosen per project. `nil` falls back
     /// to the app default and then to the harness's own default.
     private let modelOverride: String?
+    /// Isolated `--session-dir` override for Sidecar sessions (nil for regular sessions).
+    private let sessionDirectory: String?
+    /// Whether this controller backs a companion Sidecar chat rather than a main session.
+    let isSidecar: Bool
     /// The harness this session runs on. Pi and Oh My Pi share the Pi-family RPC
     /// transport; the descriptor carries the argv differences.
     let harness: HarnessDescriptor
@@ -59,7 +63,18 @@ final class PiSessionController {
     var onExtensionDialog: ((ExtensionDialog) -> Void)?
     var onSessionForked: (() -> Void)?
     var onLegacyV3Blocked: ((String) -> Void)?
+    /// Called whenever Pi reports a persisted `.jsonl` path for this session.
+    var onSessionFileDiscovered: ((String) -> Void)?
     var isChangingBranch = false
+
+    /// Per-controller text insertion channel (e.g. `@path` or selection quote) so
+    /// Main and Sidecar composers never cross-talk.
+    var composerInsertion: String?
+    /// One-shot linked main-session context summary prepended on a fresh Sidecar's
+    /// first outgoing prompt, then cleared.
+    var pendingSidecarContextPrefix: String?
+    /// Tracks whether linked main context has already been sent in this Sidecar turn history.
+    var didInjectSidecarContext = false
 
     /// The background title run and the one-shot latch that keeps it to the first
     /// message. Nothing is retried: a chat that failed to earn a name is not worth
@@ -68,10 +83,12 @@ final class PiSessionController {
     private var titleGenerationStarted = false
 
     /// Draft key: sessions Pi has not written to disk yet fall back to a
-    /// project-scoped key so a draft survives process start.
+    /// project-scoped key so a draft survives process start. Sidecar drafts live
+    /// in their own namespace so they never collide with Main drafts.
     var draftKey: String {
-        let key = sessionFile ?? "new:\(projectPath)"
-        return harness.id == .pi ? key : "\(harness.id.rawValue):\(key)"
+        let base = sessionFile ?? "new:\(projectPath)"
+        let scoped = isSidecar ? "sidecar:\(base)" : base
+        return harness.id == .pi ? scoped : "\(harness.id.rawValue):\(scoped)"
     }
 
     // MARK: - Connection
@@ -211,22 +228,45 @@ final class PiSessionController {
     private var gitRefreshTask: Task<Void, Never>?
     private(set) var recentFileChanges: [FileChange] = []
 
-    // MARK: - Diff review comments
+    // MARK: - Unified review annotations pool
 
-    private(set) var diffComments: [DiffReviewComment] = []
+    private(set) var reviewAnnotations: [ReviewAnnotation] = []
 
-    private struct ConsumedDiffCommentsSnapshot {
-        var comments: [DiffReviewComment]
+    /// Diff-anchored projection for inline DiffReviewView cards and Stage 2 compatibility.
+    var diffComments: [DiffReviewComment] {
+        reviewAnnotations.compactMap(\.asDiffComment)
+    }
+
+    private struct ConsumedAnnotationsSnapshot {
+        var annotations: [ReviewAnnotation]
+        weak var targetController: PiSessionController?
+        var targetDraftKey: String
         var previousDraftText: String
         var previousPrefill: String?
         var appliedText: String
     }
 
-    private var lastConsumedDiffCommentsSnapshot: ConsumedDiffCommentsSnapshot?
+    private var lastConsumedAnnotationsSnapshot: ConsumedAnnotationsSnapshot?
     private(set) var composerSyncTick = 0
 
     var canUndoLastConsumedDiffComments: Bool {
-        lastConsumedDiffCommentsSnapshot != nil
+        lastConsumedAnnotationsSnapshot != nil
+    }
+
+    var canUndoLastConsumedAnnotations: Bool {
+        lastConsumedAnnotationsSnapshot != nil
+    }
+
+    /// Latest non-empty assistant response text in this session (used by Sidecar's
+    /// "Send Conclusion to Main" action).
+    var latestAssistantResponseText: String? {
+        for item in items.reversed() where item.kind == .assistant {
+            let trimmed = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
     }
 
     // MARK: - Attention
@@ -280,6 +320,8 @@ final class PiSessionController {
 
     init(projectPath: String,
          sessionFile: String?,
+         sessionDirectory: String? = nil,
+         isSidecar: Bool = false,
          installation: PiInstallation,
          preferences: PreferencesStore,
          drafts: DraftStore,
@@ -289,6 +331,8 @@ final class PiSessionController {
          harness: HarnessDescriptor = HarnessDescriptor.descriptor(for: .pi)) {
         self.projectPath = CanonicalPath.of(projectPath)
         self.sessionFile = sessionFile
+        self.sessionDirectory = sessionDirectory
+        self.isSidecar = isSidecar
         self.harness = harness
         self.installation = installation
         self.preferences = preferences
@@ -387,6 +431,7 @@ final class PiSessionController {
             installation: installation,
             projectPath: projectPath,
             sessionFile: sessionFile,
+            sessionDirectory: sessionDirectory,
             systemPrompt: systemPrompt,
             model: sessionFile == nil
                 ? modelOverride ?? preferences.defaultModelByHarness[harness.id.rawValue]
@@ -556,6 +601,13 @@ final class PiSessionController {
         let images = attachments.compactMap(\.imagePayload)
         guard !body.isEmpty || !images.isEmpty else { return false }
 
+        let injectedContext = isSidecar ? pendingSidecarContextPrefix : nil
+        if let injectedContext, !injectedContext.isEmpty {
+            body = SidecarContextBuilder.decoratePrompt(body, contextPrefix: injectedContext)
+            pendingSidecarContextPrefix = nil
+            didInjectSidecarContext = true
+        }
+
         let busy = runtime.isBusy
         // A message that goes into the queue is *not* part of the conversation
         // yet: it has not been said, Pi has not seen it, and a transcript row for
@@ -582,9 +634,15 @@ final class PiSessionController {
                 ), timeout: promptTimeout(for: body))
             }
             drafts.clear(for: draftKey)
-            scheduleTitleGeneration(from: body)
+            if !isSidecar {
+                scheduleTitleGeneration(from: body)
+            }
             return true
         } catch {
+            if let injectedContext {
+                pendingSidecarContextPrefix = injectedContext
+                didInjectSidecarContext = false
+            }
             removeOptimisticUserItem(matching: body)
             report(error, context: "Sending the prompt failed")
             return false
@@ -1168,8 +1226,12 @@ final class PiSessionController {
     func refreshState() async {
         guard let response = try? await request(.getState) else { return }
         let newState = PiSessionState(json: response.data)
+        let previousSessionFile = sessionFile
         state = newState
         sessionFile = newState.sessionFile ?? sessionFile
+        if let discovered = sessionFile, discovered != previousSessionFile, !discovered.isEmpty {
+            onSessionFileDiscovered?(discovered)
+        }
         sessionId = newState.sessionId ?? sessionId
         sessionName = newState.sessionName
         isStreaming = newState.isStreaming
@@ -1494,7 +1556,37 @@ final class PiSessionController {
         return (additions: totalAdditions, deletions: totalDeletions)
     }
 
-    // MARK: - Diff review comment pool
+    // MARK: - Unified review annotation pool
+
+    @discardableResult
+    func addAnnotation(
+        source: AnnotationSource,
+        linePreview: String = "",
+        quote: String? = nil,
+        body: String
+    ) -> ReviewAnnotation {
+        let annotation = ReviewAnnotation(
+            source: source,
+            linePreview: linePreview,
+            quote: quote,
+            body: body
+        )
+        reviewAnnotations.append(annotation)
+        return annotation
+    }
+
+    func updateAnnotation(id: UUID, body: String) {
+        guard let index = reviewAnnotations.firstIndex(where: { $0.id == id }) else { return }
+        reviewAnnotations[index].body = body
+    }
+
+    func deleteAnnotation(id: UUID) {
+        reviewAnnotations.removeAll { $0.id == id }
+    }
+
+    func clearAnnotations() {
+        reviewAnnotations.removeAll()
+    }
 
     @discardableResult
     func addDiffComment(
@@ -1517,30 +1609,73 @@ final class PiSessionController {
             codeSnippet: codeSnippet,
             body: body
         )
-        diffComments.append(comment)
+        reviewAnnotations.append(ReviewAnnotation(diffComment: comment))
         return comment
     }
 
     func updateDiffComment(id: UUID, body: String) {
-        guard let index = diffComments.firstIndex(where: { $0.id == id }) else { return }
-        diffComments[index].body = body
+        updateAnnotation(id: id, body: body)
     }
 
     func deleteDiffComment(id: UUID) {
-        diffComments.removeAll { $0.id == id }
+        deleteAnnotation(id: id)
     }
 
-    /// Formats all pending diff comments and appends them into the composer draft
-    /// without overwriting existing input or calling `send`. Stores a snapshot so
-    /// the undo toast can restore both comments and the previous draft text.
+    /// Appends a formatted block cleanly to this controller's composer draft without
+    /// overwriting existing user text or auto-sending, returning an Undo closure.
     @discardableResult
-    func consumeDiffCommentsToComposer() -> Int {
-        guard !diffComments.isEmpty else { return 0 }
-        let formatted = DiffCommentFormatter.format(diffComments)
+    func appendBlockToComposerDraft(_ block: String) -> (() -> Void)? {
+        let trimmedBlock = block.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBlock.isEmpty else { return nil }
+
+        let targetDraftKey = draftKey
+        let existingDraft = drafts.text(for: targetDraftKey)
+        let existingPrefill = composerPrefill
+        let base: String
+        if let existingPrefill, !existingPrefill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            base = existingPrefill
+        } else {
+            base = existingDraft
+        }
+
+        let combined: String
+        if base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            combined = trimmedBlock
+        } else {
+            var trimmedBase = base
+            while trimmedBase.hasSuffix("\n") || trimmedBase.hasSuffix("\r") {
+                trimmedBase.removeLast()
+            }
+            combined = trimmedBase + "\n\n" + trimmedBlock
+        }
+
+        drafts.setTextPreservingAttachments(combined, for: targetDraftKey)
+        composerPrefill = combined
+        composerSyncTick += 1
+
+        return { [weak self] in
+            guard let self else { return }
+            if self.drafts.text(for: targetDraftKey) == combined || self.composerPrefill == combined {
+                self.drafts.setTextPreservingAttachments(existingDraft, for: targetDraftKey)
+                self.composerPrefill = existingPrefill
+                self.composerSyncTick += 1
+            }
+        }
+    }
+
+    /// Formats all pending review annotations and appends them into `target`'s composer
+    /// draft (defaulting to `self`) without overwriting existing input or calling `send`.
+    /// Stores a snapshot so Undo restores both the annotations and the target's draft.
+    @discardableResult
+    func consumeAnnotations(to target: PiSessionController? = nil) -> Int {
+        guard !reviewAnnotations.isEmpty else { return 0 }
+        let formatted = ReviewAnnotationFormatter.format(reviewAnnotations)
         guard !formatted.isEmpty else { return 0 }
 
-        let existingDraft = drafts.text(for: draftKey)
-        let existingPrefill = composerPrefill
+        let destination = target ?? self
+        let targetDraftKey = destination.draftKey
+        let existingDraft = destination.drafts.text(for: targetDraftKey)
+        let existingPrefill = destination.composerPrefill
         let base: String
         if let existingPrefill, !existingPrefill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             base = existingPrefill
@@ -1559,33 +1694,46 @@ final class PiSessionController {
             combined = trimmedBase + "\n\n" + formatted
         }
 
-        let consumed = diffComments
-        lastConsumedDiffCommentsSnapshot = ConsumedDiffCommentsSnapshot(
-            comments: consumed,
+        let consumed = reviewAnnotations
+        lastConsumedAnnotationsSnapshot = ConsumedAnnotationsSnapshot(
+            annotations: consumed,
+            targetController: destination,
+            targetDraftKey: targetDraftKey,
             previousDraftText: existingDraft,
             previousPrefill: existingPrefill,
             appliedText: combined
         )
-        diffComments.removeAll()
-        drafts.setTextPreservingAttachments(combined, for: draftKey)
-        composerPrefill = combined
-        composerSyncTick += 1
+        reviewAnnotations.removeAll()
+        destination.drafts.setTextPreservingAttachments(combined, for: targetDraftKey)
+        destination.composerPrefill = combined
+        destination.composerSyncTick += 1
         return consumed.count
     }
 
-    func undoLastConsumedDiffComments() {
-        guard let snapshot = lastConsumedDiffCommentsSnapshot else { return }
-        lastConsumedDiffCommentsSnapshot = nil
+    @discardableResult
+    func consumeDiffCommentsToComposer() -> Int {
+        consumeAnnotations(to: self)
+    }
 
-        let existingIds = Set(diffComments.map(\.id))
-        let restored = snapshot.comments.filter { !existingIds.contains($0.id) }
-        diffComments = restored + diffComments
+    func undoLastConsumedAnnotations() {
+        guard let snapshot = lastConsumedAnnotationsSnapshot else { return }
+        lastConsumedAnnotationsSnapshot = nil
 
-        if drafts.text(for: draftKey) == snapshot.appliedText || composerPrefill == snapshot.appliedText {
-            drafts.setTextPreservingAttachments(snapshot.previousDraftText, for: draftKey)
-            composerPrefill = snapshot.previousPrefill
-            composerSyncTick += 1
+        let existingIds = Set(reviewAnnotations.map(\.id))
+        let restored = snapshot.annotations.filter { !existingIds.contains($0.id) }
+        reviewAnnotations = restored + reviewAnnotations
+
+        if let destination = snapshot.targetController,
+           destination.drafts.text(for: snapshot.targetDraftKey) == snapshot.appliedText
+            || destination.composerPrefill == snapshot.appliedText {
+            destination.drafts.setTextPreservingAttachments(snapshot.previousDraftText, for: snapshot.targetDraftKey)
+            destination.composerPrefill = snapshot.previousPrefill
+            destination.composerSyncTick += 1
         }
+    }
+
+    func undoLastConsumedDiffComments() {
+        undoLastConsumedAnnotations()
     }
 
     // MARK: - Request plumbing
@@ -2368,8 +2516,10 @@ final class PiSessionController {
         runtime = .idle
         items = []
         recentFileChanges = []
-        diffComments = []
-        lastConsumedDiffCommentsSnapshot = nil
+        reviewAnnotations = []
+        lastConsumedAnnotationsSnapshot = nil
+        pendingSidecarContextPrefix = nil
+        didInjectSidecarContext = false
         storedAttention = .none
     }
 

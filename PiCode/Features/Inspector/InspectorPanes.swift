@@ -119,7 +119,7 @@ struct FilesPane: View {
                 Spacer(minLength: 0)
                 CopyButton(text: path, help: "Copy path")
                 Button {
-                    state.composerInsertion = "@" + ProjectFileTree.relativePath(of: path, from: controller.projectPath) + " "
+                    controller.composerInsertion = "@" + ProjectFileTree.relativePath(of: path, from: controller.projectPath) + " "
                 } label: {
                     HugeIcon(name: "task-add-01")
                 }

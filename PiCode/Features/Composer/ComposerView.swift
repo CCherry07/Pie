@@ -67,6 +67,7 @@ struct ComposerView: View {
     @Bindable var state: AppState
     var controller: PiSessionController
     var focusTick: Int
+    var role: SessionPresentationRole = .main
     /// What the agent has to say above the box — trust prompts, notices,
     /// extension widgets, the queue. Drawn in the same light, borderless band
     /// as the context strip, tucked behind the top of the box.
@@ -128,7 +129,7 @@ struct ComposerView: View {
                             if let tray {
                                 tray.environment(\.isInComposerTray, true)
                             }
-                            if controller.items.isEmpty {
+                            if role == .main, controller.items.isEmpty {
                                 ComposerContextStrip(state: state, controller: controller)
                             }
                         }
@@ -158,10 +159,10 @@ struct ComposerView: View {
             text = controller.composerPrefill ?? controller.drafts.text(for: controller.draftKey)
             controller.composerPrefill = nil
         }
-        .onChange(of: state.composerInsertion) { _, newValue in
+        .onChange(of: controller.composerInsertion) { _, newValue in
             guard let newValue, !newValue.isEmpty else { return }
             text = text.isEmpty ? newValue : text + " " + newValue
-            state.composerInsertion = nil
+            controller.composerInsertion = nil
         }
         .onChange(of: text) { _, newValue in
             let key = controller.draftKey
@@ -198,7 +199,7 @@ struct ComposerView: View {
     /// Whether a band sits behind the top of the box: the context strip of an
     /// empty chat, the agent's tray, or both.
     private var isTucked: Bool {
-        controller.items.isEmpty || tray != nil
+        (role == .main && controller.items.isEmpty) || tray != nil
     }
 
     // MARK: - Editor

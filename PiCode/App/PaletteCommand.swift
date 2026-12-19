@@ -31,6 +31,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case toggleInspector
     case toggleSidebar
     case toggleTerminal
+    case toggleSidecar
+    case askSidecar
 
     case copyTranscript
     case copyLastResponse
@@ -68,6 +70,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .toggleInspector: return "Toggle Inspector"
         case .toggleSidebar: return "Toggle Sidebar"
         case .toggleTerminal: return "Toggle Terminal"
+        case .toggleSidecar: return "Toggle Sidecar Chat"
+        case .askSidecar: return "Ask Sidecar"
         case .copyTranscript: return "Copy Transcript"
         case .copyLastResponse: return "Copy Last Response"
         case .openInTerminal: return "Open Project in Terminal"
@@ -103,6 +107,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .toggleInspector: return L10n.string("Toggle Inspector")
         case .toggleSidebar: return L10n.string("Toggle Sidebar")
         case .toggleTerminal: return L10n.string("Toggle Terminal")
+        case .toggleSidecar: return L10n.string("Toggle Sidecar Chat")
+        case .askSidecar: return L10n.string("Ask Sidecar")
         case .copyTranscript: return L10n.string("Copy Transcript")
         case .copyLastResponse: return L10n.string("Copy Last Response")
         case .openInTerminal: return L10n.string("Open Project in Terminal")
@@ -148,6 +154,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .toggleInspector: return "layout-align-right"
         case .toggleSidebar: return "layout-align-left"
         case .toggleTerminal: return "terminal"
+        case .toggleSidecar: return "sparkles"
+        case .askSidecar: return "message-add-01"
         case .copyTranscript: return "clipboard-text"
         case .copyLastResponse: return "checkmark-circle-01"
         case .openInTerminal: return "terminal"
@@ -200,6 +208,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .toggleInspector: return "⌥⌘I"
         case .toggleSidebar: return "⌃⌘S"
         case .toggleTerminal: return "⌃`"
+        case .toggleSidecar: return "⌥⌘L"
+        case .askSidecar: return "⇧⌘L"
         case .openSettings: return "⌘,"
         case .openInTerminal: return "⇧⌘T"
         default: return nil
@@ -213,7 +223,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
             return .session
         case .focusComposer, .interrupt, .abortRun, .cycleModel, .cycleThinkingLevel:
             return .run
-        case .toggleInspector, .toggleSidebar, .toggleTerminal, .packages:
+        case .toggleInspector, .toggleSidebar, .toggleTerminal, .toggleSidecar, .askSidecar, .packages:
             return .view
         case .copyTranscript, .copyLastResponse, .openInTerminal, .openInVSCode, .revealInFinder,
              .revealPiDirectory:
