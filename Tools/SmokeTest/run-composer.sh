@@ -143,4 +143,5 @@ xcodebuild test \
     -project "$ROOT/PiCode.xcodeproj" \
     -scheme PiCode \
     -destination 'platform=macOS' \
+    -skipPackagePluginValidation \
     -only-testing:PiCodeTests/ComposerTests

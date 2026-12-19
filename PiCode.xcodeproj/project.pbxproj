@@ -9,6 +9,8 @@
 /* Begin PBXBuildFile section */
 		04C124823057E23900CFC5C2 /* STTextView in Frameworks */ = {isa = PBXBuildFile; productRef = 04C124813057E23900CFC5C2 /* STTextView */; };
 		04C126023057E40000CFC5C2 /* Textual in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126013057E40000CFC5C2 /* Textual */; };
+		04C126123057E40000CFC5C2 /* CodeEditSourceEditor in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126113057E40000CFC5C2 /* CodeEditSourceEditor */; };
+		04C126223057E40000CFC5C2 /* CodeEditLanguages in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126213057E40000CFC5C2 /* CodeEditLanguages */; };
 		04C126323057E40000CFC5C2 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126313057E40000CFC5C2 /* SwiftTerm */; };
 /* End PBXBuildFile section */
 
@@ -47,6 +49,8 @@
 			files = (
 				04C124823057E23900CFC5C2 /* STTextView in Frameworks */,
 				04C126023057E40000CFC5C2 /* Textual in Frameworks */,
+				04C126123057E40000CFC5C2 /* CodeEditSourceEditor in Frameworks */,
+				04C126223057E40000CFC5C2 /* CodeEditLanguages in Frameworks */,
 				04C126323057E40000CFC5C2 /* SwiftTerm in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -101,6 +105,8 @@
 			packageProductDependencies = (
 				04C124813057E23900CFC5C2 /* STTextView */,
 				04C126013057E40000CFC5C2 /* Textual */,
+				04C126113057E40000CFC5C2 /* CodeEditSourceEditor */,
+				04C126213057E40000CFC5C2 /* CodeEditLanguages */,
 				04C126313057E40000CFC5C2 /* SwiftTerm */,
 			);
 			productName = PiCode;
@@ -162,6 +168,8 @@
 			packageReferences = (
 				04C124803057E23900CFC5C2 /* XCRemoteSwiftPackageReference "STTextView" */,
 				04C126003057E40000CFC5C2 /* XCRemoteSwiftPackageReference "textual" */,
+				04C126103057E40000CFC5C2 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */,
+				04C126203057E40000CFC5C2 /* XCRemoteSwiftPackageReference "CodeEditLanguages" */,
 				04C126303057E40000CFC5C2 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -488,6 +496,22 @@
 				minimumVersion = 0.5.0;
 			};
 		};
+		04C126103057E40000CFC5C2 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/CodeEditApp/CodeEditSourceEditor";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 0.15.2;
+			};
+		};
+		04C126203057E40000CFC5C2 /* XCRemoteSwiftPackageReference "CodeEditLanguages" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/CodeEditApp/CodeEditLanguages.git";
+			requirement = {
+				kind = exactVersion;
+				version = 0.1.20;
+			};
+		};
 		04C126303057E40000CFC5C2 /* XCRemoteSwiftPackageReference "SwiftTerm" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm";
@@ -508,6 +532,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 04C126003057E40000CFC5C2 /* XCRemoteSwiftPackageReference "textual" */;
 			productName = Textual;
+		};
+		04C126113057E40000CFC5C2 /* CodeEditSourceEditor */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 04C126103057E40000CFC5C2 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */;
+			productName = CodeEditSourceEditor;
+		};
+		04C126213057E40000CFC5C2 /* CodeEditLanguages */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 04C126203057E40000CFC5C2 /* XCRemoteSwiftPackageReference "CodeEditLanguages" */;
+			productName = CodeEditLanguages;
 		};
 		04C126313057E40000CFC5C2 /* SwiftTerm */ = {
 			isa = XCSwiftPackageProductDependency;
