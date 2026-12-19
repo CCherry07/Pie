@@ -331,7 +331,7 @@ final class ManagedPTYSession: Identifiable {
 
         let initialFrame = NSRect(x: 0, y: 0, width: 800, height: 200)
         let view = PiTerminalView(frame: initialFrame)
-        view.font = NSFont.monospacedSystemFont(ofSize: Typography.baseSize - 2, weight: .regular)
+        view.font = Typography.monospacedNSFont(size: Typography.baseSize - 2, weight: .regular)
         view.allowMouseReporting = true
         view.optionAsMetaKey = true
         view.useBrightColors = true

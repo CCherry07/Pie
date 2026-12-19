@@ -23,12 +23,14 @@ struct PTYTerminalView: NSViewRepresentable {
     var annotationRegistry: AnnotationSurfaceRegistry? = nil
     var onSelectionAction: ((AnnotationRouteTarget?, TextSelectionSnapshot) -> Void)? = nil
     var onToggleTerminal: () -> Void
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
     func makeNSView(context: Context) -> PTYTerminalContainerView {
+        let _ = appearanceRevision
         let container = PTYTerminalContainerView()
         context.coordinator.lastFocusToken = focusToken
         container.attach(
@@ -44,6 +46,7 @@ struct PTYTerminalView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: PTYTerminalContainerView, context: Context) {
+        let _ = appearanceRevision
         let shouldFocus = context.coordinator.lastFocusToken != focusToken
         context.coordinator.lastFocusToken = focusToken
         nsView.attach(
@@ -132,8 +135,8 @@ final class PTYTerminalContainerView: NSView {
         session: ManagedPTYSession,
         coordinator: PTYTerminalView.Coordinator,
         colorScheme: ColorScheme,
-        annotationRegistry: AnnotationSurfaceRegistry?,
-        onSelectionAction: ((AnnotationRouteTarget?, TextSelectionSnapshot) -> Void)?,
+        annotationRegistry: AnnotationSurfaceRegistry? = nil,
+        onSelectionAction: ((AnnotationRouteTarget?, TextSelectionSnapshot) -> Void)? = nil,
         onToggleTerminal: @escaping () -> Void,
         requestFocus: Bool
     ) {
@@ -271,6 +274,10 @@ final class PTYTerminalContainerView: NSView {
     private func applyTheme(colorScheme: ColorScheme) {
         layer?.backgroundColor = PiTerminalView.backgroundNSColor(for: colorScheme).cgColor
         attachedTerminalView?.applyTheme(colorScheme: colorScheme)
+        let targetFont = Typography.monospacedNSFont(size: Typography.baseSize - 2, weight: .regular)
+        if let terminalView = attachedTerminalView, terminalView.font != targetFont {
+            terminalView.font = targetFont
+        }
     }
 
     private func layoutAttachedTerminal() {

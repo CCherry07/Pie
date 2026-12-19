@@ -11296,6 +11296,3058 @@
           }
         }
       }
+    },
+    " · global config" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · 全局配置"
+          }
+        }
+      }
+    },
+    " · local override" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · 仓库本地覆盖"
+          }
+        }
+      }
+    },
+    "%@ is ignored until this project is trusted." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在信任此项目之前，%@ 将被忽略。"
+          }
+        }
+      }
+    },
+    "%lld project skill(s) are ignored until this project is trusted." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在信任此项目之前，%lld 个项目 Skill 将被忽略。"
+          }
+        }
+      }
+    },
+    "%lld spaces" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个空格"
+          }
+        }
+      }
+    },
+    "%lld tools" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个工具"
+          }
+        }
+      }
+    },
+    "(not set)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "（未设置）"
+          }
+        }
+      }
+    },
+    "-y @playwright/mcp@latest" : {
+      "shouldTranslate" : false
+    },
+    "/path/to/dir" : {
+      "shouldTranslate" : false
+    },
+    "/usr/bin/git" : {
+      "shouldTranslate" : false
+    },
+    "0 tools" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "0 个工具"
+          }
+        }
+      }
+    },
+    "A skill already exists at %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 处已存在同名 Skill。"
+          }
+        }
+      }
+    },
+    "A+" : {
+      "shouldTranslate" : false
+    },
+    "Add" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加"
+          }
+        }
+      }
+    },
+    "Add MCP Server" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加 MCP 服务器"
+          }
+        }
+      }
+    },
+    "Add Server…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加服务器…"
+          }
+        }
+      }
+    },
+    "Add a stdio command or Streamable HTTP endpoint to connect external tools to Pi." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加 stdio 命令或 Streamable HTTP 端点，将外部工具接入 Pi。"
+          }
+        }
+      }
+    },
+    "Add to Pool" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加入批注池"
+          }
+        }
+      }
+    },
+    "Added annotation to pool" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已加入批注池"
+          }
+        }
+      }
+    },
+    "Always exposed directly in the tool list" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "始终直接暴露在工具列表中"
+          }
+        }
+      }
+    },
+    "Annotate" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "批注"
+          }
+        }
+      }
+    },
+    "Annotate Selection…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "批注所选内容…"
+          }
+        }
+      }
+    },
+    "Appearance & Typography" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外观与排版"
+          }
+        }
+      }
+    },
+    "Appearance Settings…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外观设置…"
+          }
+        }
+      }
+    },
+    "Ask Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "询问旁路对话"
+          }
+        }
+      }
+    },
+    "Ask Sidecar about selection or file" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在旁路对话中询问所选内容或文件"
+          }
+        }
+      }
+    },
+    "Ask for confirmation before discarding unstaged changes from a diff hunk." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在丢弃 Diff 代码块中的未暂存更改前弹出确认。"
+          }
+        }
+      }
+    },
+    "Assistant" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "助手"
+          }
+        }
+      }
+    },
+    "Author email" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "作者邮箱"
+          }
+        }
+      }
+    },
+    "Author name" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "作者姓名"
+          }
+        }
+      }
+    },
+    "Auto" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动"
+          }
+        }
+      }
+    },
+    "A−" : {
+      "shouldTranslate" : false
+    },
+    "Base size for messages, sidebar items, and code surfaces." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "消息正文、侧边栏条目与代码区域的基础字号。"
+          }
+        }
+      }
+    },
+    "Bearer token env var (optional)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bearer 令牌环境变量（可选）"
+          }
+        }
+      }
+    },
+    "Browse npm Gallery" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浏览 npm 扩展库"
+          }
+        }
+      }
+    },
+    "Browse…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浏览…"
+          }
+        }
+      }
+    },
+    "Check Status" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查状态"
+          }
+        }
+      }
+    },
+    "Checking Git…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在检查 Git…"
+          }
+        }
+      }
+    },
+    "Choose a skill folder containing SKILL.md or a Markdown file." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择包含 SKILL.md 的 Skill 文件夹或单个 Markdown 文件。"
+          }
+        }
+      }
+    },
+    "Clear Local Override" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除本地覆盖"
+          }
+        }
+      }
+    },
+    "Close Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭旁路对话"
+          }
+        }
+      }
+    },
+    "Code font" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代码字体"
+          }
+        }
+      }
+    },
+    "Codemode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代码模式"
+          }
+        }
+      }
+    },
+    "Color palette for code blocks, diffs, and the built-in code editor." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代码块、Diff 视图与内置代码编辑器的配色方案。"
+          }
+        }
+      }
+    },
+    "Comfortable" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "舒适"
+          }
+        }
+      }
+    },
+    "Command: /skill:%@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "命令：/skill:%@"
+          }
+        }
+      }
+    },
+    "Commit identity" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提交身份"
+          }
+        }
+      }
+    },
+    "Configuration Files" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配置文件"
+          }
+        }
+      }
+    },
+    "Configured" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已配置"
+          }
+        }
+      }
+    },
+    "Configured path" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已配置路径"
+          }
+        }
+      }
+    },
+    "Confirm before reverting a hunk" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "撤销代码块前确认"
+          }
+        }
+      }
+    },
+    "Connected but hidden from the model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已连接但对模型隐藏"
+          }
+        }
+      }
+    },
+    "Controls `enableSkillCommands` in Pi's settings.json. Manual `/skill:<name>` invocation always stays active." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "控制 Pi 的 settings.json 中的 `enableSkillCommands`。手动输入 `/skill:<name>` 始终可用。"
+          }
+        }
+      }
+    },
+    "Copy remote URL" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制远端地址"
+          }
+        }
+      }
+    },
+    "Copy repository path" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制仓库路径"
+          }
+        }
+      }
+    },
+    "Could not clear local %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法清除本地 %@。"
+          }
+        }
+      }
+    },
+    "Could not derive a valid skill folder name." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法从所选文件夹生成有效的 Skill 名称。"
+          }
+        }
+      }
+    },
+    "Could not derive a valid skill name from this file." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法从此文件生成有效的 Skill 名称。"
+          }
+        }
+      }
+    },
+    "Could not parse JSON output from `pi mcp list --json`." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法解析 `pi mcp list --json` 的 JSON 输出。"
+          }
+        }
+      }
+    },
+    "Could not parse settings.json." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法解析 settings.json。"
+          }
+        }
+      }
+    },
+    "Could not promote Sidecar session: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法将旁路对话转为正式会话：%@"
+          }
+        }
+      }
+    },
+    "Could not read skill file as UTF-8 text." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法以 UTF-8 文本读取 Skill 文件。"
+          }
+        }
+      }
+    },
+    "Could not save local %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存本地 %@。"
+          }
+        }
+      }
+    },
+    "Create" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "创建"
+          }
+        }
+      }
+    },
+    "Create & Edit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "创建并编辑"
+          }
+        }
+      }
+    },
+    "Create Skill" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建 Skill"
+          }
+        }
+      }
+    },
+    "Create a SKILL.md skill or import an existing skill folder to teach Pi reusable workflows." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "创建 SKILL.md 或导入已有 Skill 文件夹，为 Pi 添加可复用工作流。"
+          }
+        }
+      }
+    },
+    "Created skill at %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在 %@ 创建 Skill。"
+          }
+        }
+      }
+    },
+    "Current Repository" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前仓库"
+          }
+        }
+      }
+    },
+    "Current branch" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前分支"
+          }
+        }
+      }
+    },
+    "Customize…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义…"
+          }
+        }
+      }
+    },
+    "Default diff layout" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认 Diff 布局"
+          }
+        }
+      }
+    },
+    "Default: callable via code execution" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认：通过代码执行按需调用"
+          }
+        }
+      }
+    },
+    "Deferred" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "延迟加载"
+          }
+        }
+      }
+    },
+    "Description" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "描述"
+          }
+        }
+      }
+    },
+    "Description (optional)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "描述（可选）"
+          }
+        }
+      }
+    },
+    "Diff Viewer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diff 视图"
+          }
+        }
+      }
+    },
+    "Diffs larger than this cap are truncated in the Inspector to keep scrolling responsive." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "超过此上限的 Diff 会在右侧面板中截断，以保持滚动流畅。"
+          }
+        }
+      }
+    },
+    "Direct" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直接暴露"
+          }
+        }
+      }
+    },
+    "Disabled" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已禁用"
+          }
+        }
+      }
+    },
+    "Disabled “%@”." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已禁用“%@”。"
+          }
+        }
+      }
+    },
+    "Discovered Skills" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已发现的 Skills"
+          }
+        }
+      }
+    },
+    "Display raw @@ hunk range headers alongside function context." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在函数上下文旁显示原始 @@ 代码块范围头。"
+          }
+        }
+      }
+    },
+    "Dock inside main window" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停靠到主窗口内"
+          }
+        }
+      }
+    },
+    "Edit Local Git Identity" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑仓库本地 Git 身份"
+          }
+        }
+      }
+    },
+    "Edit Local…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑本地配置…"
+          }
+        }
+      }
+    },
+    "Edit MCP Server" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑 MCP 服务器"
+          }
+        }
+      }
+    },
+    "Editor tab width" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑器缩进宽度"
+          }
+        }
+      }
+    },
+    "Email" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "邮箱"
+          }
+        }
+      }
+    },
+    "Enabled /skill:<name> command suggestions." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已开启 /skill:<name> 命令补全建议。"
+          }
+        }
+      }
+    },
+    "Enabled “%@”." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已启用“%@”。"
+          }
+        }
+      }
+    },
+    "Endpoint URL" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务端点 URL"
+          }
+        }
+      }
+    },
+    "Enter a plugin source (github:owner/repo@tag, registry:id@version, URL, or local path)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入插件来源（github:owner/repo@tag、registry:id@version、URL 或本地路径）。"
+          }
+        }
+      }
+    },
+    "Enter a short description so Pi knows when to use this skill." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入简短描述，帮助 Pi 判断何时调用此 Skill。"
+          }
+        }
+      }
+    },
+    "Enter a skill name using letters, digits, or hyphens." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请使用字母、数字或连字符输入 Skill 名称。"
+          }
+        }
+      }
+    },
+    "Enter the HTTP server URL." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入 HTTP 服务器 URL。"
+          }
+        }
+      }
+    },
+    "Enter the command to launch this stdio server." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入启动该 stdio 服务器的命令。"
+          }
+        }
+      }
+    },
+    "Env var name" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "环境变量名"
+          }
+        }
+      }
+    },
+    "Environment variables (one KEY=VALUE per line)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "环境变量（每行一个 KEY=VALUE）"
+          }
+        }
+      }
+    },
+    "Executable not found at %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 %@ 未找到可执行文件。"
+          }
+        }
+      }
+    },
+    "Explore questions alongside %@ without crowding your main chat." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 %@ 旁独立探讨问题，不占用主对话上下文。"
+          }
+        }
+      }
+    },
+    "Forget" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除记录"
+          }
+        }
+      }
+    },
+    "Git Executable" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Git 可执行文件"
+          }
+        }
+      }
+    },
+    "Git Settings…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Git 设置…"
+          }
+        }
+      }
+    },
+    "Git executable path" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Git 可执行文件路径"
+          }
+        }
+      }
+    },
+    "Global" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全局"
+          }
+        }
+      }
+    },
+    "Global (~/.agents/skills)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全局 (~/.agents/skills)"
+          }
+        }
+      }
+    },
+    "Global (~/.pi/agent/skills)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全局 (~/.pi/agent/skills)"
+          }
+        }
+      }
+    },
+    "HTTP headers (one KEY=VALUE per line)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HTTP 请求头（每行一个 KEY=VALUE）"
+          }
+        }
+      }
+    },
+    "Hidden" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏"
+          }
+        }
+      }
+    },
+    "Hidden /skill:<name> from autocomplete (manual invocation still works)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已从自动补全中隐藏 /skill:<name>（手动调用仍可用）。"
+          }
+        }
+      }
+    },
+    "Hide Sidecar (⌥⌘L)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏旁路对话 (⌥⌘L)"
+          }
+        }
+      }
+    },
+    "Ignore whitespace" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "忽略空白差异"
+          }
+        }
+      }
+    },
+    "Import" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入"
+          }
+        }
+      }
+    },
+    "Import to Global (~/.pi/agent/skills)…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入到全局 (~/.pi/agent/skills)…"
+          }
+        }
+      }
+    },
+    "Import to This Project (.pi/skills)…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入到当前项目 (.pi/skills)…"
+          }
+        }
+      }
+    },
+    "Imported skill to %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将 Skill 导入到 %@。"
+          }
+        }
+      }
+    },
+    "Import…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入…"
+          }
+        }
+      }
+    },
+    "Insert" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插入"
+          }
+        }
+      }
+    },
+    "Insert all pending annotations into main composer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将所有待处理批注插入主输入框"
+          }
+        }
+      }
+    },
+    "Insert into main composer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插入到主输入框"
+          }
+        }
+      }
+    },
+    "Inserted %lld annotations into Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将 %lld 条批注插入旁路对话"
+          }
+        }
+      }
+    },
+    "Inserted 1 annotation into Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将 1 条批注插入旁路对话"
+          }
+        }
+      }
+    },
+    "Inserted Sidecar conclusion into main composer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将旁路结论插入主输入框"
+          }
+        }
+      }
+    },
+    "Install Native Plugin" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装原生插件"
+          }
+        }
+      }
+    },
+    "Install Plugin…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装插件…"
+          }
+        }
+      }
+    },
+    "Install a native plugin from github:owner/repo@tag, registry:id@version, HTTP URL, or local bundle." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从 github:owner/repo@tag、registry:id@version、HTTP URL 或本地目录安装原生插件。"
+          }
+        }
+      }
+    },
+    "Install a package from the gallery below or from an npm, git, or local source." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从下方扩展库或 npm、git、本地路径安装扩展包。"
+          }
+        }
+      }
+    },
+    "Installed Packages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已安装的扩展包"
+          }
+        }
+      }
+    },
+    "Installed native plugin %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已安装原生插件 %@。"
+          }
+        }
+      }
+    },
+    "Instructions (Markdown)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "说明与指令 (Markdown)"
+          }
+        }
+      }
+    },
+    "Interface" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "界面"
+          }
+        }
+      }
+    },
+    "Invalid JSON in %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 中的 JSON 格式无效。"
+          }
+        }
+      }
+    },
+    "JS Packages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "JS 扩展包"
+          }
+        }
+      }
+    },
+    "Keep Sidecar window on top" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保持旁路窗口置顶"
+          }
+        }
+      }
+    },
+    "Linked" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已关联"
+          }
+        }
+      }
+    },
+    "Linked to main chat context (read-only summary). Click for standalone." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已关联主对话上下文（只读摘要）。点击切换为独立模式。"
+          }
+        }
+      }
+    },
+    "Loaded from ~/.pi/agent/skills, ~/.agents/skills, project .pi/skills, and configured paths." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从 ~/.pi/agent/skills、~/.agents/skills、项目 .pi/skills 及已配置路径加载。"
+          }
+        }
+      }
+    },
+    "Loaded on demand via tool search" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过工具搜索按需加载"
+          }
+        }
+      }
+    },
+    "Loading native plugins…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在加载原生插件…"
+          }
+        }
+      }
+    },
+    "Loading repository details…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在加载仓库信息…"
+          }
+        }
+      }
+    },
+    "MCP" : {
+      "shouldTranslate" : false
+    },
+    "MCP Servers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MCP 服务器"
+          }
+        }
+      }
+    },
+    "MCP Servers…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MCP 服务器…"
+          }
+        }
+      }
+    },
+    "MCP changes apply to new sessions. Restart running sessions to pick them up immediately." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MCP 更改将在新会话生效。重启运行中的会话可立即加载。"
+          }
+        }
+      }
+    },
+    "MCP_API_TOKEN" : {
+      "shouldTranslate" : false
+    },
+    "Main" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主对话"
+          }
+        }
+      }
+    },
+    "Main chat context queued for next Sidecar message" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已为下一条旁路消息排队主对话上下文"
+          }
+        }
+      }
+    },
+    "Managed by `pi plugin` with integrity verification and lockfiles." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由 `pi plugin` 管理，支持完整性校验与锁文件。"
+          }
+        }
+      }
+    },
+    "Manual invocation only (disable automatic model selection)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅手动调用（禁用模型自动触发）"
+          }
+        }
+      }
+    },
+    "Manual only" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅手动"
+          }
+        }
+      }
+    },
+    "Materials & Motion" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "材质与动效"
+          }
+        }
+      }
+    },
+    "Maximum diff preview size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diff 最大预览大小"
+          }
+        }
+      }
+    },
+    "Missing YAML frontmatter (`---`)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缺少 YAML Frontmatter (`---`)。"
+          }
+        }
+      }
+    },
+    "Missing `description` in frontmatter." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frontmatter 中缺少 `description` 字段。"
+          }
+        }
+      }
+    },
+    "Monospace font used in fenced code blocks, diffs, code editor, and terminal." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用于代码块、Diff、代码编辑器与内置终端的等宽字体。"
+          }
+        }
+      }
+    },
+    "Move this skill to Trash?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将此 Skill 移至废纸篓？"
+          }
+        }
+      }
+    },
+    "Move to Trash" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移至废纸篓"
+          }
+        }
+      }
+    },
+    "Moved “%@” to Trash." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将“%@”移至废纸篓。"
+          }
+        }
+      }
+    },
+    "Native Plugins" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原生插件"
+          }
+        }
+      }
+    },
+    "Native Rust Plugins" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原生 Rust 插件"
+          }
+        }
+      }
+    },
+    "Native plugins execute compiled code with your account access. Install only plugins you trust." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原生插件会以你的账户权限执行编译后的代码。请仅安装可信插件。"
+          }
+        }
+      }
+    },
+    "Needs sign-in" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要登录"
+          }
+        }
+      }
+    },
+    "New Sidecar Thread" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建旁路对话"
+          }
+        }
+      }
+    },
+    "New Skill…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建 Skill…"
+          }
+        }
+      }
+    },
+    "No MCP servers configured" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未配置 MCP 服务器"
+          }
+        }
+      }
+    },
+    "No active session" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有活动会话"
+          }
+        }
+      }
+    },
+    "No matching skills" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配的 Skill"
+          }
+        }
+      }
+    },
+    "No native plugins installed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未安装原生插件"
+          }
+        }
+      }
+    },
+    "No project is selected for a project-scoped MCP change." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未选择项目，无法执行项目级 MCP 更改。"
+          }
+        }
+      }
+    },
+    "No project is selected for a project-scoped plugin action." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未选择项目，无法执行项目级插件操作。"
+          }
+        }
+      }
+    },
+    "No project is selected for a project-scoped skill." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未选择项目，无法保存项目级 Skill。"
+          }
+        }
+      }
+    },
+    "No project is selected, so a project skill cannot be saved." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未选择项目，无法保存项目级 Skill。"
+          }
+        }
+      }
+    },
+    "No project is selected, so a project-scoped server cannot be saved." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未选择项目，无法保存项目级服务器。"
+          }
+        }
+      }
+    },
+    "No project selected" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未选择项目"
+          }
+        }
+      }
+    },
+    "No saved project trust decisions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无已保存的项目信任记录"
+          }
+        }
+      }
+    },
+    "No skills discovered yet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未发现任何 Skill"
+          }
+        }
+      }
+    },
+    "Not a Git repository" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不是 Git 仓库"
+          }
+        }
+      }
+    },
+    "Number of spaces inserted for indentation in the built-in code editor." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内置代码编辑器缩进所使用的空格数。"
+          }
+        }
+      }
+    },
+    "Open a Git project in PiCode to inspect its branch, remote, and local commit identity." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 PiCode 中打开 Git 项目即可查看其分支、远端地址与本地提交身份。"
+          }
+        }
+      }
+    },
+    "Open a session first to start a Sidecar chat." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先打开一个会话再启动旁路对话。"
+          }
+        }
+      }
+    },
+    "Origin remote" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Origin 远端"
+          }
+        }
+      }
+    },
+    "Overrides user.name and user.email in this repository's .git/config only. Leave blank to inherit your global Git configuration." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅覆盖此仓库 .git/config 中的 user.name 与 user.email。留空则继承全局 Git 配置。"
+          }
+        }
+      }
+    },
+    "Packages listed in ~/.pi/agent/settings.json and the project's .pi/settings.json." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来自 ~/.pi/agent/settings.json 与项目 .pi/settings.json 的扩展包。"
+          }
+        }
+      }
+    },
+    "Pass -w to git diff so indentation-only changes stay quiet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "向 git diff 传递 -w 参数，忽略纯缩进/空白变动。"
+          }
+        }
+      }
+    },
+    "Pi was not found, so MCP servers cannot be managed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未找到 Pi，无法管理 MCP 服务器。"
+          }
+        }
+      }
+    },
+    "Pi was not found, so native plugins cannot be managed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未找到 Pi，无法管理原生插件。"
+          }
+        }
+      }
+    },
+    "PiCode asks Pi to remove native plugin “%@” from %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PiCode 将调用 Pi 从 %2$@ 移除原生插件“%1$@”。"
+          }
+        }
+      }
+    },
+    "PiCode asks Pi to remove “%@” from %@. Terminal `pi` loses it too." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PiCode 将调用 Pi 从 %2$@ 移除“%1$@”，终端中的 `pi` 也会同步移除。"
+          }
+        }
+      }
+    },
+    "PiCode will move %@ to the Finder Trash. You can restore it from Trash anytime." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PiCode 会将 %@ 移至访达废纸篓，你随时可以从废纸篓恢复。"
+          }
+        }
+      }
+    },
+    "Plugin changes apply to new sessions. Restart running sessions to reload them." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插件更改将在新会话生效。重启运行中的会话可立即重新加载。"
+          }
+        }
+      }
+    },
+    "Plugin source" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插件来源"
+          }
+        }
+      }
+    },
+    "Plugin type" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插件类型"
+          }
+        }
+      }
+    },
+    "Plugins" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插件"
+          }
+        }
+      }
+    },
+    "Plugins & Packages…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插件与扩展包…"
+          }
+        }
+      }
+    },
+    "Pop out Sidecar window" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "弹出为独立旁路窗口"
+          }
+        }
+      }
+    },
+    "Popular packages tagged `pi-package` on the public npm registry." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "npm 公共仓库中带有 `pi-package` 标签的热门扩展包。"
+          }
+        }
+      }
+    },
+    "Preview" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览"
+          }
+        }
+      }
+    },
+    "Probing…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在探测…"
+          }
+        }
+      }
+    },
+    "Project (.agents/skills)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目 (.agents/skills)"
+          }
+        }
+      }
+    },
+    "Project (.pi/skills)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目 (.pi/skills)"
+          }
+        }
+      }
+    },
+    "Promote to Regular Session" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "转为正式会话"
+          }
+        }
+      }
+    },
+    "Promoted Sidecar to a regular session" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将旁路对话转为正式会话"
+          }
+        }
+      }
+    },
+    "Quote in Main Chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "引用到主对话"
+          }
+        }
+      }
+    },
+    "Quoted selection in Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将所选内容引用到旁路对话"
+          }
+        }
+      }
+    },
+    "Quoted selection in main composer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将所选内容引用到主输入框"
+          }
+        }
+      }
+    },
+    "Reading font size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "阅读字号"
+          }
+        }
+      }
+    },
+    "Reduce transparency" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "降低透明度"
+          }
+        }
+      }
+    },
+    "Refusing to delete a symlinked skill. Manage it from its original location." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒绝删除软链接 Skill，请在原始位置管理。"
+          }
+        }
+      }
+    },
+    "Refusing to import a symlink directly. Select the real skill directory or Markdown file." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒绝直接导入软链接，请选择真实的 Skill 目录或 Markdown 文件。"
+          }
+        }
+      }
+    },
+    "Remove this MCP server?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除此 MCP 服务器？"
+          }
+        }
+      }
+    },
+    "Remove this native plugin?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除此原生插件？"
+          }
+        }
+      }
+    },
+    "Removed MCP server “%@”." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已移除 MCP 服务器“%@”。"
+          }
+        }
+      }
+    },
+    "Removed native plugin “%@”." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已移除原生插件“%@”。"
+          }
+        }
+      }
+    },
+    "Render floating Liquid Glass panels and pills as high-contrast solid surfaces inside PiCode." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 PiCode 内将悬浮 Liquid Glass 面板与胶囊渲染为高对比度实底材质。"
+          }
+        }
+      }
+    },
+    "Repository root" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仓库根目录"
+          }
+        }
+      }
+    },
+    "Reset" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重置"
+          }
+        }
+      }
+    },
+    "Reset Defaults" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复默认"
+          }
+        }
+      }
+    },
+    "Reset theme, syntax palette, font size, monospace font, density, and material overrides." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重置主题、语法配色、字号、等宽字体、密度与材质覆盖设置。"
+          }
+        }
+      }
+    },
+    "Resources" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "资源"
+          }
+        }
+      }
+    },
+    "Restart Sessions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重启会话"
+          }
+        }
+      }
+    },
+    "Restore default appearance" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复默认外观"
+          }
+        }
+      }
+    },
+    "Safety" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全"
+          }
+        }
+      }
+    },
+    "Save to" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存到"
+          }
+        }
+      }
+    },
+    "Saved MCP server “%@”." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存 MCP 服务器“%@”。"
+          }
+        }
+      }
+    },
+    "Saved decisions in trust.json controlling whether project .pi resources (MCP, skills, extensions) load automatically." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存于 trust.json 的信任决策，控制项目级 .pi 资源（MCP、Skills、扩展）是否自动加载。"
+          }
+        }
+      }
+    },
+    "Scope" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "作用域"
+          }
+        }
+      }
+    },
+    "Search skills" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索 Skills"
+          }
+        }
+      }
+    },
+    "Select" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择"
+          }
+        }
+      }
+    },
+    "Select a skill folder containing SKILL.md or a Markdown (.md) file." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请选择包含 SKILL.md 的 Skill 文件夹或 Markdown (.md) 文件。"
+          }
+        }
+      }
+    },
+    "Selected file or folder does not exist." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所选文件或文件夹不存在。"
+          }
+        }
+      }
+    },
+    "Selection" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选区"
+          }
+        }
+      }
+    },
+    "Send all pending annotations to Sidecar Chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将所有待处理批注发送到旁路对话"
+          }
+        }
+      }
+    },
+    "Send latest reply to main composer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将最新回复送到主输入框"
+          }
+        }
+      }
+    },
+    "Send reply to main composer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将此回复送到主输入框"
+          }
+        }
+      }
+    },
+    "Send this selection and note to Sidecar Chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将此选区与批注发送到旁路对话"
+          }
+        }
+      }
+    },
+    "Send to Main Chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送到主对话"
+          }
+        }
+      }
+    },
+    "Server name" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务器名称"
+          }
+        }
+      }
+    },
+    "Server name cannot be empty." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务器名称不能为空。"
+          }
+        }
+      }
+    },
+    "Server name cannot contain spaces." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务器名称不能包含空格。"
+          }
+        }
+      }
+    },
+    "Server “%@” was not found in %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 %2$@ 中未找到服务器“%1$@”。"
+          }
+        }
+      }
+    },
+    "Servers from ~/.pi/agent/mcp.json and trusted project .pi/mcp.json files." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来自 ~/.pi/agent/mcp.json 与受信任项目 .pi/mcp.json 的服务器。"
+          }
+        }
+      }
+    },
+    "Shadowed by another skill named “%@” with higher precedence." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "被更高优先级的同名 Skill“%@”覆盖。"
+          }
+        }
+      }
+    },
+    "Show /skill:<name> in autocomplete" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在自动补全中显示 /skill:<name>"
+          }
+        }
+      }
+    },
+    "Show Sidecar (⌥⌘L)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示旁路对话 (⌥⌘L)"
+          }
+        }
+      }
+    },
+    "Show raw diff headers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示原始 Diff 头"
+          }
+        }
+      }
+    },
+    "Show unified inline hunks or side-by-side split view." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择行内统一视图或左右分栏对比视图。"
+          }
+        }
+      }
+    },
+    "Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旁路对话"
+          }
+        }
+      }
+    },
+    "Sidecar actions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旁路操作"
+          }
+        }
+      }
+    },
+    "Sign In" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录"
+          }
+        }
+      }
+    },
+    "Sign Out" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出登录"
+          }
+        }
+      }
+    },
+    "Signed in to “%@”." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已登录“%@”。"
+          }
+        }
+      }
+    },
+    "Signed out of “%@”." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已退出“%@”。"
+          }
+        }
+      }
+    },
+    "Skill Commands" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skill 命令"
+          }
+        }
+      }
+    },
+    "Skill Directories" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skill 目录"
+          }
+        }
+      }
+    },
+    "Skill changes apply to new sessions. Restart running sessions to reload the skill catalog." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skill 更改将在新会话生效。重启运行中的会话可重新加载目录。"
+          }
+        }
+      }
+    },
+    "Skill folder exceeds the 32 MB import limit." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skill 文件夹超过 32 MB 导入上限。"
+          }
+        }
+      }
+    },
+    "Skill name" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skill 名称"
+          }
+        }
+      }
+    },
+    "Skills Settings…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skills 设置…"
+          }
+        }
+      }
+    },
+    "Soft-wrap long lines in diffs, files, and tool artifacts." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Diff、文件与工具输出中自动折行显示长文本。"
+          }
+        }
+      }
+    },
+    "Standalone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "独立模式"
+          }
+        }
+      }
+    },
+    "Standalone thread. Click to link main chat context." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "独立上下文线程。点击关联主对话上下文。"
+          }
+        }
+      }
+    },
+    "Standalone workspace thread for %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 的独立旁路线程。"
+          }
+        }
+      }
+    },
+    "Started a fresh Sidecar thread" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已开启全新旁路线程"
+          }
+        }
+      }
+    },
+    "Starting Sidecar…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在启动旁路对话…"
+          }
+        }
+      }
+    },
+    "Sync" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同步"
+          }
+        }
+      }
+    },
+    "Sync Main Context Now" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即同步主对话上下文"
+          }
+        }
+      }
+    },
+    "Synchronized native plugins." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已同步原生插件。"
+          }
+        }
+      }
+    },
+    "Syncing…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在同步…"
+          }
+        }
+      }
+    },
+    "Syntax theme" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语法配色"
+          }
+        }
+      }
+    },
+    "System Monospace" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统等宽字体"
+          }
+        }
+      }
+    },
+    "Terminal" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "终端"
+          }
+        }
+      }
+    },
+    "The selected folder must contain a SKILL.md file." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所选文件夹必须包含 SKILL.md 文件。"
+          }
+        }
+      }
+    },
+    "Theme & Syntax" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主题与语法"
+          }
+        }
+      }
+    },
+    "Theme, syntax palette, font size, monospace font, and glass materials." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主题、语法配色、字号、等宽字体与玻璃材质设置。"
+          }
+        }
+      }
+    },
+    "This skill is read-only and cannot be deleted from PiCode." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 Skill 为只读，无法在 PiCode 中删除。"
+          }
+        }
+      }
+    },
+    "Toggle Sidecar Chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换旁路对话"
+          }
+        }
+      }
+    },
+    "Tool exposure" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工具暴露策略"
+          }
+        }
+      }
+    },
+    "Transcript density" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对话排版密度"
+          }
+        }
+      }
+    },
+    "Transport" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "传输方式"
+          }
+        }
+      }
+    },
+    "Trash" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移至废纸篓"
+          }
+        }
+      }
+    },
+    "Trust" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "信任"
+          }
+        }
+      }
+    },
+    "Trust Project" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "信任此项目"
+          }
+        }
+      }
+    },
+    "Trust choices appear here when you approve or decline a project's .pi resources." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当你批准或拒绝项目的 .pi 资源后，信任记录会显示在此处。"
+          }
+        }
+      }
+    },
+    "Trusted projects" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "受信任项目"
+          }
+        }
+      }
+    },
+    "Try a different search keyword or scope filter." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请尝试更换搜索关键词或作用域筛选。"
+          }
+        }
+      }
+    },
+    "Typography & Layout" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排版与布局"
+          }
+        }
+      }
+    },
+    "URL" : {
+      "shouldTranslate" : false
+    },
+    "Unpin window from top" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消窗口置顶"
+          }
+        }
+      }
+    },
+    "Unterminated YAML frontmatter." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "YAML Frontmatter 未闭合。"
+          }
+        }
+      }
+    },
+    "Untrust" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消信任"
+          }
+        }
+      }
+    },
+    "Untrusted" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未信任"
+          }
+        }
+      }
+    },
+    "Update All" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部更新"
+          }
+        }
+      }
+    },
+    "Updated %@. Restart a session to reload." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已更新 %@。重启会话后生效。"
+          }
+        }
+      }
+    },
+    "Updated exposure for “%@” to %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将“%1$@”的暴露策略更新为 %2$@。"
+          }
+        }
+      }
+    },
+    "Updated installed packages. Restart a session to reload." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已更新已安装的扩展包。重启会话后生效。"
+          }
+        }
+      }
+    },
+    "Updated local Git identity." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已更新仓库本地 Git 身份。"
+          }
+        }
+      }
+    },
+    "Verify" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "校验"
+          }
+        }
+      }
+    },
+    "Version requirement (optional)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "版本要求（可选）"
+          }
+        }
+      }
+    },
+    "Vertical spacing between conversation rows." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对话消息行之间的垂直间距。"
+          }
+        }
+      }
+    },
+    "Waiting for browser sign-in for “%@”…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待浏览器完成“%@”登录…"
+          }
+        }
+      }
+    },
+    "What tools this server provides" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此服务器提供的工具说明"
+          }
+        }
+      }
+    },
+    "When should Pi trigger this skill?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "描述 Pi 应在什么场景下触发此 Skill"
+          }
+        }
+      }
+    },
+    "Working directory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作目录"
+          }
+        }
+      }
+    },
+    "Working directory (optional)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作目录（可选）"
+          }
+        }
+      }
+    },
+    "Wrap long lines" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "长行自动折行"
+          }
+        }
+      }
+    },
+    "You" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你"
+          }
+        }
+      }
+    },
+    "Your current `pi` binary is a standalone native install. Skills and prompt templates in JS packages load normally, while executable JS/TS extensions require Node-hosted `@pi-rs/cli`." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前 `pi` 为独立原生二进制版本。JS 扩展包中的 Skills 和提示词模板可正常加载，但可执行 JS/TS 扩展需要 Node 托管的 `@pi-rs/cli`。"
+          }
+        }
+      }
+    },
+    "^1.0.0" : {
+      "shouldTranslate" : false
+    },
+    "code-review" : {
+      "shouldTranslate" : false
+    },
+    "git exited with code %d." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "git 退出，状态码 %d。"
+          }
+        }
+      }
+    },
+    "github:owner/repo@tag, registry:id@version, URL, or /path" : {
+      "shouldTranslate" : false
+    },
+    "https://example.com/mcp" : {
+      "shouldTranslate" : false
+    },
+    "npx" : {
+      "shouldTranslate" : false
+    },
+    "playwright" : {
+      "shouldTranslate" : false
     }
   },
   "version" : "1.0"

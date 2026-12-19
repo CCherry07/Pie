@@ -66,10 +66,15 @@ struct SettingsView: View {
     private var detailContent: some View {
         switch state.settingsTab {
         case .general: GeneralSettings(state: state)
+        case .appearance: AppearanceSettingsView(state: state)
         case .composer: ComposerSettings(state: state)
         case .shortcuts: ShortcutsSettingsView()
+        case .mcp: MCPSettingsView(state: state)
+        case .skills: SkillsSettingsView(state: state)
+        case .plugins: PluginsSettingsView(state: state)
         case .pi: PiSettingsTab(state: state)
         case .providers: ProvidersSettingsView(state: state)
+        case .git: GitSettingsView(state: state)
         case .sessions: SessionSettings(state: state)
         }
     }
@@ -79,22 +84,28 @@ struct SettingsView: View {
 /// instead of dropping the user on General.
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
+    case appearance
     case composer
     case shortcuts
+    case mcp
+    case skills
+    case plugins
     case pi
     case providers
+    case git
     case sessions
 
     var id: String { rawValue }
 
     /// The labelled clusters in the settings menu.
     enum Group: String, CaseIterable, Identifiable {
-        case personal, integrations, coding
+        case personal, extensions, integrations, coding
 
         var id: String { rawValue }
         var title: String {
             switch self {
             case .personal: return L10n.string("Personal")
+            case .extensions: return L10n.string("Extensions")
             case .integrations: return L10n.string("Integrations")
             case .coding: return L10n.string("Coding")
             }
@@ -103,19 +114,25 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 
     var group: Group {
         switch self {
-        case .general, .composer, .shortcuts: return .personal
+        case .general, .appearance, .composer, .shortcuts: return .personal
+        case .mcp, .skills, .plugins: return .extensions
         case .pi, .providers: return .integrations
-        case .sessions: return .coding
+        case .git, .sessions: return .coding
         }
     }
 
     var title: String {
         switch self {
         case .general: return L10n.string("General")
+        case .appearance: return L10n.string("Appearance")
         case .composer: return L10n.string("Composer")
         case .shortcuts: return L10n.string("Shortcuts")
+        case .mcp: return L10n.string("MCP")
+        case .skills: return L10n.string("Skills")
+        case .plugins: return L10n.string("Plugins")
         case .pi: return L10n.string("Pi")
         case .providers: return L10n.string("Providers")
+        case .git: return L10n.string("Git")
         case .sessions: return L10n.string("Sessions")
         }
     }
@@ -123,10 +140,15 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var systemImage: String {
         switch self {
         case .general: return "settings-02"
+        case .appearance: return "magic-wand-01"
         case .composer: return "edit-02"
         case .shortcuts: return "command"
+        case .mcp: return "globe"
+        case .skills: return "bulb"
+        case .plugins: return "puzzle"
         case .pi: return "package"
         case .providers: return "key-01"
+        case .git: return "git-branch"
         case .sessions: return "message-multiple-01"
         }
     }
@@ -140,17 +162,7 @@ struct GeneralSettings: View {
 
     var body: some View {
         SettingsPage {
-            SettingsSection("Appearance") {
-                SettingsRow("Appearance", detail: "Match the system or force a light or dark window.") {
-                    Dropdown(
-                        selection: Binding(
-                            get: { state.preferences.appearance },
-                            set: { state.preferences.appearance = $0; state.preferences.persist() }
-                        ),
-                        values: PreferencesStore.Appearance.allCases,
-                        label: { $0.label }
-                    )
-                }
+            SettingsSection("Interface") {
                 SettingsRow("Language", detail: "Choose the interface language for PiCode.") {
                     Dropdown(
                         selection: Binding(
@@ -161,13 +173,11 @@ struct GeneralSettings: View {
                         label: { $0.displayName }
                     )
                 }
-                SettingsRow("Reduce motion", detail: "Overrides the system setting for PiCode's animations only.") {
-                    Toggle("", isOn: Binding(
-                        get: { state.preferences.reducedMotionOverride ?? false },
-                        set: { state.preferences.reducedMotionOverride = $0; state.preferences.persist() }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
+                SettingsRow("Appearance & Typography", detail: "Theme, syntax palette, font size, monospace font, and glass materials.") {
+                    Button("Customize…") {
+                        state.settingsTab = .appearance
+                    }
+                    .buttonStyle(.settingsPill)
                 }
                 SettingsRow(
                     "Keep transcript built",
@@ -403,6 +413,8 @@ struct PiSettingsTab: View {
 
     @State private var showsPayloadLog = false
     @State private var logHarness: HarnessID?
+    @State private var trustedProjects: [(path: String, trusted: Bool)] = []
+    @State private var trustError: String?
 
     private var descriptors: [HarnessDescriptor] {
         state.harnesses.descriptors
@@ -449,6 +461,48 @@ struct PiSettingsTab: View {
                 }
             }
 
+            SettingsSection(
+                "Trusted projects",
+                caption: "Saved decisions in trust.json controlling whether project .pi resources (MCP, skills, extensions) load automatically."
+            ) {
+                if trustedProjects.isEmpty {
+                    SettingsRow(
+                        "No saved project trust decisions",
+                        detail: "Trust choices appear here when you approve or decline a project's .pi resources."
+                    )
+                } else {
+                    ForEach(trustedProjects, id: \.path) { entry in
+                        SettingsRow(
+                            verbatim: (entry.path as NSString).lastPathComponent,
+                            verbatimDetail: entry.path.abbreviatingHomeDirectory
+                        ) {
+                            HStack(spacing: 8) {
+                                StatusPill(
+                                    text: entry.trusted ? "Trusted" : "Untrusted",
+                                    systemImage: entry.trusted ? "checkmark-circle-01" : "lock",
+                                    tint: entry.trusted ? .green : .orange
+                                )
+                                Button(entry.trusted ? "Untrust" : "Trust") {
+                                    updateTrust(path: entry.path, decision: !entry.trusted)
+                                }
+                                .buttonStyle(.settingsPill)
+                                Button("Forget") {
+                                    updateTrust(path: entry.path, decision: nil)
+                                }
+                                .buttonStyle(.settingsPill)
+                            }
+                        }
+                    }
+                }
+                if let trustError {
+                    SettingsBlock {
+                        Label(verbatim: trustError, huge: "alert-01")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+
             SettingsSection("Pi configuration") {
                 ForEach(configFiles, id: \.path) { file in
                     SettingsRow(verbatim: file.lastPathComponent, verbatimDetail: file.path.abbreviatingHomeDirectory) {
@@ -477,7 +531,10 @@ struct PiSettingsTab: View {
                 }
             }
         }
-        .task { await state.checkHarnessUpdates() }
+        .task {
+            reloadTrustedProjects()
+            await state.checkHarnessUpdates()
+        }
         .sheet(isPresented: $showsPayloadLog) {
             PayloadLogView()
         }
@@ -695,8 +752,25 @@ struct PiSettingsTab: View {
             .background(.quaternary, in: Capsule())
     }
 
+    private func reloadTrustedProjects() {
+        let store = ProjectTrustService().trustStore()
+        trustedProjects = store.keys.sorted().compactMap { key in
+            store[key].map { (path: key, trusted: $0) }
+        }
+    }
+
+    private func updateTrust(path: String, decision: Bool?) {
+        trustError = nil
+        do {
+            _ = try ProjectTrustService().setDecision(cwd: path, decision: decision)
+            reloadTrustedProjects()
+        } catch {
+            trustError = error.localizedDescription
+        }
+    }
+
     private var configFiles: [URL] {
-        [PiPaths.settingsFile, PiPaths.trustFile, PiPaths.authFile,
+        [PiPaths.settingsFile, PiPaths.mcpFile, PiPaths.trustFile, PiPaths.authFile,
          PiPaths.modelsFile, PiPaths.modelsStoreFile]
     }
 }

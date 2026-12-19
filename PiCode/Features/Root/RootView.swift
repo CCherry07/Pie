@@ -637,6 +637,21 @@ struct RootView: View {
         case .openSettings:
             state.openSettings(tab: state.settingsTab)
 
+        case .appearanceSettings:
+            state.openSettings(tab: .appearance)
+
+        case .mcpSettings:
+            state.openSettings(tab: .mcp)
+
+        case .skillsSettings:
+            state.openSettings(tab: .skills)
+
+        case .pluginsSettings:
+            state.openSettings(tab: .plugins)
+
+        case .gitSettings:
+            state.openSettings(tab: .git)
+
         case .providersSettings:
             state.openSettings(tab: .providers)
 

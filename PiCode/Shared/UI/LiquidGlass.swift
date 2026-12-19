@@ -11,6 +11,30 @@
 
 import SwiftUI
 
+private struct PiReduceTransparencyOverrideKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private struct PiAppearanceRevisionKey: EnvironmentKey {
+    static let defaultValue = 0
+}
+
+extension EnvironmentValues {
+    /// In-app override to render Liquid Glass surfaces with high-contrast solid
+    /// fallbacks even when macOS system Reduce Transparency is off.
+    var piReduceTransparencyOverride: Bool {
+        get { self[PiReduceTransparencyOverrideKey.self] }
+        set { self[PiReduceTransparencyOverrideKey.self] = newValue }
+    }
+
+    /// Monotonically incremented whenever typography, font family, or syntax
+    /// theme settings change so reading surfaces re-evaluate cleanly.
+    var piAppearanceRevision: Int {
+        get { self[PiAppearanceRevisionKey.self] }
+        set { self[PiAppearanceRevisionKey.self] = newValue }
+    }
+}
+
 struct PiGlassSurfaceModifier<S: Shape>: ViewModifier {
     var shape: S
     var interactive: Bool = false
@@ -20,9 +44,10 @@ struct PiGlassSurfaceModifier<S: Shape>: ViewModifier {
     var fallbackShadow: Color? = nil
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.piReduceTransparencyOverride) private var reduceTransparencyOverride
 
     func body(content: Content) -> some View {
-        if reduceTransparency {
+        if reduceTransparency || reduceTransparencyOverride {
             content
                 .background(fallbackFill, in: shape)
                 .overlay {

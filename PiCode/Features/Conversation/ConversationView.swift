@@ -64,6 +64,7 @@ struct ConversationView: View {
     private let transcriptSpace = "picode-transcript"
 
     var body: some View {
+        let _ = state.preferences.appearanceRevision
         ScrollViewReader { proxy in
             // Sized by what it is offered, never by its content: see
             // `TranscriptViewportLayout`.
@@ -90,7 +91,7 @@ struct ConversationView: View {
                             // ahead of the reader — `startIdleHistoryFill`), each row is
                             // built once, and rows are equatable, so a streaming flush
                             // re-renders the one row that grew.
-                            TranscriptStackLayout(spacing: 20) {
+                            TranscriptStackLayout(spacing: state.preferences.transcriptDensity.rowSpacing) {
                                 if controller.isLoadingTranscriptHistory {
                                     HStack(spacing: 8) {
                                         ProgressView().controlSize(.small)

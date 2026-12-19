@@ -44,7 +44,12 @@ final class PiSessionController {
     let drafts: DraftStore
     private let sharedDocuments: SharedDocumentStore?
     private let trustService = ProjectTrustService()
-    private let gitService = GitStatusService()
+    private var gitService: GitStatusService {
+        GitStatusService(
+            executable: preferences.resolvedGitExecutableURL,
+            maxDiffBytes: preferences.gitMaxDiffBytes
+        )
+    }
     private let sessionHistoryReader = PiSessionHistoryReader()
 
     private(set) var sessionFile: String?

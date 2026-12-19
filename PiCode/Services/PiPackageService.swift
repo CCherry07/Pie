@@ -232,6 +232,21 @@ enum PiPackageService {
         return try await run(arguments, scope: scope, projectPath: projectPath, installation: installation)
     }
 
+    @discardableResult
+    static func updateAll(projectPath: String?,
+                          installation: PiInstallation) async throws -> String {
+        let scope: Scope = projectPath != nil ? .project : .user
+        return try await run(["update", "--extensions"], scope: scope, projectPath: projectPath, installation: installation)
+    }
+
+    @discardableResult
+    static func update(source: String,
+                       scope: Scope,
+                       projectPath: String?,
+                       installation: PiInstallation) async throws -> String {
+        try await run(["update", source], scope: scope, projectPath: projectPath, installation: installation)
+    }
+
     private static func run(_ arguments: [String],
                             scope: Scope,
                             projectPath: String?,

@@ -6,6 +6,7 @@
 //  stay in `~/.pi/agent`.
 //
 
+import AppKit
 import Foundation
 import SwiftUI
 import Observation
@@ -36,6 +37,87 @@ final class PreferencesStore {
         }
     }
 
+    enum CodeFontFamily: String, CaseIterable, Identifiable, Sendable {
+        case system
+        case sfMono
+        case menlo
+        case monaco
+        case jetbrainsMono
+
+        var id: String { rawValue }
+
+        var fontName: String? {
+            switch self {
+            case .system: return nil
+            case .sfMono: return "SFMono-Regular"
+            case .menlo: return "Menlo"
+            case .monaco: return "Monaco"
+            case .jetbrainsMono: return "JetBrains Mono"
+            }
+        }
+
+        var isAvailable: Bool {
+            guard let fontName else { return true }
+            return NSFont(name: fontName, size: 13) != nil
+        }
+
+        var resolvedFontName: String? {
+            guard let fontName, NSFont(name: fontName, size: 13) != nil else { return nil }
+            return fontName
+        }
+
+        var label: String {
+            switch self {
+            case .system: return L10n.string("System Monospace")
+            case .sfMono: return "SF Mono"
+            case .menlo: return "Menlo"
+            case .monaco: return "Monaco"
+            case .jetbrainsMono: return "JetBrains Mono"
+            }
+        }
+    }
+
+    enum SyntaxPalette: String, CaseIterable, Identifiable, Sendable {
+        case standard
+        case tokyoNight
+        case catppuccin
+        case ayu
+        case paper
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .standard: return L10n.string("Default")
+            case .tokyoNight: return "Tokyo Night"
+            case .catppuccin: return "Catppuccin"
+            case .ayu: return "Ayu"
+            case .paper: return "Paper"
+            }
+        }
+    }
+
+    enum TranscriptDensity: String, CaseIterable, Identifiable, Sendable {
+        case comfortable
+        case compact
+
+        var id: String { rawValue }
+
+        var rowSpacing: CGFloat {
+            switch self {
+            case .comfortable: return 20
+            case .compact: return 12
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .comfortable: return L10n.string("Comfortable")
+            case .compact: return L10n.string("Compact")
+            }
+        }
+    }
+
     enum SendKey: String, CaseIterable, Identifiable {
         case returnKey
         case commandReturn
@@ -50,6 +132,50 @@ final class PreferencesStore {
     }
 
     var appearance: Appearance
+    var readingFontSize: Int
+    var codeFontFamily: CodeFontFamily
+    var syntaxPalette: SyntaxPalette
+    var editorTabWidth: Int
+    var reduceTransparencyOverride: Bool
+    var transcriptDensity: TranscriptDensity
+    /// Incremented whenever visual typography or syntax palette settings change
+    /// so open SwiftUI surfaces refresh immediately.
+    private(set) var appearanceRevision: Int = 0
+
+    static let readingFontSizeChoices = [12, 13, 14, 15, 16, 17, 18]
+    static let editorTabWidthChoices = [2, 4, 8]
+    static let gitMaxDiffKBChoices = [512, 1024, 2048, 5120, 10240]
+
+    // MARK: - Git & Diff defaults
+
+    /// Stored under the same key as `DiffReviewView`'s `@AppStorage("inspectorDiffLayoutMode")`.
+    var diffLayoutMode: String
+    /// Stored under the same key as `DiffReviewView`'s `@AppStorage("inspectorDiffIgnoreWhitespace")`.
+    var diffIgnoreWhitespace: Bool
+    /// Stored under the same key as `DiffReviewView`'s `@AppStorage("inspectorDiffShowRawHeaders")`.
+    var diffShowRawHeaders: Bool
+    /// Stored under the same key as `InspectorView`'s `@AppStorage("inspectorTextWrap")`.
+    var inspectorTextWrap: Bool
+    /// Optional custom path to the `git` binary. Empty uses auto-detected `/usr/bin/git`.
+    var gitExecutablePath: String
+    /// Maximum single-file diff preview size in kilobytes before truncation.
+    var gitMaxDiffKB: Int
+    /// Whether reverting a single unstaged hunk prompts for confirmation.
+    var confirmBeforeRevertHunk: Bool
+
+    var resolvedGitExecutableURL: URL {
+        let trimmed = gitExecutablePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let expanded = (trimmed as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded)
+        }
+        return URL(fileURLWithPath: "/usr/bin/git")
+    }
+
+    var gitMaxDiffBytes: Int {
+        max(gitMaxDiffKB, 128) * 1024
+    }
+
     var language: AppLanguage {
         didSet { AppLocalization.setLanguage(language) }
     }
@@ -121,6 +247,22 @@ final class PreferencesStore {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         appearance = Appearance(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
+        let storedFontSize = defaults.object(forKey: Keys.readingFontSize) as? Int ?? 14
+        readingFontSize = min(max(storedFontSize, 12), 18)
+        codeFontFamily = CodeFontFamily(rawValue: defaults.string(forKey: Keys.codeFontFamily) ?? "") ?? .system
+        syntaxPalette = SyntaxPalette(rawValue: defaults.string(forKey: Keys.syntaxPalette) ?? "") ?? .standard
+        let storedTabWidth = defaults.object(forKey: Keys.editorTabWidth) as? Int ?? 4
+        editorTabWidth = Self.editorTabWidthChoices.contains(storedTabWidth) ? storedTabWidth : 4
+        reduceTransparencyOverride = defaults.object(forKey: Keys.reduceTransparencyOverride) as? Bool ?? false
+        transcriptDensity = TranscriptDensity(rawValue: defaults.string(forKey: Keys.transcriptDensity) ?? "") ?? .comfortable
+        diffLayoutMode = defaults.string(forKey: Keys.diffLayoutMode) ?? "unified"
+        diffIgnoreWhitespace = defaults.object(forKey: Keys.diffIgnoreWhitespace) as? Bool ?? false
+        diffShowRawHeaders = defaults.object(forKey: Keys.diffShowRawHeaders) as? Bool ?? false
+        inspectorTextWrap = defaults.object(forKey: Keys.inspectorTextWrap) as? Bool ?? true
+        gitExecutablePath = defaults.string(forKey: Keys.gitExecutablePath) ?? ""
+        let storedMaxDiffKB = defaults.object(forKey: Keys.gitMaxDiffKB) as? Int ?? 2048
+        gitMaxDiffKB = Self.gitMaxDiffKBChoices.contains(storedMaxDiffKB) ? storedMaxDiffKB : 2048
+        confirmBeforeRevertHunk = defaults.object(forKey: Keys.confirmBeforeRevertHunk) as? Bool ?? true
         let storedLanguage = AppLanguage(rawValue: defaults.string(forKey: AppLocalization.preferenceKey) ?? "") ?? .system
         language = storedLanguage
         AppLocalization.setLanguage(storedLanguage)
@@ -172,10 +314,38 @@ final class PreferencesStore {
         } else {
             projectSettingsByPath = [:]
         }
+        if defaults === UserDefaults.standard {
+            applyAppearanceSettings(bumpRevision: false)
+        }
+    }
+
+    /// Synchronizes `Typography` and `SyntaxTheme` with this store's visual settings.
+    func applyAppearanceSettings(bumpRevision: Bool = true) {
+        Typography.configure(
+            baseSize: CGFloat(readingFontSize),
+            codeFontFamilyName: codeFontFamily.resolvedFontName
+        )
+        SyntaxTheme.setActive(id: syntaxPalette.rawValue)
+        if bumpRevision {
+            appearanceRevision &+= 1
+        }
     }
 
     func persist() {
         defaults.set(appearance.rawValue, forKey: Keys.appearance)
+        defaults.set(readingFontSize, forKey: Keys.readingFontSize)
+        defaults.set(codeFontFamily.rawValue, forKey: Keys.codeFontFamily)
+        defaults.set(syntaxPalette.rawValue, forKey: Keys.syntaxPalette)
+        defaults.set(editorTabWidth, forKey: Keys.editorTabWidth)
+        defaults.set(reduceTransparencyOverride, forKey: Keys.reduceTransparencyOverride)
+        defaults.set(transcriptDensity.rawValue, forKey: Keys.transcriptDensity)
+        defaults.set(diffLayoutMode, forKey: Keys.diffLayoutMode)
+        defaults.set(diffIgnoreWhitespace, forKey: Keys.diffIgnoreWhitespace)
+        defaults.set(diffShowRawHeaders, forKey: Keys.diffShowRawHeaders)
+        defaults.set(inspectorTextWrap, forKey: Keys.inspectorTextWrap)
+        defaults.set(gitExecutablePath, forKey: Keys.gitExecutablePath)
+        defaults.set(gitMaxDiffKB, forKey: Keys.gitMaxDiffKB)
+        defaults.set(confirmBeforeRevertHunk, forKey: Keys.confirmBeforeRevertHunk)
         AppLocalization.apply(language, to: defaults)
         defaults.set(sendKey.rawValue, forKey: Keys.sendKey)
         defaults.set(showInspector, forKey: Keys.showInspector)
@@ -255,8 +425,38 @@ final class PreferencesStore {
         defaults.set(appearance.rawValue, forKey: Keys.appearance)
     }
 
+    func persistAppearanceSettings() {
+        persist()
+        applyAppearanceSettings(bumpRevision: true)
+    }
+
+    func resetAppearanceDefaults() {
+        appearance = .system
+        readingFontSize = 14
+        codeFontFamily = .system
+        syntaxPalette = .standard
+        editorTabWidth = 4
+        reduceTransparencyOverride = false
+        reducedMotionOverride = nil
+        transcriptDensity = .comfortable
+        persistAppearanceSettings()
+    }
+
     private enum Keys {
         static let appearance = "appearance"
+        static let readingFontSize = "readingFontSize"
+        static let codeFontFamily = "codeFontFamily"
+        static let syntaxPalette = "syntaxPalette"
+        static let editorTabWidth = "editorTabWidth"
+        static let reduceTransparencyOverride = "reduceTransparencyOverride"
+        static let transcriptDensity = "transcriptDensity"
+        static let diffLayoutMode = "inspectorDiffLayoutMode"
+        static let diffIgnoreWhitespace = "inspectorDiffIgnoreWhitespace"
+        static let diffShowRawHeaders = "inspectorDiffShowRawHeaders"
+        static let inspectorTextWrap = "inspectorTextWrap"
+        static let gitExecutablePath = "gitExecutablePath"
+        static let gitMaxDiffKB = "gitMaxDiffKB"
+        static let confirmBeforeRevertHunk = "confirmBeforeRevertHunk"
         static let sendKey = "sendKey"
         static let showInspector = "showInspector"
         static let showSidebar = "showSidebar"

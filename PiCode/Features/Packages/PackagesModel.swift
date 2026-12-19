@@ -20,7 +20,8 @@ final class PackagesModel {
     private(set) var results: [PiPackageService.GalleryPackage] = []
     private(set) var installed: [PiPackageService.InstalledPackage] = []
     private(set) var isSearching = false
-    /// Sources with an install or remove running, so a row can show a spinner and
+    private(set) var isUpdatingAll = false
+    /// Sources with an install, update, or remove running, so a row can show a spinner and
     /// a second click cannot start the same work twice.
     private(set) var busySources: Set<String> = []
 
@@ -130,6 +131,57 @@ final class PackagesModel {
             )
             reloadInstalled(projectPath: projectPath)
             statusMessage = L10n.string("Removed \(package.source).")
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func update(_ package: PiPackageService.InstalledPackage,
+                projectPath: String?,
+                installation: PiInstallation?) async {
+        guard let installation else {
+            lastError = PiPackageService.PackageError.piMissing.localizedDescription
+            return
+        }
+
+        busySources.insert(package.source)
+        lastError = nil
+        statusMessage = nil
+        defer { busySources.remove(package.source) }
+
+        do {
+            _ = try await PiPackageService.update(
+                source: package.source,
+                scope: package.scope,
+                projectPath: projectPath,
+                installation: installation
+            )
+            reloadInstalled(projectPath: projectPath)
+            statusMessage = L10n.string("Updated \(package.source). Restart a session to reload.")
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func updateAll(projectPath: String?,
+                   installation: PiInstallation?) async {
+        guard let installation else {
+            lastError = PiPackageService.PackageError.piMissing.localizedDescription
+            return
+        }
+
+        isUpdatingAll = true
+        lastError = nil
+        statusMessage = nil
+        defer { isUpdatingAll = false }
+
+        do {
+            _ = try await PiPackageService.updateAll(
+                projectPath: projectPath,
+                installation: installation
+            )
+            reloadInstalled(projectPath: projectPath)
+            statusMessage = L10n.string("Updated installed packages. Restart a session to reload.")
         } catch {
             lastError = error.localizedDescription
         }

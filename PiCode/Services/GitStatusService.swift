@@ -9,11 +9,127 @@
 
 import Foundation
 
+struct GitEnvironmentInfo: Equatable, Sendable {
+    var executablePath: String
+    var version: String?
+    var error: String?
+
+    var isAvailable: Bool { version != nil && error == nil }
+}
+
+struct GitRepositoryIdentity: Equatable, Sendable {
+    var root: String
+    var branch: String
+    var remoteURL: String?
+    var effectiveUserName: String?
+    var effectiveUserEmail: String?
+    var localUserName: String?
+    var localUserEmail: String?
+}
+
 struct GitStatusService {
     var executable: URL = URL(fileURLWithPath: "/usr/bin/git")
     /// Diff output is truncated for display; the full text stays available
     /// through "Show All".
     var maxDiffBytes = 2 * 1024 * 1024
+
+    // MARK: - Environment & Identity
+
+    /// Probes the configured `git` binary with `--version`.
+    func environmentInfo() async -> GitEnvironmentInfo {
+        let path = executable.path
+        guard FileManager.default.isExecutableFile(atPath: path) else {
+            return GitEnvironmentInfo(
+                executablePath: path,
+                version: nil,
+                error: L10n.string("Executable not found at \(path).")
+            )
+        }
+        let result = await git(["--version"])
+        guard result.exitCode == 0 else {
+            let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            return GitEnvironmentInfo(
+                executablePath: path,
+                version: nil,
+                error: detail.isEmpty ? L10n.string("git exited with code \(result.exitCode).") : detail
+            )
+        }
+        let versionLine = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return GitEnvironmentInfo(
+            executablePath: path,
+            version: versionLine.isEmpty ? "git" : versionLine,
+            error: nil
+        )
+    }
+
+    /// Reads repository root, branch, primary remote URL, and effective/local author identity.
+    func repositoryIdentity(for directory: String) async -> GitRepositoryIdentity? {
+        guard FileManager.default.fileExists(atPath: directory) else { return nil }
+        let inside = await git(["-C", directory, "rev-parse", "--is-inside-work-tree"])
+        guard inside.exitCode == 0,
+              inside.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "true" else {
+            return nil
+        }
+
+        async let rootResult = git(["-C", directory, "rev-parse", "--show-toplevel"])
+        async let branchResult = git(["-C", directory, "rev-parse", "--abbrev-ref", "HEAD"])
+        async let remoteResult = git(["-C", directory, "config", "--get", "remote.origin.url"])
+        async let effNameResult = git(["-C", directory, "config", "--get", "user.name"])
+        async let effEmailResult = git(["-C", directory, "config", "--get", "user.email"])
+        async let localNameResult = git(["-C", directory, "config", "--local", "--get", "user.name"])
+        async let localEmailResult = git(["-C", directory, "config", "--local", "--get", "user.email"])
+
+        let root = await rootResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        var branch = await branchResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        if branch.isEmpty || branch == "HEAD" {
+            let short = await git(["-C", directory, "rev-parse", "--short", "HEAD"])
+            let sha = short.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            branch = sha.isEmpty ? "(no commits)" : "detached @ \(sha)"
+        }
+
+        func trimmedOrNil(_ result: PiDiscoveryService.CommandResult) -> String? {
+            guard result.exitCode == 0 else { return nil }
+            let trimmed = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+
+        return GitRepositoryIdentity(
+            root: root.isEmpty ? directory : root,
+            branch: branch,
+            remoteURL: trimmedOrNil(await remoteResult),
+            effectiveUserName: trimmedOrNil(await effNameResult),
+            effectiveUserEmail: trimmedOrNil(await effEmailResult),
+            localUserName: trimmedOrNil(await localNameResult),
+            localUserEmail: trimmedOrNil(await localEmailResult)
+        )
+    }
+
+    /// Sets or unsets repository-local `user.name` and `user.email`.
+    /// Passing `nil` or empty string clears the local override so global git config applies.
+    func setLocalIdentity(
+        directory: String,
+        userName: String?,
+        userEmail: String?
+    ) async -> String? {
+        for (key, rawValue) in [("user.name", userName), ("user.email", userEmail)] {
+            let trimmed = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmed.isEmpty {
+                let result = await git(["-C", directory, "config", "--local", "--unset-all", key])
+                // Exit code 5 means the key was not present — treat as clean no-op.
+                if result.exitCode != 0 && result.exitCode != 5 {
+                    let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return message.isEmpty ? L10n.string("Could not clear local \(key).") : message
+                }
+            } else {
+                let result = await git(["-C", directory, "config", "--local", key, trimmed])
+                if result.exitCode != 0 {
+                    let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return message.isEmpty ? L10n.string("Could not save local \(key).") : message
+                }
+            }
+        }
+        return nil
+    }
 
     // MARK: - Repository state
 

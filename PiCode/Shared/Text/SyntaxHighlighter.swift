@@ -61,8 +61,9 @@ struct SyntaxLanguage: Hashable, Sendable {
     static let shell = SyntaxLanguage(family: .shell, label: "Shell")
 }
 
-/// Semantic syntax palette. Uses system colors so it adapts to appearance.
-struct SyntaxTheme {
+/// Semantic syntax palette. Adapts cleanly across light and dark appearances.
+struct SyntaxTheme: Sendable {
+    var id: String
     var plain: Color
     var keyword: Color
     var type: Color
@@ -74,7 +75,46 @@ struct SyntaxTheme {
     var inserted: Color
     var deleted: Color
 
+    private final class ActiveStorage: @unchecked Sendable {
+        let lock = NSLock()
+        var current: SyntaxTheme = .standard
+    }
+
+    private static let storage = ActiveStorage()
+
+    static var active: SyntaxTheme {
+        storage.lock.lock()
+        defer { storage.lock.unlock() }
+        return storage.current
+    }
+
+    static func setActive(id: String) {
+        let resolved = theme(forID: id)
+        storage.lock.lock()
+        storage.current = resolved
+        storage.lock.unlock()
+    }
+
+    static func theme(forID id: String) -> SyntaxTheme {
+        switch id {
+        case "tokyoNight": return .tokyoNight
+        case "catppuccin": return .catppuccin
+        case "ayu": return .ayu
+        case "paper": return .paper
+        default: return .standard
+        }
+    }
+
+    private static func adaptive(dark: UInt32, light: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                ? NSColor(rgb: dark)
+                : NSColor(rgb: light)
+        })
+    }
+
     static let standard = SyntaxTheme(
+        id: "standard",
         plain: Color(nsColor: .labelColor),
         keyword: Color(nsColor: .systemPink),
         type: Color(nsColor: .systemTeal),
@@ -85,6 +125,62 @@ struct SyntaxTheme {
         attribute: Color(nsColor: .systemBrown),
         inserted: Color(nsColor: .systemGreen),
         deleted: Color(nsColor: .systemRed)
+    )
+
+    static let tokyoNight = SyntaxTheme(
+        id: "tokyoNight",
+        plain: Color(nsColor: .labelColor),
+        keyword: adaptive(dark: 0xBB9AF7, light: 0x7847BD),
+        type: adaptive(dark: 0x2AC3DE, light: 0x0F7A94),
+        string: adaptive(dark: 0x9ECE6A, light: 0x487A2B),
+        number: adaptive(dark: 0xFF9E64, light: 0xB15C00),
+        comment: adaptive(dark: 0x7A82A8, light: 0x7A8299),
+        function: adaptive(dark: 0x7AA2F7, light: 0x2E5BBF),
+        attribute: adaptive(dark: 0xE0AF68, light: 0x9A6B16),
+        inserted: adaptive(dark: 0x73DACA, light: 0x248A5A),
+        deleted: adaptive(dark: 0xF7768E, light: 0xC93652)
+    )
+
+    static let catppuccin = SyntaxTheme(
+        id: "catppuccin",
+        plain: Color(nsColor: .labelColor),
+        keyword: adaptive(dark: 0xCBA6F7, light: 0x8839EF),
+        type: adaptive(dark: 0xF9E2AF, light: 0xDF8E1D),
+        string: adaptive(dark: 0xA6E3A1, light: 0x40A02B),
+        number: adaptive(dark: 0xFAB387, light: 0xFE640B),
+        comment: adaptive(dark: 0x7F849C, light: 0x7C7F93),
+        function: adaptive(dark: 0x89B4FA, light: 0x1E66F5),
+        attribute: adaptive(dark: 0x94E2D5, light: 0x179299),
+        inserted: adaptive(dark: 0xA6E3A1, light: 0x40A02B),
+        deleted: adaptive(dark: 0xF38BA8, light: 0xD20F39)
+    )
+
+    static let ayu = SyntaxTheme(
+        id: "ayu",
+        plain: Color(nsColor: .labelColor),
+        keyword: adaptive(dark: 0xFF8F40, light: 0xD95C00),
+        type: adaptive(dark: 0x59C2FF, light: 0x2574A9),
+        string: adaptive(dark: 0xAAD94C, light: 0x5B8C1B),
+        number: adaptive(dark: 0xD2A6FF, light: 0x8246BF),
+        comment: adaptive(dark: 0x7B8494, light: 0x828C99),
+        function: adaptive(dark: 0xFFB454, light: 0xC27810),
+        attribute: adaptive(dark: 0xF29668, light: 0xB85124),
+        inserted: adaptive(dark: 0x7FD962, light: 0x3D8B27),
+        deleted: adaptive(dark: 0xF07178, light: 0xC93B42)
+    )
+
+    static let paper = SyntaxTheme(
+        id: "paper",
+        plain: Color(nsColor: .labelColor),
+        keyword: adaptive(dark: 0xD4B59E, light: 0x7A3E1D),
+        type: adaptive(dark: 0x8FB7C7, light: 0x1F5B73),
+        string: adaptive(dark: 0x9BB88C, light: 0x3B662B),
+        number: adaptive(dark: 0xC99E76, light: 0x8A5218),
+        comment: adaptive(dark: 0x88847D, light: 0x7A756D),
+        function: adaptive(dark: 0xA6B5D9, light: 0x2C4C8A),
+        attribute: adaptive(dark: 0xC79BB2, light: 0x7D3B5E),
+        inserted: adaptive(dark: 0x7FB884, light: 0x266B36),
+        deleted: adaptive(dark: 0xD48080, light: 0xA62E2E)
     )
 
     func color(for kind: TokenKind) -> Color {
@@ -108,17 +204,15 @@ enum TokenKind: Hashable {
 }
 
 enum SyntaxHighlighter {
-    /// Highlighting is pure, so its result is remembered. The key carries the family
-    /// because two languages can share a text (`{}`) but not a tokenizer.
-    ///
-    /// Only the standard theme ships, so the theme is not part of the key; a caller
-    /// that ever adds a second theme has to add it here, or the first theme's colors
-    /// would be served for the second.
+    /// Highlighting is pure, so its result is remembered. The key carries both
+    /// the theme id and language family so switching syntax themes immediately
+    /// produces distinct highlighted strings.
     private static let cache = RenderCache<AttributedString>(totalCostLimit: 3_000_000)
 
-    static func highlight(_ code: String, language: SyntaxLanguage, theme: SyntaxTheme = .standard) -> AttributedString {
-        cache.value(forKey: "\(language.family.rawValue)\u{1F}\(code)", cost: code.count) {
-            highlightUncached(code, language: language, theme: theme)
+    static func highlight(_ code: String, language: SyntaxLanguage, theme: SyntaxTheme? = nil) -> AttributedString {
+        let effectiveTheme = theme ?? SyntaxTheme.active
+        return cache.value(forKey: "\(effectiveTheme.id)\u{1F}\(language.family.rawValue)\u{1F}\(code)", cost: code.count) {
+            highlightUncached(code, language: language, theme: effectiveTheme)
         }
     }
 

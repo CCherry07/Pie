@@ -132,6 +132,8 @@ struct PiCodeApp: App {
                     .frame(minWidth: 900, minHeight: 560)
                     .preferredColorScheme(state.preferences.appearance.colorScheme)
                     .environment(\.locale, state.preferences.effectiveLocale)
+                    .environment(\.piReduceTransparencyOverride, state.preferences.reduceTransparencyOverride)
+                    .environment(\.piAppearanceRevision, state.preferences.appearanceRevision)
             } else {
                 EmptyView()
             }
@@ -146,9 +148,11 @@ struct PiCodeApp: App {
         Window("Settings", id: SettingsWindowScene.id) {
             if let state {
                 SettingsView(state: state)
-                    .frame(minWidth: 740, idealWidth: 820, minHeight: 520, idealHeight: 600)
+                    .frame(minWidth: 780, idealWidth: 880, minHeight: 540, idealHeight: 640)
                     .preferredColorScheme(state.preferences.appearance.colorScheme)
                     .environment(\.locale, state.preferences.effectiveLocale)
+                    .environment(\.piReduceTransparencyOverride, state.preferences.reduceTransparencyOverride)
+                    .environment(\.piAppearanceRevision, state.preferences.appearanceRevision)
             } else {
                 EmptyView()
             }
@@ -162,6 +166,8 @@ struct PiCodeApp: App {
                     .frame(minWidth: 380, idealWidth: 460, minHeight: 420, idealHeight: 620)
                     .preferredColorScheme(state.preferences.appearance.colorScheme)
                     .environment(\.locale, state.preferences.effectiveLocale)
+                    .environment(\.piReduceTransparencyOverride, state.preferences.reduceTransparencyOverride)
+                    .environment(\.piAppearanceRevision, state.preferences.appearanceRevision)
             } else {
                 EmptyView()
             }
@@ -183,6 +189,8 @@ struct PiCodeApp: App {
                 MenuBarPopoverView(state: state)
                     .preferredColorScheme(state.preferences.appearance.colorScheme)
                     .environment(\.locale, state.preferences.effectiveLocale)
+                    .environment(\.piReduceTransparencyOverride, state.preferences.reduceTransparencyOverride)
+                    .environment(\.piAppearanceRevision, state.preferences.appearanceRevision)
             } else {
                 EmptyView()
             }

@@ -150,6 +150,7 @@ struct DiffReviewView: View {
     }
 
     var body: some View {
+        let _ = state.preferences.appearanceRevision
         GeometryReader { geometry in
             let availableWidth = geometry.size.width
             let effectiveLayout = effectiveLayoutMode(for: availableWidth)
@@ -980,7 +981,11 @@ struct DiffReviewView: View {
                 Task { await applyHunk(target, cached: true, reverse: true) }
             } : nil,
             onRevertHunk: source == .workingTree ? { target in
-                pendingRevertHunk = target
+                if state.preferences.confirmBeforeRevertHunk {
+                    pendingRevertHunk = target
+                } else {
+                    Task { await applyHunk(target, cached: false, reverse: true) }
+                }
             } : nil
         )
     }

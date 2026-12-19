@@ -401,16 +401,16 @@ private struct PiCodeBlockBodyView: View {
     private static let verticalPadding: CGFloat = 10
     private static let codeLineSpacing: CGFloat = 3
 
-    private static let estimatedLineHeight: CGFloat = {
-        let font = NSFont.monospacedSystemFont(ofSize: Typography.baseSize - 1, weight: .regular)
+    private var estimatedLineHeight: CGFloat {
+        let font = Typography.monospacedNSFont(size: Typography.baseSize - 1, weight: .regular)
         return NSLayoutManager().defaultLineHeight(for: font)
-    }()
+    }
 
-    private static let estimatedCollapsedHeight: CGFloat = {
-        CGFloat(collapsedLineLimit) * estimatedLineHeight
-            + CGFloat(collapsedLineLimit - 1) * codeLineSpacing
-            + verticalPadding * 2
-    }()
+    private var estimatedCollapsedHeight: CGFloat {
+        CGFloat(Self.collapsedLineLimit) * estimatedLineHeight
+            + CGFloat(Self.collapsedLineLimit - 1) * Self.codeLineSpacing
+            + Self.verticalPadding * 2
+    }
 
     private var languageLabel: String {
         SyntaxLanguage(identifier: configuration.languageHint).label
@@ -440,14 +440,14 @@ private struct PiCodeBlockBodyView: View {
     private var activeMaxHeight: CGFloat? {
         if isStreaming {
             return (isLongBlock && userExpanded == false)
-                ? (metrics.collapsedHeight ?? Self.estimatedCollapsedHeight)
+                ? (metrics.collapsedHeight ?? estimatedCollapsedHeight)
                 : nil
         }
         if metrics.lineCount == 0 && userExpanded != true {
-            return Self.estimatedCollapsedHeight
+            return estimatedCollapsedHeight
         }
         if isLongBlock && isCollapsed {
-            return metrics.collapsedHeight ?? Self.estimatedCollapsedHeight
+            return metrics.collapsedHeight ?? estimatedCollapsedHeight
         }
         return nil
     }

@@ -42,6 +42,11 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case revealPiDirectory
 
     case openSettings
+    case appearanceSettings
+    case mcpSettings
+    case skillsSettings
+    case pluginsSettings
+    case gitSettings
     case providersSettings
     case packages
     case showPiSetup
@@ -79,6 +84,11 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .revealInFinder: return "Reveal Project in Finder"
         case .revealPiDirectory: return "Reveal Pi's Config Folder"
         case .openSettings: return "Settings…"
+        case .appearanceSettings: return "Appearance Settings…"
+        case .mcpSettings: return "MCP Servers…"
+        case .skillsSettings: return "Skills Settings…"
+        case .pluginsSettings: return "Plugins & Packages…"
+        case .gitSettings: return "Git Settings…"
         case .providersSettings: return "Providers and Credentials…"
         case .packages: return "Packages"
         case .showPiSetup: return "Pi Setup Help"
@@ -116,6 +126,11 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .revealInFinder: return L10n.string("Reveal Project in Finder")
         case .revealPiDirectory: return L10n.string("Reveal Pi's Config Folder")
         case .openSettings: return L10n.string("Settings…")
+        case .appearanceSettings: return L10n.string("Appearance Settings…")
+        case .mcpSettings: return L10n.string("MCP Servers…")
+        case .skillsSettings: return L10n.string("Skills Settings…")
+        case .pluginsSettings: return L10n.string("Plugins & Packages…")
+        case .gitSettings: return L10n.string("Git Settings…")
         case .providersSettings: return L10n.string("Providers and Credentials…")
         case .packages: return L10n.string("Packages")
         case .showPiSetup: return L10n.string("Pi Setup Help")
@@ -163,6 +178,11 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .revealInFinder: return "folder"
         case .revealPiDirectory: return "setting-3"
         case .openSettings: return "settings-02"
+        case .appearanceSettings: return "magic-wand-01"
+        case .mcpSettings: return "globe"
+        case .skillsSettings: return "bulb"
+        case .pluginsSettings: return "puzzle"
+        case .gitSettings: return "git-branch"
         case .providersSettings: return "key-01"
         case .packages: return "package"
         case .showPiSetup: return "message-question"
@@ -174,7 +194,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     var requiresSession: Bool {
         switch self {
         case .newSession, .createProject, .addProject, .refreshSessions, .toggleInspector, .toggleSidebar,
-             .toggleTerminal, .openSettings, .providersSettings, .packages, .showPiSetup,
+             .toggleTerminal, .openSettings, .appearanceSettings, .mcpSettings, .skillsSettings,
+             .pluginsSettings, .gitSettings, .providersSettings, .packages, .showPiSetup,
              .checkForPiUpdates, .revealPiDirectory:
             return false
         default:
@@ -228,7 +249,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .copyTranscript, .copyLastResponse, .openInTerminal, .openInVSCode, .revealInFinder,
              .revealPiDirectory:
             return .share
-        case .openSettings, .providersSettings, .showPiSetup, .checkForPiUpdates:
+        case .openSettings, .appearanceSettings, .mcpSettings, .skillsSettings, .pluginsSettings,
+             .gitSettings, .providersSettings, .showPiSetup, .checkForPiUpdates:
             return .app
         }
     }

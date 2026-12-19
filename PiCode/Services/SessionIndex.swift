@@ -70,6 +70,9 @@ enum PiPaths {
     }
 
     static var settingsFile: URL { agentDirectory.appendingPathComponent("settings.json") }
+    static var mcpFile: URL { agentDirectory.appendingPathComponent("mcp.json") }
+    static var skillsDirectory: URL { agentDirectory.appendingPathComponent("skills") }
+    static var userAgentsSkillsDirectory: URL { home.appendingPathComponent(".agents/skills") }
     static var trustFile: URL { agentDirectory.appendingPathComponent("trust.json") }
     static var authFile: URL { agentDirectory.appendingPathComponent("auth.json") }
     static var modelsFile: URL { agentDirectory.appendingPathComponent("models.json") }

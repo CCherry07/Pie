@@ -19,29 +19,77 @@
 //  (`codeBlock`).
 //
 
+import AppKit
 import SwiftUI
 
 enum Typography {
+    private final class Storage: @unchecked Sendable {
+        let lock = NSLock()
+        var baseSize: CGFloat = 14
+        var codeFontFamilyName: String? = nil
+    }
+
+    private static let storage = Storage()
+
+    /// Updates the global reading size and optional monospace font family.
+    /// Safe to call from PreferencesStore on launch and whenever appearance settings change.
+    static func configure(baseSize: CGFloat, codeFontFamilyName: String?) {
+        let clamped = min(max(baseSize, 11), 22)
+        let cleaned = codeFontFamilyName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        storage.lock.lock()
+        storage.baseSize = clamped
+        storage.codeFontFamilyName = (cleaned?.isEmpty == false) ? cleaned : nil
+        storage.lock.unlock()
+    }
+
     /// The one size for anything the user reads or types: menu rows, message
     /// content, code, and the composer.
-    static let baseSize: CGFloat = 14
+    static var baseSize: CGFloat {
+        storage.lock.lock()
+        defer { storage.lock.unlock() }
+        return storage.baseSize
+    }
+
+    /// Optional custom monospace font family name (e.g. "Menlo", "JetBrains Mono").
+    /// `nil` uses the system monospace font.
+    static var codeFontFamilyName: String? {
+        storage.lock.lock()
+        defer { storage.lock.unlock() }
+        return storage.codeFontFamilyName
+    }
+
+    /// Resolves a SwiftUI monospace font honoring the user's configured code font family.
+    static func monospacedFont(size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        if let family = codeFontFamilyName, NSFont(name: family, size: size) != nil {
+            return Font.custom(family, size: size).weight(weight)
+        }
+        return Font.system(size: size, weight: weight, design: .monospaced)
+    }
+
+    /// Resolves an AppKit monospace `NSFont` honoring the user's configured code font family.
+    static func monospacedNSFont(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        if let family = codeFontFamilyName, let custom = NSFont(name: family, size: size) {
+            return custom
+        }
+        return NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+    }
 
     /// Prose. Regular weight, because a size is not a weight.
-    static let body = Font.system(size: baseSize, weight: .regular)
+    static var body: Font { Font.system(size: baseSize, weight: .regular) }
 
     /// Prose that has to carry a little emphasis — a tool name, a label inside
     /// content. Bold is reserved for first-level headings.
-    static let bodySemibold = Font.system(size: baseSize, weight: .semibold)
+    static var bodySemibold: Font { Font.system(size: baseSize, weight: .semibold) }
 
     /// Agent notices — errors, banners, the composer's tray: one step below the
     /// reading size, so what the agent says about the session recedes from the
     /// conversation itself.
-    static let notice = Font.system(size: baseSize - 1, weight: .regular)
-    static let noticeSemibold = Font.system(size: baseSize - 1, weight: .semibold)
-    static let noticeCode = Font.system(size: baseSize - 1, design: .monospaced)
+    static var notice: Font { Font.system(size: baseSize - 1, weight: .regular) }
+    static var noticeSemibold: Font { Font.system(size: baseSize - 1, weight: .semibold) }
+    static var noticeCode: Font { monospacedFont(size: baseSize - 1) }
 
     /// Code, commands, paths and JSON: the same size as prose, in monospace.
-    static let code = Font.system(size: baseSize, design: .monospaced)
+    static var code: Font { monospacedFont(size: baseSize) }
 
     /// Machine text that sits inside prose: the well a fenced block is drawn in,
     /// and an inline span inside a sentence. One step below the reading size: a
@@ -50,15 +98,15 @@ enum Typography {
     /// it from competing with the transcript around it. The inspector's blocks are
     /// one step smaller again (`codeBlockCompact`), because that panel is a
     /// reference to glance at rather than a second reading column.
-    static let codeBlock = Font.system(size: baseSize - 1, design: .monospaced)
+    static var codeBlock: Font { monospacedFont(size: baseSize - 1) }
 
     /// Machine text in the inspector — a command's transcript and a read file drawn
     /// plain, and the recessed well a diff is kept in. Two steps below the reading
     /// size, because the panel is a reference to glance at rather than a second
     /// reading column; nothing is boxing the plain text in to say it is apart, so the
     /// size is what makes it recede.
-    static let codeBlockCompact = Font.system(size: baseSize - 2, design: .monospaced)
+    static var codeBlockCompact: Font { monospacedFont(size: baseSize - 2) }
 
     /// Syntax-highlighted code in the inspector sits two points below prose.
-    static let inspectorCode = Font.system(size: baseSize - 2, design: .monospaced)
+    static var inspectorCode: Font { monospacedFont(size: baseSize - 2) }
 }

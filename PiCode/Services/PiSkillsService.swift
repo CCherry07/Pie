@@ -1,0 +1,628 @@
+//
+//  PiSkillsService.swift
+//  PiCode
+//
+//  Discovers and manages `SKILL.md` skills across Pi's standard global,
+//  project, and configured directories.
+//
+//  Safety rules aligned with `pi-rs` `SkillLibrary`:
+//  - Never permanently deletes files (uses Finder Trash only).
+//  - Refuses to trash symlinks, read-only files, or directory roots.
+//  - Respects project trust status when annotating project-scoped skills.
+//
+
+import Foundation
+
+enum PiSkillsService {
+
+    // MARK: - Types
+
+    enum Origin: String, CaseIterable, Identifiable, Sendable {
+        case userPi
+        case userAgents
+        case projectPi
+        case projectAgents
+        case configured
+
+        var id: String { rawValue }
+
+        var isProjectScoped: Bool {
+            switch self {
+            case .projectPi, .projectAgents: return true
+            case .userPi, .userAgents, .configured: return false
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .userPi: return L10n.string("Global (~/.pi/agent/skills)")
+            case .userAgents: return L10n.string("Global (~/.agents/skills)")
+            case .projectPi: return L10n.string("Project (.pi/skills)")
+            case .projectAgents: return L10n.string("Project (.agents/skills)")
+            case .configured: return L10n.string("Configured path")
+            }
+        }
+
+        var shortBadge: String {
+            switch self {
+            case .userPi: return "~/.pi"
+            case .userAgents: return "~/.agents"
+            case .projectPi: return ".pi"
+            case .projectAgents: return ".agents"
+            case .configured: return L10n.string("Configured")
+            }
+        }
+    }
+
+    enum DestinationScope: String, CaseIterable, Identifiable, Sendable {
+        case user
+        case project
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .user: return L10n.string("Global")
+            case .project: return L10n.string("This project")
+            }
+        }
+    }
+
+    struct SkillItem: Identifiable, Equatable, Sendable {
+        var name: String
+        var description: String
+        var filePath: String
+        var deletePath: String
+        var origin: Origin
+        var modelVisible: Bool
+        var writable: Bool
+        var isSymlink: Bool
+        var requiresTrust: Bool
+        var diagnostic: String?
+
+        var id: String { filePath }
+        var slashCommand: String { "/skill:\(name)" }
+    }
+
+    struct DiscoveryResult: Equatable, Sendable {
+        var skills: [SkillItem]
+        var enableSkillCommands: Bool
+        var untrustedProjectSkillsCount: Int
+    }
+
+    struct ParsedFrontmatter: Equatable, Sendable {
+        var name: String?
+        var description: String?
+        var disableModelInvocation: Bool
+        var diagnostic: String?
+    }
+
+    enum SkillError: LocalizedError {
+        case missingProject
+        case invalidName(String)
+        case alreadyExists(String)
+        case invalidImport(String)
+        case notDeletable(String)
+        case io(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .missingProject:
+                return L10n.string("No project is selected for a project-scoped skill.")
+            case .invalidName(let message):
+                return message
+            case .alreadyExists(let path):
+                return L10n.string("A skill already exists at \(path.abbreviatingHomeDirectory).")
+            case .invalidImport(let message):
+                return message
+            case .notDeletable(let message):
+                return message
+            case .io(let message):
+                return message
+            }
+        }
+    }
+
+    private static let maxImportBytes: Int64 = 32 * 1024 * 1024
+    private static let maxScanDepth = 3
+
+    // MARK: - Roots
+
+    static func destinationRoot(
+        scope: DestinationScope,
+        projectPath: String?,
+        agentDirectory: URL = PiPaths.agentDirectory
+    ) throws -> URL {
+        switch scope {
+        case .user:
+            return agentDirectory.appendingPathComponent("skills", isDirectory: true)
+        case .project:
+            guard let projectPath else { throw SkillError.missingProject }
+            return URL(fileURLWithPath: CanonicalPath.of(projectPath))
+                .appendingPathComponent(".pi/skills", isDirectory: true)
+        }
+    }
+
+    // MARK: - Discovery
+
+    static func discover(
+        projectPath: String?,
+        projectTrusted: Bool,
+        agentDirectory: URL = PiPaths.agentDirectory,
+        homeDirectory: URL = PiPaths.home
+    ) -> DiscoveryResult {
+        var roots: [(url: URL, origin: Origin, writableOrigin: Bool)] = []
+
+        if let projectPath {
+            let projectURL = URL(fileURLWithPath: CanonicalPath.of(projectPath))
+            roots.append((projectURL.appendingPathComponent(".pi/skills", isDirectory: true), .projectPi, true))
+            roots.append((projectURL.appendingPathComponent(".agents/skills", isDirectory: true), .projectAgents, true))
+        }
+
+        roots.append((agentDirectory.appendingPathComponent("skills", isDirectory: true), .userPi, true))
+        roots.append((homeDirectory.appendingPathComponent(".agents/skills", isDirectory: true), .userAgents, true))
+
+        // Additional plain directory/file paths from settings.json `skills` array.
+        for path in configuredPlainSkillPaths(projectPath: projectPath, agentDirectory: agentDirectory) {
+            roots.append((URL(fileURLWithPath: path), .configured, false))
+        }
+
+        let canonicalRoots = roots.map { CanonicalPath.of($0.url.path) }
+        var seenFiles: Set<String> = []
+        var seenNames: Set<String> = []
+        var items: [SkillItem] = []
+        var untrustedCount = 0
+
+        for entry in roots {
+            let candidates = scanSkillFiles(in: entry.url)
+            for fileURL in candidates {
+                let canonicalFile = CanonicalPath.of(fileURL.path)
+                guard seenFiles.insert(canonicalFile).inserted else { continue }
+
+                let symlink = isSymlinkPath(fileURL.path) || isSymlinkPath(fileURL.deletingLastPathComponent().path)
+                let parentURL = fileURL.deletingLastPathComponent()
+                let isSkillMD = fileURL.lastPathComponent == "SKILL.md"
+                let parentCanonical = CanonicalPath.of(parentURL.path)
+                let parentIsRoot = canonicalRoots.contains { root in
+                    root == parentCanonical || root.hasPrefix(parentCanonical + "/")
+                }
+                let deleteURL = (isSkillMD && !parentIsRoot) ? parentURL : fileURL
+
+                let fallbackName = isSkillMD
+                    ? parentURL.lastPathComponent
+                    : fileURL.deletingPathExtension().lastPathComponent
+                let parsed = parseSkillFile(at: fileURL)
+                let resolvedName = (parsed.name?.isEmpty == false) ? parsed.name! : fallbackName
+
+                var diagnostics: [String] = []
+                if let parseDiag = parsed.diagnostic {
+                    diagnostics.append(parseDiag)
+                }
+                if !seenNames.insert(resolvedName).inserted {
+                    diagnostics.append(L10n.string("Shadowed by another skill named “\(resolvedName)” with higher precedence."))
+                }
+
+                let requiresTrust = entry.origin.isProjectScoped && !projectTrusted
+                if requiresTrust {
+                    untrustedCount += 1
+                }
+
+                let writable = entry.writableOrigin
+                    && !symlink
+                    && FileManager.default.isWritableFile(atPath: fileURL.path)
+
+                items.append(SkillItem(
+                    name: resolvedName,
+                    description: parsed.description ?? "",
+                    filePath: fileURL.path,
+                    deletePath: deleteURL.path,
+                    origin: entry.origin,
+                    modelVisible: !parsed.disableModelInvocation,
+                    writable: writable,
+                    isSymlink: symlink,
+                    requiresTrust: requiresTrust,
+                    diagnostic: diagnostics.isEmpty ? nil : diagnostics.joined(separator: " ")
+                ))
+            }
+        }
+
+        return DiscoveryResult(
+            skills: items,
+            enableSkillCommands: readEnableSkillCommands(agentDirectory: agentDirectory),
+            untrustedProjectSkillsCount: untrustedCount
+        )
+    }
+
+    private static func scanSkillFiles(in root: URL) -> [URL] {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: root.path, isDirectory: &isDir) else { return [] }
+        if !isDir.boolValue {
+            return root.pathExtension.lowercased() == "md" ? [root] : []
+        }
+
+        var found: [URL] = []
+
+        func walk(_ directory: URL, depth: Int) {
+            guard depth <= maxScanDepth,
+                  let children = try? fm.contentsOfDirectory(
+                    at: directory,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+                    options: [.skipsHiddenFiles]
+                  ) else { return }
+
+            let sorted = children.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            let directSkill = sorted.first { $0.lastPathComponent == "SKILL.md" }
+            if let directSkill, depth > 0 {
+                found.append(directSkill)
+                return
+            }
+
+            for child in sorted {
+                let name = child.lastPathComponent
+                if name == "node_modules" || name == ".git" { continue }
+                var childIsDir: ObjCBool = false
+                if fm.fileExists(atPath: child.path, isDirectory: &childIsDir) {
+                    if childIsDir.boolValue {
+                        walk(child, depth: depth + 1)
+                    } else if depth == 0 && child.pathExtension.lowercased() == "md" {
+                        found.append(child)
+                    }
+                }
+            }
+        }
+
+        walk(root, depth: 0)
+        return found
+    }
+
+    private static func configuredPlainSkillPaths(
+        projectPath: String?,
+        agentDirectory: URL
+    ) -> [String] {
+        var result: [String] = []
+        func appendFrom(settingsURL: URL, baseDir: URL) {
+            guard let data = try? Data(contentsOf: settingsURL),
+                  let root = try? JSONCoding.decode(data),
+                  let array = root["skills"]?.arrayValue else { return }
+            for entry in array {
+                guard let raw = entry.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !raw.isEmpty else { continue }
+                // Skip `+`/`-`/`!` override patterns; only resolve plain paths here.
+                if raw.hasPrefix("+") || raw.hasPrefix("-") || raw.hasPrefix("!") { continue }
+                let expanded = raw.expandedTildePath
+                if expanded.isAbsolutePath {
+                    result.append(expanded)
+                } else {
+                    result.append(baseDir.appendingPathComponent(expanded).standardizedFileURL.path)
+                }
+            }
+        }
+
+        if let projectPath {
+            let projectBase = URL(fileURLWithPath: CanonicalPath.of(projectPath)).appendingPathComponent(".pi")
+            appendFrom(settingsURL: projectBase.appendingPathComponent("settings.json"), baseDir: projectBase)
+        }
+        appendFrom(settingsURL: agentDirectory.appendingPathComponent("settings.json"), baseDir: agentDirectory)
+        return result
+    }
+
+    // MARK: - Frontmatter parser
+
+    static func parseSkillFile(at url: URL) -> ParsedFrontmatter {
+        guard let data = try? Data(contentsOf: url),
+              let content = String(data: data, encoding: .utf8) else {
+            return ParsedFrontmatter(
+                name: nil,
+                description: nil,
+                disableModelInvocation: false,
+                diagnostic: L10n.string("Could not read skill file as UTF-8 text.")
+            )
+        }
+        return parseFrontmatter(content)
+    }
+
+    static func parseFrontmatter(_ content: String) -> ParsedFrontmatter {
+        let normalized = content.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard let first = lines.first?.trimmingCharacters(in: .whitespaces), first == "---" else {
+            return ParsedFrontmatter(
+                name: nil,
+                description: nil,
+                disableModelInvocation: false,
+                diagnostic: L10n.string("Missing YAML frontmatter (`---`).")
+            )
+        }
+        guard let endIndex = lines.dropFirst().firstIndex(where: {
+            let t = $0.trimmingCharacters(in: .whitespaces)
+            return t == "---" || t == "..."
+        }) else {
+            return ParsedFrontmatter(
+                name: nil,
+                description: nil,
+                disableModelInvocation: false,
+                diagnostic: L10n.string("Unterminated YAML frontmatter.")
+            )
+        }
+
+        var fields: [String: String] = [:]
+        var activeMultilineKey: String?
+        var multilineBuffer: [String] = []
+
+        func flushMultiline() {
+            if let key = activeMultilineKey {
+                fields[key] = multilineBuffer.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            activeMultilineKey = nil
+            multilineBuffer = []
+        }
+
+        for line in lines[1..<endIndex] {
+            if activeMultilineKey != nil {
+                if line.hasPrefix(" ") || line.hasPrefix("\t") || line.trimmingCharacters(in: .whitespaces).isEmpty {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if !trimmed.isEmpty { multilineBuffer.append(trimmed) }
+                    continue
+                } else {
+                    flushMultiline()
+                }
+            }
+
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            guard let colon = trimmed.firstIndex(of: ":") else { continue }
+            let key = trimmed[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let rawValue = trimmed[trimmed.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if rawValue == "|" || rawValue == ">" || rawValue == "|-" || rawValue == ">-" {
+                activeMultilineKey = key
+                multilineBuffer = []
+            } else {
+                fields[key] = unquoteYAML(rawValue)
+            }
+        }
+        flushMultiline()
+
+        let name = fields["name"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let description = fields["description"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let disableModelRaw = (fields["disable-model-invocation"] ?? fields["disable_model_invocation"] ?? "").lowercased()
+        let disableModelInvocation = disableModelRaw == "true" || disableModelRaw == "yes" || disableModelRaw == "1"
+
+        var diagnostic: String?
+        if description == nil || description?.isEmpty == true {
+            diagnostic = L10n.string("Missing `description` in frontmatter.")
+        }
+        return ParsedFrontmatter(
+            name: (name?.isEmpty == false) ? name : nil,
+            description: (description?.isEmpty == false) ? description : nil,
+            disableModelInvocation: disableModelInvocation,
+            diagnostic: diagnostic
+        )
+    }
+
+    private static func unquoteYAML(_ value: String) -> String {
+        if value.count >= 2,
+           (value.hasPrefix("\"") && value.hasSuffix("\""))
+           || (value.hasPrefix("'") && value.hasSuffix("'")) {
+            return String(value.dropFirst().dropLast())
+        }
+        return value
+    }
+
+    // MARK: - Create / Import / Trash
+
+    static func slugify(_ raw: String) -> String {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var slug = ""
+        var previousHyphen = false
+        for scalar in lower.unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) && scalar.isASCII {
+                slug.unicodeScalars.append(scalar)
+                previousHyphen = false
+            } else if !previousHyphen && !slug.isEmpty {
+                slug.append("-")
+                previousHyphen = true
+            }
+        }
+        return slug.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    }
+
+    @discardableResult
+    static func createSkill(
+        name: String,
+        description: String,
+        instructions: String,
+        disableModelInvocation: Bool = false,
+        scope: DestinationScope,
+        projectPath: String?,
+        agentDirectory: URL = PiPaths.agentDirectory
+    ) throws -> URL {
+        let slug = slugify(name)
+        guard !slug.isEmpty else {
+            throw SkillError.invalidName(L10n.string("Enter a skill name using letters, digits, or hyphens."))
+        }
+        let cleanDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanDescription.isEmpty else {
+            throw SkillError.invalidName(L10n.string("Enter a short description so Pi knows when to use this skill."))
+        }
+
+        let root = try destinationRoot(scope: scope, projectPath: projectPath, agentDirectory: agentDirectory)
+        let skillDir = root.appendingPathComponent(slug, isDirectory: true)
+        let skillFile = skillDir.appendingPathComponent("SKILL.md")
+        if FileManager.default.fileExists(atPath: skillDir.path) {
+            throw SkillError.alreadyExists(skillDir.path)
+        }
+
+        var lines: [String] = [
+            "---",
+            "name: \(slug)",
+            "description: \(yamlQuoted(cleanDescription))"
+        ]
+        if disableModelInvocation {
+            lines.append("disable-model-invocation: true")
+        }
+        lines.append("---")
+        lines.append("")
+        let cleanBody = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanBody.isEmpty {
+            lines.append("# \(slug)")
+            lines.append("")
+            lines.append("Describe the workflow, rules, and steps this skill provides.")
+        } else {
+            lines.append(cleanBody)
+        }
+        let document = lines.joined(separator: "\n") + "\n"
+
+        do {
+            try FileManager.default.createDirectory(at: skillDir, withIntermediateDirectories: true)
+            try Data(document.utf8).write(to: skillFile, options: .atomic)
+            return skillFile
+        } catch {
+            throw SkillError.io(error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    static func importSkill(
+        from sourceURL: URL,
+        scope: DestinationScope,
+        projectPath: String?,
+        agentDirectory: URL = PiPaths.agentDirectory
+    ) throws -> URL {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: sourceURL.path, isDirectory: &isDir) else {
+            throw SkillError.invalidImport(L10n.string("Selected file or folder does not exist."))
+        }
+        guard !isSymlinkPath(sourceURL.path) else {
+            throw SkillError.invalidImport(L10n.string("Refusing to import a symlink directly. Select the real skill directory or Markdown file."))
+        }
+
+        let root = try destinationRoot(scope: scope, projectPath: projectPath, agentDirectory: agentDirectory)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+
+        if isDir.boolValue {
+            let sourceSkillMD = sourceURL.appendingPathComponent("SKILL.md")
+            guard fm.fileExists(atPath: sourceSkillMD.path) else {
+                throw SkillError.invalidImport(L10n.string("The selected folder must contain a SKILL.md file."))
+            }
+            let totalSize = directoryByteSize(at: sourceURL)
+            guard totalSize <= maxImportBytes else {
+                throw SkillError.invalidImport(L10n.string("Skill folder exceeds the 32 MB import limit."))
+            }
+            let slug = slugify(sourceURL.lastPathComponent)
+            guard !slug.isEmpty else {
+                throw SkillError.invalidImport(L10n.string("Could not derive a valid skill folder name."))
+            }
+            let targetDir = root.appendingPathComponent(slug, isDirectory: true)
+            if fm.fileExists(atPath: targetDir.path) {
+                throw SkillError.alreadyExists(targetDir.path)
+            }
+            try fm.copyItem(at: sourceURL, to: targetDir)
+            return targetDir.appendingPathComponent("SKILL.md")
+        } else {
+            guard sourceURL.pathExtension.lowercased() == "md" else {
+                throw SkillError.invalidImport(L10n.string("Select a skill folder containing SKILL.md or a Markdown (.md) file."))
+            }
+            let parsed = parseSkillFile(at: sourceURL)
+            let baseName = parsed.name ?? sourceURL.deletingPathExtension().lastPathComponent
+            let slug = slugify(baseName)
+            guard !slug.isEmpty else {
+                throw SkillError.invalidImport(L10n.string("Could not derive a valid skill name from this file."))
+            }
+            let targetDir = root.appendingPathComponent(slug, isDirectory: true)
+            let targetFile = targetDir.appendingPathComponent("SKILL.md")
+            if fm.fileExists(atPath: targetDir.path) {
+                throw SkillError.alreadyExists(targetDir.path)
+            }
+            try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+            try fm.copyItem(at: sourceURL, to: targetFile)
+            return targetFile
+        }
+    }
+
+    static func trashSkill(_ skill: SkillItem) throws {
+        guard skill.writable else {
+            throw SkillError.notDeletable(L10n.string("This skill is read-only and cannot be deleted from PiCode."))
+        }
+        guard !skill.isSymlink, !isSymlinkPath(skill.deletePath) else {
+            throw SkillError.notDeletable(L10n.string("Refusing to delete a symlinked skill. Manage it from its original location."))
+        }
+        let targetURL = URL(fileURLWithPath: skill.deletePath)
+        var trashedURL: NSURL?
+        do {
+            try FileManager.default.trashItem(at: targetURL, resultingItemURL: &trashedURL)
+        } catch {
+            throw SkillError.io(error.localizedDescription)
+        }
+    }
+
+    // MARK: - `enableSkillCommands` in `<agent>/settings.json`
+
+    static func readEnableSkillCommands(agentDirectory: URL = PiPaths.agentDirectory) -> Bool {
+        let url = agentDirectory.appendingPathComponent("settings.json")
+        guard let data = try? Data(contentsOf: url),
+              let root = try? JSONCoding.decode(data),
+              let value = root["enableSkillCommands"]?.boolValue else {
+            return true
+        }
+        return value
+    }
+
+    static func setEnableSkillCommands(_ enabled: Bool, agentDirectory: URL = PiPaths.agentDirectory) throws {
+        let url = agentDirectory.appendingPathComponent("settings.json")
+        var root: [String: Any] = [:]
+        if FileManager.default.fileExists(atPath: url.path) {
+            let data = try Data(contentsOf: url)
+            guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw SkillError.io(L10n.string("Could not parse settings.json."))
+            }
+            root = parsed
+        }
+        root["enableSkillCommands"] = enabled
+        let encoded = try JSONSerialization.data(
+            withJSONObject: root,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        )
+        var withNewline = encoded
+        withNewline.append(0x0A)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try withNewline.write(to: url, options: .atomic)
+    }
+
+    // MARK: - Utilities
+
+    private static func isSymlinkPath(_ path: String) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let type = attrs[.type] as? FileAttributeType else {
+            return false
+        }
+        return type == .typeSymbolicLink
+    }
+
+    private static func directoryByteSize(at url: URL) -> Int64 {
+        guard let enumerator = FileManager.default.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            if let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+               values.isRegularFile == true,
+               let size = values.fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
+    }
+
+    private static func yamlQuoted(_ value: String) -> String {
+        let escaped = value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: " ")
+        return "\"\(escaped)\""
+    }
+}

@@ -90,7 +90,7 @@ enum DiffCodeLineRenderer {
 @MainActor
 enum DiffTextHitTester {
     static var codeFont: NSFont {
-        NSFont.monospacedSystemFont(ofSize: Typography.baseSize - 2, weight: .regular)
+        Typography.monospacedNSFont(size: Typography.baseSize - 2, weight: .regular)
     }
 
     /// Maps a point in a code text view's local coordinate space to a safe
