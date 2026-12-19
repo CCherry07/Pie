@@ -21,6 +21,7 @@
 //  `~/.pi/agent` directory is never modified.
 //
 
+import Darwin
 import Foundation
 
 @main
@@ -123,6 +124,8 @@ func runSmokeTest() async -> Int32 {
         return 1
     }
     defer { mockServer.stop() }
+    checkMockServerFraming(port: mockServer.port, check)
+    mockServer.resetRequests()
 
     let mockProviderID = "mock-local"
     let mockModelID = "mock-model"
@@ -395,6 +398,8 @@ func runSmokeTest() async -> Int32 {
 
     // Second slow turn specifically to exercise abort.
     eventRecorder.reset()
+    let beforeAbortCount = mockServer.snapshotRequests().count
+    let abortTurnStart = Date()
     _ = await request(.prompt(message: "SLOW_TURN abort-me", images: [], behavior: nil), "prompt(SLOW_TURN #2)", timeout: 30)
     let secondStreamingStarted = await waitUntil(timeout: 10) {
         eventRecorder.count("message_update") >= 1
@@ -403,8 +408,16 @@ func runSmokeTest() async -> Int32 {
 
     _ = await request(.abort, "abort", timeout: 15)
     let idleAfterAbort = await waitForIdle(timeout: 15)
+    let abortTurnElapsed = Date().timeIntervalSince(abortTurnStart)
+    let fullSlowDuration = Double(mockServer.slowChunkCount - 1) * Double(mockServer.slowChunkDelayMilliseconds) / 1000.0
     check("session recovered to idle after abort", idleAfterAbort != nil && idleAfterAbort?.bool("isStreaming") == false,
-          idleAfterAbort.map { "isStreaming=\($0.bool("isStreaming") ?? true)" } ?? "timeout")
+          idleAfterAbort.map { "isStreaming=\($0.bool("isStreaming") ?? true), elapsed=\(String(format: "%.2f", abortTurnElapsed))s" } ?? "timeout")
+    let abortRequest = mockServer.snapshotRequests().dropFirst(beforeAbortCount).last(where: \.isSlowTurn)
+    let abortEmitted = abortRequest?.emittedChunks ?? -1
+    let abortCompleted = abortRequest?.completed ?? true
+    check("abort terminated slow stream early",
+          abortRequest != nil && !abortCompleted && abortEmitted < mockServer.slowChunkCount && abortTurnElapsed < min(1.5, fullSlowDuration * 0.7),
+          "emitted=\(abortEmitted)/\(mockServer.slowChunkCount) completed=\(abortCompleted) elapsed=\(String(format: "%.2f", abortTurnElapsed))s full=\(String(format: "%.2f", fullSlowDuration))s")
 
     print("== phase 4: compact, fork, switch_session (v4 & v3) ==")
     let compactData = await request(.compact(customInstructions: "Focus on smoke test verification"), "compact", timeout: 60)
@@ -419,10 +432,20 @@ func runSmokeTest() async -> Int32 {
     let forkPoints = forksData?.array("messages")?.map(PiForkPoint.init(json:)) ?? []
     check("fork points populated", !forkPoints.isEmpty, "\(forkPoints.count) fork point(s)")
 
-    if let targetFork = forkPoints.first {
+    let targetFork = forkPoints.first { $0.text.contains(firstPromptText) } ?? forkPoints.first
+    if let targetFork {
         if let forkData = await request(.fork(entryId: targetFork.entryId), "fork", timeout: 30) {
-            check("fork not cancelled", forkData.bool("cancelled") == false,
-                  "text=\(forkData.string("text") ?? "-")")
+            let forkText = forkData.string("text") ?? ""
+            check("fork not cancelled", forkData.bool("cancelled") == false, "text=\(forkText)")
+            check("fork returned original prompt text", forkText.contains(firstPromptText), forkText)
+        }
+        if let originalSessionPath, let afterFork = await request(.getState, "get_state (after fork)") {
+            let forkedPath = afterFork.string("sessionFile")
+            check("fork switched active session to new file",
+                  forkedPath.map { CanonicalPath.of($0) != CanonicalPath.of(originalSessionPath) } ?? false,
+                  forkedPath ?? "nil")
+        } else {
+            check("fork switched active session to new file", false, "missing session path")
         }
     } else {
         check("fork executed", false, "no user fork entry available")
@@ -538,6 +561,120 @@ final class StringBox: @unchecked Sendable {
     private var storage = ""
     func append(_ text: String) { lock.lock(); storage += text; lock.unlock() }
     var text: String { lock.lock(); defer { lock.unlock() }; return storage }
+}
+
+/// Sends raw HTTP/1.1 requests straight over loopback POSIX sockets so we verify
+/// MockOpenAIServer's chunked framing state machine, strict JSON validation, and
+/// body-size caps without URLSession normalizing malformed inputs.
+func checkMockServerFraming(port: UInt16, _ check: (String, Bool, String) -> Void) {
+    func sendRaw(_ rawRequest: String) -> String {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return "" }
+        defer { Darwin.close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: UInt32(INADDR_LOOPBACK).bigEndian)
+        let connected = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard connected == 0 else { return "" }
+        let bytes = Array(rawRequest.utf8)
+        var sent = 0
+        while sent < bytes.count {
+            let n = bytes.withUnsafeBufferPointer {
+                Darwin.send(fd, $0.baseAddress!.advanced(by: sent), bytes.count - sent, 0)
+            }
+            if n <= 0 { return "" }
+            sent += n
+        }
+        Darwin.shutdown(fd, SHUT_WR)
+        var response = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = Darwin.recv(fd, &buf, buf.count, 0)
+            if n < 0 && errno == EINTR { continue }
+            if n <= 0 { break }
+            response.append(contentsOf: buf[0..<n])
+        }
+        return String(data: response, encoding: .utf8) ?? ""
+    }
+
+    let jsonPart1 = "\r\n{\"model\":\"mock"
+    let jsonPart2 = "-model\",\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":\"split chunk ok\"}]}"
+    precondition(jsonPart1.utf8.count == 0x10)
+    let validChunked = [
+        "POST /v1/chat/completions HTTP/1.1",
+        "Host: 127.0.0.1:\(port)",
+        "Transfer-Encoding: chunked",
+        "Content-Type: application/json",
+        "Connection: close",
+        "",
+        "10",
+        jsonPart1,
+        String(jsonPart2.utf8.count, radix: 16),
+        jsonPart2,
+        "0",
+        "",
+        ""
+    ].joined(separator: "\r\n")
+    let validStatus = sendRaw(validChunked).components(separatedBy: "\r\n").first ?? ""
+    check("split chunked body containing 10\\r\\n\\r\\n accepted", validStatus.contains("200 OK"), validStatus)
+
+    let truncatedChunked = [
+        "POST /v1/chat/completions HTTP/1.1",
+        "Host: 127.0.0.1:\(port)",
+        "Transfer-Encoding: chunked",
+        "Connection: close",
+        "",
+        "5",
+        "hello"
+    ].joined(separator: "\r\n")
+    let truncatedStatus = sendRaw(truncatedChunked).components(separatedBy: "\r\n").first ?? ""
+    check("truncated chunked body returns 400", truncatedStatus.contains("400 Bad Request"), truncatedStatus)
+
+    let negativeChunk = [
+        "POST /v1/chat/completions HTTP/1.1",
+        "Host: 127.0.0.1:\(port)",
+        "Transfer-Encoding: chunked",
+        "Connection: close",
+        "",
+        "-1",
+        "x",
+        "0",
+        "",
+        ""
+    ].joined(separator: "\r\n")
+    let negativeStatus = sendRaw(negativeChunk).components(separatedBy: "\r\n").first ?? ""
+    check("malformed negative chunk size returns 400", negativeStatus.contains("400 Bad Request"), negativeStatus)
+
+    let invalidJSONBody = "{not valid json"
+    let invalidJSON = [
+        "POST /v1/chat/completions HTTP/1.1",
+        "Host: 127.0.0.1:\(port)",
+        "Content-Length: \(invalidJSONBody.utf8.count)",
+        "Content-Type: application/json",
+        "Connection: close",
+        "",
+        invalidJSONBody
+    ].joined(separator: "\r\n")
+    let invalidJSONStatus = sendRaw(invalidJSON).components(separatedBy: "\r\n").first ?? ""
+    check("invalid JSON body returns 400", invalidJSONStatus.contains("400 Bad Request"), invalidJSONStatus)
+
+    let oversized = [
+        "POST /v1/chat/completions HTTP/1.1",
+        "Host: 127.0.0.1:\(port)",
+        "Content-Length: 99999999",
+        "Content-Type: application/json",
+        "Connection: close",
+        "",
+        ""
+    ].joined(separator: "\r\n")
+    let oversizedStatus = sendRaw(oversized).components(separatedBy: "\r\n").first ?? ""
+    check("oversized Content-Length returns 413", oversizedStatus.contains("413 Payload Too Large"), oversizedStatus)
 }
 
 /// Pi silently ignores unknown and misspelled fields, so an encoding mistake

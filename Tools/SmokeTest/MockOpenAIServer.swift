@@ -20,6 +20,7 @@ import Foundation
 
 final class MockOpenAIServer: @unchecked Sendable {
     struct RecordedRequest: Sendable {
+        let id: String
         let method: String
         let path: String
         let authorization: String?
@@ -29,10 +30,13 @@ final class MockOpenAIServer: @unchecked Sendable {
         let allText: String
         let rawBody: Data
         let receivedAt: Date
+        var emittedChunks: Int
+        var completed: Bool
     }
 
     enum ServerError: Error, CustomStringConvertible {
         case socketFailed(Int32)
+        case pipeFailed(Int32)
         case setsockoptFailed(Int32)
         case bindFailed(Int32)
         case listenFailed(Int32)
@@ -41,6 +45,7 @@ final class MockOpenAIServer: @unchecked Sendable {
         var description: String {
             switch self {
             case .socketFailed(let err): return "socket() failed: \(String(cString: strerror(err)))"
+            case .pipeFailed(let err): return "pipe() failed: \(String(cString: strerror(err)))"
             case .setsockoptFailed(let err): return "setsockopt() failed: \(String(cString: strerror(err)))"
             case .bindFailed(let err): return "bind() failed: \(String(cString: strerror(err)))"
             case .listenFailed(let err): return "listen() failed: \(String(cString: strerror(err)))"
@@ -49,17 +54,27 @@ final class MockOpenAIServer: @unchecked Sendable {
         }
     }
 
+    private static let maxHeaderBytes = 4 * 1024 * 1024
+    private static let maxBodyBytes = 16 * 1024 * 1024
+    private static let maxChunkLineBytes = 16 * 1024
+    private static let clientIOTimeoutSeconds = 5
+
     let slowChunkCount: Int
     let slowChunkDelayMilliseconds: Int
 
     private let lock = NSLock()
     private var listenFD: Int32 = -1
+    private var wakeReadFD: Int32 = -1
+    private var wakeWriteFD: Int32 = -1
     private var boundPort: UInt16 = 0
-    private var stopped = false
+    private var stopped = true
     private var requestSequence = 0
     private var recordedRequests: [RecordedRequest] = []
+    private var activeClientFDs: Set<Int32> = []
     private let acceptQueue = DispatchQueue(label: "dev.picode.mock-openai.accept")
     private let workerQueue = DispatchQueue(label: "dev.picode.mock-openai.worker", attributes: .concurrent)
+    private let acceptGroup = DispatchGroup()
+    private let workerGroup = DispatchGroup()
 
     init(slowChunkCount: Int = 18, slowChunkDelayMilliseconds: Int = 120) {
         self.slowChunkCount = max(2, slowChunkCount)
@@ -141,17 +156,35 @@ final class MockOpenAIServer: @unchecked Sendable {
             throw ServerError.getsocknameFailed(err)
         }
 
+        var wakeFDs: [Int32] = [-1, -1]
+        guard Darwin.pipe(&wakeFDs) == 0 else {
+            let err = errno
+            Darwin.close(fd)
+            throw ServerError.pipeFailed(err)
+        }
+        setNonBlocking(wakeFDs[0])
+        setNonBlocking(wakeFDs[1])
+
         lock.lock()
         listenFD = fd
+        wakeReadFD = wakeFDs[0]
+        wakeWriteFD = wakeFDs[1]
         boundPort = UInt16(bigEndian: actual.sin_port)
         stopped = false
         lock.unlock()
 
+        let acceptWakeReadFD = wakeFDs[0]
+        let acceptGroup = self.acceptGroup
+        acceptGroup.enter()
         acceptQueue.async { [weak self] in
-            self?.acceptLoop(listenFD: fd)
+            defer { acceptGroup.leave() }
+            self?.acceptLoop(listenFD: fd, wakeReadFD: acceptWakeReadFD)
         }
     }
 
+    /// Signals the accept loop via the self-pipe, shuts down active client sockets,
+    /// joins accept and worker threads, and only then closes the listener/pipe FDs
+    /// so no `accept()` or `recv()` ever runs concurrently with `close()`.
     func stop() {
         lock.lock()
         guard !stopped else {
@@ -159,14 +192,44 @@ final class MockOpenAIServer: @unchecked Sendable {
             return
         }
         stopped = true
-        let fd = listenFD
+        let lfd = listenFD
+        let rfd = wakeReadFD
+        let wfd = wakeWriteFD
         listenFD = -1
+        wakeReadFD = -1
+        wakeWriteFD = -1
+        let clients = Array(activeClientFDs)
         lock.unlock()
 
-        if fd >= 0 {
-            Darwin.shutdown(fd, SHUT_RDWR)
-            Darwin.close(fd)
+        if wfd >= 0 {
+            var byte: UInt8 = 1
+            _ = Darwin.write(wfd, &byte, 1)
         }
+        for clientFD in clients {
+            _ = Darwin.shutdown(clientFD, SHUT_RDWR)
+        }
+
+        acceptGroup.wait()
+        workerGroup.wait()
+
+        if lfd >= 0 { Darwin.close(lfd) }
+        if rfd >= 0 { Darwin.close(rfd) }
+        if wfd >= 0 { Darwin.close(wfd) }
+    }
+
+    private func setNonBlocking(_ fd: Int32) {
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+    }
+
+    private func configureClientSocket(_ fd: Int32) {
+        var noSigPipe: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: Self.clientIOTimeoutSeconds, tv_usec: 0)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     }
 
     private func isStopped() -> Bool {
@@ -182,14 +245,40 @@ final class MockOpenAIServer: @unchecked Sendable {
         return "chatcmpl-mock-\(requestSequence)"
     }
 
-    private func record(_ request: RecordedRequest) {
+    private func record(_ request: RecordedRequest) -> Int {
         lock.lock()
+        defer { lock.unlock() }
         recordedRequests.append(request)
-        lock.unlock()
+        return recordedRequests.count - 1
     }
 
-    private func acceptLoop(listenFD: Int32) {
+    private func updateProgress(id: String, emittedChunks: Int? = nil, completed: Bool? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let index = recordedRequests.lastIndex(where: { $0.id == id }) else { return }
+        if let emittedChunks { recordedRequests[index].emittedChunks = emittedChunks }
+        if let completed { recordedRequests[index].completed = completed }
+    }
+
+    private func acceptLoop(listenFD: Int32, wakeReadFD: Int32) {
+        var pollFDs = [
+            pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: wakeReadFD, events: Int16(POLLIN), revents: 0)
+        ]
         while !isStopped() {
+            pollFDs[0].revents = 0
+            pollFDs[1].revents = 0
+            let ready = Darwin.poll(&pollFDs, 2, -1)
+            if ready < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if ready == 0 { continue }
+            if (pollFDs[1].revents & Int16(POLLIN | POLLHUP | POLLERR)) != 0 || isStopped() {
+                break
+            }
+            guard (pollFDs[0].revents & Int16(POLLIN)) != 0 else { continue }
+
             var clientAddr = sockaddr_in()
             var clientLen = socklen_t(MemoryLayout<sockaddr_in>.size)
             let clientFD = withUnsafeMutablePointer(to: &clientAddr) { pointer in
@@ -198,22 +287,52 @@ final class MockOpenAIServer: @unchecked Sendable {
                 }
             }
             if clientFD < 0 {
-                if errno == EINTR { continue }
+                if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { continue }
                 break
             }
-            var noSigPipe: Int32 = 1
-            _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+
+            configureClientSocket(clientFD)
+
+            lock.lock()
+            let shouldDrop = stopped
+            if !shouldDrop {
+                activeClientFDs.insert(clientFD)
+                workerGroup.enter()
+            }
+            lock.unlock()
+
+            if shouldDrop {
+                Darwin.close(clientFD)
+                break
+            }
+
+            let workerGroup = self.workerGroup
             workerQueue.async { [weak self] in
-                self?.handleConnection(clientFD)
+                defer {
+                    Darwin.close(clientFD)
+                    workerGroup.leave()
+                }
+                guard let self else { return }
+                defer {
+                    self.lock.lock()
+                    self.activeClientFDs.remove(clientFD)
+                    self.lock.unlock()
+                }
+                self.handleConnection(clientFD)
             }
         }
     }
 
     private func handleConnection(_ fd: Int32) {
-        defer { Darwin.close(fd) }
-
-        guard let httpRequest = readHTTPRequest(fd: fd) else {
+        let httpRequest: RawHTTPRequest
+        switch readHTTPRequest(fd: fd) {
+        case .closed:
             return
+        case .error(let status, let message):
+            sendErrorResponse(fd: fd, status: status, message: message)
+            return
+        case .request(let request):
+            httpRequest = request
         }
 
         let cleanPath = httpRequest.target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? httpRequest.target
@@ -224,12 +343,17 @@ final class MockOpenAIServer: @unchecked Sendable {
         }
 
         guard httpRequest.method == "POST", cleanPath == "/v1/chat/completions" || cleanPath == "/chat/completions" else {
-            sendSimpleResponse(fd: fd, status: "404 Not Found", contentType: "application/json",
-                               body: Data(#"{"error":{"message":"not found"}}"#.utf8))
+            sendErrorResponse(fd: fd, status: "404 Not Found", message: "not found")
             return
         }
 
-        let json = (try? JSONSerialization.jsonObject(with: httpRequest.body)) as? [String: Any] ?? [:]
+        guard let parsedJSON = try? JSONSerialization.jsonObject(with: httpRequest.body),
+              let json = parsedJSON as? [String: Any]
+        else {
+            sendErrorResponse(fd: fd, status: "400 Bad Request", message: "invalid JSON body")
+            return
+        }
+
         let rawMessages = (json["messages"] as? [[String: Any]]) ?? []
         let parsed = parseMessages(rawMessages)
         let isCompaction = parsed.allText.localizedCaseInsensitiveContains("context summarization assistant")
@@ -237,7 +361,9 @@ final class MockOpenAIServer: @unchecked Sendable {
         let isSlowTurn = !isCompaction && (parsed.userTexts.last?.contains("SLOW_TURN") ?? false)
         let wantsStream = (json["stream"] as? Bool) ?? true
 
-        record(RecordedRequest(
+        let completionID = nextCompletionID()
+        _ = record(RecordedRequest(
+            id: completionID,
             method: httpRequest.method,
             path: cleanPath,
             authorization: httpRequest.headers["authorization"],
@@ -246,10 +372,11 @@ final class MockOpenAIServer: @unchecked Sendable {
             userTexts: parsed.userTexts,
             allText: parsed.allText,
             rawBody: httpRequest.body,
-            receivedAt: Date()
+            receivedAt: Date(),
+            emittedChunks: 0,
+            completed: false
         ))
 
-        let completionID = nextCompletionID()
         let modelName = (json["model"] as? String) ?? "mock-model"
 
         let chunks: [String]
@@ -284,6 +411,7 @@ final class MockOpenAIServer: @unchecked Sendable {
             ]
             if let data = try? JSONSerialization.data(withJSONObject: payload) {
                 sendSimpleResponse(fd: fd, status: "200 OK", contentType: "application/json", body: data)
+                updateProgress(id: completionID, emittedChunks: chunks.count, completed: true)
             }
             return
         }
@@ -314,6 +442,7 @@ final class MockOpenAIServer: @unchecked Sendable {
                 ]]
             ]
             guard sendSSEJSON(fd: fd, object: frame) else { return }
+            updateProgress(id: completionID, emittedChunks: index + 1)
             if delayMs > 0 && index + 1 < chunks.count {
                 if !sleepInterruptible(milliseconds: delayMs) { return }
             }
@@ -335,7 +464,9 @@ final class MockOpenAIServer: @unchecked Sendable {
             ]
         ]
         guard sendSSEJSON(fd: fd, object: finalFrame) else { return }
-        _ = writeAll(fd: fd, data: Data("data: [DONE]\n\n".utf8))
+        if writeAll(fd: fd, data: Data("data: [DONE]\n\n".utf8)) {
+            updateProgress(id: completionID, completed: true)
+        }
     }
 
     private func sleepInterruptible(milliseconds: Int) -> Bool {
@@ -385,30 +516,55 @@ final class MockOpenAIServer: @unchecked Sendable {
         let body: Data
     }
 
-    private func readHTTPRequest(fd: Int32) -> RawHTTPRequest? {
+    private enum HTTPReadResult {
+        case closed
+        case request(RawHTTPRequest)
+        case error(status: String, message: String)
+    }
+
+    private enum BodyReadError: Error {
+        case badRequest(String)
+        case payloadTooLarge(String)
+    }
+
+    private func recvWithEINTR(fd: Int32, buffer: inout [UInt8]) -> Int {
+        while true {
+            let count = Darwin.recv(fd, &buffer, buffer.count, 0)
+            if count < 0 && errno == EINTR { continue }
+            return count
+        }
+    }
+
+    private func readHTTPRequest(fd: Int32) -> HTTPReadResult {
         var buffer = Data()
         let delimiter = Data("\r\n\r\n".utf8)
         var scratch = [UInt8](repeating: 0, count: 8192)
 
         var headerEndRange: Range<Data.Index>?
         while headerEndRange == nil {
-            let count = Darwin.recv(fd, &scratch, scratch.count, 0)
-            if count <= 0 { return nil }
+            let count = recvWithEINTR(fd: fd, buffer: &scratch)
+            if count <= 0 { return .closed }
             buffer.append(contentsOf: scratch[0..<count])
-            if buffer.count > 4 * 1024 * 1024 { return nil }
+            if buffer.count > Self.maxHeaderBytes {
+                return .error(status: "431 Request Header Fields Too Large", message: "request headers exceed limit")
+            }
             headerEndRange = buffer.range(of: delimiter)
         }
 
         guard let range = headerEndRange,
               let headerString = String(data: buffer.subdata(in: 0..<range.lowerBound), encoding: .utf8)
         else {
-            return nil
+            return .error(status: "400 Bad Request", message: "malformed HTTP headers")
         }
 
         let lines = headerString.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first else { return nil }
+        guard let requestLine = lines.first else {
+            return .error(status: "400 Bad Request", message: "missing request line")
+        }
         let requestParts = requestLine.split(separator: " ", omittingEmptySubsequences: true)
-        guard requestParts.count >= 2 else { return nil }
+        guard requestParts.count >= 2 else {
+            return .error(status: "400 Bad Request", message: "malformed request line")
+        }
         let method = String(requestParts[0])
         let target = String(requestParts[1])
 
@@ -423,18 +579,30 @@ final class MockOpenAIServer: @unchecked Sendable {
         var bodyData = buffer.subdata(in: range.upperBound..<buffer.count)
         if let transferEncoding = headers["transfer-encoding"],
            transferEncoding.lowercased().contains("chunked") {
-            while !isChunkedBodyComplete(bodyData) {
-                let count = Darwin.recv(fd, &scratch, scratch.count, 0)
-                if count <= 0 { break }
-                bodyData.append(contentsOf: scratch[0..<count])
-                if bodyData.count > 16 * 1024 * 1024 { return nil }
+            switch readChunkedBody(fd: fd, initialData: bodyData, scratch: &scratch, maxBytes: Self.maxBodyBytes) {
+            case .success(let decoded):
+                bodyData = decoded
+            case .failure(.badRequest(let message)):
+                return .error(status: "400 Bad Request", message: message)
+            case .failure(.payloadTooLarge(let message)):
+                return .error(status: "413 Payload Too Large", message: message)
             }
-            bodyData = decodeChunkedBody(bodyData) ?? Data()
-        } else if let contentLengthRaw = headers["content-length"],
-                  let contentLength = Int(contentLengthRaw), contentLength >= 0 {
+        } else if let contentLengthRaw = headers["content-length"] {
+            guard !contentLengthRaw.isEmpty,
+                  contentLengthRaw.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }),
+                  let contentLength = Int(contentLengthRaw),
+                  contentLength >= 0
+            else {
+                return .error(status: "400 Bad Request", message: "invalid Content-Length")
+            }
+            guard contentLength <= Self.maxBodyBytes else {
+                return .error(status: "413 Payload Too Large", message: "request body exceeds limit")
+            }
             while bodyData.count < contentLength {
-                let count = Darwin.recv(fd, &scratch, scratch.count, 0)
-                if count <= 0 { return nil }
+                let count = recvWithEINTR(fd: fd, buffer: &scratch)
+                if count <= 0 {
+                    return .error(status: "400 Bad Request", message: "truncated request body")
+                }
                 bodyData.append(contentsOf: scratch[0..<count])
             }
             if bodyData.count > contentLength {
@@ -442,38 +610,115 @@ final class MockOpenAIServer: @unchecked Sendable {
             }
         }
 
-        return RawHTTPRequest(method: method, target: target, headers: headers, body: bodyData)
+        return .request(RawHTTPRequest(method: method, target: target, headers: headers, body: bodyData))
     }
 
-    private func isChunkedBodyComplete(_ data: Data) -> Bool {
-        let terminator = Data("0\r\n\r\n".utf8)
-        return data.range(of: terminator) != nil
+    private enum ChunkState {
+        case readingSizeLine
+        case readingChunkData(remaining: Int)
+        case readingTrailers
     }
 
-    private func decodeChunkedBody(_ data: Data) -> Data? {
-        var result = Data()
+    /// Incremental RFC 9112 chunked transfer-coding decoder. Rejects malformed
+    /// sizes, missing CRLF terminators, truncated streams, and oversized bodies.
+    private func readChunkedBody(
+        fd: Int32,
+        initialData: Data,
+        scratch: inout [UInt8],
+        maxBytes: Int
+    ) -> Result<Data, BodyReadError> {
         let crlf = Data("\r\n".utf8)
-        var cursor = data.startIndex
-        while cursor < data.endIndex {
-            guard let sizeEnd = data[cursor...].range(of: crlf) else { return nil }
-            let sizeLine = String(data: data[cursor..<sizeEnd.lowerBound], encoding: .ascii)?
-                .split(separator: ";", maxSplits: 1).first?
-                .trimmingCharacters(in: .whitespaces) ?? ""
-            guard let chunkSize = Int(sizeLine, radix: 16) else { return nil }
-            cursor = sizeEnd.upperBound
-            if chunkSize == 0 {
-                return result
-            }
-            guard let nextCursor = data.index(cursor, offsetBy: chunkSize, limitedBy: data.endIndex) else {
-                return nil
-            }
-            result.append(data[cursor..<nextCursor])
-            guard let afterChunk = data.index(nextCursor, offsetBy: 2, limitedBy: data.endIndex) else {
-                return nil
-            }
-            cursor = afterChunk
+        var raw = initialData
+        var cursor = raw.startIndex
+        var decoded = Data()
+        var state: ChunkState = .readingSizeLine
+        var trailerBytes = 0
+
+        func ensureMoreData() -> Bool {
+            let count = recvWithEINTR(fd: fd, buffer: &scratch)
+            guard count > 0 else { return false }
+            raw.append(contentsOf: scratch[0..<count])
+            return true
         }
-        return result
+
+        while true {
+            switch state {
+            case .readingSizeLine:
+                guard let lineEnd = raw[cursor...].range(of: crlf) else {
+                    if raw.distance(from: cursor, to: raw.endIndex) > Self.maxChunkLineBytes {
+                        return .failure(.badRequest("chunk size line too long"))
+                    }
+                    if !ensureMoreData() {
+                        return .failure(.badRequest("truncated chunk size line"))
+                    }
+                    continue
+                }
+                let sizeSlice = raw[cursor..<lineEnd.lowerBound]
+                guard let sizeLine = String(data: sizeSlice, encoding: .ascii) else {
+                    return .failure(.badRequest("non-ASCII chunk size line"))
+                }
+                let hexPart = sizeLine.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)[0]
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+                guard !hexPart.isEmpty,
+                      hexPart.utf8.allSatisfy({
+                          ($0 >= 0x30 && $0 <= 0x39)
+                              || ($0 >= 0x41 && $0 <= 0x46)
+                              || ($0 >= 0x61 && $0 <= 0x66)
+                      }),
+                      let chunkSize = Int(hexPart, radix: 16),
+                      chunkSize >= 0
+                else {
+                    return .failure(.badRequest("invalid chunk size"))
+                }
+                cursor = lineEnd.upperBound
+                if chunkSize == 0 {
+                    state = .readingTrailers
+                } else {
+                    guard chunkSize <= maxBytes - decoded.count else {
+                        return .failure(.payloadTooLarge("chunked request body exceeds limit"))
+                    }
+                    state = .readingChunkData(remaining: chunkSize)
+                }
+
+            case .readingChunkData(let remaining):
+                let available = raw.distance(from: cursor, to: raw.endIndex)
+                guard available >= remaining + 2 else {
+                    if !ensureMoreData() {
+                        return .failure(.badRequest("truncated chunk payload"))
+                    }
+                    continue
+                }
+                let payloadEnd = raw.index(cursor, offsetBy: remaining)
+                let crIndex = payloadEnd
+                let lfIndex = raw.index(after: payloadEnd)
+                guard raw[crIndex] == 0x0D, raw[lfIndex] == 0x0A else {
+                    return .failure(.badRequest("missing CRLF after chunk payload"))
+                }
+                decoded.append(raw[cursor..<payloadEnd])
+                cursor = raw.index(after: lfIndex)
+                state = .readingSizeLine
+
+            case .readingTrailers:
+                guard let lineEnd = raw[cursor...].range(of: crlf) else {
+                    if raw.distance(from: cursor, to: raw.endIndex) > Self.maxChunkLineBytes {
+                        return .failure(.badRequest("chunk trailer too long"))
+                    }
+                    if !ensureMoreData() {
+                        return .failure(.badRequest("truncated chunk trailer"))
+                    }
+                    continue
+                }
+                let lineLength = raw.distance(from: cursor, to: lineEnd.lowerBound)
+                cursor = lineEnd.upperBound
+                if lineLength == 0 {
+                    return .success(decoded)
+                }
+                trailerBytes += lineLength + 2
+                if trailerBytes > Self.maxHeaderBytes {
+                    return .failure(.badRequest("chunk trailers exceed limit"))
+                }
+            }
+        }
     }
 
     private func sendSSEJSON(fd: Int32, object: [String: Any]) -> Bool {
@@ -481,6 +726,13 @@ final class MockOpenAIServer: @unchecked Sendable {
               let jsonText = String(data: jsonData, encoding: .utf8)
         else { return false }
         return writeAll(fd: fd, data: Data("data: \(jsonText)\n\n".utf8))
+    }
+
+    private func sendErrorResponse(fd: Int32, status: String, message: String) {
+        let payload: [String: Any] = ["error": ["message": message]]
+        let body = (try? JSONSerialization.data(withJSONObject: payload))
+            ?? Data(#"{"error":{"message":"bad request"}}"#.utf8)
+        sendSimpleResponse(fd: fd, status: status, contentType: "application/json", body: body)
     }
 
     private func sendSimpleResponse(fd: Int32, status: String, contentType: String, body: Data) {
