@@ -303,10 +303,9 @@ struct TranscriptRowView: View {
                         .font(Typography.noticeSemibold)
                         .foregroundStyle(.secondary)
                 }
-                MarkdownInlineText(source: item.text)
+                MarkdownInlineView(source: item.text)
                     .font(Typography.notice)
                     .lineSpacing(TranscriptStyle.lineSpacing)
-                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)

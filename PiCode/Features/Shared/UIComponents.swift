@@ -481,14 +481,24 @@ extension ButtonStyle where Self == LightButtonStyle {
 // MARK: - Copy button
 
 struct CopyButton: View {
-    var text: String
     var help: LocalizedStringKey = "Copy"
+    private let copyAction: () -> Void
 
     @State private var didCopy = false
 
+    init(text: String, help: LocalizedStringKey = "Copy") {
+        self.help = help
+        self.copyAction = { WorkspaceLauncher.copyToPasteboard(text) }
+    }
+
+    init(help: LocalizedStringKey = "Copy", action: @escaping () -> Void) {
+        self.help = help
+        self.copyAction = action
+    }
+
     var body: some View {
         Button {
-            WorkspaceLauncher.copyToPasteboard(text)
+            copyAction()
             didCopy = true
             Task {
                 try? await Task.sleep(nanoseconds: 1_400_000_000)

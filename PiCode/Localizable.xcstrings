@@ -7319,6 +7319,16 @@
         }
       }
     },
+    "Show 1 more line": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开其余 1 行"
+          }
+        }
+      }
+    },
     "Show Pinned": {
       "localizations": {
         "zh-Hans": {

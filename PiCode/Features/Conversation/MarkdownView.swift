@@ -2,14 +2,14 @@
 //  MarkdownView.swift
 //  PiCode
 //
-//  Renders assistant Markdown with native SwiftUI text, real code blocks, and
-//  clickable file references.
-//
-//  Parsing is streaming-safe: an unterminated code fence renders as a code block
-//  that grows as tokens arrive instead of flashing raw backticks.
+//  Renders assistant Markdown with Textual (`StructuredText` / `InlineText`),
+//  collapsible code blocks, softened inline code styling, weight-only headings
+//  matching `Typography.baseSize`, and clickable `picode://` file references.
 //
 
+import AppKit
 import SwiftUI
+import Textual
 
 // MARK: - File link handling
 
@@ -206,43 +206,263 @@ struct MarkdownView: View, Equatable {
     var text: String
     var isStreaming: Bool = false
 
-    var body: some View {
-        let blocks = isStreaming ? MarkdownParser.parseStreaming(text) : MarkdownParser.parse(text)
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                MarkdownBlockView(block: block)
-                    .equatable()
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
+    /// Softened inline code pill (`AppTheme.inlineCodeFill` + 90% primary text)
+    /// and crisp link styling shared between block and inline Markdown surfaces.
+    nonisolated static let inlineStyle: InlineStyle = InlineStyle()
+        .code(
+            .font(Typography.codeBlock.weight(.regular)),
+            .foregroundColor(Color.primary.opacity(0.90)),
+            .backgroundColor(AppTheme.inlineCodeFill)
+        )
+        .strong(.fontWeight(.semibold))
+        .link(.foregroundColor(.blue), .underlineStyle(.single))
 
+    var body: some View {
+        let prepared = MarkdownFileLinkPreprocessor.preprocess(text)
+        StructuredText(markdown: prepared)
+            .font(Typography.body)
+            .textual.structuredTextStyle(
+                PiStructuredTextStyle(codeBlockStyle: PiCodeBlockStyle(isStreaming: isStreaming))
+            )
+            .textual.highlighterTheme(.default)
+            .textual.textSelection(.enabled)
+            .handlesPiCodeLinks()
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
 }
 
-// MARK: - Code block
+/// Inline-only Markdown view backed by Textual (`InlineText`) for single-block
+/// surfaces like system notices in the transcript.
+struct MarkdownInlineView: View {
+    var source: String
 
-struct CodeBlockView: View {
-    var language: SyntaxLanguage
-    var code: String
-    var isComplete: Bool = true
+    var body: some View {
+        InlineText(markdown: MarkdownFileLinkPreprocessor.preprocess(source))
+            .textual.inlineStyle(MarkdownView.inlineStyle)
+            .textual.textSelection(.enabled)
+            .handlesPiCodeLinks()
+    }
+}
 
-    /// Code blocks start folded: a reply with three blocks in it is mostly code,
-    /// and the prose is what is being read. The header stays, so the block is still
-    /// named, still copyable, and one click from open.
-    @State private var isExpanded = false
+// MARK: - Textual Styles
+
+private struct PiStructuredTextStyle: StructuredText.Style {
+    let inlineStyle: InlineStyle = MarkdownView.inlineStyle
+    let headingStyle = PiHeadingStyle()
+    let paragraphStyle = PiParagraphStyle()
+    let blockQuoteStyle = PiBlockQuoteStyle()
+    let codeBlockStyle: PiCodeBlockStyle
+    let listItemStyle: StructuredText.DefaultListItemStyle = .default
+    let unorderedListMarker: StructuredText.HierarchicalSymbolListMarker = .hierarchical(.disc, .circle, .square)
+    let orderedListMarker: StructuredText.DecimalListMarker = .decimal
+    let tableStyle: StructuredText.OverflowTableStyle = .overflow
+    let tableCellStyle: StructuredText.GitHubTableCellStyle = .gitHub
+    let thematicBreakStyle: StructuredText.GitHubThematicBreakStyle = .gitHub
+}
+
+/// Headings keep `Typography.baseSize` and distinguish hierarchy by weight only,
+/// preserving Pie's single-size transcript reading rhythm.
+private struct PiHeadingStyle: StructuredText.HeadingStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(configuration.headingLevel == 1 ? Typography.body.weight(.bold) : Typography.bodySemibold)
+            .lineSpacing(TranscriptStyle.lineSpacing)
+            .textual.blockSpacing(.init(top: configuration.headingLevel <= 2 ? 14 : 10, bottom: 6))
+    }
+}
+
+private struct PiParagraphStyle: StructuredText.ParagraphStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .lineSpacing(TranscriptStyle.lineSpacing)
+            .textual.blockSpacing(.init(top: 0, bottom: 12))
+    }
+}
+
+private struct PiBlockQuoteStyle: StructuredText.BlockQuoteStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(.tertiary)
+                .frame(width: 3)
+            configuration.label
+                .foregroundStyle(.secondary)
+                .lineSpacing(TranscriptStyle.lineSpacing)
+        }
+        .textual.blockSpacing(.init(top: 0, bottom: 12))
+    }
+}
+
+// MARK: - Collapsible Code Block Style
+
+struct PiCodeBlockStyle: StructuredText.CodeBlockStyle {
+    var isStreaming: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        PiCodeBlockBodyView(configuration: configuration, isStreaming: isStreaming)
+    }
+}
+
+private struct PiCodeBlockMetrics: Equatable {
+    var lineCount: Int
+    var collapsedHeight: CGFloat?
+
+    static let empty = PiCodeBlockMetrics(lineCount: 0, collapsedHeight: nil)
+
+    static func measure(
+        from layouts: Text.LayoutKey.Value,
+        lineLimit: Int,
+        verticalPadding: CGFloat
+    ) -> PiCodeBlockMetrics {
+        let lines = layouts.flatMap { Array($0.layout) }
+        let count = lines.count
+        guard count > lineLimit else {
+            return PiCodeBlockMetrics(lineCount: count, collapsedHeight: nil)
+        }
+        let firstTop = lines[0].typographicBounds.rect.minY
+        let cutoffBottom = lines[lineLimit - 1].typographicBounds.rect.maxY
+        let height = max(1, ceil(cutoffBottom - firstTop)) + verticalPadding * 2
+        return PiCodeBlockMetrics(lineCount: count, collapsedHeight: height)
+    }
+}
+
+/// Interactive non-selectable bar inside a `CodeBlockStyle`.
+///
+/// Wrapping header/footer buttons in Textual's `Overflow` (with scrolling and
+/// selection disabled) publishes their rect to `OverflowFrameKey`, so the outer
+/// `StructuredText`'s `NSTextInteractionView` excludes them from hit-testing
+/// and buttons remain reliably clickable when `.textual.textSelection(.enabled)`
+/// is active.
+private struct PiCodeBlockInteractiveBar<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        Overflow { state in
+            let width = state.containerWidth.flatMap { $0 > 0 ? $0 : nil }
+            content()
+                .frame(width: width, alignment: .leading)
+        }
+        .scrollDisabled(true)
+        .scrollIndicators(.hidden)
+        .textual.textSelection(.disabled)
+    }
+}
+
+/// Per-block stateful body rendered inside `StructuredText`'s `BlockContent`
+/// (`ForEach(runs.indices, id: \.self)`), preserving each block's expand/collapse
+/// state stably by block index across re-renders and streaming transitions.
+private struct PiCodeBlockBodyView: View {
+    let configuration: StructuredText.CodeBlockStyleConfiguration
+    let isStreaming: Bool
+
+    @State private var metrics: PiCodeBlockMetrics = .empty
+    @State private var userExpanded: Bool?
+
+    private static let collapsedLineLimit = 24
+    private static let verticalPadding: CGFloat = 10
+    private static let codeLineSpacing: CGFloat = 3
+
+    private static let estimatedLineHeight: CGFloat = {
+        let font = NSFont.monospacedSystemFont(ofSize: Typography.baseSize - 1, weight: .regular)
+        return NSLayoutManager().defaultLineHeight(for: font)
+    }()
+
+    private static let estimatedCollapsedHeight: CGFloat = {
+        CGFloat(collapsedLineLimit) * estimatedLineHeight
+            + CGFloat(collapsedLineLimit - 1) * codeLineSpacing
+            + verticalPadding * 2
+    }()
+
+    private var languageLabel: String {
+        SyntaxLanguage(identifier: configuration.languageHint).label
+    }
+
+    private var isLongBlock: Bool {
+        metrics.lineCount > Self.collapsedLineLimit
+    }
+
+    private var isCollapsed: Bool {
+        if let userExpanded {
+            return !userExpanded
+        }
+        if isStreaming {
+            return false
+        }
+        return isLongBlock
+    }
+
+    /// Short (`<= 24` line) blocks can still be manually folded away via the
+    /// header toggle; long (`> 24` line) blocks collapse to a 24-line preview
+    /// with a disclosure bar below.
+    private var hidesCodeBody: Bool {
+        !isLongBlock && userExpanded == false
+    }
+
+    private var activeMaxHeight: CGFloat? {
+        if isStreaming {
+            return (isLongBlock && userExpanded == false)
+                ? (metrics.collapsedHeight ?? Self.estimatedCollapsedHeight)
+                : nil
+        }
+        if metrics.lineCount == 0 && userExpanded != true {
+            return Self.estimatedCollapsedHeight
+        }
+        if isLongBlock && isCollapsed {
+            return metrics.collapsedHeight ?? Self.estimatedCollapsedHeight
+        }
+        return nil
+    }
+
+    private var remainingLineCount: Int {
+        max(0, metrics.lineCount - Self.collapsedLineLimit)
+    }
+
+    private func toggleExpansion() {
+        userExpanded = isCollapsed
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            PiCodeBlockInteractiveBar {
+                header
+            }
 
-            if isExpanded {
+            if !hidesCodeBody {
                 Divider()
 
-                ScrollView(.horizontal, showsIndicators: true) {
-                    SyntaxText(text: code, language: language, wraps: false)
-                        .padding(10)
+                Overflow { state in
+                    let minWidth = state.containerWidth.flatMap { $0 > 0 ? $0 : nil }
+                    configuration.label
+                        .font(Typography.codeBlock)
+                        .lineSpacing(Self.codeLineSpacing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, Self.verticalPadding)
+                        .frame(minWidth: minWidth, alignment: .leading)
+                        .backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
+                            let measured = PiCodeBlockMetrics.measure(
+                                from: layouts,
+                                lineLimit: Self.collapsedLineLimit,
+                                verticalPadding: Self.verticalPadding
+                            )
+                            Color.clear
+                                .onChange(of: measured, initial: true) { _, newValue in
+                                    if metrics != newValue {
+                                        metrics = newValue
+                                    }
+                                }
+                        }
+                        .frame(maxHeight: activeMaxHeight, alignment: .top)
+                        .clipped()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if !isStreaming && isLongBlock {
+                Divider()
+
+                PiCodeBlockInteractiveBar {
+                    footerToggle
+                }
             }
         }
         .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -250,80 +470,69 @@ struct CodeBlockView: View {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .stroke(.separator.opacity(0.6))
         )
+        .textual.blockSpacing(.init(top: 0, bottom: 12))
     }
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text(language.label)
-                .font(Typography.body)
+            Text(languageLabel)
+                .font(Typography.notice)
                 .foregroundStyle(.secondary)
-            if !isComplete {
-                StatusPill(text: "streaming", systemImage: "more-horizontal", tint: .secondary)
-            }
-            if !isExpanded {
-                Text(lineCount == 1 ? "1 line" : "\(lineCount) lines")
-                    .font(Typography.body)
+                .lineLimit(1)
+
+            if metrics.lineCount > 0, isCollapsed || isLongBlock {
+                Text(metrics.lineCount == 1 ? "1 line" : "\(metrics.lineCount) lines")
+                    .font(Typography.notice)
                     .foregroundStyle(.tertiary)
+                    .monospacedDigit()
             }
-            Spacer(minLength: 0)
+
+            Spacer(minLength: 8)
 
             Button {
-                withAnimation(.easeOut(duration: 0.15)) { isExpanded.toggle() }
+                withAnimation(.easeOut(duration: 0.15)) {
+                    toggleExpansion()
+                }
             } label: {
-                Label("",
-                      huge: isExpanded ? "arrow-up-01" : "arrow-down-01")
-                    .font(Typography.body)
+                HugeIcon(name: isCollapsed ? "arrow-down-01" : "arrow-up-01")
+                    .imageScale(.small)
             }
             .buttonStyle(.light)
             .foregroundStyle(.secondary)
-            .help(isExpanded ? "Hide this code block" : "Show this code block")
-            .accessibilityLabel(isExpanded ? "Hide code" : "Show code")
+            .help(isCollapsed ? "Show this code block" : "Hide this code block")
+            .accessibilityLabel(isCollapsed ? "Show code" : "Hide code")
 
-            CopyButton(text: code, help: "Copy code")
+            CopyButton(help: "Copy code") {
+                configuration.codeBlock.copyToPasteboard()
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
     }
 
-    /// Counted over UTF-8 bytes rather than by splitting: a block that is still
-    /// streaming re-reads this on every flush, and a split copies every line.
-    private var lineCount: Int {
-        code.isEmpty ? 0 : code.utf8.reduce(1) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
-    }
-}
-
-// MARK: - Table
-
-struct MarkdownTableView: View {
-    var headers: [String]
-    var rows: [[String]]
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: true) {
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                GridRow {
-                    ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
-                        MarkdownInlineText(source: header)
-                            .font(Typography.bodySemibold)
-                            .lineSpacing(TranscriptStyle.lineSpacing)
-                            .textSelection(.enabled)
-                    }
-                }
-                // A non-GridRow child spans every column, which is exactly what a
-                // table separator should do.
-                Divider()
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                            MarkdownInlineText(source: cell)
-                                .font(Typography.body)
-                                .lineSpacing(TranscriptStyle.lineSpacing)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
+    private var footerToggle: some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.15)) {
+                toggleExpansion()
             }
-            .padding(.vertical, 4)
+        } label: {
+            let toggleKey: LocalizedStringKey = if isCollapsed {
+                remainingLineCount == 1
+                    ? "Show 1 more line"
+                    : "Show \(remainingLineCount) more lines"
+            } else {
+                "Show less"
+            }
+            HStack(spacing: 6) {
+                Label(toggleKey, huge: isCollapsed ? "arrow-down-01" : "arrow-up-01")
+                    .font(Typography.notice)
+                    .foregroundStyle(isCollapsed ? Color.accentColor : Color.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 }

@@ -257,9 +257,11 @@ enum DebugRenderBench {
         case .group(let items, _, _):
             return "group of \(items.count)"
         case .item(let item):
-            let blocks = item.kind == .assistant ? MarkdownParser.parse(item.text).count : 0
+            let lines = item.kind == .assistant
+                ? (item.text.isEmpty ? 0 : item.text.utf8.reduce(1) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 })
+                : 0
             let preview = item.text.prefix(50).replacingOccurrences(of: "\n", with: " ")
-            return "\(item.kind) \(item.text.count) chars, \(blocks) blocks: \(preview)"
+            return "\(item.kind) \(item.text.count) chars, \(lines) lines: \(preview)"
         }
     }
 }

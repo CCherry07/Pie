@@ -55,6 +55,7 @@ struct Stage2CoreTest {
         testNotificationPolicyAndAttention()
         await testSystemNotificationServiceNoBundle()
         testNavigateTreeRPC()
+        testMarkdownFileLinkPreprocessor()
 
         if failures > 0 {
             print("FAILED: \(failures) failure(s) out of \(assertions) assertion(s)")
@@ -677,5 +678,162 @@ struct Stage2CoreTest {
         expect(!resultFalse.cancelled, "PiNavigateTreeResult decodes cancelled: false")
         let resultTrue = PiNavigateTreeResult(json: .object(["cancelled": .bool(true)]))
         expect(resultTrue.cancelled, "PiNavigateTreeResult decodes cancelled: true")
+    }
+
+    // 11. MarkdownFileLinkPreprocessor
+    @MainActor private static func testMarkdownFileLinkPreprocessor() {
+        // 1. Bare path:line in prose is rewritten to picode:// link
+        let prose = "Check Sources/Hit.swift:42 and Sources/Plain.swift next."
+        let preprocessedProse = MarkdownFileLinkPreprocessor.preprocess(prose)
+        expectEqual(
+            preprocessedProse,
+            "Check [Sources/Hit.swift:42](picode://file?path=Sources/Hit.swift&line=42) and [Sources/Plain.swift](picode://file?path=Sources/Plain.swift) next.",
+            "Prose path:line and path should rewrite to picode:// links"
+        )
+
+        // 2. Closed backtick and tilde fenced code blocks preserve contents verbatim; prose after fence still links
+        let closedBacktickFence = """
+        Before Sources/Hit.swift:42
+        ```swift
+        // Sources/Ignored.swift:9
+        let path = "Sources/Ignored.swift:9"
+        ```
+        After Sources/After.swift:12
+        """
+        let closedBacktickResult = MarkdownFileLinkPreprocessor.preprocess(closedBacktickFence)
+        expect(
+            closedBacktickResult.contains("[Sources/Hit.swift:42](picode://file?path=Sources/Hit.swift&line=42)"),
+            "Prose before backtick fence should be linked"
+        )
+        expect(
+            closedBacktickResult.contains("// Sources/Ignored.swift:9")
+                && !closedBacktickResult.contains("picode://file?path=Sources/Ignored.swift"),
+            "Paths inside closed backtick fence must remain untouched"
+        )
+        expect(
+            closedBacktickResult.contains("[Sources/After.swift:12](picode://file?path=Sources/After.swift&line=12)"),
+            "Prose after closed backtick fence should be linked"
+        )
+
+        let closedTildeFence = """
+        ~~~text
+        Sources/TildeIgnored.swift:7
+        ~~~
+        Then Sources/AfterTilde.swift:15
+        """
+        let closedTildeResult = MarkdownFileLinkPreprocessor.preprocess(closedTildeFence)
+        expect(
+            closedTildeResult.contains("Sources/TildeIgnored.swift:7")
+                && !closedTildeResult.contains("picode://file?path=Sources/TildeIgnored.swift"),
+            "Paths inside closed tilde fence must remain untouched"
+        )
+        expect(
+            closedTildeResult.contains("[Sources/AfterTilde.swift:15](picode://file?path=Sources/AfterTilde.swift&line=15)"),
+            "Prose after closed tilde fence should be linked"
+        )
+
+        // 3. Streaming unclosed fenced code blocks stay protected through EOF
+        let unclosedBacktickFence = """
+        Intro Sources/Hit.swift:42
+
+        ```swift
+        // Streaming partial block
+        Sources/Ignored.swift:9
+        """
+        let unclosedBacktickResult = MarkdownFileLinkPreprocessor.preprocess(unclosedBacktickFence)
+        expect(
+            unclosedBacktickResult.contains("[Sources/Hit.swift:42](picode://file?path=Sources/Hit.swift&line=42)"),
+            "Prose before unclosed fence should still be linked"
+        )
+        expect(
+            unclosedBacktickResult.contains("Sources/Ignored.swift:9")
+                && !unclosedBacktickResult.contains("picode://file?path=Sources/Ignored.swift"),
+            "Paths inside streaming unclosed backtick fence must remain untouched"
+        )
+
+        let unclosedTildeFence = "~~~\nSources/UnclosedTilde.swift:11"
+        expectEqual(
+            MarkdownFileLinkPreprocessor.preprocess(unclosedTildeFence),
+            unclosedTildeFence,
+            "Paths inside streaming unclosed tilde fence must remain untouched"
+        )
+
+        // 4. Inline code spans (single and multi-backtick, plus single-line triple-backtick inline span)
+        let inlineCode = "Look at `Sources/AlsoIgnored.swift:3`, ``Sources/Double.swift:5``, and Sources/Hit.swift:42."
+        let inlineCodeResult = MarkdownFileLinkPreprocessor.preprocess(inlineCode)
+        expectEqual(
+            inlineCodeResult,
+            "Look at `Sources/AlsoIgnored.swift:3`, ``Sources/Double.swift:5``, and [Sources/Hit.swift:42](picode://file?path=Sources/Hit.swift&line=42).",
+            "Inline code spans must remain untouched while adjacent prose links"
+        )
+
+        let inlineTriple = "Inline ```Sources/InlineTriple.swift:8``` then Sources/Hit.swift:42"
+        let inlineTripleResult = MarkdownFileLinkPreprocessor.preprocess(inlineTriple)
+        expectEqual(
+            inlineTripleResult,
+            "Inline ```Sources/InlineTriple.swift:8``` then [Sources/Hit.swift:42](picode://file?path=Sources/Hit.swift&line=42)",
+            "Inline triple-backtick span must not falsely open a fenced code block"
+        )
+
+        let streamingUnclosedInline = "Opening `Sources/InProgress.swift:4"
+        expectEqual(
+            MarkdownFileLinkPreprocessor.preprocess(streamingUnclosedInline),
+            streamingUnclosedInline,
+            "Streaming unclosed inline code span must remain untouched"
+        )
+
+        // 5. Existing Markdown links, images, autolinks, and task checkboxes
+        let existingLinks = """
+        Keep [Foo](https://example.com) and [Sources/Already.swift:7](picode://file?path=Sources/Already.swift&line=7) and [See Sources/Label.swift:8](https://example.com/Sources/Dest.swift) and ![img](Assets/pic.png) and <https://example.com/Sources/Auto.swift>.
+        - [x] Fix Sources/Hit.swift:42
+        """
+        let existingLinksResult = MarkdownFileLinkPreprocessor.preprocess(existingLinks)
+        expect(existingLinksResult.contains("[Foo](https://example.com)"), "Standard Markdown link must remain untouched")
+        expect(
+            existingLinksResult.contains("[Sources/Already.swift:7](picode://file?path=Sources/Already.swift&line=7)")
+                && !existingLinksResult.contains("[[Sources/Already.swift:7]"),
+            "Existing picode:// link must not double-wrap or nest"
+        )
+        expect(
+            existingLinksResult.contains("[See Sources/Label.swift:8](https://example.com/Sources/Dest.swift)"),
+            "Existing link with file path in label/URL must not nest"
+        )
+        expect(existingLinksResult.contains("![img](Assets/pic.png)"), "Markdown image must remain untouched")
+        expect(existingLinksResult.contains("<https://example.com/Sources/Auto.swift>"), "Autolink must remain untouched")
+        expect(
+            existingLinksResult.contains("- [x] Fix [Sources/Hit.swift:42](picode://file?path=Sources/Hit.swift&line=42)"),
+            "Task list checkbox must not block bare path linking on the same line"
+        )
+
+        // 6. 100KB mixed Markdown document completes quickly and preserves all invariants
+        let chunk = """
+        Review Sources/Hit.swift:42 along with `Sources/AlsoIgnored.swift:3` and [Foo](https://example.com).
+
+        ```swift
+        // Sources/Ignored.swift:9
+        func render() { print("Sources/Ignored.swift:9") }
+        ```
+
+        ~~~bash
+        echo Sources/TildeIgnored.swift:10
+        ~~~
+
+        """
+        let repeats = (105_000 / chunk.utf8.count) + 1
+        var largeDoc = String(repeating: chunk, count: repeats)
+        largeDoc += "\n```swift\n// trailing unclosed Sources/TrailingIgnored.swift:99\n"
+        expect(largeDoc.utf8.count >= 100_000, "Stress fixture must be >= 100KB (got \(largeDoc.utf8.count) bytes)")
+
+        let start = CFAbsoluteTimeGetCurrent()
+        let largeOutput = MarkdownFileLinkPreprocessor.preprocess(largeDoc)
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+
+        expect(elapsed < 2.0, "100KB preprocess should finish well within 2.0s (took \(String(format: "%.3f", elapsed))s)")
+        expect(largeOutput.contains("[Sources/Hit.swift:42](picode://file?path=Sources/Hit.swift&line=42)"), "100KB output should link prose paths")
+        expect(!largeOutput.contains("picode://file?path=Sources/Ignored.swift"), "100KB output must not link paths inside backtick fences")
+        expect(!largeOutput.contains("picode://file?path=Sources/AlsoIgnored.swift"), "100KB output must not link inline code paths")
+        expect(!largeOutput.contains("picode://file?path=Sources/TildeIgnored.swift"), "100KB output must not link paths inside tilde fences")
+        expect(!largeOutput.contains("picode://file?path=Sources/TrailingIgnored.swift"), "100KB output must not link paths inside unclosed trailing fence")
+        expect(largeOutput.contains("[Foo](https://example.com)"), "100KB output must preserve existing Markdown links")
     }
 }
