@@ -145,8 +145,14 @@ private func run() async -> Int32 {
     let piDescriptor = HarnessDescriptor.descriptor(for: .pi)
     check("HarnessDescriptor.localizedTagline returns non-empty copy",
           !piDescriptor.localizedTagline.isEmpty, piDescriptor.localizedTagline)
-    check("HarnessDescriptor.localizedSupportNote returns copy for ohMyPi",
-          HarnessDescriptor.descriptor(for: .ohMyPi).localizedSupportNote != nil)
+    check("HarnessDescriptor.localizedSupportNote is nil for built-in pi",
+          piDescriptor.localizedSupportNote == nil)
+    var customDescriptor = piDescriptor
+    customDescriptor.id = HarnessID(rawValue: "custom-agent")
+    customDescriptor.supportNote = "Custom adapter note."
+    check("HarnessDescriptor.localizedSupportNote returns copy for custom descriptor",
+          customDescriptor.localizedSupportNote == "Custom adapter note.",
+          customDescriptor.localizedSupportNote ?? "nil")
     check("AgentRuntimeError.notRunning localized description",
           AgentRuntimeError.notRunning.errorDescription == "The agent process is not running.")
     check("PiRPCError.notRunning localized description",
