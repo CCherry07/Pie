@@ -165,6 +165,8 @@ struct RootView: View {
                 DeleteSessionSheet(state: state, session: session) { self.sheet = nil }
             case .projectSettings(let project):
                 ProjectSettingsSheet(state: state, project: project) { self.sheet = nil }
+            case .createProject:
+                CreateProjectSheet(state: state) { self.sheet = nil }
             case .newProject(let path):
                 NewProjectSheet(state: state, path: path) { self.sheet = nil }
             }
@@ -553,6 +555,9 @@ struct RootView: View {
         case .newSession:
             Task { await state.newChatInCurrentProject() }
 
+        case .createProject:
+            sheet = .createProject
+
         case .addProject:
             Task { await state.addProject() }
 
@@ -697,6 +702,7 @@ enum RootSheet: Identifiable {
     case fork
     case delete(SessionRef)
     case projectSettings(ProjectGroup)
+    case createProject
     case newProject(String)
 
     var id: String {
@@ -708,6 +714,7 @@ enum RootSheet: Identifiable {
         case .fork: return "fork"
         case .delete(let session): return "delete-\(session.id)"
         case .projectSettings(let project): return "project-settings-\(project.id)"
+        case .createProject: return "create-project"
         case .newProject(let path): return "new-project-\(path)"
         }
     }

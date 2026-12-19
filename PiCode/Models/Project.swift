@@ -25,6 +25,10 @@ struct ProjectGroup: Identifiable, Equatable {
     /// stored in app preferences: Pi still writes each session under the folder it
     /// actually ran in, so existing sessions are never moved by this.
     var workingDirectory: String? = nil
+    /// Timestamp when the user explicitly created or opened this project folder
+    /// in PiCode, used so newly added empty folders stay near the top of the
+    /// sidebar instead of sinking to `.distantPast`.
+    var addedAt: Date? = nil
 
     /// The folder a *new* chat in this project runs in.
     var launchDirectory: String { workingDirectory ?? path }
@@ -32,7 +36,7 @@ struct ProjectGroup: Identifiable, Equatable {
     var displayPath: String { launchDirectory.abbreviatingHomeDirectory }
 
     var mostRecentActivity: Date {
-        sessions.map(\.updatedAt).max() ?? .distantPast
+        max(sessions.map(\.updatedAt).max() ?? .distantPast, addedAt ?? .distantPast)
     }
 }
 

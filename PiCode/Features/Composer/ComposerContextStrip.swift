@@ -54,9 +54,14 @@ struct ComposerContextStrip: View {
             searchPrompt: L10n.string("Search projects"),
             heading: nil,
             items: projectItems,
-            actions: [ContextPickerAction(title: L10n.string("New project"), systemImage: "add-01") {
-                Task { await state.addProject() }
-            }],
+            actions: [
+                ContextPickerAction(title: L10n.string("New Project…"), systemImage: "folder-add") {
+                    state.run(.createProject)
+                },
+                ContextPickerAction(title: L10n.string("Open Project Folder…"), systemImage: "folder-02") {
+                    Task { await state.addProject() }
+                }
+            ],
             onSelect: { item in
                 guard item.id != CanonicalPath.of(controller.projectPath) else { return }
                 Task { await state.startNewSession(projectPath: item.id, harnessOverride: controller.harness) }

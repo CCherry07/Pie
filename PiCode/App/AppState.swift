@@ -1032,12 +1032,14 @@ final class AppState {
     }
 
     /// Applies PiCode-owned decorations (pins, hidden flags, renames, launch
-    /// folder, trust) to a freshly loaded or cached session list.
+    /// folder, trust) to a freshly loaded or cached session list, and merges any
+    /// explicitly added empty folders that still exist on disk.
     private func decorate(_ loaded: [ProjectGroup]) -> [ProjectGroup] {
-        loaded.map { project in
+        var result = loaded.map { project in
             var project = project
             project.isPinned = preferences.pinnedProjects.contains(project.path)
             project.trustState = ProjectTrustService().state(for: project.path)
+            project.addedAt = preferences.addedProjectDates[project.path]
             let settings = preferences.projectSettings(for: project.path)
             if !settings.name.isEmpty { project.name = settings.name }
             if !settings.directory.isEmpty { project.workingDirectory = CanonicalPath.of(settings.directory) }
@@ -1050,6 +1052,26 @@ final class AppState {
             project.sessions = sessions
             return project
         }
+
+        let existingPaths = Set(result.map(\.path))
+        let fm = FileManager.default
+        let trustService = ProjectTrustService()
+        for (path, addedAt) in preferences.addedProjectDates where !existingPaths.contains(path) {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { continue }
+            let settings = preferences.projectSettings(for: path)
+            result.append(ProjectGroup(
+                id: path,
+                path: path,
+                name: settings.name.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : settings.name,
+                sessions: [],
+                isPinned: preferences.pinnedProjects.contains(path),
+                trustState: trustService.state(for: path),
+                workingDirectory: settings.directory.isEmpty ? nil : CanonicalPath.of(settings.directory),
+                addedAt: addedAt
+            ))
+        }
+        return result
     }
 
     private func sort(_ projects: [ProjectGroup]) -> [ProjectGroup] {
@@ -1666,6 +1688,62 @@ final class AppState {
         })
     }
 
+    /// Default parent directory suggested by `CreateProjectSheet`: the last
+    /// parent folder the user created a project in, falling back to the current
+    /// project's parent folder, `~/Documents`, or `~`.
+    var defaultNewProjectParentDirectory: String {
+        let fm = FileManager.default
+        func existingDir(_ candidate: String?) -> String? {
+            guard let candidate, !candidate.isEmpty else { return nil }
+            let canonical = CanonicalPath.of(candidate)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: canonical, isDirectory: &isDir), isDir.boolValue else { return nil }
+            return canonical
+        }
+        if let saved = existingDir(preferences.defaultNewProjectParentPath) {
+            return saved
+        }
+        if let current = selectedProjectPath {
+            let parent = URL(fileURLWithPath: current).deletingLastPathComponent().path
+            if let validParent = existingDir(parent) {
+                return validParent
+            }
+        }
+        let documents = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents").path
+        if let validDocuments = existingDir(documents) {
+            return validDocuments
+        }
+        return CanonicalPath.of(NSHomeDirectory())
+    }
+
+    func createNewProject(name: String, parentDirectory: String, initializeGit: Bool) async throws -> CreatedProject {
+        let created = try await ProjectCreatorService.create(
+            name: name,
+            parentDirectory: parentDirectory,
+            initializeGit: initializeGit
+        )
+        preferences.defaultNewProjectParentPath = CanonicalPath.of(parentDirectory)
+        preferences.persist()
+        await addProject(path: created.path)
+        if let warning = created.gitWarning {
+            showToast(warning)
+        }
+        return created
+    }
+
+    func removeEmptyProjectFromSidebar(_ project: ProjectGroup) async {
+        let canonical = CanonicalPath.of(project.path)
+        preferences.forgetAddedProject(canonical)
+        preferences.pinnedProjects.remove(canonical)
+        expandedProjects.remove(canonical)
+        preferences.expandedProjects.remove(canonical)
+        preferences.persist()
+        await refreshIndex()
+        if selectedProjectPath == canonical && self.project(for: canonical) == nil {
+            selectedProjectPath = projects.first?.path
+        }
+    }
+
     func addProject() async {
         guard let path = WorkspaceLauncher.chooseDirectory() else { return }
         await addProject(path: path)
@@ -1676,6 +1754,7 @@ final class AppState {
     /// multiple runtimes are installed, ask which harness/provider/model to use.
     func addProject(path: String) async {
         let canonical = CanonicalPath.of(path)
+        preferences.rememberAddedProject(canonical)
         await refreshIndex()
         if project(for: canonical) == nil {
             // A folder with no sessions yet still belongs in the sidebar, so
@@ -1686,9 +1765,10 @@ final class AppState {
                 path: canonical,
                 name: settings.name.isEmpty ? URL(fileURLWithPath: canonical).lastPathComponent : settings.name,
                 sessions: [],
-                isPinned: false,
+                isPinned: preferences.pinnedProjects.contains(canonical),
                 trustState: ProjectTrustService().state(for: canonical),
-                workingDirectory: settings.directory.isEmpty ? nil : CanonicalPath.of(settings.directory)
+                workingDirectory: settings.directory.isEmpty ? nil : CanonicalPath.of(settings.directory),
+                addedAt: preferences.addedProjectDates[canonical] ?? Date()
             )
             projects.insert(placeholder, at: 0)
         }

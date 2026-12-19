@@ -500,15 +500,121 @@ struct PiSessionState: Equatable {
     }
 }
 
-struct PiContextUsage: Equatable {
+struct PiContextUsage: Equatable, Sendable {
     var tokens: Int?
     var contextWindow: Int?
     var percent: Double?
+
+    init(tokens: Int? = nil, contextWindow: Int? = nil, percent: Double? = nil) {
+        self.tokens = tokens
+        self.contextWindow = contextWindow
+        self.percent = percent
+    }
 
     init(json: JSONValue?) {
         tokens = json?.int("tokens")
         contextWindow = json?.int("contextWindow")
         percent = json?.double("percent")
+    }
+}
+
+enum PiContextCategory: String, Equatable, Hashable, Sendable {
+    case systemPrompt
+    case systemTools
+    case mcpTools
+    case skills
+    case memoryFiles
+    case messages
+}
+
+struct PiContextUsageItem: Equatable, Sendable {
+    var name: String
+    var tokens: Int
+
+    init(name: String, tokens: Int) {
+        self.name = name
+        self.tokens = tokens
+    }
+
+    init(json: JSONValue) {
+        name = json.string("name") ?? ""
+        tokens = max(0, json.int("tokens") ?? 0)
+    }
+}
+
+struct PiContextCategoryUsage: Equatable, Sendable {
+    var category: PiContextCategory
+    var tokens: Int
+    var items: [PiContextUsageItem]
+
+    init(category: PiContextCategory, tokens: Int, items: [PiContextUsageItem] = []) {
+        self.category = category
+        self.tokens = tokens
+        self.items = items
+    }
+
+    init?(json: JSONValue) {
+        guard let rawCategory = json.string("category"),
+              let category = PiContextCategory(rawValue: rawCategory) else {
+            return nil
+        }
+        self.category = category
+        tokens = max(0, json.int("tokens") ?? 0)
+        items = json.array("items")?.map(PiContextUsageItem.init(json:)) ?? []
+    }
+}
+
+struct PiContextRequestUsage: Equatable, Sendable {
+    var model: String
+    var estimatedTokens: Int
+    var categories: [PiContextCategoryUsage]
+    var undeclaredMcpTools: [String]
+
+    init(
+        model: String = "",
+        estimatedTokens: Int = 0,
+        categories: [PiContextCategoryUsage] = [],
+        undeclaredMcpTools: [String] = []
+    ) {
+        self.model = model
+        self.estimatedTokens = estimatedTokens
+        self.categories = categories
+        self.undeclaredMcpTools = undeclaredMcpTools
+    }
+
+    init(json: JSONValue?) {
+        model = json?.string("model") ?? ""
+        estimatedTokens = max(0, json?.int("estimatedTokens") ?? 0)
+        categories = json?.array("categories")?.compactMap(PiContextCategoryUsage.init(json:)) ?? []
+        undeclaredMcpTools = json?.array("undeclaredMcpTools")?.compactMap(\.stringValue) ?? []
+    }
+}
+
+struct PiContextBudget: Equatable, Sendable {
+    var request: PiContextRequestUsage
+    var contextWindow: Int?
+    var reserveTokens: Int
+    var freeTokens: Int?
+
+    init(
+        request: PiContextRequestUsage,
+        contextWindow: Int? = nil,
+        reserveTokens: Int = 0,
+        freeTokens: Int? = nil
+    ) {
+        self.request = request
+        self.contextWindow = contextWindow
+        self.reserveTokens = reserveTokens
+        self.freeTokens = freeTokens
+    }
+
+    init?(json: JSONValue?) {
+        guard let json, case .object = json else { return nil }
+        guard let requestJSON = json["request"], case .object = requestJSON else { return nil }
+        request = PiContextRequestUsage(json: requestJSON)
+        contextWindow = json.int("contextWindow").flatMap { $0 > 0 ? $0 : nil }
+        reserveTokens = max(0, json.int("reserveTokens") ?? 0)
+        freeTokens = json.int("freeTokens").map { max(0, $0) }
     }
 }
 
@@ -523,6 +629,7 @@ struct PiSessionStats: Equatable {
     var tokens = PiUsage.zero
     var cost: Double = 0
     var contextUsage: PiContextUsage?
+    var contextBudget: PiContextBudget?
 
     init(json: JSONValue?) {
         sessionFile = json?.string("sessionFile")
@@ -535,6 +642,7 @@ struct PiSessionStats: Equatable {
         tokens = PiUsage(json: json?.object("tokens"))
         cost = json?.double("cost") ?? 0
         if json?["contextUsage"] != nil { contextUsage = PiContextUsage(json: json?["contextUsage"]) }
+        contextBudget = PiContextBudget(json: json?["contextBudget"])
     }
 }
 

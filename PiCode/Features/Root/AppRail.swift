@@ -58,6 +58,7 @@ struct AppRail: View {
     private var moreMenu: some View {
         let _ = state.preferences.language
         return Menu {
+            Button(PaletteCommand.createProject.title) { state.run(.createProject) }
             Button(PaletteCommand.addProject.title) { state.run(.addProject) }
             Button(PaletteCommand.refreshSessions.title) { state.run(.refreshSessions) }
             Divider()

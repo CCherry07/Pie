@@ -81,6 +81,12 @@ final class PreferencesStore {
     /// session file.
     var expandedProjects: Set<String>
     var lastProjectPath: String?
+    /// Canonical paths of folders the user explicitly created or added in PiCode,
+    /// mapped to the timestamp they were added so empty projects survive refreshes
+    /// and app restarts without sinking below the 10-project sidebar cap.
+    private(set) var addedProjectDates: [String: Date]
+    /// Remembers the parent folder last chosen in the New Project sheet.
+    var defaultNewProjectParentPath: String?
     var reducedMotionOverride: Bool?
     /// How many screens of transcript stay built above and below the viewport.
     /// Rows further away are swapped for empty space of the same height.
@@ -134,6 +140,16 @@ final class PreferencesStore {
         hiddenSessions = Set(defaults.stringArray(forKey: Keys.hiddenSessions) ?? [])
         expandedProjects = Set(defaults.stringArray(forKey: Keys.expandedProjects) ?? [])
         lastProjectPath = defaults.string(forKey: Keys.lastProject)
+        if let rawAdded = defaults.dictionary(forKey: Keys.addedProjectDates) as? [String: Double] {
+            var restored: [String: Date] = [:]
+            for (path, seconds) in rawAdded {
+                restored[CanonicalPath.of(path)] = Date(timeIntervalSince1970: seconds)
+            }
+            addedProjectDates = restored
+        } else {
+            addedProjectDates = [:]
+        }
+        defaultNewProjectParentPath = defaults.string(forKey: Keys.defaultNewProjectParent)
         reducedMotionOverride = defaults.object(forKey: Keys.reducedMotion) as? Bool
         transcriptOffscreenScreens = defaults.object(forKey: Keys.transcriptOffscreenScreens) as? Int ?? 2
         if let data = defaults.data(forKey: Keys.projectSettings) {
@@ -166,6 +182,12 @@ final class PreferencesStore {
         defaults.set(Array(hiddenSessions), forKey: Keys.hiddenSessions)
         defaults.set(Array(expandedProjects), forKey: Keys.expandedProjects)
         defaults.set(lastProjectPath, forKey: Keys.lastProject)
+        if addedProjectDates.isEmpty {
+            defaults.removeObject(forKey: Keys.addedProjectDates)
+        } else {
+            defaults.set(addedProjectDates.mapValues(\.timeIntervalSince1970), forKey: Keys.addedProjectDates)
+        }
+        defaults.set(defaultNewProjectParentPath, forKey: Keys.defaultNewProjectParent)
         defaults.set(transcriptOffscreenScreens, forKey: Keys.transcriptOffscreenScreens)
         defaults.set(reducedMotionOverride, forKey: Keys.reducedMotion)
         if projectSettingsByPath.isEmpty {
@@ -202,6 +224,17 @@ final class PreferencesStore {
         persist()
     }
 
+    func rememberAddedProject(_ path: String, at date: Date = Date()) {
+        addedProjectDates[CanonicalPath.of(path)] = date
+        persist()
+    }
+
+    func forgetAddedProject(_ path: String) {
+        let canonical = CanonicalPath.of(path)
+        guard addedProjectDates.removeValue(forKey: canonical) != nil else { return }
+        persist()
+    }
+
     func persistAppearance() {
         defaults.set(appearance.rawValue, forKey: Keys.appearance)
     }
@@ -225,6 +258,8 @@ final class PreferencesStore {
         static let hiddenSessions = "hiddenSessions"
         static let expandedProjects = "expandedProjects"
         static let lastProject = "lastProjectPath"
+        static let addedProjectDates = "addedProjectDates"
+        static let defaultNewProjectParent = "defaultNewProjectParentPath"
         static let reducedMotion = "reducedMotionOverride"
         static let transcriptOffscreenScreens = "transcriptKeptScreens"
         static let projectSettings = "projectSettings"

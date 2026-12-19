@@ -11,6 +11,7 @@ import Foundation
 
 enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case newSession
+    case createProject
     case addProject
     case refreshSessions
     case renameSession
@@ -49,6 +50,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     var englishTitle: String {
         switch self {
         case .newSession: return "New Session"
+        case .createProject: return "New Project…"
         case .addProject: return "Open Project Folder…"
         case .refreshSessions: return "Reload Sessions"
         case .renameSession: return "Rename Session…"
@@ -83,6 +85,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .newSession: return L10n.string("New Session")
+        case .createProject: return L10n.string("New Project…")
         case .addProject: return L10n.string("Open Project Folder…")
         case .refreshSessions: return L10n.string("Reload Sessions")
         case .renameSession: return L10n.string("Rename Session…")
@@ -128,7 +131,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     var systemImage: String {
         switch self {
         case .newSession: return "message-add-01"
-        case .addProject: return "folder-add"
+        case .createProject: return "folder-add"
+        case .addProject: return "folder-02"
         case .refreshSessions: return "refresh"
         case .renameSession: return "edit-02"
         case .cloneSession: return "copy-01"
@@ -161,7 +165,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     /// Actions that only make sense with a live session.
     var requiresSession: Bool {
         switch self {
-        case .newSession, .addProject, .refreshSessions, .toggleInspector, .toggleSidebar,
+        case .newSession, .createProject, .addProject, .refreshSessions, .toggleInspector, .toggleSidebar,
              .toggleTerminal, .openSettings, .providersSettings, .packages, .showPiSetup,
              .checkForPiUpdates, .revealPiDirectory:
             return false
@@ -184,6 +188,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     var shortcutHint: String? {
         switch self {
         case .newSession: return "⌘N"
+        case .createProject: return "⇧⌘N"
         case .addProject: return "⇧⌘O"
         case .refreshSessions: return "⌘R"
         case .renameSession: return "⇧⌘R"
@@ -203,7 +208,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
 
     var group: Group {
         switch self {
-        case .newSession, .addProject, .refreshSessions, .renameSession, .cloneSession,
+        case .newSession, .createProject, .addProject, .refreshSessions, .renameSession, .cloneSession,
              .forkLatest, .compactContext, .compactWithInstructions, .exportSession, .deleteSession:
             return .session
         case .focusComposer, .interrupt, .abortRun, .cycleModel, .cycleThinkingLevel:

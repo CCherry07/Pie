@@ -56,6 +56,7 @@ struct Stage2CoreTest {
         await testSystemNotificationServiceNoBundle()
         testMarkdownFileLinkPreprocessor()
         testDraftStorePreservingAttachments()
+        testContextBudgetSnapshot()
 
         if failures > 0 {
             print("FAILED: \(failures) failure(s) out of \(assertions) assertion(s)")
@@ -892,5 +893,188 @@ struct Stage2CoreTest {
         expectEqual(store.draft(for: noAttachKey)?.attachmentNames, [], "New draft has empty attachmentNames")
         store.setTextPreservingAttachments("  \t\n ", for: noAttachKey)
         expect(store.draft(for: noAttachKey) == nil, "Draft is deleted only when both trimmed text and attachmentNames are empty")
+    }
+
+    // 12. ContextBudget RPC decoding, snapshot resolution, and 10x8 waffle grid
+    @MainActor private static func testContextBudgetSnapshot() {
+        // 1. Decode full get_session_stats JSON including pi-rs contextBudget
+        let statsJSON = JSONValue.object([
+            "sessionId": .string("sess-budget-1"),
+            "userMessages": .number(4),
+            "assistantMessages": .number(4),
+            "totalMessages": .number(10),
+            "tokens": .object([
+                "input": .number(3_000),
+                "output": .number(12_000),
+                "cacheRead": .number(49_000),
+                "cacheWrite": .number(1_000),
+                "total": .number(65_000),
+            ]),
+            "cost": .number(0.017),
+            "contextUsage": .object([
+                "tokens": .number(54_000),
+                "contextWindow": .number(1_048_576),
+                "percent": .number(5.15),
+            ]),
+            "contextBudget": .object([
+                "request": .object([
+                    "model": .string("claude-sonnet-4-5"),
+                    "estimatedTokens": .number(54_000),
+                    "categories": .array([
+                        .object([
+                            "category": .string("systemPrompt"),
+                            "tokens": .number(1_100),
+                            "items": .array([.object(["name": .string("System prompt"), "tokens": .number(1_100)])]),
+                        ]),
+                        .object([
+                            "category": .string("systemTools"),
+                            "tokens": .number(3_900),
+                            "items": .array([
+                                .object(["name": .string("read"), "tokens": .number(1_900)]),
+                                .object(["name": .string("bash"), "tokens": .number(2_000)]),
+                            ]),
+                        ]),
+                        .object([
+                            "category": .string("skills"),
+                            "tokens": .number(12_000),
+                            "items": .array([.object(["name": .string("skill-a"), "tokens": .number(12_000)])]),
+                        ]),
+                        .object([
+                            "category": .string("messages"),
+                            "tokens": .number(37_000),
+                            "items": .array([.object(["name": .string("10 messages"), "tokens": .number(37_000)])]),
+                        ]),
+                        .object([
+                            "category": .string("mcpTools"),
+                            "tokens": .number(0),
+                            "items": .array([]),
+                        ]),
+                        .object([
+                            "category": .string("memoryFiles"),
+                            "tokens": .number(0),
+                            "items": .array([]),
+                        ]),
+                    ]),
+                    "undeclaredMcpTools": .array([]),
+                ]),
+                "contextWindow": .number(1_048_576),
+                "reserveTokens": .number(0),
+                "freeTokens": .number(994_576),
+            ]),
+        ])
+
+        let stats = PiSessionStats(json: statsJSON)
+        expect(stats.contextBudget != nil, "PiSessionStats decodes contextBudget payload")
+        expectEqual(stats.contextBudget?.request.estimatedTokens, 54_000, "Decoded estimatedTokens matches payload")
+        expectEqual(stats.contextBudget?.freeTokens, 994_576, "Decoded freeTokens matches payload")
+
+        guard let snapshot = ContextBudgetSnapshot.resolve(stats: stats, modelContextWindow: 200_000) else {
+            expect(false, "Expected non-nil ContextBudgetSnapshot")
+            return
+        }
+        expectEqual(snapshot.contextWindow, 1_048_576, "Context window prefers RPC stats over model fallback")
+        expectEqual(snapshot.usedTokens, 54_000, "Used tokens reads reported contextUsage tokens")
+        expectEqual(snapshot.roundedPercent, 5, "Rounded percent rounds 5.15% to 5%")
+        expect(snapshot.hasCategoryBreakdown, "Breakdown flag is true when contextBudget is present")
+        expectEqual(
+            snapshot.segments.map(\.kind),
+            [.systemPrompt, .tools, .skills, .messages, .freeSpace],
+            "Zero-token optional categories are omitted while non-zero categories stay in order"
+        )
+        expectEqual(snapshot.gridCells.count, 80, "Waffle grid always contains exactly 80 cells")
+        expectEqual(snapshot.gridCells.filter { $0 == .systemPrompt }.count, 1, "0.1% systemPrompt still gets 1 visible cell")
+        expectEqual(snapshot.gridCells.filter { $0 == .tools }.count, 1, "0.4% tools gets 1 visible cell")
+        expectEqual(snapshot.gridCells.filter { $0 == .skills }.count, 1, "1.1% skills gets 1 visible cell")
+        expectEqual(snapshot.gridCells.filter { $0 == .messages }.count, 3, "3.6% messages gets 3 cells")
+        expectEqual(snapshot.gridCells.filter { $0 == .freeSpace }.count, 74, "Free space fills remaining 74 cells")
+
+        expectEqual(snapshot.sessionSummary?.inputTokens, 53_000, "Session input totals uncached + cacheRead + cacheWrite")
+        expectEqual(snapshot.sessionSummary?.outputTokens, 12_000, "Session output matches stats.tokens.output")
+        expectEqual(snapshot.sessionSummary?.cacheHitPercent, 92, "Cache hit rate computes 49k / 53k = 92%")
+
+        // 2. Breakdown with MCP tools, memory files, and autocompact reserve buffer
+        let richBudgetJSON = JSONValue.object([
+            "tokens": .object(["input": .number(10_000), "output": .number(2_000)]),
+            "cost": .number(0.05),
+            "contextBudget": .object([
+                "request": .object([
+                    "model": .string("gpt-5"),
+                    "estimatedTokens": .number(40_000),
+                    "categories": .array([
+                        .object(["category": .string("systemPrompt"), "tokens": .number(2_000), "items": .array([])]),
+                        .object(["category": .string("systemTools"), "tokens": .number(4_000), "items": .array([])]),
+                        .object(["category": .string("mcpTools"), "tokens": .number(6_000), "items": .array([])]),
+                        .object(["category": .string("memoryFiles"), "tokens": .number(3_000), "items": .array([])]),
+                        .object(["category": .string("messages"), "tokens": .number(25_000), "items": .array([])]),
+                    ]),
+                    "undeclaredMcpTools": .array([.string("lazy_tool")]),
+                ]),
+                "contextWindow": .number(200_000),
+                "reserveTokens": .number(16_000),
+                "freeTokens": .number(144_000),
+            ]),
+        ])
+        let richSnapshot = ContextBudgetSnapshot.resolve(stats: PiSessionStats(json: richBudgetJSON), modelContextWindow: nil)
+        expectEqual(
+            richSnapshot?.segments.map(\.kind),
+            [.systemPrompt, .tools, .mcpTools, .memoryFiles, .messages, .reserve, .freeSpace],
+            "MCP tools, memory files, and reserve buffer appear when non-zero"
+        )
+        expectEqual(richSnapshot?.undeclaredMcpToolCount, 1, "Tracks undeclared MCP tool count")
+        expectEqual(richSnapshot?.sessionSummary?.cacheHitPercent, nil, "Cache hit percent is nil when cacheRead is 0")
+        expectEqual(richSnapshot?.gridCells.count, 80, "Rich breakdown grid still totals 80 cells")
+
+        // 3. Honest fallback when contextBudget is absent (e.g. restored session before next turn)
+        let fallbackStats = PiSessionStats(json: .object([
+            "contextUsage": .object([
+                "tokens": .number(40_000),
+                "contextWindow": .number(200_000),
+                "percent": .number(20.0),
+            ]),
+        ]))
+        let fallback = ContextBudgetSnapshot.resolve(stats: fallbackStats, modelContextWindow: 200_000)
+        expectEqual(fallback?.hasCategoryBreakdown, false, "Fallback snapshot marks hasCategoryBreakdown false")
+        expectEqual(fallback?.segments.map(\.kind), [.used, .freeSpace], "Fallback shows honest Used + Free space without fabricating categories")
+        expectEqual(fallback?.gridCells.filter { $0 == .used }.count, 16, "20% fallback fills 16 of 80 cells")
+        expectEqual(fallback?.gridCells.filter { $0 == .freeSpace }.count, 64, "80% free fills 64 of 80 cells")
+
+        // 4. Fresh session with known model context window shows 0% all-free grid
+        let fresh = ContextBudgetSnapshot.resolve(stats: nil, modelContextWindow: 200_000)
+        expectEqual(fresh?.roundedPercent, 0, "Fresh session resolves to 0%")
+        expectEqual(fresh?.segments.map(\.kind), [.freeSpace], "Fresh session shows only Free space")
+        expectEqual(fresh?.gridCells.filter { $0 == .freeSpace }.count, 80, "Fresh session fills all 80 cells with freeSpace")
+
+        // 5. Unknown context window resolves to nil; NaN percent is safely guarded
+        expect(ContextBudgetSnapshot.resolve(stats: nil, modelContextWindow: nil) == nil, "No window returns nil")
+        let nanStats = PiSessionStats(json: .object([
+            "contextUsage": .object([
+                "tokens": .number(50_000),
+                "contextWindow": .number(100_000),
+                "percent": .number(Double.nan),
+            ]),
+        ]))
+        let nanResolved = ContextBudgetSnapshot.resolve(stats: nanStats, modelContextWindow: nil)
+        expectEqual(nanResolved?.roundedPercent, 50, "Non-finite percent falls back to tokens/window calculation")
+
+        // 6. Full / oversubscribed context window distributes all 80 cells without dropping non-zero categories
+        let oversubscribedSegments = [
+            ContextBudgetSegment(kind: .systemPrompt, tokens: 2_000, percent: 2.0),
+            ContextBudgetSegment(kind: .tools, tokens: 4_000, percent: 4.0),
+            ContextBudgetSegment(kind: .messages, tokens: 110_000, percent: 100.0),
+            ContextBudgetSegment(kind: .freeSpace, tokens: 0, percent: 0.0),
+        ]
+        let fullCells = ContextBudgetSnapshot.allocateGridCells(segments: oversubscribedSegments, contextWindow: 100_000)
+        expectEqual(fullCells.count, 80, "Oversubscribed grid still clamps strictly to 80 cells")
+        expectEqual(fullCells.filter { $0 == .freeSpace }.count, 0, "Zero free tokens gets 0 free cells")
+        expect(fullCells.contains(.systemPrompt) && fullCells.contains(.tools) && fullCells.contains(.messages), "Non-zero categories stay visible even when oversubscribed")
+
+        // 7. Compact token & percent formatters
+        expectEqual(ContextBudgetSnapshot.formatCompactTokens(420), "420", "Sub-1k tokens stay raw integer")
+        expectEqual(ContextBudgetSnapshot.formatCompactTokens(1_100), "1.1k", "1.1k preserves one decimal")
+        expectEqual(ContextBudgetSnapshot.formatCompactTokens(12_400), "12k", "10k+ rounds to whole k")
+        expectEqual(ContextBudgetSnapshot.formatCompactTokens(994_000), "994k", "994k stays in k")
+        expectEqual(ContextBudgetSnapshot.formatCompactTokens(1_048_576), "1.0M", "1M formats cleanly with M")
+        expectEqual(ContextBudgetSnapshot.formatPercent(0.1), "0.1%", "Percent formats single decimal")
+        expectEqual(ContextBudgetSnapshot.formatPercent(100.0), "100%", "100% drops redundant .0")
     }
 }

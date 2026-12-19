@@ -158,6 +158,8 @@ struct PiCodeCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button(PaletteCommand.newSession.title) { state.run(.newSession) }
                 .keyboardShortcut("n", modifiers: .command)
+            Button(PaletteCommand.createProject.title) { state.run(.createProject) }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
             Button(PaletteCommand.addProject.title) { state.run(.addProject) }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
             Divider()

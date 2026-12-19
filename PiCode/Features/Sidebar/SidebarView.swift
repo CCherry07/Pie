@@ -225,6 +225,7 @@ struct SidebarView: View {
     var onOpenSettings: () -> Void
 
     @State private var isNewChatHovering = false
+    @State private var isAddProjectHovering = false
     @State private var isRefreshHovering = false
     /// The projects whose chat lists are past `SidebarStyle.visibleRowLimit`: a
     /// project's list is capped until its own "Show more…" is clicked, and folding
@@ -377,8 +378,13 @@ struct SidebarView: View {
                     Text("No projects yet")
                         .font(SidebarStyle.messageFont)
                         .foregroundStyle(.secondary)
-                    Button("Open Project Folder…") { Task { await state.addProject() } }
-                        .controlSize(.small)
+                    HStack(spacing: 8) {
+                        Button("New Project…") { state.run(.createProject) }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        Button("Open Project Folder…") { Task { await state.addProject() } }
+                            .controlSize(.small)
+                    }
                 }
                 .padding(16)
             }
@@ -480,6 +486,32 @@ struct SidebarView: View {
                 ProgressView()
                     .controlSize(.small)
             }
+
+            Menu {
+                Button {
+                    state.run(.createProject)
+                } label: {
+                    Label("New Project…", huge: "folder-add")
+                }
+                Button {
+                    state.run(.addProject)
+                } label: {
+                    Label("Open Project Folder…", huge: "folder-02")
+                }
+            } label: {
+                Text(hugeIconImage("add-01"))
+                    .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .foregroundStyle(.primary)
+            .opacity(isAddProjectHovering ? 1 : SidebarStyle.actionIdleOpacity)
+            .onHover { isAddProjectHovering = $0 }
+            .help("New or open project (⇧⌘N / ⇧⌘O)")
+            .accessibilityLabel("Add project")
 
             Button {
                 Task { await state.refreshIndex() }
@@ -603,6 +635,7 @@ struct ProjectRow: View {
     @State private var rowToken = UUID().uuidString
     private var isHovering: Bool { hover.rowID == rowToken }
     @State private var isNewChatHovering = false
+    @State private var isAddProjectHovering = false
     @State private var isRefreshHovering = false
     @State private var isMenuHovering = false
 

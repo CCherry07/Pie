@@ -977,6 +977,7 @@ final class PiSessionController {
             record(kind: .sessionChange, title: L10n.string("Model set to \(model.displayName)"))
             await refreshState()
             await refreshThinkingLevels()
+            await refreshStats()
         } catch {
             report(error, context: "Switching models failed")
         }
@@ -992,6 +993,7 @@ final class PiSessionController {
             }
             await refreshState()
             await refreshThinkingLevels()
+            await refreshStats()
         } catch {
             report(error, context: "Cycling models failed")
         }
@@ -2352,6 +2354,23 @@ final class PiSessionController {
 
     var contextUsagePercent: Double? {
         stats?.contextUsage?.percent
+    }
+
+    var resolvedContextWindow: Int? {
+        if let window = model?.contextWindow, window > 0 { return window }
+        if let active = model,
+           let catalog = availableModels.first(where: { $0.qualifiedID == active.qualifiedID }),
+           let window = catalog.contextWindow, window > 0 {
+            return window
+        }
+        return nil
+    }
+
+    var contextBudgetSnapshot: ContextBudgetSnapshot? {
+        ContextBudgetSnapshot.resolve(
+            stats: stats,
+            modelContextWindow: resolvedContextWindow
+        )
     }
 
     var hasPendingWork: Bool { isStreaming || isCompacting || runtime.isBusy }
