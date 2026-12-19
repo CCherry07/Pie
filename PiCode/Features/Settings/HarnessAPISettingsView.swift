@@ -59,43 +59,10 @@ struct HarnessAPISettingsView: View {
 
     @ViewBuilder
     var body: some View {
-        switch descriptor.id {
-        case .pi:
+        if descriptor.id == .pi {
             PiHarnessAPISettingsView()
-        case .ohMyPi:
-            VStack(alignment: .leading, spacing: 10) {
-                SettingsLabel(
-                    "API & accounts",
-                    detail: "Oh My Pi owns account credentials in its agent database. Open OMP and use `/login`; shared third-party providers are synchronized separately."
-                )
-                HStack(spacing: 8) {
-                    Button("Open Terminal") {
-                        _ = WorkspaceLauncher.openTerminal(at: NSHomeDirectory())
-                        state.showToast(L10n.string("Run `omp`, then `/login` to configure Oh My Pi accounts."))
-                    }
-                    .buttonStyle(.settingsPill)
-                    CopyButton(text: "omp", help: "Copy the Oh My Pi command")
-                }
-            }
-        case .claudeCode, .codex, .opencode:
+        } else {
             LocalHarnessAccountSettingsView(state: state, descriptor: descriptor)
-        case .deepseekHarness:
-            EmptyView()
-        case .museCode:
-            VStack(alignment: .leading, spacing: 10) {
-                SettingsLabel(
-                    "API & accounts",
-                    detail: "Muse Code owns its credentials. Run `muse login` to sign in with your Meta account, or `muse auth` to store a provider API key."
-                )
-                HStack(spacing: 8) {
-                    Button("Open Terminal") {
-                        _ = WorkspaceLauncher.openTerminal(at: NSHomeDirectory())
-                        state.showToast(L10n.string("Run `muse login` to sign in to Muse Code."))
-                    }
-                    .buttonStyle(.settingsPill)
-                    CopyButton(text: "muse login", help: "Copy the Muse Code login command")
-                }
-            }
         }
     }
 }

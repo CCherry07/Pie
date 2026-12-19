@@ -106,7 +106,10 @@ final class SessionCatalogDatabase: @unchecked Sendable {
                 firstUserMessage: text(statement, 8),
                 parentSession: text(statement, 9),
                 isPinned: sqlite3_column_int(statement, 11) != 0,
-                harnessID: HarnessID(rawValue: text(statement, 10) ?? "") ?? .pi
+                harnessID: HarnessID.resolved(
+                    text(statement, 10).map(HarnessID.init(rawValue:)),
+                    available: HarnessDescriptor.all.map(\.id)
+                )
             ))
         }
 

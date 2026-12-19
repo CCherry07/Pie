@@ -98,6 +98,12 @@ final class PreferencesStore {
         return AppLocalization.effectiveLocale
     }
 
+    /// Resolves a persisted harness identifier against the available runtimes,
+    /// falling back to `.pi` for unknown or removed IDs.
+    nonisolated static func resolvedHarnessID(_ stored: HarnessID?, available: [HarnessID]) -> HarnessID {
+        HarnessID.resolved(stored, available: available)
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         appearance = Appearance(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
@@ -116,7 +122,9 @@ final class PreferencesStore {
             storedModels[HarnessID.pi.rawValue] = legacyPiModel
         }
         defaultModelByHarness = storedModels
-        defaultHarnessID = HarnessID(rawValue: defaults.string(forKey: Keys.defaultHarness) ?? "") ?? .pi
+        let availableHarnesses = HarnessDescriptor.all.map(\.id)
+        let storedHarness = defaults.string(forKey: Keys.defaultHarness).map(HarnessID.init(rawValue:))
+        defaultHarnessID = Self.resolvedHarnessID(storedHarness, available: availableHarnesses)
         confirmBeforeDeletingSessions = defaults.object(forKey: Keys.confirmDelete) as? Bool ?? true
         notificationsEnabled = defaults.object(forKey: Keys.notifications) as? Bool ?? false
         recordRPCPayloads = defaults.bool(forKey: Keys.recordPayloads)
@@ -129,7 +137,10 @@ final class PreferencesStore {
         reducedMotionOverride = defaults.object(forKey: Keys.reducedMotion) as? Bool
         transcriptOffscreenScreens = defaults.object(forKey: Keys.transcriptOffscreenScreens) as? Int ?? 2
         if let data = defaults.data(forKey: Keys.projectSettings) {
-            projectSettingsByPath = (try? JSONDecoder.piCode.decode([String: ProjectSettings].self, from: data)) ?? [:]
+            let decoded = (try? JSONDecoder.piCode.decode([String: ProjectSettings].self, from: data)) ?? [:]
+            projectSettingsByPath = decoded.mapValues { settings in
+                Self.normalizedProjectSettings(settings, available: availableHarnesses)
+            }
         } else {
             projectSettingsByPath = [:]
         }
@@ -167,7 +178,17 @@ final class PreferencesStore {
     // MARK: - Per-project settings
 
     func projectSettings(for path: String) -> ProjectSettings {
-        projectSettingsByPath[path] ?? ProjectSettings()
+        guard let settings = projectSettingsByPath[path] else { return ProjectSettings() }
+        return Self.normalizedProjectSettings(settings, available: HarnessDescriptor.all.map(\.id))
+    }
+
+    private nonisolated static func normalizedProjectSettings(_ settings: ProjectSettings,
+                                                            available: [HarnessID]) -> ProjectSettings {
+        var copy = settings
+        if let raw = copy.harnessID {
+            copy.harness = resolvedHarnessID(HarnessID(rawValue: raw), available: available)
+        }
+        return copy
     }
 
     /// Replaces a project's settings. Empty settings are removed rather than

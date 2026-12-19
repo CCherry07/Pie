@@ -82,142 +82,6 @@ struct HarnessDescriptor: Identifiable, Sendable, Hashable {
             documentationURL: URL(string: "https://pi.dev/docs/latest"),
             fallbackBinaries: ["/opt/homebrew/bin/pi", "/usr/local/bin/pi", "/usr/bin/pi"],
             hasAdapter: true
-        ),
-        HarnessDescriptor(
-            id: .ohMyPi,
-            displayName: HarnessID.ohMyPi.displayName,
-            tagline: "A Pi fork with IDE tooling; speaks the same RPC shape.",
-            binaryName: "omp",
-            versionArguments: ["--version"],
-            installMethods: [
-                HarnessInstallMethod(
-                    kind: .npm,
-                    label: "npm",
-                    command: "npm install -g @oh-my-pi/pi-coding-agent"
-                ),
-                HarnessInstallMethod(
-                    kind: .bun,
-                    label: "bun",
-                    command: "bun install -g @oh-my-pi/pi-coding-agent"
-                )
-            ],
-            // OMP shares Pi's RPC transport, but not Pi's project-trust CLI
-            // flags (`--approve` / `--no-approve`).  Keeping `.trust` here made
-            // every OMP process exit before the RPC session could start.
-            capabilities: .piFamily.subtracting(.trust),
-            documentationURL: URL(string: "https://omp.sh/docs"),
-            fallbackBinaries: ["/opt/homebrew/bin/omp", "/usr/local/bin/omp"],
-            hasAdapter: true,
-            supportNote: "Runs over the Pi-family RPC transport. Session indexing and a few command/event names differ from Pi; a protocol profile is the next step."
-        ),
-        HarnessDescriptor(
-            id: .deepseekHarness,
-            displayName: HarnessID.deepseekHarness.displayName,
-            tagline: "DeepSeek's plugin-composed harness; drives over JSON-RPC stdio.",
-            binaryName: "dsh",
-            versionArguments: ["--version"],
-            installMethods: [
-                HarnessInstallMethod(
-                    kind: .npm,
-                    label: "npm",
-                    command: "npm install -g @deepseek-ai/dsh"
-                )
-            ],
-            capabilities: [
-                .streamingText, .toolCalls, .abort, .sessions, .modelCatalog,
-                .thinkingLevels, .providerConfig, .completionSignal
-            ],
-            documentationURL: URL(string: "https://github.com/deepseek-ai/deepseek-harness"),
-            fallbackBinaries: ["/opt/homebrew/bin/dsh", "/usr/local/bin/dsh"],
-            hasAdapter: true,
-            supportNote: "Drives the SDK profile's newline-delimited JSON-RPC server. Streams whole-agent status and durable session events; there is no per-token stream."
-        ),
-        HarnessDescriptor(
-            id: .claudeCode,
-            displayName: HarnessID.claudeCode.displayName,
-            tagline: "Anthropic's CLI, driven over its stream-json control protocol.",
-            binaryName: "claude",
-            versionArguments: ["--version"],
-            installMethods: [
-                HarnessInstallMethod(
-                    kind: .npm,
-                    label: "npm",
-                    command: "npm install -g @anthropic-ai/claude-code"
-                )
-            ],
-            capabilities: [
-                .streamingText, .toolCalls, .toolStreamingOutput, .thinking, .images,
-                .abort, .sessions, .compaction, .modelCatalog, .thinkingLevels,
-                .providerConfig, .completionSignal
-            ],
-            documentationURL: URL(string: "https://code.claude.com/docs/en/headless"),
-            fallbackBinaries: ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"],
-            hasAdapter: true,
-            supportNote: "Runs `claude --print` with stream-json input and output. Tools stream as content blocks; session tree, fork, and extension dialogs are Pi-only and hidden."
-        ),
-        HarnessDescriptor(
-            id: .codex,
-            displayName: HarnessID.codex.displayName,
-            tagline: "OpenAI's Codex CLI, driven over `codex exec --json`.",
-            binaryName: "codex",
-            versionArguments: ["--version"],
-            installMethods: [
-                HarnessInstallMethod(
-                    kind: .npm,
-                    label: "npm",
-                    command: "npm install -g @openai/codex"
-                ),
-                HarnessInstallMethod(
-                    kind: .brew,
-                    label: "brew",
-                    command: "brew install codex"
-                )
-            ],
-            capabilities: [
-                .toolCalls, .thinking, .abort, .sessions, .modelCatalog,
-                .providerConfig, .completionSignal
-            ],
-            documentationURL: URL(string: "https://github.com/openai/codex"),
-            fallbackBinaries: ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"],
-            hasAdapter: true,
-            supportNote: "`codex exec --json` completes each message as a whole, so assistant text appears per item rather than token by token. Follow-ups resume the same thread id."
-        ),
-        HarnessDescriptor(
-            id: .opencode,
-            displayName: HarnessID.opencode.displayName,
-            tagline: "Multi-provider coding agent using your local OpenCode accounts.",
-            binaryName: "opencode",
-            versionArguments: ["--version"],
-            installMethods: [
-                HarnessInstallMethod(
-                    kind: .npm,
-                    label: "npm",
-                    command: "npm install -g opencode-ai"
-                ),
-                HarnessInstallMethod(
-                    kind: .script,
-                    label: "curl",
-                    command: "curl -fsSL https://opencode.ai/install | bash"
-                )
-            ],
-            capabilities: [.toolCalls, .thinking, .abort, .sessions, .modelCatalog, .completionSignal],
-            documentationURL: URL(string: "https://opencode.ai/docs/cli"),
-            fallbackBinaries: ["/opt/homebrew/bin/opencode", "/usr/local/bin/opencode"],
-            hasAdapter: true,
-            supportNote: "Runs `opencode run --format json` and reuses providers connected with `opencode auth login`. Models come from the installed OpenCode catalog."
-        ),
-        HarnessDescriptor(
-            id: .museCode,
-            displayName: HarnessID.museCode.displayName,
-            tagline: "Meta's terminal coding agent, driven over `muse exec --json`.",
-            binaryName: "muse",
-            versionArguments: ["--version"],
-            installMethods: [],
-            capabilities: [.streamingText, .toolCalls, .abort, .sessions, .modelCatalog, .thinkingLevels, .completionSignal],
-            documentationURL: nil,
-            fallbackBinaries: ["/opt/homebrew/bin/muse", "/usr/local/bin/muse"],
-            hasAdapter: true,
-            supportNote: "Runs one `muse exec --json` process per turn and translates its event stream. Install Muse Code from Meta, then sign in with `muse login`."
         )
     ]
 
@@ -226,40 +90,16 @@ struct HarnessDescriptor: Identifiable, Sendable, Hashable {
     }
 
     var localizedTagline: String {
-        switch id {
-        case .pi:
+        if id == .pi {
             return L10n.string("The agent runtime PiCode was built around.")
-        case .ohMyPi:
-            return L10n.string("A Pi fork with IDE tooling; speaks the same RPC shape.")
-        case .deepseekHarness:
-            return L10n.string("DeepSeek's plugin-composed harness; drives over JSON-RPC stdio.")
-        case .claudeCode:
-            return L10n.string("Anthropic's CLI, driven over its stream-json control protocol.")
-        case .codex:
-            return L10n.string("OpenAI's Codex CLI, driven over `codex exec --json`.")
-        case .opencode:
-            return L10n.string("Multi-provider coding agent using your local OpenCode accounts.")
-        case .museCode:
-            return L10n.string("Meta's terminal coding agent, driven over `muse exec --json`.")
         }
+        return L10n.string(LocalizedStringResource(stringLiteral: tagline))
     }
 
     var localizedSupportNote: String? {
-        switch id {
-        case .pi:
+        if id == .pi {
             return nil
-        case .ohMyPi:
-            return L10n.string("Runs over the Pi-family RPC transport. Session indexing and a few command/event names differ from Pi; a protocol profile is the next step.")
-        case .deepseekHarness:
-            return L10n.string("Drives the SDK profile's newline-delimited JSON-RPC server. Streams whole-agent status and durable session events; there is no per-token stream.")
-        case .claudeCode:
-            return L10n.string("Runs `claude --print` with stream-json input and output. Tools stream as content blocks; session tree, fork, and extension dialogs are Pi-only and hidden.")
-        case .codex:
-            return L10n.string("`codex exec --json` completes each message as a whole, so assistant text appears per item rather than token by token. Follow-ups resume the same thread id.")
-        case .opencode:
-            return L10n.string("Runs `opencode run --format json` and reuses providers connected with `opencode auth login`. Models come from the installed OpenCode catalog.")
-        case .museCode:
-            return L10n.string("Runs one `muse exec --json` process per turn and translates its event stream. Install Muse Code from Meta, then sign in with `muse login`.")
         }
+        return supportNote.map { L10n.string(LocalizedStringResource(stringLiteral: $0)) }
     }
 }

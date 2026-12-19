@@ -1151,10 +1151,6 @@ final class PiSessionController {
             thinkingLevels = modelEfforts
             return
         }
-        if harness.id == .ohMyPi {
-            thinkingLevels = []
-            return
-        }
 
         guard let response = try? await request(.getAvailableThinkingLevels) else { return }
         thinkingLevels = response.data?.array("levels")?.compactMap(\.stringValue) ?? []
@@ -1768,7 +1764,7 @@ final class PiSessionController {
     }
 
     private func beginLocalHistoryLoad() {
-        guard harness.id == .pi || harness.id == .ohMyPi else { return }
+        guard harness.id == .pi else { return }
         guard let path = sessionFile, localHistoryFile != path else { return }
         localHistoryTask?.cancel()
         localHistoryFile = path

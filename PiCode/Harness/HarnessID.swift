@@ -11,48 +11,53 @@
 
 import Foundation
 
-enum HarnessID: String, Codable, CaseIterable, Identifiable, Sendable {
-    case pi
-    case ohMyPi = "oh-my-pi"
-    case deepseekHarness = "deepseek-harness"
-    case claudeCode = "claude-code"
-    case codex
-    case opencode
-    case museCode = "muse-code"
+struct HarnessID: RawRepresentable, Codable, Hashable, Identifiable, Sendable {
+    let rawValue: String
+
+    init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        rawValue = try container.decode(String.self)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    static let pi = HarnessID(rawValue: "pi")
 
     var id: String { rawValue }
 
     var displayName: String {
-        switch self {
-        case .pi: return "Pi"
-        case .ohMyPi: return "Oh My Pi"
-        case .deepseekHarness: return "DeepSeek Harness"
-        case .claudeCode: return "Claude Code"
-        case .codex: return "Codex"
-        case .opencode: return "OpenCode"
-        case .museCode: return "Muse Code"
-        }
+        if self == .pi { return "Pi" }
+        return HarnessDescriptor.all.first { $0.id == self }?.displayName ?? rawValue
     }
 
     /// The command users type in a terminal, shown in setup text.
     var commandName: String {
-        switch self {
-        case .pi: return "pi"
-        case .ohMyPi: return "omp"
-        case .deepseekHarness: return "dsh"
-        case .claudeCode: return "claude"
-        case .codex: return "codex"
-        case .opencode: return "opencode"
-        case .museCode: return "muse"
-        }
+        if self == .pi { return "pi" }
+        return HarnessDescriptor.all.first { $0.id == self }?.binaryName ?? rawValue
     }
 
     /// Whether the harness can be embedded over a structured stdio protocol
     /// today. Harnesses without an adapter are shown in Settings but cannot be
     /// selected for a session yet.
     var hasAdapter: Bool {
-        switch self {
-        case .pi, .ohMyPi, .deepseekHarness, .claudeCode, .codex, .opencode, .museCode: return true
+        if self == .pi { return true }
+        return AgentRuntimeFactory.hasAdapter(for: self)
+    }
+
+    /// Resolves a persisted harness identifier against the available runtimes,
+    /// falling back to `.pi` (or the first available runtime) when removed or empty.
+    static func resolved(_ stored: HarnessID?, available: [HarnessID]) -> HarnessID {
+        if let stored, !stored.rawValue.isEmpty, available.contains(stored) {
+            return stored
         }
+        if available.contains(.pi) { return .pi }
+        return available.first ?? .pi
     }
 }

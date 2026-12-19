@@ -39,11 +39,5 @@ enum ProviderRegistry {
         if harnesses.contains(.pi) {
             try PiProviderService.saveCustomProviders(providers)
         }
-        if harnesses.contains(.ohMyPi) {
-            try OMPProviderService.saveCustomProviders(providers)
-        }
-        if harnesses.contains(.deepseekHarness) {
-            try DSHProviderService.saveCustomProviders(providers)
-        }
     }
 }

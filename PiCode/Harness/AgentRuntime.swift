@@ -10,9 +10,9 @@
 //  canonical events, so a new harness is a new adapter rather than a change to
 //  the session UI.
 //
-//  Pi and Oh My Pi implement this directly over their shared RPC transport.
-//  Claude Code, Codex, and DeepSeek Harness translate their own protocols into
-//  the same command/event surface here.
+//  Pi implements this directly over its RPC transport. Future harnesses can
+//  register a builder with `AgentRuntimeFactory` and translate their own
+//  protocols into the same command/event surface here.
 //
 
 import Foundation
@@ -66,8 +66,84 @@ enum AgentRuntimeError: LocalizedError, Equatable {
     }
 }
 
-/// Builds the right runtime for a harness.
+/// Inputs passed to a registered `AgentRuntimeFactory` builder.
+struct AgentRuntimeLaunchContext: Sendable {
+    var descriptor: HarnessDescriptor
+    var installation: HarnessInstallation
+    var projectPath: String
+    var sessionFile: String?
+    var systemPrompt: String?
+    var model: String?
+    var trustArguments: [String]
+    var extraArguments: [String]
+    var environment: [String: String]
+}
+
+/// Builds the right runtime for a harness. Built-in support includes `.pi`;
+/// additional harnesses register their builders here without changing session UI.
 enum AgentRuntimeFactory {
+    typealias Builder = @Sendable (AgentRuntimeLaunchContext) -> any AgentRuntime
+
+    private final class BuilderRegistry: @unchecked Sendable {
+        private let lock = NSLock()
+        private var builders: [HarnessID: Builder]
+
+        init() {
+            builders = [
+                .pi: { context in
+                    let arguments = HarnessLaunch.piFamilyArguments(
+                        for: context.descriptor,
+                        sessionFile: context.sessionFile,
+                        systemPrompt: context.systemPrompt,
+                        model: context.model,
+                        trustArguments: context.trustArguments,
+                        extra: context.extraArguments
+                    )
+                    let client = PiRPCClient(
+                        executableURL: context.installation.executableURL,
+                        workingDirectory: URL(fileURLWithPath: context.projectPath),
+                        arguments: arguments,
+                        environment: context.environment
+                    )
+                    client.descriptor = context.descriptor
+                    return client
+                }
+            ]
+        }
+
+        func register(_ id: HarnessID, builder: @escaping Builder) {
+            lock.lock()
+            builders[id] = builder
+            lock.unlock()
+        }
+
+        func builder(for id: HarnessID) -> Builder? {
+            lock.lock()
+            defer { lock.unlock() }
+            return builders[id]
+        }
+    }
+
+    private static let registry = BuilderRegistry()
+
+    static func register(_ id: HarnessID, builder: @escaping Builder) {
+        registry.register(id, builder: builder)
+    }
+
+    static func hasAdapter(for id: HarnessID) -> Bool {
+        registry.builder(for: id) != nil
+    }
+
+    static func make(context: AgentRuntimeLaunchContext) -> any AgentRuntime {
+        guard let builder = registry.builder(for: context.descriptor.id) else {
+            return UnsupportedRuntime(
+                descriptor: context.descriptor,
+                installation: context.installation
+            )
+        }
+        return builder(context)
+    }
+
     static func make(descriptor: HarnessDescriptor,
                      installation: HarnessInstallation,
                      projectPath: String,
@@ -77,80 +153,17 @@ enum AgentRuntimeFactory {
                      trustArguments: [String],
                      extraArguments: [String],
                      environment: [String: String]) -> any AgentRuntime {
-        switch descriptor.id {
-        case .pi, .ohMyPi:
-            let arguments = HarnessLaunch.piFamilyArguments(
-                for: descriptor,
-                sessionFile: sessionFile,
-                systemPrompt: systemPrompt,
-                model: model,
-                trustArguments: trustArguments,
-                extra: extraArguments
-            )
-            let client = PiRPCClient(
-                executableURL: installation.executableURL,
-                workingDirectory: URL(fileURLWithPath: projectPath),
-                arguments: arguments,
-                environment: environment
-            )
-            client.descriptor = descriptor
-            return client
-        case .claudeCode:
-            return ClaudeCodeRuntime(
-                descriptor: descriptor,
-                installation: installation,
-                projectPath: projectPath,
-                sessionFile: sessionFile,
-                systemPrompt: systemPrompt,
-                model: model,
-                extraArguments: extraArguments,
-                environment: environment
-            )
-        case .codex:
-            return CodexRuntime(
-                descriptor: descriptor,
-                installation: installation,
-                projectPath: projectPath,
-                sessionFile: sessionFile,
-                systemPrompt: systemPrompt,
-                model: model,
-                extraArguments: extraArguments,
-                environment: environment
-            )
-        case .deepseekHarness:
-            return DeepSeekRuntime(
-                descriptor: descriptor,
-                installation: installation,
-                projectPath: projectPath,
-                sessionFile: sessionFile,
-                systemPrompt: systemPrompt,
-                model: model,
-                extraArguments: extraArguments,
-                environment: environment
-            )
-        case .museCode:
-            return MuseRuntime(
-                descriptor: descriptor,
-                installation: installation,
-                projectPath: projectPath,
-                sessionFile: sessionFile,
-                systemPrompt: systemPrompt,
-                model: model,
-                extraArguments: extraArguments,
-                environment: environment
-            )
-        case .opencode:
-            return OpenCodeRuntime(
-                descriptor: descriptor,
-                installation: installation,
-                projectPath: projectPath,
-                sessionFile: sessionFile,
-                systemPrompt: systemPrompt,
-                model: model,
-                extraArguments: extraArguments,
-                environment: environment
-            )
-        }
+        make(context: AgentRuntimeLaunchContext(
+            descriptor: descriptor,
+            installation: installation,
+            projectPath: projectPath,
+            sessionFile: sessionFile,
+            systemPrompt: systemPrompt,
+            model: model,
+            trustArguments: trustArguments,
+            extraArguments: extraArguments,
+            environment: environment
+        ))
     }
 }
 

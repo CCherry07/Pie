@@ -83,22 +83,8 @@ enum PreviewFixtures {
             version: "0.42.0",
             origin: "preview"
         )
-        let claudeInstallation = HarnessInstallation(
-            harnessID: .claudeCode,
-            executableURL: URL(fileURLWithPath: "/usr/local/bin/claude"),
-            version: "2.1.14",
-            origin: "preview"
-        )
-        let codexInstallation = HarnessInstallation(
-            harnessID: .codex,
-            executableURL: URL(fileURLWithPath: "/usr/local/bin/codex"),
-            version: "0.98.0",
-            origin: "preview"
-        )
         state.harnesses.installPreviewInstallations([
-            .pi: piInstallation,
-            .claudeCode: claudeInstallation,
-            .codex: codexInstallation
+            .pi: piInstallation
         ])
 
         let piePath = CanonicalPath.of("/Users/preview/Projects/Pie")
@@ -144,7 +130,7 @@ enum PreviewFixtures {
             messageCount: 12,
             firstUserMessage: "Keep bottom anchor steady while streaming tool call cards.",
             isPinned: false,
-            harnessID: .claudeCode
+            harnessID: .pi
         )
         let gatewaySession1 = SessionRef(
             id: "preview-gw-1",
@@ -157,7 +143,7 @@ enum PreviewFixtures {
             messageCount: 6,
             firstUserMessage: "Profile p99 latency on the token bucket middleware.",
             isPinned: false,
-            harnessID: .codex
+            harnessID: .pi
         )
 
         let projects: [ProjectGroup] = [

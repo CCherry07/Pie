@@ -26,6 +26,26 @@ enum SessionTitleService {
     User message:
     """
 
+    /// Builds the one-shot CLI arguments used to request a title, or `[]` for
+    /// harnesses without a headless title mode.
+    static func arguments(for harness: HarnessDescriptor,
+                          model: String?,
+                          prompt: String) -> [String] {
+        guard harness.id == .pi else { return [] }
+        var arguments = [
+            "--print", "--mode", "text", "--no-session", "--no-tools",
+            "--no-extensions", "--no-skills", "--no-prompt-templates",
+            "--no-approve"
+        ]
+        if let model, !model.isEmpty {
+            arguments.append(contentsOf: ["--model", model])
+        }
+        // The message is clipped because a prompt can be a pasted document; the
+        // title only needs its opening.
+        arguments.append(instruction + "\n" + String(prompt.prefix(4000)))
+        return arguments
+    }
+
     /// Runs one non-interactive `pi` process and returns the title it printed, or
     /// `nil` when the answer cannot be used.
     ///
@@ -41,28 +61,8 @@ enum SessionTitleService {
         let message = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return nil }
 
-        var arguments: [String]
-        switch harness.id {
-        case .pi:
-            arguments = [
-                "--print", "--mode", "text", "--no-session", "--no-tools",
-                "--no-extensions", "--no-skills", "--no-prompt-templates",
-                "--no-context-files", "--no-approve"
-            ]
-        case .ohMyPi:
-            arguments = [
-                "--print", "--mode", "text", "--no-session", "--no-tools",
-                "--no-extensions", "--no-skills", "--no-title"
-            ]
-        default:
-            return nil
-        }
-        if let model, !model.isEmpty {
-            arguments.append(contentsOf: ["--model", model])
-        }
-        // The message is clipped because a prompt can be a pasted document; the
-        // title only needs its opening.
-        arguments.append(instruction + "\n" + String(message.prefix(4000)))
+        let arguments = Self.arguments(for: harness, model: model, prompt: message)
+        guard !arguments.isEmpty else { return nil }
 
         let result = await PiDiscoveryService().run(
             executable: installation.executableURL,

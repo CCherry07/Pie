@@ -10,22 +10,8 @@ import Foundation
 
 enum HarnessProviderCatalog {
     static func providers(for harness: HarnessID) -> [ProviderConfiguration] {
-        ProviderModelCapabilities.normalized(ProviderRegistry.providers()).filter { provider in
-            switch harness {
-            case .pi, .ohMyPi:
-                return true
-            case .deepseekHarness:
-                guard let api = provider.api else { return false }
-                return ["openai-completions", "openai-responses", "anthropic-messages"]
-                    .contains(api)
-            case .claudeCode:
-                return provider.api == "anthropic-messages"
-            case .codex:
-                return provider.api == "openai-responses"
-            case .opencode, .museCode:
-                return false
-            }
-        }
+        guard harness == .pi else { return [] }
+        return ProviderModelCapabilities.normalized(ProviderRegistry.providers())
     }
 
     static func models(for harness: HarnessID) -> [JSONValue] {
@@ -68,16 +54,7 @@ enum HarnessProviderCatalog {
     }
 
     static func supports(providerID: String, on harness: HarnessID) -> Bool {
-        let nativeProvider: String?
-        switch harness {
-        case .deepseekHarness: nativeProvider = "deepseek-official"
-        case .claudeCode: nativeProvider = "anthropic"
-        case .codex: nativeProvider = "openai"
-        case .pi, .ohMyPi: return true
-        case .opencode, .museCode: nativeProvider = nil
-        }
-        if harness == .opencode || harness == .museCode { return true }
-        if providerID == nativeProvider { return true }
+        if harness == .pi { return true }
         return providers(for: harness).contains { $0.id == providerID }
     }
 

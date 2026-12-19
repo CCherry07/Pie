@@ -101,13 +101,6 @@ final class HarnessUpdateChecker {
                              tag: String?) -> HarnessInstallMethod? {
         let real = installation.map { $0.executableURL.resolvingSymlinksInPath().path } ?? ""
         let linked = installation?.executableURL.path ?? ""
-        // Claude Code's native installer keeps versions outside node_modules.
-        if descriptor.id == .claudeCode, !real.contains("/node_modules/"),
-           let exe = installation?.executableURL.path {
-            let quoted = "'" + exe.replacingOccurrences(of: "'", with: "'\\''") + "'"
-            return HarnessInstallMethod(kind: .script, label: "claude update", command: "claude update",
-                                        shellScript: "\(quoted) update")
-        }
         guard let npm = descriptor.installMethods.first(where: { $0.kind == .npm }),
               let package = npmPackage(of: descriptor) else {
             return descriptor.installMethods.first

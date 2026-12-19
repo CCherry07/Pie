@@ -63,6 +63,8 @@ struct HarnessCapabilities: OptionSet, Sendable, Hashable {
     static let bash = HarnessCapabilities(rawValue: 1 << 22)
     /// The harness reports when a completed turn produced an answer.
     static let completionSignal = HarnessCapabilities(rawValue: 1 << 23)
+    /// The CLI accepts `--append-system-prompt` to extend its system prompt.
+    static let cliSystemPromptAppend = HarnessCapabilities(rawValue: 1 << 24)
 
     /// A reasonable baseline for a Pi-family RPC harness.
     static let piFamily: HarnessCapabilities = [

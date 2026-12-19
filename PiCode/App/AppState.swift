@@ -323,7 +323,7 @@ final class AppState {
     /// startup or supplies provider-specific launch configuration.
     func providersDidChange() {
         synchronizeProviders()
-        let affected: Set<HarnessID> = [.pi, .ohMyPi, .deepseekHarness, .claudeCode, .codex]
+        let affected: Set<HarnessID> = [.pi]
         let connected = controllers.values.filter {
             $0.connection.isConnected && affected.contains($0.harness.id)
         }
@@ -762,7 +762,7 @@ final class AppState {
     /// never edits the file itself.
     func rename(session: SessionRef, to name: String) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if session.harnessID != .pi && session.harnessID != .ohMyPi {
+        if session.harnessID != .pi {
             guard !trimmed.isEmpty else { return }
             SessionCatalogMetadata.rename(session, to: trimmed)
             await refreshIndex()

@@ -12,18 +12,7 @@ import Foundation
 enum HarnessLaunch {
     /// Arguments that put a harness into its structured, headless session mode.
     static func sessionModeArguments(for id: HarnessID) -> [String] {
-        switch id {
-        case .pi, .ohMyPi:
-            // The Pi-family RPC transport. `omp` accepts the same `--mode rpc`.
-            return ["--mode", "rpc"]
-        case .deepseekHarness:
-            // The SDK profile owns the JSON-RPC server. `headless` is one-shot;
-            // `sdk` is the long-lived session server.
-            return ["--profile", "sdk"]
-        case .claudeCode, .codex, .opencode, .museCode:
-            // These adapters build their own argv from their own launch profile.
-            return []
-        }
+        id == .pi ? ["--mode", "rpc"] : []
     }
 
     /// Full argv for a Pi-family runtime process.
@@ -35,15 +24,8 @@ enum HarnessLaunch {
                                   extra: [String]) -> [String] {
         var arguments = sessionModeArguments(for: descriptor.id)
 
-        if let sessionFile {
-            switch descriptor.id {
-            case .pi:
-                arguments.append(contentsOf: ["--session", sessionFile])
-            case .ohMyPi:
-                arguments.append(contentsOf: ["--resume", sessionFile])
-            default:
-                break
-            }
+        if let sessionFile, descriptor.id == .pi {
+            arguments.append(contentsOf: ["--session", sessionFile])
         }
 
         // Trust semantics are Pi's; a harness without the capability gets none.
@@ -51,7 +33,8 @@ enum HarnessLaunch {
             arguments.append(contentsOf: trustArguments)
         }
 
-        if let systemPrompt, !systemPrompt.isEmpty {
+        if descriptor.capabilities.contains(.cliSystemPromptAppend),
+           let systemPrompt, !systemPrompt.isEmpty {
             arguments.append(contentsOf: ["--append-system-prompt", systemPrompt])
         }
 
