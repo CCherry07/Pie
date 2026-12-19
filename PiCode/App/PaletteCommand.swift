@@ -154,7 +154,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .toggleInspector: return "layout-align-right"
         case .toggleSidebar: return "layout-align-left"
         case .toggleTerminal: return "terminal"
-        case .toggleSidecar: return "sparkles"
+        case .toggleSidecar: return "message-multiple-01"
         case .askSidecar: return "message-add-01"
         case .copyTranscript: return "clipboard-text"
         case .copyLastResponse: return "checkmark-circle-01"

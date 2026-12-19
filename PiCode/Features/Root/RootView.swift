@@ -67,6 +67,15 @@ struct RootView: View {
                             max: AppState.maxInspectorWidthCap
                         )
                 }
+                .overlay {
+                    if state.phase == .ready,
+                       !state.isPackagesVisible,
+                       state.activeController != nil,
+                       state.sidecarPresentation == .dockedFloating {
+                        SidecarFloatingPanelView(state: state)
+                    }
+                }
+                .animation(.spring(response: 0.28, dampingFraction: 0.88), value: state.sidecarPresentation)
                 .overlay(alignment: .bottom) { toast }
                 .overlay(alignment: .top) { errorBanner }
         }
@@ -352,6 +361,28 @@ struct RootView: View {
             ToolbarSpacer(.fixed, placement: .primaryAction)
 
             ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    state.toggleSidecar()
+                } label: {
+                    HugeIcon(name: "message-multiple-01", size: 15)
+                        .foregroundStyle(state.sidecarPresentation.isVisible ? Color.accentColor : Color.primary)
+                        .overlay(alignment: .topTrailing) {
+                            if state.isActiveSidecarBusy {
+                                Circle()
+                                    .fill(Color.accentColor)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: 2, y: -2)
+                            } else if state.activeSidecarHasAttention {
+                                Circle()
+                                    .fill(Color.orange)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: 2, y: -2)
+                            }
+                        }
+                }
+                .help(state.sidecarPresentation.isVisible ? LocalizedStringKey("Hide Sidecar (⌥⌘L)") : LocalizedStringKey("Show Sidecar (⌥⌘L)"))
+                .accessibilityLabel(state.sidecarPresentation.isVisible ? LocalizedStringKey("Hide Sidecar (⌥⌘L)") : LocalizedStringKey("Show Sidecar (⌥⌘L)"))
+
                 Button {
                     state.toggleNotifications()
                 } label: {

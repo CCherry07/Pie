@@ -156,6 +156,19 @@ struct PiCodeApp: App {
         .windowToolbarStyle(.unified)
         .windowResizability(.contentMinSize)
 
+        Window("Sidecar", id: SidecarWindowScene.id) {
+            if let state {
+                SidecarWindowView(state: state)
+                    .frame(minWidth: 380, idealWidth: 460, minHeight: 420, idealHeight: 620)
+                    .preferredColorScheme(state.preferences.appearance.colorScheme)
+                    .environment(\.locale, state.preferences.effectiveLocale)
+            } else {
+                EmptyView()
+            }
+        }
+        .windowToolbarStyle(.unified)
+        .windowResizability(.contentMinSize)
+
         MenuBarExtra(
             isInserted: Binding(
                 get: { state?.preferences.showMenuBarExtra ?? false },
@@ -240,6 +253,9 @@ struct PiCodeCommands: Commands {
             Button(PaletteCommand.focusComposer.title) { state.run(.focusComposer) }
                 .keyboardShortcut("l", modifiers: .command)
                 .disabled(state.activeController == nil)
+            Button(PaletteCommand.askSidecar.title) { state.run(.askSidecar) }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(state.activeController == nil)
             Button(PaletteCommand.interrupt.title) { state.run(.interrupt) }
                 .disabled(state.activeController == nil)
             Button(PaletteCommand.abortRun.title) { state.run(.abortRun) }
@@ -258,6 +274,9 @@ struct PiCodeCommands: Commands {
         CommandGroup(after: .sidebar) {
             Button(PaletteCommand.toggleInspector.title) { state.run(.toggleInspector) }
                 .keyboardShortcut("i", modifiers: [.command, .option])
+            Button(PaletteCommand.toggleSidecar.title) { state.run(.toggleSidecar) }
+                .keyboardShortcut("l", modifiers: [.command, .option])
+                .disabled(state.activeController == nil)
             Button(PaletteCommand.toggleSidebar.title) { state.run(.toggleSidebar) }
                 .keyboardShortcut("s", modifiers: [.control, .command])
             Button(PaletteCommand.toggleTerminal.title) { state.run(.toggleTerminal) }

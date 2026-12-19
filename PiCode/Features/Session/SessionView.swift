@@ -489,7 +489,7 @@ private struct SidecarPromptHero: View {
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 6) {
-                HugeIcon(name: "sparkles", size: 15)
+                HugeIcon(name: "message-multiple-01", size: 15)
                     .foregroundStyle(.secondary)
                 Text("Sidecar")
                     .font(.system(size: 16, weight: .semibold))
