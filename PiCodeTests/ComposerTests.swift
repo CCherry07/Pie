@@ -386,6 +386,102 @@ final class ComposerTests: XCTestCase {
         XCTAssertEqual(clampedLeft.minX, windowFrame.minX, accuracy: 0.5)
     }
 
+    // MARK: - 4b. Completion panel visibility sync, auto-hide & closure release
+
+    func testCompletionPanelVisibilitySyncAutoHideAndClosureRelease() {
+        let window = KeyTestWindow(
+            contentRect: NSRect(x: 200, y: 200, width: 480, height: 240),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.orderFront(nil)
+
+        let controller = ComposerCompletionPanelController()
+        var didHideCount = 0
+        controller.onDidHide = { didHideCount += 1 }
+
+        let suggestion = ComposerSuggestion(
+            command: PiCommand(json: .object([
+                "name": .string("review"),
+                "description": .string("Review changes"),
+                "source": .string("prompt"),
+            ]))
+        )
+        let caretRect = NSRect(x: 240, y: 240, width: 2, height: 18)
+
+        final class ClosureOwner {}
+        weak var weakSelectOwner: ClosureOwner?
+        weak var weakHoverOwner: ClosureOwner?
+
+        autoreleasepool {
+            let selectOwner = ClosureOwner()
+            let hoverOwner = ClosureOwner()
+            weakSelectOwner = selectOwner
+            weakHoverOwner = hoverOwner
+
+            controller.update(
+                suggestions: [suggestion],
+                selectedIndex: 0,
+                caretScreenRect: caretRect,
+                parentWindow: window,
+                onSelect: { _ in _ = selectOwner },
+                onHover: { _ in _ = hoverOwner }
+            )
+
+            XCTAssertTrue(controller.isVisible, "Expected completion panel to report visible after update")
+            XCTAssertNotNil(weakSelectOwner)
+            XCTAssertNotNil(weakHoverOwner)
+        }
+
+        // Simulate AppKit hidesOnDeactivate ordering out the child panel before
+        // NSWindow.didResignKeyNotification fires. Wrap in autoreleasepool so
+        // AppKit's temporary orderOut retain doesn't mask closure leaks in XCTest.
+        autoreleasepool {
+            window.childWindows?.forEach { $0.orderOut(nil) }
+        }
+        XCTAssertTrue(controller.isVisible, "Controller must keep isVisible synced with its explicit presentation flag")
+
+        autoreleasepool {
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertEqual(didHideCount, 1, "onDidHide must fire even if panel.orderOut ran before didResignKeyNotification")
+        XCTAssertNil(weakSelectOwner, "hide() must release onSelect closure retained by hostingView/measureView")
+        XCTAssertNil(weakHoverOwner, "hide() must release onHover closure retained by hostingView/measureView")
+
+        // Verify resize auto-hide also fires onDidHide and allows subsequent updates.
+        controller.update(
+            suggestions: [suggestion],
+            selectedIndex: 0,
+            caretScreenRect: caretRect,
+            parentWindow: window,
+            onSelect: { _ in },
+            onHover: { _ in }
+        )
+        XCTAssertTrue(controller.isVisible)
+
+        NotificationCenter.default.post(name: NSWindow.didResizeNotification, object: window)
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertEqual(didHideCount, 2)
+
+        controller.update(
+            suggestions: [suggestion],
+            selectedIndex: 0,
+            caretScreenRect: caretRect,
+            parentWindow: window,
+            onSelect: { _ in },
+            onHover: { _ in }
+        )
+        XCTAssertTrue(controller.isVisible, "Panel must be showable again after transient resize/resign-key auto-hide")
+        controller.hide()
+        XCTAssertFalse(controller.isVisible)
+    }
+
     // MARK: - 5. Smart paste folding & plain-text bypass (Review Focus #5)
 
     func testPasteHandlerFoldingAndPlainTextBypass() throws {
@@ -533,6 +629,11 @@ final class ComposerTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private final class KeyTestWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+        override var isKeyWindow: Bool { true }
+    }
 
     private func makeHostedTextView() -> (NSScrollView, ComposerSTTextView, NSWindow) {
         let scrollView = ComposerSTTextView.scrollableTextView()

@@ -24,9 +24,10 @@ final class ComposerCompletionPanelController {
     var onDidHide: (() -> Void)?
 
     var isVisible: Bool {
-        panel?.isVisible ?? false
+        isPresented
     }
 
+    private var isPresented = false
     private var panel: NonKeyCompletionPanel?
     private var hostingView: NSHostingView<ComposerCompletionPanelContent>?
     private var measureView: NSHostingView<ComposerSuggestionList>?
@@ -134,9 +135,7 @@ final class ComposerCompletionPanelController {
             suggestions: suggestions,
             selectedIndex: selectedIndex,
             width: targetWidth,
-            appearance: parentWindow.effectiveAppearance,
-            onSelect: onSelect,
-            onHover: onHover
+            appearance: parentWindow.effectiveAppearance
         )
         let targetHeight = min(max(naturalHeight, 1), Self.maxHeight)
         let panelSize = CGSize(width: targetWidth, height: targetHeight)
@@ -176,14 +175,17 @@ final class ComposerCompletionPanelController {
         } else if previousSize != panelSize {
             panel.invalidateShadow()
         }
+        isPresented = true
     }
 
     func hide(notify: Bool = false) {
-        let wasVisible = panel?.isVisible ?? false
+        let wasVisible = isPresented
+        isPresented = false
         if let panel {
             panel.parent?.removeChildWindow(panel)
             panel.orderOut(nil)
         }
+        clearContentViews()
         lastCaretScreenRect = .zero
         lastPanelSize = .zero
         if notify && wasVisible {
@@ -191,44 +193,74 @@ final class ComposerCompletionPanelController {
         }
     }
 
-    private func ensurePanel() -> NonKeyCompletionPanel {
-        if let panel { return panel }
-
-        let panel = NonKeyCompletionPanel(
-            contentRect: .zero,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: true
-        )
-        panel.isFloatingPanel = true
-        panel.hidesOnDeactivate = true
-        panel.backgroundColor = .clear
-        panel.isOpaque = false
-        panel.hasShadow = true
-        panel.isReleasedWhenClosed = false
-        panel.acceptsMouseMovedEvents = true
-        panel.becomesKeyOnlyIfNeeded = true
-        panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
-        panel.level = .floating
-
-        let emptyContent = ComposerCompletionPanelContent(
+    private func clearContentViews() {
+        if let hostingView {
+            hostingView.rootView = ComposerCompletionPanelContent(
+                suggestions: [],
+                selectedIndex: 0,
+                width: Self.preferredWidth,
+                height: 1,
+                shouldScroll: false,
+                onSelect: { _ in },
+                onHover: { _ in }
+            )
+            hostingView.layoutSubtreeIfNeeded()
+        }
+        measureView?.rootView = ComposerSuggestionList(
             suggestions: [],
             selectedIndex: 0,
-            width: Self.preferredWidth,
-            height: 1,
-            shouldScroll: false,
+            drawsShadow: false,
             onSelect: { _ in },
             onHover: { _ in }
         )
-        let hostingView = NSHostingView(rootView: emptyContent)
-        hostingView.wantsLayer = true
-        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
-        hostingView.layer?.cornerRadius = Self.cornerRadius
-        hostingView.layer?.masksToBounds = true
-        panel.contentView = hostingView
+        panel?.contentView = nil
+        hostingView = nil
+        measureView = nil
+    }
 
-        self.panel = panel
-        self.hostingView = hostingView
+    private func ensurePanel() -> NonKeyCompletionPanel {
+        let panel: NonKeyCompletionPanel
+        if let existing = self.panel {
+            panel = existing
+        } else {
+            let created = NonKeyCompletionPanel(
+                contentRect: .zero,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: true
+            )
+            created.isFloatingPanel = true
+            created.hidesOnDeactivate = true
+            created.backgroundColor = .clear
+            created.isOpaque = false
+            created.hasShadow = true
+            created.isReleasedWhenClosed = false
+            created.acceptsMouseMovedEvents = true
+            created.becomesKeyOnlyIfNeeded = true
+            created.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+            created.level = .floating
+            self.panel = created
+            panel = created
+        }
+
+        if hostingView == nil {
+            let emptyContent = ComposerCompletionPanelContent(
+                suggestions: [],
+                selectedIndex: 0,
+                width: Self.preferredWidth,
+                height: 1,
+                shouldScroll: false,
+                onSelect: { _ in },
+                onHover: { _ in }
+            )
+            let hostingView = NSHostingView(rootView: emptyContent)
+            hostingView.wantsLayer = true
+            hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+            hostingView.layer?.cornerRadius = Self.cornerRadius
+            hostingView.layer?.masksToBounds = true
+            panel.contentView = hostingView
+            self.hostingView = hostingView
+        }
         return panel
     }
 
@@ -236,16 +268,14 @@ final class ComposerCompletionPanelController {
         suggestions: [ComposerSuggestion],
         selectedIndex: Int,
         width: CGFloat,
-        appearance: NSAppearance,
-        onSelect: @escaping (ComposerSuggestion) -> Void,
-        onHover: @escaping (Int) -> Void
+        appearance: NSAppearance
     ) -> CGFloat {
         let list = ComposerSuggestionList(
             suggestions: suggestions,
             selectedIndex: selectedIndex,
             drawsShadow: false,
-            onSelect: onSelect,
-            onHover: onHover
+            onSelect: { _ in },
+            onHover: { _ in }
         )
         let measurer: NSHostingView<ComposerSuggestionList>
         if let existing = measureView {
@@ -327,6 +357,7 @@ final class ComposerCompletionPanelController {
 
     private func handleWindowDidMove() {
         guard let panel,
+              isPresented,
               panel.isVisible,
               let window = observedWindow,
               lastCaretScreenRect != .zero,

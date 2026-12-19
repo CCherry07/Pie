@@ -34,7 +34,11 @@ struct HarnessDiscoveryService {
             .filter { !$0.isEmpty && $0 != directory && $0 != runtimeDirectory }
         let path = ([directory] + [runtimeDirectory].compactMap { $0 } + entries)
             .joined(separator: ":")
-        return ["PATH": path]
+        var environment = ["PATH": path]
+        if let raw = ProcessInfo.processInfo.environment["PI_AGENT_DIR"], !raw.isEmpty {
+            environment["PI_AGENT_DIR"] = PiPaths.agentDirectory.path
+        }
+        return environment
     }
 
     func discover() async -> HarnessDiscoveryResult {

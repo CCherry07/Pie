@@ -54,6 +54,25 @@ struct RootView: View {
                     contentCard
                 }
             }
+                .sheet(isPresented: Binding(
+                    get: { state.isOnboardingPresented && state.phase.isReady },
+                    set: { state.isOnboardingPresented = $0 }
+                )) {
+                    VStack(spacing: 0) {
+                        PiSetupView(state: state)
+                        Divider()
+                        HStack {
+                            Spacer()
+                            Button("Done") {
+                                state.isOnboardingPresented = false
+                            }
+                            .keyboardShortcut(.cancelAction)
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                    }
+                    .frame(minWidth: 560, idealWidth: 640, minHeight: 480, idealHeight: 580)
+                }
                 .padding(.trailing, WindowChromeMetrics.cardInset)
                 .padding(.bottom, WindowChromeMetrics.cardInset)
         }

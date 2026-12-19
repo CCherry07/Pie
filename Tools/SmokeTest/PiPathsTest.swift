@@ -32,6 +32,14 @@ enum PiPathsTest {
             print(PiPaths.sessionsDirectory.path)
             exit(0)
         }
+        if CommandLine.arguments.contains("--launch-env") {
+            let executable = URL(fileURLWithPath: "/usr/local/bin/pi")
+            let piEnv = PiDiscoveryService.launchEnvironment(executable: executable, shellPath: "/usr/bin:/bin")
+            let harnessEnv = HarnessDiscoveryService.launchEnvironment(executable: executable, shellPath: "/usr/bin:/bin")
+            print(piEnv["PI_AGENT_DIR"] ?? "<unset>")
+            print(harnessEnv["PI_AGENT_DIR"] ?? "<unset>")
+            exit(0)
+        }
         exit(await run())
     }
 }
@@ -70,6 +78,31 @@ func run() async -> Int32 {
             try process.run()
         } catch {
             print("  FAIL could not re-launch harness: \(error)")
+            return nil
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let lines = String(decoding: data, as: UTF8.self)
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map(String.init)
+        guard lines.count >= 2 else { return nil }
+        return (lines[0], lines[1])
+    }
+
+    func resolveLaunchEnv(_ environment: [String: String] = [:]) -> (pi: String, harness: String)? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        process.arguments = ["--launch-env"]
+        var env: [String: String] = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin"]
+        for (key, value) in environment { env[key] = value }
+        process.environment = env
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+        do {
+            try process.run()
+        } catch {
+            print("  FAIL could not re-launch harness for launch-env: \(error)")
             return nil
         }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
@@ -164,6 +197,33 @@ func run() async -> Int32 {
     if let resolved = resolve(["PI_AGENT_DIR": "relative/agent"]) {
         check("relative PI_AGENT_DIR is ignored",
               resolved.agent == defaultAgent.path, resolved.agent.abbreviatingHomeDirectory)
+    }
+
+    print("== launchEnvironment forwards resolved PI_AGENT_DIR ==")
+    if let launch = resolveLaunchEnv() {
+        check("PiDiscoveryService.launchEnvironment omits PI_AGENT_DIR when unset",
+              launch.pi == "<unset>", launch.pi)
+        check("HarnessDiscoveryService.launchEnvironment omits PI_AGENT_DIR when unset",
+              launch.harness == "<unset>", launch.harness)
+    } else {
+        check("launchEnvironment unset check available", false)
+    }
+    let expectedTildeAgent = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("picode-paths-tilde").path
+    if let launch = resolveLaunchEnv(["PI_AGENT_DIR": "~/picode-paths-tilde"]) {
+        check("PiDiscoveryService.launchEnvironment forwards expanded ~ PI_AGENT_DIR",
+              launch.pi == expectedTildeAgent, launch.pi.abbreviatingHomeDirectory)
+        check("HarnessDiscoveryService.launchEnvironment forwards expanded ~ PI_AGENT_DIR",
+              launch.harness == expectedTildeAgent, launch.harness.abbreviatingHomeDirectory)
+    } else {
+        check("launchEnvironment ~ check available", false)
+    }
+    if let launch = resolveLaunchEnv(["PI_AGENT_DIR": fileURLAgent.absoluteString]) {
+        check("PiDiscoveryService.launchEnvironment forwards resolved file:// PI_AGENT_DIR",
+              launch.pi == fileURLAgent.standardizedFileURL.path, launch.pi)
+        check("HarnessDiscoveryService.launchEnvironment forwards resolved file:// PI_AGENT_DIR",
+              launch.harness == fileURLAgent.standardizedFileURL.path, launch.harness)
+    } else {
+        check("launchEnvironment file:// check available", false)
     }
 
     // pi-rs may be absent on a bare machine; the resolution checks above still

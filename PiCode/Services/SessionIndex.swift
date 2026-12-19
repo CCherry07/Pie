@@ -24,9 +24,10 @@ import Foundation
 ///
 /// Getting this wrong is not cosmetic: PiCode writes trust decisions into
 /// `trust.json`, so if `pi-rs` reads a different file the user's answer is
-/// silently ignored while PiCode claims the project is trusted. PiCode also
-/// launches `pi` with the inherited environment, so `PI_AGENT_DIR` applies to
-/// the child too.
+/// silently ignored while PiCode claims the project is trusted. Both
+/// `PiDiscoveryService.launchEnvironment` and
+/// `HarnessDiscoveryService.launchEnvironment` forward the resolved
+/// `PI_AGENT_DIR` path so `pi-rs` does not diverge on `~` or `file://`.
 enum PiPaths {
     static var home: URL { URL(fileURLWithPath: NSHomeDirectory()) }
 

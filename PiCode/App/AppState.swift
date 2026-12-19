@@ -426,6 +426,7 @@ final class AppState {
             discoveryDetail = nil
             searchedPaths = []
             phase = .ready
+            isOnboardingPresented = false
             installCachedIndex()
             await refreshIndex()
             restoreLastSession()

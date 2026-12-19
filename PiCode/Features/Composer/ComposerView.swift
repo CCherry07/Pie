@@ -80,7 +80,8 @@ struct ComposerView: View {
     @State private var caretContext: ComposerCaretContext?
     @State private var pendingReplacement: ComposerRangeReplacement?
     @State private var dismissedTriggerSignature: DismissedTriggerSignature?
-    @State private var lastFileQuery: String?
+    @State private var lastFileQuery: FileQueryKey?
+    @State private var loadedDraftKey: String?
     @State private var lastTriggerIdentity: TriggerIdentity?
     @State private var isCompletionPanelVisible = false
     @State private var completionPanel = ComposerCompletionPanelController()
@@ -96,6 +97,11 @@ struct ComposerView: View {
     private struct DismissedTriggerSignature: Equatable {
         var text: String
         var utf16Offset: Int
+    }
+
+    private struct FileQueryKey: Equatable {
+        var projectPath: String
+        var query: String
     }
 
     private struct TriggerIdentity: Equatable {
@@ -152,7 +158,10 @@ struct ComposerView: View {
             state.composerInsertion = nil
         }
         .onChange(of: text) { _, newValue in
-            controller.drafts.setText(newValue, for: controller.draftKey, attachments: attachments)
+            let key = controller.draftKey
+            if loadedDraftKey == key, newValue != controller.drafts.text(for: key) || !attachments.isEmpty {
+                controller.drafts.setText(newValue, for: key, attachments: attachments)
+            }
             if let dismissedTriggerSignature, dismissedTriggerSignature.text != newValue {
                 self.dismissedTriggerSignature = nil
             }
@@ -617,11 +626,30 @@ struct ComposerView: View {
     }
 
     private func handleCompletionPanelAutoHide() {
-        dismissSuggestions()
+        isCompletionPanelVisible = false
     }
 
     private func loadDraft() {
-        text = controller.drafts.text(for: controller.draftKey)
+        let key = controller.draftKey
+        let nextText = controller.drafts.text(for: key)
+        loadedDraftKey = key
+
+        fileSearchTask?.cancel()
+        fileSearchTask = nil
+        fileMatches = []
+        lastFileQuery = nil
+        lastTriggerIdentity = nil
+        dismissedTriggerSignature = nil
+        pendingReplacement = nil
+        caretContext = nil
+        suggestionIndex = 0
+        previewingSnippetID = nil
+        attachmentError = nil
+        attachments = []
+        completionPanel.hide()
+        isCompletionPanelVisible = false
+
+        text = nextText
     }
 
     // MARK: - Attachments
@@ -759,9 +787,9 @@ struct ComposerView: View {
     }
 
     private func refreshFileMatchesIfNeeded() {
-        let currentFileQuery: String?
+        let currentFileQuery: FileQueryKey?
         if let trigger = activeTrigger, case .file(let query, _) = trigger {
-            currentFileQuery = query
+            currentFileQuery = FileQueryKey(projectPath: controller.projectPath, query: query)
         } else {
             currentFileQuery = nil
         }
@@ -769,13 +797,14 @@ struct ComposerView: View {
         guard currentFileQuery != lastFileQuery else { return }
         lastFileQuery = currentFileQuery
 
-        guard let query = currentFileQuery else {
+        guard let fileQuery = currentFileQuery else {
             fileSearchTask?.cancel()
             fileMatches = []
             return
         }
 
-        let root = controller.projectPath
+        let root = fileQuery.projectPath
+        let query = fileQuery.query
         fileSearchTask?.cancel()
         fileSearchTask = Task {
             try? await Task.sleep(nanoseconds: 180_000_000)
