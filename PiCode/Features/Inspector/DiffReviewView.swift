@@ -19,7 +19,6 @@ struct DiffReviewView: View {
 
     @AppStorage("inspectorDiffLayoutMode") private var layoutModeRaw = DiffLayoutMode.unified.rawValue
 
-    @State private var activeSource: DiffSource
     @State private var diffText: String?
     @State private var parsedLines: [GitDiffLine] = []
     @State private var splitRows: [SplitDiffRow] = []
@@ -32,19 +31,14 @@ struct DiffReviewView: View {
     @State private var editingCommentID: UUID?
     @State private var editingDraft = ""
 
-    init(
-        path: String,
-        source: DiffSource,
-        controller: PiSessionController,
-        state: AppState,
-        wrapsText: Binding<Bool>
-    ) {
-        self.path = path
-        self.source = source
-        self.controller = controller
-        self.state = state
-        self._wrapsText = wrapsText
-        self._activeSource = State(initialValue: source)
+    private var sourceBinding: Binding<DiffSource> {
+        Binding(
+            get: { source },
+            set: { newSource in
+                guard newSource != source else { return }
+                state.switchDiffTabSource(path: path, from: source, to: newSource)
+            }
+        )
     }
 
     private var layoutMode: DiffLayoutMode {
@@ -80,12 +74,12 @@ struct DiffReviewView: View {
             comments: controller.diffComments,
             diffLines: parsedLines,
             filePath: normalizedPath,
-            source: activeSource
+            source: source
         )
     }
 
     private var sourcePathKey: String {
-        "\(ObjectIdentifier(controller))::\(activeSource.rawValue)::\(normalizedPath)"
+        "\(ObjectIdentifier(controller))::\(source.rawValue)::\(normalizedPath)"
     }
 
     private var reloadToken: String {
@@ -139,16 +133,12 @@ struct DiffReviewView: View {
         .task(id: reloadToken) {
             await loadDiff()
         }
-        .onChange(of: source) { _, newSource in
-            activeSource = newSource
+        .onChange(of: source) { _, _ in
             dismissInlineEditors()
+            showsStaleComments = false
         }
         .onChange(of: path) { _, _ in
             dismissInlineEditors()
-        }
-        .onChange(of: activeSource) { _, _ in
-            dismissInlineEditors()
-            showsStaleComments = false
         }
     }
 
@@ -231,7 +221,7 @@ struct DiffReviewView: View {
     }
 
     private var sourcePicker: some View {
-        Picker("Diff source", selection: $activeSource) {
+        Picker("Diff source", selection: sourceBinding) {
             Text("Working Tree").tag(DiffSource.workingTree)
             Text("Staged").tag(DiffSource.staged)
             Text("Session Write").tag(DiffSource.sessionWrite)
@@ -339,7 +329,7 @@ struct DiffReviewView: View {
     }
 
     private var emptyMessage: LocalizedStringKey {
-        switch activeSource {
+        switch source {
         case .staged:
             return "No staged text diff is available for this file."
         case .sessionWrite:
@@ -438,6 +428,7 @@ struct DiffReviewView: View {
                                 onAddComment: { openAddComposer(for: $0) }
                             )
                         }
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(width: viewportWidth, alignment: .leading)
 
                         if !rowComments.isEmpty || showComposer {
@@ -526,7 +517,7 @@ struct DiffReviewView: View {
                 guard !trimmed.isEmpty else { return }
                 controller.addDiffComment(
                     filePath: normalizedPath,
-                    source: activeSource,
+                    source: source,
                     side: anchor.side,
                     lineNumber: anchor.lineNumber,
                     linePreview: anchor.linePreview,
@@ -562,35 +553,25 @@ struct DiffReviewView: View {
 
     private var commentPoolBar: some View {
         let count = controller.diffComments.count
-        return HStack(spacing: 10) {
-            Text(pendingCountLabel(count))
-                .font(.callout.weight(.medium).monospacedDigit())
-                .foregroundStyle(.primary)
-                .lineLimit(1)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                commentPoolCountLabel(count)
+                Spacer(minLength: 8)
+                commentPoolClearButton
+                commentPoolInsertButton
+            }
 
-            Spacer(minLength: 8)
-
-            Button("Clear") {
-                for id in controller.diffComments.map(\.id) {
-                    controller.deleteDiffComment(id: id)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    commentPoolCountLabel(count)
+                    Spacer(minLength: 4)
+                    commentPoolClearButton
                 }
-                dismissInlineEditors()
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    commentPoolInsertButton
+                }
             }
-            .buttonStyle(.borderless)
-            .font(.callout)
-            .foregroundStyle(.secondary)
-
-            Button {
-                insertCommentsIntoComposer()
-            } label: {
-                Text("Insert into Composer")
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(AppTheme.prominentPillText)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(AppTheme.prominentPillFill, in: Capsule())
-            }
-            .buttonStyle(.plain)
         }
         .padding(.leading, 14)
         .padding(.trailing, 8)
@@ -604,6 +585,43 @@ struct DiffReviewView: View {
                 .stroke(AppTheme.cardStroke, lineWidth: 1)
         )
         .shadow(color: AppTheme.composerShadow, radius: 10, y: 4)
+    }
+
+    private func commentPoolCountLabel(_ count: Int) -> some View {
+        Text(pendingCountLabel(count))
+            .font(.callout.weight(.medium).monospacedDigit())
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var commentPoolClearButton: some View {
+        Button("Clear") {
+            for id in controller.diffComments.map(\.id) {
+                controller.deleteDiffComment(id: id)
+            }
+            dismissInlineEditors()
+        }
+        .buttonStyle(.borderless)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var commentPoolInsertButton: some View {
+        Button {
+            insertCommentsIntoComposer()
+        } label: {
+            Text("Insert into Composer")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(AppTheme.prominentPillText)
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(AppTheme.prominentPillFill, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func pendingCountLabel(_ count: Int) -> String {
@@ -644,7 +662,7 @@ struct DiffReviewView: View {
         if loadedSourcePathKey != currentKey {
             isLoading = true
         }
-        let result = await controller.diff(for: resolvedChange(), source: activeSource)
+        let result = await controller.diff(for: resolvedChange(), source: source)
         guard !Task.isCancelled, sourcePathKey == currentKey else { return }
         if diffText != result || loadedSourcePathKey != currentKey {
             diffText = result
@@ -673,9 +691,9 @@ struct DiffReviewView: View {
             path: normalizedPath,
             oldPath: nil,
             status: .modified,
-            isStaged: activeSource == .staged,
-            hasStagedChanges: activeSource == .staged,
-            hasUnstagedChanges: activeSource == .workingTree,
+            isStaged: source == .staged,
+            hasStagedChanges: source == .staged,
+            hasUnstagedChanges: source == .workingTree,
             additions: nil,
             deletions: nil
         )
@@ -807,13 +825,13 @@ private struct SplitDiffCellView: View {
             .font(Typography.codeBlockCompact)
             .padding(.vertical, 1)
             .frame(width: width, alignment: .leading)
-            .frame(minHeight: 20, alignment: .leading)
+            .frame(minHeight: 20, maxHeight: .infinity, alignment: .topLeading)
             .background(DiffLineStyle.rowBackground(for: line.kind))
             .onHover { isHovered = $0 }
         } else {
             Color.primary.opacity(0.025)
                 .frame(width: width, alignment: .leading)
-                .frame(minHeight: 20, alignment: .leading)
+                .frame(minHeight: 20, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 }

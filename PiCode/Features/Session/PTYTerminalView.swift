@@ -66,39 +66,22 @@ struct PTYTerminalView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, TerminalViewDelegate, LocalProcessTerminalViewDelegate {
         var lastFocusToken: Int = 0
-        private(set) var lastCols: Int = 0
-        private(set) var lastRows: Int = 0
-        private(set) var lastTitle: String = ""
-        private(set) var lastDirectory: String?
-        private(set) var lastExitCode: Int32?
 
         // MARK: LocalProcessTerminalViewDelegate
 
-        nonisolated func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {
-            recordSize(newCols: newCols, newRows: newRows)
-        }
+        nonisolated func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
 
-        nonisolated func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
-            recordTitle(title)
-        }
+        nonisolated func setTerminalTitle(source: LocalProcessTerminalView, title: String) {}
 
-        nonisolated func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
-            recordDirectory(directory)
-        }
+        nonisolated func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
 
-        nonisolated func processTerminated(source: TerminalView, exitCode: Int32?) {
-            recordExitCode(exitCode)
-        }
+        nonisolated func processTerminated(source: TerminalView, exitCode: Int32?) {}
 
         // MARK: TerminalViewDelegate
 
-        nonisolated func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-            recordSize(newCols: newCols, newRows: newRows)
-        }
+        nonisolated func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
 
-        nonisolated func setTerminalTitle(source: TerminalView, title: String) {
-            recordTitle(title)
-        }
+        nonisolated func setTerminalTitle(source: TerminalView, title: String) {}
 
         nonisolated func send(source: TerminalView, data: ArraySlice<UInt8>) {
             // `LocalProcessTerminalView` keeps `terminalDelegate = self`, so input
@@ -108,56 +91,6 @@ struct PTYTerminalView: NSViewRepresentable {
         nonisolated func scrolled(source: TerminalView, position: Double) {}
 
         nonisolated func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
-
-        private nonisolated func recordSize(newCols: Int, newRows: Int) {
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    self.lastCols = newCols
-                    self.lastRows = newRows
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    self?.lastCols = newCols
-                    self?.lastRows = newRows
-                }
-            }
-        }
-
-        private nonisolated func recordTitle(_ title: String) {
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    self.lastTitle = title
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    self?.lastTitle = title
-                }
-            }
-        }
-
-        private nonisolated func recordDirectory(_ directory: String?) {
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    self.lastDirectory = directory
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    self?.lastDirectory = directory
-                }
-            }
-        }
-
-        private nonisolated func recordExitCode(_ exitCode: Int32?) {
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    self.lastExitCode = exitCode
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    self?.lastExitCode = exitCode
-                }
-            }
-        }
     }
 }
 
@@ -173,7 +106,6 @@ final class PTYTerminalContainerView: NSView {
     private(set) weak var attachedSession: ManagedPTYSession?
     private(set) weak var attachedTerminalView: PiTerminalView?
     private var onToggleTerminal: (() -> Void)?
-    private var activeColorScheme: ColorScheme = .dark
     private var keyMonitor: Any?
     private var pendingFocus = false
 
@@ -196,7 +128,6 @@ final class PTYTerminalContainerView: NSView {
         requestFocus: Bool
     ) {
         self.onToggleTerminal = onToggleTerminal
-        self.activeColorScheme = colorScheme
 
         let terminalView = session.terminalView
         if attachedSession !== session || attachedTerminalView !== terminalView || terminalView.superview !== self {

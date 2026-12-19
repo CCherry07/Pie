@@ -264,6 +264,9 @@ final class AppState {
     private(set) var fileJumpRevision = 0
     var pendingDirtyClose: PendingDirtyFileClose?
     private var pendingDirtyCloseQueue: [PendingDirtyFileClose] = []
+    private var isAdvancingDirtyClose = false
+    private var dirtyCloseAdvanceTask: Task<Void, Never>?
+    private var pendingDirtyCloseDismissTask: Task<Void, Never>?
 
     /// Whether the right panel is showing the notification list instead of the
     /// multi-tab workspace. The bell in the content header toggles it; opening a
@@ -348,6 +351,18 @@ final class AppState {
         isInspectorVisible = true
     }
 
+    func switchDiffTabSource(path: String, from oldSource: DiffSource, to newSource: DiffSource) {
+        guard let key = currentWorkspaceKey else { return }
+        var workspace = inspectorWorkspace(for: key)
+        let normalizedPath = normalizedChangePath(for: path)
+        let tabPath = workspace.openTabs.contains(.diff(path: path, source: oldSource)) ? path : normalizedPath
+        workspace.switchDiffTabSource(path: tabPath, from: oldSource, to: newSource)
+        inspectorWorkspaces[key] = workspace
+        selectedChangePath = tabPath
+        isNotificationsVisible = false
+        isInspectorVisible = true
+    }
+
     @discardableResult
     func openSharedDocument(path: String) throws -> DocumentBuffer {
         let canonical = CanonicalPath.of(path)
@@ -419,6 +434,11 @@ final class AppState {
         if case .file(let path) = tab,
            sharedDocuments.buffer(for: path)?.isDirty == true,
            fileTabReferenceCount(for: path) <= 1 {
+            dirtyCloseAdvanceTask?.cancel()
+            dirtyCloseAdvanceTask = nil
+            pendingDirtyCloseDismissTask?.cancel()
+            pendingDirtyCloseDismissTask = nil
+            isAdvancingDirtyClose = false
             pendingDirtyCloseQueue.removeAll()
             pendingDirtyClose = PendingDirtyFileClose(
                 workspaceKey: key,
@@ -433,6 +453,14 @@ final class AppState {
 
     func closeOtherInspectorTabs(except keptTab: InspectorTab) {
         guard let key = currentWorkspaceKey else { return }
+        dirtyCloseAdvanceTask?.cancel()
+        dirtyCloseAdvanceTask = nil
+        pendingDirtyCloseDismissTask?.cancel()
+        pendingDirtyCloseDismissTask = nil
+        isAdvancingDirtyClose = false
+        pendingDirtyCloseQueue.removeAll()
+        pendingDirtyClose = nil
+
         let targets = inspectorWorkspace(for: key).dynamicTabs.filter { $0 != keptTab }
         var dirtyQueue: [PendingDirtyFileClose] = []
 
@@ -465,36 +493,84 @@ final class AppState {
         return true
     }
 
-    func confirmDirtyCloseSave() {
-        guard let pending = pendingDirtyClose else { return }
+    func confirmDirtyCloseSave(_ explicitPending: PendingDirtyFileClose? = nil) {
+        guard let pending = explicitPending ?? pendingDirtyClose else { return }
+        pendingDirtyCloseDismissTask?.cancel()
+        pendingDirtyCloseDismissTask = nil
+        pendingDirtyClose = nil
         do {
             try saveSharedDocument(path: pending.path)
             performCloseInspectorTab(pending.tab, in: pending.workspaceKey)
-            advanceDirtyCloseQueue()
+            scheduleNextDirtyCloseIfNeeded()
         } catch {
-            pendingDirtyCloseQueue.removeAll()
-            pendingDirtyClose = nil
+            cancelDirtyClose()
             present(error: error.localizedDescription)
         }
     }
 
-    func confirmDirtyCloseDiscard() {
-        guard let pending = pendingDirtyClose else { return }
+    func confirmDirtyCloseDiscard(_ explicitPending: PendingDirtyFileClose? = nil) {
+        guard let pending = explicitPending ?? pendingDirtyClose else { return }
+        pendingDirtyCloseDismissTask?.cancel()
+        pendingDirtyCloseDismissTask = nil
+        pendingDirtyClose = nil
         sharedDocuments.discardEdits(path: pending.path)
         performCloseInspectorTab(pending.tab, in: pending.workspaceKey)
-        advanceDirtyCloseQueue()
+        scheduleNextDirtyCloseIfNeeded()
+    }
+
+    func handleDirtyCloseAlertDismissed() {
+        guard !isAdvancingDirtyClose else { return }
+        pendingDirtyClose = nil
+        guard !pendingDirtyCloseQueue.isEmpty else { return }
+        pendingDirtyCloseDismissTask?.cancel()
+        pendingDirtyCloseDismissTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            self.pendingDirtyCloseDismissTask = nil
+            guard !self.isAdvancingDirtyClose, self.pendingDirtyClose == nil else { return }
+            self.pendingDirtyCloseQueue.removeAll()
+        }
     }
 
     func cancelDirtyClose() {
+        dirtyCloseAdvanceTask?.cancel()
+        dirtyCloseAdvanceTask = nil
+        pendingDirtyCloseDismissTask?.cancel()
+        pendingDirtyCloseDismissTask = nil
+        isAdvancingDirtyClose = false
         pendingDirtyCloseQueue.removeAll()
         pendingDirtyClose = nil
     }
 
-    private func advanceDirtyCloseQueue() {
-        if pendingDirtyCloseQueue.isEmpty {
-            pendingDirtyClose = nil
-        } else {
-            pendingDirtyClose = pendingDirtyCloseQueue.removeFirst()
+    private func scheduleNextDirtyCloseIfNeeded() {
+        guard !pendingDirtyCloseQueue.isEmpty else {
+            dirtyCloseAdvanceTask?.cancel()
+            dirtyCloseAdvanceTask = nil
+            isAdvancingDirtyClose = false
+            return
+        }
+        isAdvancingDirtyClose = true
+        dirtyCloseAdvanceTask?.cancel()
+        dirtyCloseAdvanceTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self, !Task.isCancelled, self.isAdvancingDirtyClose else { return }
+            self.isAdvancingDirtyClose = false
+            self.dirtyCloseAdvanceTask = nil
+            self.popNextValidDirtyClose()
+        }
+    }
+
+    private func popNextValidDirtyClose() {
+        while !pendingDirtyCloseQueue.isEmpty {
+            let next = pendingDirtyCloseQueue.removeFirst()
+            guard inspectorWorkspace(for: next.workspaceKey).openTabs.contains(next.tab) else {
+                continue
+            }
+            if sharedDocuments.buffer(for: next.path)?.isDirty == true,
+               fileTabReferenceCount(for: next.path) <= 1 {
+                pendingDirtyClose = next
+                return
+            }
+            performCloseInspectorTab(next.tab, in: next.workspaceKey)
         }
     }
 
@@ -852,6 +928,9 @@ final class AppState {
             if let key = pendingNotificationControllerKey {
                 pendingNotificationControllerKey = nil
                 await openSession(forControllerKey: key)
+                if selectedSessionKey == nil {
+                    restoreLastSession()
+                }
             } else {
                 restoreLastSession()
             }
@@ -1026,6 +1105,7 @@ final class AppState {
         }
         let path = session.resumeIdentifier
         let key = session.controllerKey
+        migratedControllerKeys.removeValue(forKey: key)
         sessionOpenRevision += 1
         let openingRevision = sessionOpenRevision
         sessionOpeningKey = key
@@ -1083,7 +1163,7 @@ final class AppState {
         if let session = projects.lazy.flatMap(\.sessions).first(where: { $0.controllerKey == resolvedKey }) {
             await open(session: session)
         } else if let controller = controllers[resolvedKey]
-            ?? controllers.values.first(where: { $0.sessionFile.map(AppState.key(forSessionPath:)) == resolvedKey }) {
+            ?? controllers.values.first(where: { $0.harness.id == .pi && $0.sessionFile.map(AppState.key(forSessionPath:)) == resolvedKey }) {
             let activeKey = controllerKey(for: controller) ?? resolvedKey
             recordNavigation(to: activeKey)
             selectedSessionKey = activeKey
@@ -1425,39 +1505,58 @@ final class AppState {
     /// already gone; a failure reports itself in the window's banner instead of a
     /// sheet that is no longer on screen, and the row returns by itself, because
     /// the rescan only drops what the file system no longer has.
-    func delete(session: SessionRef) {
-        let key = session.filePath.map { AppState.key(forSessionPath: $0) } ?? session.controllerKey
+    private func resolvedControllerKey(for session: SessionRef) -> String {
+        session.isEphemeral ? (selectedSessionKey ?? session.controllerKey) : session.controllerKey
+    }
+
+    private func confirmExclusiveDirtyBuffers(
+        forSessionKey key: String,
+        singleFileDetail: (String) -> String,
+        multipleFilesDetail: (String) -> String
+    ) -> Bool {
         let exclusiveDirty = exclusiveDirtyBuffers(forSessionKey: key)
-        if !exclusiveDirty.isEmpty {
-            let message: String
-            let detail: String
-            if exclusiveDirty.count == 1 {
-                let name = (exclusiveDirty[0].canonicalPath as NSString).lastPathComponent
-                message = L10n.string("Unsaved changes")
-                detail = L10n.string("“\(name)” has unsaved changes. Save before deleting this session?")
-            } else {
-                message = L10n.string("You have \(exclusiveDirty.count) unsaved files")
-                let summary = DirtyBufferGuard.fileListSummary(for: exclusiveDirty)
-                detail = L10n.string("Save changes to \(summary) before deleting “\(session.displayName)”?")
-            }
-            let shouldProceed = DirtyBufferGuard.confirmAndResolve(
-                buffers: exclusiveDirty,
-                in: sharedDocuments,
-                message: message,
-                informativeText: detail,
-                onError: { [weak self] error in self?.present(error: error) }
-            )
-            guard shouldProceed else { return }
+        guard !exclusiveDirty.isEmpty else { return true }
+
+        let message: String
+        let detail: String
+        if exclusiveDirty.count == 1 {
+            let name = (exclusiveDirty[0].canonicalPath as NSString).lastPathComponent
+            message = L10n.string("Unsaved changes")
+            detail = singleFileDetail(name)
+        } else {
+            message = L10n.string("You have \(exclusiveDirty.count) unsaved files")
+            let summary = DirtyBufferGuard.fileListSummary(for: exclusiveDirty)
+            detail = multipleFilesDetail(summary)
         }
-        if let path = session.filePath {
-            if let controller = controllers[key] {
-                controller.stop()
-                controllers[key] = nil
-                lastAccess[key] = nil
+
+        return DirtyBufferGuard.confirmAndResolve(
+            buffers: exclusiveDirty,
+            in: sharedDocuments,
+            message: message,
+            informativeText: detail,
+            onSavedPaths: { [weak self] paths in
+                for path in paths {
+                    self?.refreshGitForControllersMatching(filePath: path)
+                }
+            },
+            onError: { [weak self] error in self?.present(error: error) }
+        )
+    }
+
+    func delete(session: SessionRef) {
+        let key = resolvedControllerKey(for: session)
+        guard confirmExclusiveDirtyBuffers(
+            forSessionKey: key,
+            singleFileDetail: { name in
+                L10n.string("“\(name)” has unsaved changes. Save before deleting this session?")
+            },
+            multipleFilesDetail: { summary in
+                L10n.string("Save changes to \(summary) before deleting “\(session.displayName)”?")
             }
-            releaseInspectorWorkspace(for: key)
-            terminalSessions.terminate(key: key)
-            if selectedSessionKey == key { selectedSessionKey = nil }
+        ) else { return }
+
+        if let path = session.filePath {
+            closeSession(key: key)
             dropFromIndex(session.id)
             do {
                 try FileManager.default.removeItem(atPath: path)
@@ -1466,10 +1565,10 @@ final class AppState {
             }
             Task { await refreshIndex() }
         } else {
-            releaseInspectorWorkspace(for: key)
-            terminalSessions.terminate(key: key)
-            if session.isEphemeral, let selected = selectedSessionKey, selected != key {
-                terminalSessions.terminate(key: selected)
+            closeSession(key: key)
+            if session.isEphemeral, session.controllerKey != key {
+                releaseInspectorWorkspace(for: session.controllerKey)
+                terminalSessions.terminate(key: session.controllerKey)
             }
             preferences.hiddenSessions.insert(session.id)
             preferences.persist()
@@ -1489,7 +1588,17 @@ final class AppState {
     }
 
     func hide(session: SessionRef) async {
-        closeSession(key: session.isEphemeral ? (selectedSessionKey ?? session.controllerKey) : session.controllerKey)
+        let key = resolvedControllerKey(for: session)
+        guard confirmExclusiveDirtyBuffers(
+            forSessionKey: key,
+            singleFileDetail: { name in
+                L10n.string("“\(name)” has unsaved changes. Save before hiding this session?")
+            },
+            multipleFilesDetail: { summary in
+                L10n.string("Save changes to \(summary) before hiding “\(session.displayName)”?")
+            }
+        ) else { return }
+        closeSession(key: key)
         preferences.hiddenSessions.insert(session.id)
         preferences.persist()
         await refreshIndex()
@@ -1688,7 +1797,12 @@ final class AppState {
         turnDuration: TimeInterval?
     ) {
         guard let fallbackKey = controllerKey(for: controller) else { return }
-        let key = controller.sessionFile.map(AppState.key(forSessionPath:)) ?? fallbackKey
+        let key: String
+        if controller.harness.id == .pi, let sessionFile = controller.sessionFile {
+            key = AppState.key(forSessionPath: sessionFile)
+        } else {
+            key = fallbackKey
+        }
         let title = controller.displayTitle
         let enabled = preferences.notificationsEnabled
         let isAppActive = NSApp.isActive
@@ -1830,6 +1944,7 @@ enum DirtyBufferGuard {
         in store: SharedDocumentStore,
         message: String,
         informativeText: String,
+        onSavedPaths: (([String]) -> Void)? = nil,
         onError: ((String) -> Void)? = nil
     ) -> Bool {
         guard !buffers.isEmpty else { return true }
@@ -1848,14 +1963,19 @@ enum DirtyBufferGuard {
 
         switch alert.runModal() {
         case .alertFirstButtonReturn:
+            var savedPaths: [String] = []
             var failures: [String] = []
             for buffer in buffers {
                 do {
                     try store.save(path: buffer.canonicalPath)
+                    savedPaths.append(buffer.canonicalPath)
                 } catch {
                     let name = (buffer.canonicalPath as NSString).lastPathComponent
                     failures.append("\(name): \(error.localizedDescription)")
                 }
+            }
+            if !savedPaths.isEmpty {
+                onSavedPaths?(savedPaths)
             }
             guard failures.isEmpty else {
                 let detail = failures.joined(separator: "\n")

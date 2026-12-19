@@ -1538,7 +1538,7 @@ final class PiSessionController {
             appliedText: combined
         )
         diffComments.removeAll()
-        drafts.setText(combined, for: draftKey)
+        drafts.setTextPreservingAttachments(combined, for: draftKey)
         composerPrefill = combined
         composerSyncTick += 1
         return consumed.count
@@ -1553,7 +1553,7 @@ final class PiSessionController {
         diffComments = restored + diffComments
 
         if drafts.text(for: draftKey) == snapshot.appliedText || composerPrefill == snapshot.appliedText {
-            drafts.setText(snapshot.previousDraftText, for: draftKey)
+            drafts.setTextPreservingAttachments(snapshot.previousDraftText, for: draftKey)
             composerPrefill = snapshot.previousPrefill
             composerSyncTick += 1
         }

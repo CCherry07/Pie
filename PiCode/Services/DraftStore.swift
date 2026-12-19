@@ -58,6 +58,20 @@ final class DraftStore {
         scheduleSave()
     }
 
+    func setTextPreservingAttachments(_ text: String, for key: String) {
+        let existingAttachments = drafts[key]?.attachmentNames ?? []
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, existingAttachments.isEmpty {
+            drafts.removeValue(forKey: key)
+        } else {
+            drafts[key] = Draft(
+                text: text,
+                updatedAt: Date(),
+                attachmentNames: existingAttachments
+            )
+        }
+        scheduleSave()
+    }
+
     func clear(for key: String) {
         guard drafts.removeValue(forKey: key) != nil else { return }
         scheduleSave()

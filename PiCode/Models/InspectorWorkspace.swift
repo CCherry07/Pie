@@ -107,4 +107,32 @@ struct InspectorWorkspace: Equatable, Sendable {
         activeTab = tab
         pendingHighlightLine = nil
     }
+
+    mutating func switchDiffTabSource(path: String, from oldSource: DiffSource, to newSource: DiffSource) {
+        let oldTab = InspectorTab.diff(path: path, source: oldSource)
+        let newTab = InspectorTab.diff(path: path, source: newSource)
+        guard oldTab != newTab else {
+            if openTabs.contains(newTab) {
+                activeTab = newTab
+                pendingHighlightLine = nil
+            }
+            return
+        }
+
+        let oldIndex = openTabs.firstIndex(of: oldTab)
+        let existingNewIndex = openTabs.firstIndex(of: newTab)
+
+        switch (oldIndex, existingNewIndex) {
+        case (let oldIdx?, nil):
+            openTabs[oldIdx] = newTab
+        case (let oldIdx?, _?):
+            openTabs.remove(at: oldIdx)
+        case (nil, nil):
+            openTabs.append(newTab)
+        case (nil, _?):
+            break
+        }
+        activeTab = newTab
+        pendingHighlightLine = nil
+    }
 }

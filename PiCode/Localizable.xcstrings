@@ -6939,6 +6939,16 @@
         }
       }
     },
+    "Save changes to %@ before hiding “%@”?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏“%2$@”前是否保存对 %1$@ 的更改？"
+          }
+        }
+      }
+    },
     "Save changes to %@ before quitting?": {
       "localizations": {
         "zh-Hans": {
@@ -8345,6 +8355,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "该文件为二进制文件、未跟踪文件，或磁盘上无变更。请打开对应的编辑调用以查看 Pi 所做的修改。"
+          }
+        }
+      }
+    },
+    "This file was removed on disk": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁盘上的文件已被移除"
           }
         }
       }
@@ -9872,6 +9892,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "“%@”有未保存的更改。删除此会话前是否保存？"
+          }
+        }
+      }
+    },
+    "“%@” has unsaved changes. Save before hiding this session?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”有未保存的更改。隐藏此会话前是否保存？"
           }
         }
       }

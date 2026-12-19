@@ -116,9 +116,6 @@ struct PiCodeApp: App {
         let appState = AppState()
         _state = State(initialValue: appState)
         appDelegate.attach(state: appState)
-        appDelegate.onWillTerminate = { [weak appState] in
-            appState?.terminalSessions.stopAll()
-        }
         #if DEBUG
         DebugSnapshot.scheduleIfRequested()
         DebugScrollBench.scheduleIfRequested()

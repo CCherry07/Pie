@@ -103,7 +103,7 @@ struct InspectorView: View {
 /// (and never closes pinned tabs) without swallowing window-close elsewhere.
 private struct InspectorCloseShortcutMonitor: NSViewRepresentable {
     var isEnabled: Bool
-    var onCloseTab: () -> Bool
+    var onCloseTab: () -> Void
 
     func makeNSView(context: Context) -> InspectorMonitorNSView {
         let view = InspectorMonitorNSView()
@@ -120,7 +120,7 @@ private struct InspectorCloseShortcutMonitor: NSViewRepresentable {
 
 private final class InspectorMonitorNSView: NSView {
     var isEnabled = true
-    var onCloseTab: (() -> Bool)?
+    var onCloseTab: (() -> Void)?
 
     private var keyMonitor: Any?
     private var mouseMonitor: Any?
@@ -158,14 +158,16 @@ private final class InspectorMonitorNSView: NSView {
                 guard let self, self.isEnabled, let window = self.window, event.window === window else {
                     return event
                 }
-                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                let flags = event.modifierFlags
+                    .intersection(.deviceIndependentFlagsMask)
+                    .subtracting([.capsLock, .numericPad, .function])
                 guard flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" else {
                     return event
                 }
                 guard self.isFocusInsideInspector(in: window) else {
                     return event
                 }
-                _ = self.onCloseTab?()
+                self.onCloseTab?()
                 return nil
             }
         }

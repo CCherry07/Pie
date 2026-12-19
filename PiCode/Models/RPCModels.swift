@@ -576,7 +576,7 @@ struct PiSessionEntry: Identifiable, Equatable {
         tokensBefore = json.int("tokensBefore")
     }
 
-    /// Short human label used by the Tree inspector.
+    /// Short human label summarizing this session entry.
     var displayLabel: String {
         switch type {
         case "message":

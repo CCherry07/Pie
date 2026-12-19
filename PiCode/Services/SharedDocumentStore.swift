@@ -49,6 +49,7 @@ struct DocumentBuffer: Equatable, Sendable {
 @MainActor
 final class SharedDocumentStore {
     static let defaultMaxEditableBytes = 4 * 1024 * 1024
+    static let removedReadOnlyReason = "File was removed or cannot be read from disk."
 
     private(set) var buffers: [String: DocumentBuffer] = [:]
     let maxEditableBytes: Int
@@ -111,6 +112,7 @@ final class SharedDocumentStore {
         buffer.diskMtime = attributes?[.modificationDate] as? Date
         buffer.diskContentHash = Self.sha256Hex(of: data)
         buffer.hasExternalConflict = false
+        buffer.readOnlyReason = nil
         buffers[canonical] = buffer
     }
 
@@ -150,7 +152,7 @@ final class SharedDocumentStore {
             buffer.text = buffer.savedSnapshot
             buffer.hasExternalConflict = true
             buffer.isReadOnly = true
-            buffer.readOnlyReason = "File was removed or cannot be read from disk."
+            buffer.readOnlyReason = Self.removedReadOnlyReason
         }
 
         if buffer.referrerKeys.isEmpty {
@@ -168,6 +170,14 @@ final class SharedDocumentStore {
         if let snapshot = try? loadSnapshot(canonicalPath: canonical) {
             buffer.diskMtime = snapshot.mtime
             buffer.diskContentHash = snapshot.hash
+            if !snapshot.isReadOnly {
+                buffer.savedSnapshot = snapshot.text
+                buffer.readOnlyReason = snapshot.readOnlyReason
+            } else if buffer.readOnlyReason == Self.removedReadOnlyReason {
+                buffer.readOnlyReason = nil
+            }
+        } else if !buffer.isReadOnly {
+            buffer.readOnlyReason = nil
         }
         buffers[canonical] = buffer
     }
@@ -178,9 +188,9 @@ final class SharedDocumentStore {
 
         guard let snapshot = try? loadSnapshot(canonicalPath: canonical) else {
             buffer.hasExternalConflict = true
+            buffer.readOnlyReason = Self.removedReadOnlyReason
             if !buffer.isDirty {
                 buffer.isReadOnly = true
-                buffer.readOnlyReason = "File was removed or cannot be read from disk."
             }
             buffers[canonical] = buffer
             return
@@ -212,6 +222,9 @@ final class SharedDocumentStore {
 
         if buffer.isDirty {
             buffer.hasExternalConflict = true
+            if buffer.readOnlyReason == Self.removedReadOnlyReason {
+                buffer.readOnlyReason = nil
+            }
         } else {
             buffer.text = snapshot.text
             buffer.savedSnapshot = snapshot.text

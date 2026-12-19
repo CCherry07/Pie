@@ -55,6 +55,7 @@ struct Stage2CoreTest {
         testNotificationPolicyAndAttention()
         await testSystemNotificationServiceNoBundle()
         testMarkdownFileLinkPreprocessor()
+        testDraftStorePreservingAttachments()
 
         if failures > 0 {
             print("FAILED: \(failures) failure(s) out of \(assertions) assertion(s)")
@@ -474,6 +475,27 @@ struct Stage2CoreTest {
         expect(workspace.openTabs.contains(fileA), "closeOthers retains target fileA")
         expect(!workspace.openTabs.contains(fileB), "closeOthers removes fileB")
         expectEqual(workspace.activeTab, fileA, "closeOthers activates target fileA")
+
+        // switchDiffTabSource replaces in place preserving tab index
+        let diffWT = InspectorTab.diff(path: "Sources/Foo.swift", source: .workingTree)
+        let diffStaged = InspectorTab.diff(path: "Sources/Foo.swift", source: .staged)
+        let diffSession = InspectorTab.diff(path: "Sources/Foo.swift", source: .sessionWrite)
+        workspace.open(diffWT)
+        workspace.open(fileB)
+        let indexBeforeSwitch = workspace.openTabs.firstIndex(of: diffWT)
+        workspace.switchDiffTabSource(path: "Sources/Foo.swift", from: .workingTree, to: .staged)
+        expectEqual(workspace.openTabs.firstIndex(of: diffStaged), indexBeforeSwitch, "switchDiffTabSource replaces diff tab in place at original index")
+        expect(!workspace.openTabs.contains(diffWT), "switchDiffTabSource removes old diff source tab")
+        expectEqual(workspace.activeTab, diffStaged, "switchDiffTabSource activates new diff source tab")
+
+        // switchDiffTabSource deduplicates cleanly when target source is already open
+        workspace.open(diffSession)
+        let countBeforeDedup = workspace.openTabs.count
+        workspace.switchDiffTabSource(path: "Sources/Foo.swift", from: .sessionWrite, to: .staged)
+        expectEqual(workspace.openTabs.count, countBeforeDedup - 1, "switchDiffTabSource deduplicates when target source tab is already open")
+        expect(!workspace.openTabs.contains(diffSession), "switchDiffTabSource removes duplicate source tab")
+        expectEqual(workspace.activeTab, diffStaged, "switchDiffTabSource focuses existing target source tab")
+        expectEqual(workspace.openTabs.filter { $0 == diffStaged }.count, 1, "Target diff source tab appears exactly once")
     }
 
     // 7. SharedDocumentStore
@@ -584,6 +606,36 @@ struct Stage2CoreTest {
             expect(store.buffer(for: fileURL.path) != nil, "Dirty buffer survives release before explicit discard")
             store.discardEdits(path: fileURL.path)
             expect(store.buffer(for: fileURL.path) == nil, "discardEdits immediately evicts unreferenced dirty buffer")
+
+            // keepLocalEdits updates savedSnapshot to new disk text so undoing back to old text remains isDirty == true
+            try Data("A\n".utf8).write(to: fileURL)
+            _ = try store.open(path: fileURL.path, referrerKey: "session:5")
+            store.updateText(path: fileURL.path, text: "B\n")
+            try Data("C\n".utf8).write(to: fileURL)
+            store.checkExternalChange(path: fileURL.path)
+            expectEqual(store.buffer(for: fileURL.path)?.hasExternalConflict, true, "External change to C flags conflict")
+            store.keepLocalEdits(path: fileURL.path)
+            expectEqual(store.buffer(for: fileURL.path)?.hasExternalConflict, false, "keepLocalEdits clears conflict")
+            expectEqual(store.buffer(for: fileURL.path)?.savedSnapshot, "C\n", "keepLocalEdits updates savedSnapshot to disk text C")
+            expectEqual(store.buffer(for: fileURL.path)?.isDirty, true, "Local edits B remain dirty against disk C")
+            store.updateText(path: fileURL.path, text: "A\n")
+            expectEqual(store.buffer(for: fileURL.path)?.isDirty, true, "Undoing back to pre-conflict text A still reports isDirty == true against disk C")
+            store.updateText(path: fileURL.path, text: "C\n")
+            expectEqual(store.buffer(for: fileURL.path)?.isDirty, false, "Editing to match disk text C clears isDirty")
+
+            // Dirty file deleted on disk sets removedReadOnlyReason while remaining editable, and save recreates it cleanly
+            store.updateText(path: fileURL.path, text: "recreated\n")
+            try FileManager.default.removeItem(at: fileURL)
+            store.checkExternalChange(path: fileURL.path)
+            expectEqual(store.buffer(for: fileURL.path)?.hasExternalConflict, true, "Deleted dirty buffer flags conflict")
+            expectEqual(store.buffer(for: fileURL.path)?.isReadOnly, false, "Deleted dirty buffer stays editable so user can save")
+            expectEqual(store.buffer(for: fileURL.path)?.readOnlyReason, SharedDocumentStore.removedReadOnlyReason, "Deleted dirty buffer records removedReadOnlyReason")
+            try store.save(path: fileURL.path)
+            expectEqual(store.buffer(for: fileURL.path)?.isDirty, false, "Saving deleted dirty buffer clears isDirty")
+            expectEqual(store.buffer(for: fileURL.path)?.hasExternalConflict, false, "Saving deleted dirty buffer clears conflict")
+            expectEqual(store.buffer(for: fileURL.path)?.readOnlyReason, nil, "Saving deleted dirty buffer clears removedReadOnlyReason")
+            expectEqual(try String(contentsOf: fileURL, encoding: .utf8), "recreated\n", "Saving deleted dirty buffer recreates file on disk")
+            store.release(path: fileURL.path, referrerKey: "session:5")
         } catch {
             expect(false, "Unexpected SharedDocumentStore error: \(error)")
         }
@@ -800,5 +852,45 @@ struct Stage2CoreTest {
         expect(!largeOutput.contains("picode://file?path=Sources/TildeIgnored.swift"), "100KB output must not link paths inside tilde fences")
         expect(!largeOutput.contains("picode://file?path=Sources/TrailingIgnored.swift"), "100KB output must not link paths inside unclosed trailing fence")
         expect(largeOutput.contains("[Foo](https://example.com)"), "100KB output must preserve existing Markdown links")
+    }
+
+    // 11. DraftStore.setTextPreservingAttachments
+    @MainActor private static func testDraftStorePreservingAttachments() {
+        guard let dir = try? makeTempDir() else {
+            expect(false, "Failed to create temp directory for DraftStore test")
+            return
+        }
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = DraftStore(fileURL: dir.appendingPathComponent("drafts.json"))
+        let key = "session:/repo/test.jsonl"
+        let attachment = Attachment(
+            kind: .image,
+            fileName: "screenshot.png",
+            mimeType: "image/png",
+            byteSize: 4,
+            imageData: "iVBORw=="
+        )
+
+        store.setText("initial draft", for: key, attachments: [attachment])
+        expectEqual(store.draft(for: key)?.attachmentNames, ["screenshot.png"], "Initial draft stores attachmentNames")
+
+        // Updating text with non-empty content preserves attachmentNames
+        store.setTextPreservingAttachments("initial draft\n\nreview comment", for: key)
+        expectEqual(store.draft(for: key)?.text, "initial draft\n\nreview comment", "setTextPreservingAttachments updates text")
+        expectEqual(store.draft(for: key)?.attachmentNames, ["screenshot.png"], "setTextPreservingAttachments preserves attachmentNames on non-empty text")
+
+        // Updating text to empty/whitespace preserves draft when attachmentNames is non-empty
+        store.setTextPreservingAttachments("   \n", for: key)
+        expect(store.draft(for: key) != nil, "Draft stays present when text is empty but attachmentNames exist")
+        expectEqual(store.draft(for: key)?.attachmentNames, ["screenshot.png"], "setTextPreservingAttachments preserves attachmentNames on empty text")
+
+        // Clearing attachments and setting empty text deletes the draft
+        let noAttachKey = "session:/repo/no-attach.jsonl"
+        store.setTextPreservingAttachments("review only", for: noAttachKey)
+        expectEqual(store.draft(for: noAttachKey)?.text, "review only", "Draft created for text without attachments")
+        expectEqual(store.draft(for: noAttachKey)?.attachmentNames, [], "New draft has empty attachmentNames")
+        store.setTextPreservingAttachments("  \t\n ", for: noAttachKey)
+        expect(store.draft(for: noAttachKey) == nil, "Draft is deleted only when both trimmed text and attachmentNames are empty")
     }
 }

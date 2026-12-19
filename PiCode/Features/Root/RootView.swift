@@ -213,16 +213,16 @@ struct RootView: View {
             "Unsaved changes",
             isPresented: Binding(
                 get: { state.pendingDirtyClose != nil },
-                set: { if !$0 { state.cancelDirtyClose() } }
+                set: { if !$0 { state.handleDirtyCloseAlertDismissed() } }
             ),
             presenting: state.pendingDirtyClose
-        ) { _ in
+        ) { pending in
             Button("Save") {
-                state.confirmDirtyCloseSave()
+                state.confirmDirtyCloseSave(pending)
             }
             .keyboardShortcut(.defaultAction)
             Button("Discard Changes", role: .destructive) {
-                state.confirmDirtyCloseDiscard()
+                state.confirmDirtyCloseDiscard(pending)
             }
             Button("Cancel", role: .cancel) {
                 state.cancelDirtyClose()

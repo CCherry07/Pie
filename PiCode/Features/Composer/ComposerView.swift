@@ -467,7 +467,7 @@ struct ComposerView: View {
             // one action — choose how, then do it — so they sit apart from the
             // attachment controls and with a clear gap between them.
             HStack(spacing: 12) {
-                if let contextPercent = controller.contextUsagePercent {
+                if let contextPercent = controller.contextUsagePercent, contextPercent.isFinite {
                     contextUsageChip(percent: contextPercent)
                 }
                 modelThinkingMenu
@@ -483,38 +483,40 @@ struct ComposerView: View {
 
     @ViewBuilder
     private func contextUsageChip(percent: Double) -> some View {
-        let clamped = min(max(percent, 0), 100)
-        let rounded = Int(clamped.rounded())
-        let progress = clamped / 100
-        let isWarning = clamped >= 80
-        let tint: Color = isWarning ? .orange : .secondary
+        if percent.isFinite {
+            let clamped = min(max(percent, 0), 100)
+            let rounded = Int(clamped.rounded())
+            let progress = clamped / 100
+            let isWarning = clamped >= 80
+            let tint: Color = isWarning ? .orange : .secondary
 
-        Button {
-            onOpenContext?()
-        } label: {
-            HStack(spacing: 5) {
-                ZStack {
-                    Circle()
-                        .stroke(tint.opacity(0.22), lineWidth: 1.75)
-                    Circle()
-                        .trim(from: 0, to: progress)
-                        .stroke(tint, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
+            Button {
+                onOpenContext?()
+            } label: {
+                HStack(spacing: 5) {
+                    ZStack {
+                        Circle()
+                            .stroke(tint.opacity(0.22), lineWidth: 1.75)
+                        Circle()
+                            .trim(from: 0, to: progress)
+                            .stroke(tint, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 12, height: 12)
+
+                    Text("ctx \(rounded)%")
+                        .font(.system(size: 12, weight: .regular).monospacedDigit())
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
                 }
-                .frame(width: 12, height: 12)
-
-                Text("ctx \(rounded)%")
-                    .font(.system(size: 12, weight: .regular).monospacedDigit())
-                    .foregroundStyle(tint)
-                    .lineLimit(1)
+                .frame(height: 24)
+                .contentShape(Rectangle())
             }
-            .frame(height: 24)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("Context window usage: \(rounded)%")
+            .accessibilityLabel("Context window usage: \(rounded)%")
         }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help("Context window usage: \(rounded)%")
-        .accessibilityLabel("Context window usage: \(rounded)%")
     }
 
     /// Asks the focused composer to start macOS Dictation, the same action

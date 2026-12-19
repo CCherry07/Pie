@@ -60,7 +60,7 @@ struct CodeEditorTabView: View {
                 .fill(AppTheme.cardStroke)
                 .frame(height: 1)
 
-            if let buffer, buffer.hasExternalConflict {
+            if let buffer, Self.shouldShowExternalConflictBanner(for: buffer) {
                 externalConflictBanner(buffer: buffer)
                 Rectangle()
                     .fill(AppTheme.cardStroke)
@@ -201,17 +201,18 @@ struct CodeEditorTabView: View {
     // MARK: - Banners
 
     private func externalConflictBanner(buffer: DocumentBuffer) -> some View {
-        ViewThatFits(in: .horizontal) {
+        let isRemoved = buffer.isDirty && buffer.readOnlyReason == Self.removedReadOnlyReason
+        return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                conflictLabel
+                conflictLabel(isRemoved: isRemoved)
                 Spacer(minLength: 4)
-                conflictActions(buffer: buffer)
+                conflictActions(buffer: buffer, isRemoved: isRemoved)
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                conflictLabel
+                conflictLabel(isRemoved: isRemoved)
                 HStack(spacing: 8) {
-                    conflictActions(buffer: buffer)
+                    conflictActions(buffer: buffer, isRemoved: isRemoved)
                     Spacer(minLength: 0)
                 }
             }
@@ -221,33 +222,51 @@ struct CodeEditorTabView: View {
         .background(Color.orange.opacity(0.10))
     }
 
-    private var conflictLabel: some View {
+    private func conflictLabel(isRemoved: Bool) -> some View {
         HStack(spacing: 6) {
             HugeIcon(name: "alert-01", size: 12)
                 .foregroundStyle(.orange)
-            Text("This file changed on disk")
+            Text(isRemoved ? LocalizedStringKey("This file was removed on disk") : LocalizedStringKey("This file changed on disk"))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
         }
     }
 
-    private func conflictActions(buffer: DocumentBuffer) -> some View {
+    private func conflictActions(buffer: DocumentBuffer, isRemoved: Bool) -> some View {
         HStack(spacing: 6) {
-            Button("Reload from disk") {
-                reloadFromDisk()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
+            if isRemoved {
+                if !buffer.isReadOnly {
+                    Button("Save") {
+                        saveDocument()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
 
-            if buffer.isDirty && !buffer.isReadOnly {
-                Button("Keep my edits") {
-                    state.sharedDocuments.keepLocalEdits(path: canonicalPath)
+                    Button("Keep my edits") {
+                        state.sharedDocuments.keepLocalEdits(path: canonicalPath)
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.mini)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.borderless)
+            } else {
+                Button("Reload from disk") {
+                    reloadFromDisk()
+                }
+                .buttonStyle(.bordered)
                 .controlSize(.mini)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+
+                if buffer.isDirty && !buffer.isReadOnly {
+                    Button("Keep my edits") {
+                        state.sharedDocuments.keepLocalEdits(path: canonicalPath)
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.mini)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -462,7 +481,15 @@ struct CodeEditorTabView: View {
 
     // MARK: - Read-only classification
 
-    private static let removedReadOnlyReason = "File was removed or cannot be read from disk."
+    private static let removedReadOnlyReason = SharedDocumentStore.removedReadOnlyReason
+
+    private static func shouldShowExternalConflictBanner(for buffer: DocumentBuffer) -> Bool {
+        guard buffer.hasExternalConflict else { return false }
+        if !buffer.isDirty && buffer.readOnlyReason == removedReadOnlyReason {
+            return false
+        }
+        return true
+    }
 
     private static let degradedReadOnlyReasons: Set<String> = [
         "File is too large to edit in the inspector.",

@@ -324,7 +324,6 @@ struct QuietStepContent: View {
                 // A note Pi wrote between two calls. It is prose, so it renders as
                 // prose; the fold is what hid it, not a different kind of row.
                 MarkdownView(text: item.text, isStreaming: item.isStreaming)
-                    .textSelection(.enabled)
             } else {
                 ToolCallContent(item: item, controller: controller)
             }
