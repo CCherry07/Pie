@@ -285,10 +285,12 @@ struct ConversationView: View {
                             .font(.callout)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            // A solid fill, not a material: a live blur re-renders
-                            // whatever scrolls under it on every frame.
-                            .background(AppTheme.composerFill, in: Capsule())
-                            .overlay(Capsule().stroke(AppTheme.cardStroke))
+                            .piGlassSurface(
+                                in: Capsule(),
+                                interactive: true,
+                                fallbackFill: AppTheme.composerFill,
+                                fallbackStroke: AppTheme.cardStroke
+                            )
                     }
                     .buttonStyle(.plain)
                     .padding(.bottom, bottomInset)

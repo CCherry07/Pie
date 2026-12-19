@@ -40,10 +40,10 @@ enum ComposerMetrics {
     static let editorControlGap: CGFloat = 7
     static let attachmentGap: CGFloat = 8
 
-    /// The context strip the box sits on: how much of it shows above the box,
-    /// and how far the box overlaps it so the strip reads as tucked behind.
+    /// Vertical gap between the detached glass tray above the composer and
+    /// `composerBox`, plus the horizontal inset of the tray relative to the box.
     static let contextStripHeight: CGFloat = 36
-    static let contextStripOverlap: CGFloat = 18
+    static let traySpacing: CGFloat = 6
     static let contextStripInset: CGFloat = 14
 
     /// What one control row takes. Not a guess: the harness measures the drawn
@@ -96,6 +96,7 @@ struct ComposerView: View {
     @State private var previewingSnippetID: UUID?
     @State private var pasteImageCounter = 0
     @State private var pasteSnippetCounter = 0
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private struct DismissedTriggerSignature: Equatable {
         var text: String
@@ -120,29 +121,27 @@ struct ComposerView: View {
                 BannerView(level: .warning, title: "Attachment not added", verbatimMessage: attachmentError, onDismiss: { self.attachmentError = nil })
             }
 
-            VStack(spacing: 0) {
-                if isTucked {
-                    VStack(alignment: .leading, spacing: 0) {
-                        if let tray {
-                            tray.environment(\.isInComposerTray, true)
+            GlassEffectContainer(spacing: 8) {
+                VStack(spacing: ComposerMetrics.traySpacing) {
+                    if isTucked {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if let tray {
+                                tray.environment(\.isInComposerTray, true)
+                            }
+                            if controller.items.isEmpty {
+                                ComposerContextStrip(state: state, controller: controller)
+                            }
                         }
-                        if controller.items.isEmpty {
-                            ComposerContextStrip(state: state, controller: controller)
-                        }
-                    }
-                        .padding(.bottom, ComposerMetrics.contextStripOverlap)
-                        .background(
-                            UnevenRoundedRectangle(
-                                topLeadingRadius: 16,
-                                topTrailingRadius: 16,
-                                style: .continuous
-                            )
-                            .fill(AppTheme.composerContextFill)
+                        .piGlassSurface(
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous),
+                            interactive: false,
+                            fallbackFill: AppTheme.composerContextFill,
+                            fallbackStroke: AppTheme.cardStroke
                         )
                         .padding(.horizontal, ComposerMetrics.contextStripInset)
+                    }
+                    composerBox
                 }
-                composerBox
-                    .padding(.top, isTucked ? -ComposerMetrics.contextStripOverlap : 0)
             }
         }
         .onAppear {
@@ -252,30 +251,7 @@ struct ComposerView: View {
         .padding(.horizontal, ComposerMetrics.boxHorizontalPadding)
         .padding(.top, ComposerMetrics.boxTopPadding)
         .padding(.bottom, ComposerMetrics.boxBottomPadding)
-        .background(AppTheme.composerFill, in: RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous))
-        .overlay {
-            if !isDropTargeted {
-                RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            stops: [
-                                .init(color: AppTheme.composerTopHighlight, location: 0),
-                                .init(color: AppTheme.composerTopHighlight.opacity(0.35), location: 0.12),
-                                .init(color: .clear, location: 0.32)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 1
-                    )
-                    .allowsHitTesting(false)
-            }
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous)
-                .stroke(isDropTargeted ? Color.accentColor : AppTheme.composerStroke, lineWidth: isDropTargeted ? 2 : 1)
-        )
-        .shadow(color: AppTheme.composerShadow, radius: 10, y: 4)
+        .modifier(ComposerGlassBoxChrome(isDropTargeted: isDropTargeted, reduceTransparency: reduceTransparency))
         .dropDestination(for: URL.self) { urls, _ in
             addAttachments(urls)
             return true
@@ -956,6 +932,7 @@ struct ComposerSuggestionList: View {
     var suggestions: [ComposerSuggestion]
     var selectedIndex: Int
     var drawsShadow: Bool = true
+    var drawsBackground: Bool = true
     var onSelect: (ComposerSuggestion) -> Void
     var onHover: (Int) -> Void
 
@@ -999,9 +976,64 @@ struct ComposerSuggestionList: View {
             }
         }
         .padding(.vertical, 4)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(.separator))
+        .background {
+            if drawsBackground {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(AppTheme.elevated)
+            }
+        }
+        .overlay {
+            if drawsBackground {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(AppTheme.cardStroke, lineWidth: 1)
+            }
+        }
         .shadow(color: drawsShadow ? .black.opacity(0.12) : .clear, radius: drawsShadow ? 10 : 0, y: drawsShadow ? 3 : 0)
+    }
+}
+
+/// Applies macOS 27 interactive Liquid Glass to `composerBox` while falling back
+/// to the high-contrast solid composer tokens when Reduce Transparency is on.
+private struct ComposerGlassBoxChrome: ViewModifier {
+    var isDropTargeted: Bool
+    var reduceTransparency: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous)
+        if reduceTransparency {
+            content
+                .background(AppTheme.composerFill, in: RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous))
+                .overlay {
+                    if !isDropTargeted {
+                        shape
+                            .strokeBorder(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: AppTheme.composerTopHighlight, location: 0),
+                                        .init(color: AppTheme.composerTopHighlight.opacity(0.35), location: 0.12),
+                                        .init(color: .clear, location: 0.32)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 1
+                            )
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay(
+                    shape.stroke(isDropTargeted ? Color.accentColor : AppTheme.composerStroke, lineWidth: isDropTargeted ? 2 : 1)
+                )
+                .shadow(color: AppTheme.composerShadow, radius: 10, y: 4)
+        } else {
+            content
+                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous))
+                .overlay {
+                    if isDropTargeted {
+                        shape.stroke(Color.accentColor, lineWidth: 2)
+                    }
+                }
+        }
     }
 }
 

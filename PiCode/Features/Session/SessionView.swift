@@ -60,6 +60,7 @@ struct SessionView: View {
     /// scrolled-away rows in the colour they were already drawn on.
     private var backdrop: Color { AppTheme.background }
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         let _ = locale
@@ -175,11 +176,16 @@ struct SessionView: View {
     /// rows are in, so it is exactly as wide as the text it floats over instead
     /// of as wide as the pane.
     private var composerFade: some View {
-        LinearGradient(colors: [backdrop.opacity(0), backdrop],
-                       startPoint: .top, endPoint: .bottom)
-            .frame(height: composerHeight + 28)
-            .opacity(isShowingLanding ? 0 : 1)
-            .allowsHitTesting(false)
+        let bottomOpacity: Double = reduceTransparency ? 1.0 : 0.65
+        let fadeHeight: CGFloat = reduceTransparency ? (composerHeight + 28) : min(max(composerHeight, 48), 96)
+        return LinearGradient(
+            colors: [backdrop.opacity(0), backdrop.opacity(bottomOpacity)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .frame(height: fadeHeight)
+        .opacity(isShowingLanding ? 0 : 1)
+        .allowsHitTesting(false)
     }
 
     /// The widgets an extension set. Both placements are drawn above the box:

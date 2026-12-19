@@ -118,16 +118,16 @@ struct DiffReviewView: View {
                     anchoredComments: partition.anchored
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .background(AppTheme.background)
-            .overlay(alignment: .bottom) {
-                if !controller.diffComments.isEmpty {
-                    commentPoolBar
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 12)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                .safeAreaBar(edge: .bottom, spacing: 0) {
+                    if !controller.diffComments.isEmpty {
+                        commentPoolBar
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
             }
+            .background(AppTheme.background)
             .animation(.easeInOut(duration: 0.16), value: controller.diffComments.count)
         }
         .task(id: reloadToken) {
@@ -346,7 +346,6 @@ struct DiffReviewView: View {
         availableWidth: CGFloat,
         anchoredComments: [DiffReviewComment]
     ) -> some View {
-        let contentBottomPadding: CGFloat = controller.diffComments.isEmpty ? 12 : 68
         let viewportWidth = max(0, availableWidth)
 
         return ScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
@@ -376,9 +375,10 @@ struct DiffReviewView: View {
                     }
                 }
             }
-            .padding(.bottom, contentBottomPadding)
+            .padding(.bottom, 12)
             .frame(minWidth: viewportWidth, alignment: .leading)
         }
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
     }
 
     // MARK: - Split layout
@@ -389,7 +389,6 @@ struct DiffReviewView: View {
     ) -> some View {
         let viewportWidth = max(0, availableWidth)
         let columnWidth = max(0, (viewportWidth - 1) / 2)
-        let contentBottomPadding: CGFloat = controller.diffComments.isEmpty ? 12 : 68
 
         return ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -446,9 +445,10 @@ struct DiffReviewView: View {
                     }
                 }
             }
-            .padding(.bottom, contentBottomPadding)
+            .padding(.bottom, 12)
             .frame(width: viewportWidth, alignment: .leading)
         }
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
     }
 
     private func splitBannerRow(line: GitDiffLine, width: CGFloat) -> some View {
@@ -577,15 +577,13 @@ struct DiffReviewView: View {
         .padding(.leading, 14)
         .padding(.trailing, 8)
         .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(AppTheme.elevated)
+        .piGlassSurface(
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous),
+            interactive: true,
+            fallbackFill: AppTheme.elevated,
+            fallbackStroke: AppTheme.cardStroke,
+            fallbackShadow: AppTheme.composerShadow
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(AppTheme.cardStroke, lineWidth: 1)
-        )
-        .shadow(color: AppTheme.composerShadow, radius: 10, y: 4)
     }
 
     private func commentPoolCountLabel(_ count: Int) -> some View {

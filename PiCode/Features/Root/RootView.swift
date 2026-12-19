@@ -441,8 +441,12 @@ struct RootView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().stroke(.separator))
+            .piGlassSurface(
+                in: Capsule(),
+                interactive: state.toastAction != nil,
+                fallbackFill: AppTheme.elevated,
+                fallbackStroke: AppTheme.cardStroke
+            )
             .padding(.bottom, 18)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }

@@ -637,6 +637,19 @@ final class ComposerTests: XCTestCase {
         XCTAssertEqual(fileAttachment.promptSnippet, "@/repo/README.md\n```\nhello\n```")
     }
 
+    func testCompletionPanelGlassModeFollowsReduceTransparency() {
+        XCTAssertTrue(ComposerCompletionPanelController.usesGlassEffect(reduceTransparency: false))
+        XCTAssertFalse(ComposerCompletionPanelController.usesGlassEffect(reduceTransparency: true))
+        XCTAssertEqual(
+            ComposerCompletionPanelController.backdropKind(reduceTransparency: false),
+            .glass
+        )
+        XCTAssertEqual(
+            ComposerCompletionPanelController.backdropKind(reduceTransparency: true),
+            .solidFallback
+        )
+    }
+
     // MARK: - Helpers
 
     private final class KeyTestWindow: NSWindow {

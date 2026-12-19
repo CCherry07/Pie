@@ -8,16 +8,33 @@
 //  always return `false` ensures hovering, scrolling, and clicking rows never
 //  steal focus or dismiss active input context from STTextView.
 //
+//  On macOS 27, the panel wraps its hosting view inside AppKit `NSGlassEffectView`
+//  (single-layer Liquid Glass) and switches dynamically to a solid high-contrast
+//  fallback when System Settings → Reduce Transparency is enabled.
+//
 
 import AppKit
 import SwiftUI
 
 @MainActor
 final class ComposerCompletionPanelController {
+    enum BackdropKind: Equatable, Sendable {
+        case glass
+        case solidFallback
+    }
+
     nonisolated static let caretGap: CGFloat = 6
     static let preferredWidth: CGFloat = 380
     static let maxHeight: CGFloat = 280
-    private static let cornerRadius: CGFloat = 9
+    private static let cornerRadius: CGFloat = 12
+
+    nonisolated static func usesGlassEffect(reduceTransparency: Bool) -> Bool {
+        !reduceTransparency
+    }
+
+    nonisolated static func backdropKind(reduceTransparency: Bool) -> BackdropKind {
+        usesGlassEffect(reduceTransparency: reduceTransparency) ? .glass : .solidFallback
+    }
 
     /// Called when the panel hides itself outside an explicit `hide()` call
     /// (e.g., parent window resigns key, resizes, closes, or is not key).
@@ -29,22 +46,42 @@ final class ComposerCompletionPanelController {
 
     private var isPresented = false
     private var panel: NonKeyCompletionPanel?
+    private var glassView: NSGlassEffectView?
     private var hostingView: NSHostingView<ComposerCompletionPanelContent>?
     private var measureView: NSHostingView<ComposerSuggestionList>?
+    private var appliedBackdropKind: BackdropKind?
     private weak var observedWindow: NSWindow?
     nonisolated(unsafe) private var windowObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var accessibilityObserver: NSObjectProtocol?
 
     private var lastCaretScreenRect: NSRect = .zero
     private var lastWindowFrame: NSRect = .zero
     private var lastPanelSize: CGSize = .zero
+    private var lastSuggestions: [ComposerSuggestion] = []
+    private var lastSelectedIndex = 0
+    private var lastOnSelect: ((ComposerSuggestion) -> Void)?
+    private var lastOnHover: ((Int) -> Void)?
 
-    init() {}
+    init() {
+        accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleAccessibilityOptionsDidChange()
+            }
+        }
+    }
 
     deinit {
         for observer in windowObservers {
             NotificationCenter.default.removeObserver(observer)
         }
         windowObservers.removeAll()
+        if let accessibilityObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)
+        }
     }
 
     /// Computes the panel screen frame relative to the caret, flipping below the
@@ -126,7 +163,10 @@ final class ComposerCompletionPanelController {
             return
         }
 
-        let panel = ensurePanel()
+        let backdrop = Self.backdropKind(
+            reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        )
+        let panel = ensurePanel(backdrop: backdrop)
         panel.appearance = parentWindow.effectiveAppearance
         attachObserversIfNeeded(to: parentWindow)
 
@@ -147,6 +187,7 @@ final class ComposerCompletionPanelController {
             width: targetWidth,
             height: targetHeight,
             shouldScroll: shouldScroll,
+            drawsBackground: backdrop == .solidFallback,
             onSelect: onSelect,
             onHover: onHover
         )
@@ -155,7 +196,14 @@ final class ComposerCompletionPanelController {
             hostingView.rootView = content
             hostingView.frame = NSRect(origin: .zero, size: panelSize)
         }
+        if let glassView {
+            glassView.frame = NSRect(origin: .zero, size: panelSize)
+        }
 
+        lastSuggestions = suggestions
+        lastSelectedIndex = selectedIndex
+        lastOnSelect = onSelect
+        lastOnHover = onHover
         lastCaretScreenRect = caretScreenRect
         lastWindowFrame = parentWindow.frame
         let previousSize = lastPanelSize
@@ -188,9 +236,28 @@ final class ComposerCompletionPanelController {
         clearContentViews()
         lastCaretScreenRect = .zero
         lastPanelSize = .zero
+        lastSuggestions = []
+        lastOnSelect = nil
+        lastOnHover = nil
         if notify && wasVisible {
             onDidHide?()
         }
+    }
+
+    private func handleAccessibilityOptionsDidChange() {
+        guard isPresented,
+              let window = observedWindow,
+              let onSelect = lastOnSelect,
+              let onHover = lastOnHover,
+              !lastSuggestions.isEmpty else { return }
+        update(
+            suggestions: lastSuggestions,
+            selectedIndex: lastSelectedIndex,
+            caretScreenRect: lastCaretScreenRect,
+            parentWindow: window,
+            onSelect: onSelect,
+            onHover: onHover
+        )
     }
 
     private func clearContentViews() {
@@ -201,6 +268,7 @@ final class ComposerCompletionPanelController {
                 width: Self.preferredWidth,
                 height: 1,
                 shouldScroll: false,
+                drawsBackground: false,
                 onSelect: { _ in },
                 onHover: { _ in }
             )
@@ -210,15 +278,19 @@ final class ComposerCompletionPanelController {
             suggestions: [],
             selectedIndex: 0,
             drawsShadow: false,
+            drawsBackground: false,
             onSelect: { _ in },
             onHover: { _ in }
         )
+        glassView?.contentView = nil
+        glassView = nil
         panel?.contentView = nil
         hostingView = nil
         measureView = nil
+        appliedBackdropKind = nil
     }
 
-    private func ensurePanel() -> NonKeyCompletionPanel {
+    private func ensurePanel(backdrop: BackdropKind) -> NonKeyCompletionPanel {
         let panel: NonKeyCompletionPanel
         if let existing = self.panel {
             panel = existing
@@ -243,23 +315,42 @@ final class ComposerCompletionPanelController {
             panel = created
         }
 
-        if hostingView == nil {
+        if hostingView == nil || appliedBackdropKind != backdrop {
             let emptyContent = ComposerCompletionPanelContent(
                 suggestions: [],
                 selectedIndex: 0,
                 width: Self.preferredWidth,
                 height: 1,
                 shouldScroll: false,
+                drawsBackground: backdrop == .solidFallback,
                 onSelect: { _ in },
                 onHover: { _ in }
             )
-            let hostingView = NSHostingView(rootView: emptyContent)
-            hostingView.wantsLayer = true
-            hostingView.layer?.backgroundColor = NSColor.clear.cgColor
-            hostingView.layer?.cornerRadius = Self.cornerRadius
-            hostingView.layer?.masksToBounds = true
-            panel.contentView = hostingView
-            self.hostingView = hostingView
+            let hosting = hostingView ?? NSHostingView(rootView: emptyContent)
+            hosting.wantsLayer = true
+            hosting.layer?.backgroundColor = NSColor.clear.cgColor
+
+            switch backdrop {
+            case .glass:
+                hosting.layer?.cornerRadius = 0
+                hosting.layer?.masksToBounds = false
+                let glass = NSGlassEffectView()
+                glass.style = .regular
+                glass.cornerRadius = Self.cornerRadius
+                glass.effectIsInteractive = true
+                glass.contentView = hosting
+                panel.contentView = glass
+                self.glassView = glass
+            case .solidFallback:
+                self.glassView?.contentView = nil
+                self.glassView = nil
+                hosting.layer?.cornerRadius = Self.cornerRadius
+                hosting.layer?.masksToBounds = true
+                panel.contentView = hosting
+            }
+            self.hostingView = hosting
+            self.appliedBackdropKind = backdrop
+            panel.invalidateShadow()
         }
         return panel
     }
@@ -274,6 +365,7 @@ final class ComposerCompletionPanelController {
             suggestions: suggestions,
             selectedIndex: selectedIndex,
             drawsShadow: false,
+            drawsBackground: false,
             onSelect: { _ in },
             onHover: { _ in }
         )
@@ -386,6 +478,7 @@ private struct ComposerCompletionPanelContent: View {
     var width: CGFloat
     var height: CGFloat
     var shouldScroll: Bool
+    var drawsBackground: Bool
     var onSelect: (ComposerSuggestion) -> Void
     var onHover: (Int) -> Void
 
@@ -412,6 +505,7 @@ private struct ComposerCompletionPanelContent: View {
             suggestions: suggestions,
             selectedIndex: selectedIndex,
             drawsShadow: false,
+            drawsBackground: drawsBackground,
             onSelect: onSelect,
             onHover: onHover
         )
