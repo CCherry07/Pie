@@ -159,6 +159,9 @@ struct ComposerView: View {
             text = controller.composerPrefill ?? controller.drafts.text(for: controller.draftKey)
             controller.composerPrefill = nil
         }
+        .onChange(of: controller.composerAttachmentSyncTick) { _, _ in
+            applyInjectedComposerAttachments()
+        }
         .onChange(of: controller.composerInsertion) { _, newValue in
             guard let newValue, !newValue.isEmpty else { return }
             text = text.isEmpty ? newValue : text + " " + newValue
@@ -636,6 +639,21 @@ struct ComposerView: View {
         isCompletionPanelVisible = false
     }
 
+    private func applyInjectedComposerAttachments() {
+        let mutations = controller.consumeComposerAttachmentMutations()
+        guard !mutations.added.isEmpty || !mutations.removedIDs.isEmpty else { return }
+        if !mutations.removedIDs.isEmpty {
+            attachments.removeAll { mutations.removedIDs.contains($0.id) }
+        }
+        for attachment in mutations.added where !attachments.contains(where: { $0.id == attachment.id }) {
+            attachments.append(attachment)
+        }
+        let key = controller.draftKey
+        if loadedDraftKey == key {
+            controller.drafts.setText(text, for: key, attachments: attachments)
+        }
+    }
+
     private func loadDraft() {
         let key = controller.draftKey
         let nextText = controller.drafts.text(for: key)
@@ -653,6 +671,7 @@ struct ComposerView: View {
         previewingSnippetID = nil
         attachmentError = nil
         attachments = []
+        applyInjectedComposerAttachments()
         completionPanel.hide()
         isCompletionPanelVisible = false
 

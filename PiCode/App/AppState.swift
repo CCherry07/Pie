@@ -2959,22 +2959,89 @@ final class AppState {
         }
     }
 
+    func sendBrowserPickedElement(
+        _ element: BrowserPickedElement,
+        tabID: UUID,
+        includeScreenshot: Bool,
+        to target: AnnotationRouteTarget
+    ) async {
+        let markdown = BrowserContextFormatter.formatElement(element)
+        if includeScreenshot {
+            await sendBrowserScreenshot(
+                tabID: tabID,
+                clipRect: element.boundingRect.width > 4 && element.boundingRect.height > 4 ? element.boundingRect : nil,
+                promptBlock: markdown,
+                to: target
+            )
+        } else {
+            await sendBrowserDiagnostics(tabID: tabID, markdown: markdown, to: target)
+        }
+    }
+
+    func addBrowserElementToAnnotations(_ element: BrowserPickedElement, tabID: UUID) {
+        guard let controller = activeController else { return }
+        let source = AnnotationSource.browser(
+            tabID: tabID,
+            url: element.pageURL,
+            title: element.pageTitle.isEmpty ? nil : element.pageTitle,
+            selector: element.selector
+        )
+        let quote = BrowserContextFormatter.formatElement(element)
+        let summary = element.frameworkHint ?? element.compactLabel
+        controller.addAnnotation(
+            source: source,
+            linePreview: summary,
+            quote: quote,
+            body: summary
+        )
+        showToast(L10n.string("Added browser element to annotations"))
+    }
+
     private func attachBrowserPayload(
         attachment: Attachment?,
         promptBlock: String?,
         to target: AnnotationRouteTarget
     ) async {
-        // Task 6 wires programmatic Attachment injection into PiSessionController/ComposerView;
-        // until then, keep the clipboard and optional markdown text path functional.
-        if let attachment, let b64 = attachment.imageData, let data = Data(base64Encoded: b64) {
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setData(data, forType: .png)
+        let targetController: PiSessionController?
+        switch target {
+        case .main:
+            targetController = activeController
+        case .sidecar:
+            openSidecar(focusComposer: true)
+            targetController = await ensureSidecarController()
         }
+        guard let targetController else { return }
+
+        var undoAttachment: (() -> Void)?
+        if let attachment {
+            undoAttachment = targetController.injectComposerAttachment(attachment)
+        }
+        var undoText: (() -> Void)?
         if let promptBlock, !promptBlock.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            await sendBrowserDiagnostics(tabID: UUID(), markdown: promptBlock, to: target)
-        } else {
-            showToast(L10n.string("Copied screenshot PNG"))
+            undoText = targetController.appendBlockToComposerDraft(promptBlock)
+        }
+
+        switch target {
+        case .main:
+            run(.focusComposer)
+            showToast(
+                L10n.string("Attached browser capture to main composer"),
+                actionTitle: L10n.string("Undo"),
+                duration: 4.5
+            ) {
+                undoAttachment?()
+                undoText?()
+            }
+        case .sidecar:
+            sidecarComposerFocusTick += 1
+            showToast(
+                L10n.string("Attached browser capture to Sidecar"),
+                actionTitle: L10n.string("Undo"),
+                duration: 4.5
+            ) {
+                undoAttachment?()
+                undoText?()
+            }
         }
     }
 

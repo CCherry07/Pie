@@ -492,15 +492,14 @@ struct BrowserTabView: View {
         .background(AppTheme.background)
     }
 
-    // Populated in Task 6 with BrowserDiagnosticsDrawer & BrowserElementPickerBar.
     @ViewBuilder
     private var diagnosticsDrawerSlot: some View {
-        EmptyView()
+        BrowserDiagnosticsDrawer(tab: tab, state: state)
     }
 
     @ViewBuilder
     private func elementPickerBarSlot(_ element: BrowserPickedElement) -> some View {
-        EmptyView()
+        BrowserElementPickerBar(element: element, tab: tab, state: state)
     }
 
     private func computedZoom(for availableWidth: CGFloat) -> CGFloat {

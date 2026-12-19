@@ -250,6 +250,33 @@ final class PiSessionController {
 
     private var lastConsumedAnnotationsSnapshot: ConsumedAnnotationsSnapshot?
     private(set) var composerSyncTick = 0
+    /// Programmatically injected composer attachments (e.g. browser screenshots)
+    /// drained by `ComposerView` when `composerAttachmentSyncTick` advances.
+    private var pendingInjectedAttachments: [Attachment] = []
+    private var pendingRemovedAttachmentIDs: Set<UUID> = []
+    private(set) var composerAttachmentSyncTick = 0
+
+    @discardableResult
+    func injectComposerAttachment(_ attachment: Attachment) -> () -> Void {
+        pendingRemovedAttachmentIDs.remove(attachment.id)
+        pendingInjectedAttachments.append(attachment)
+        composerAttachmentSyncTick += 1
+        let attachmentID = attachment.id
+        return { [weak self] in
+            guard let self else { return }
+            self.pendingInjectedAttachments.removeAll { $0.id == attachmentID }
+            self.pendingRemovedAttachmentIDs.insert(attachmentID)
+            self.composerAttachmentSyncTick += 1
+        }
+    }
+
+    func consumeComposerAttachmentMutations() -> (added: [Attachment], removedIDs: Set<UUID>) {
+        let added = pendingInjectedAttachments
+        let removed = pendingRemovedAttachmentIDs
+        pendingInjectedAttachments.removeAll()
+        pendingRemovedAttachmentIDs.removeAll()
+        return (added, removed)
+    }
 
     var canUndoLastConsumedDiffComments: Bool {
         lastConsumedAnnotationsSnapshot != nil
