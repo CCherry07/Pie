@@ -87,9 +87,15 @@ struct GitStatusService {
 
     // MARK: - Diffs
 
-    func diff(directory: String, path: String, staged: Bool) async -> String {
+    func diff(
+        directory: String,
+        path: String,
+        staged: Bool,
+        ignoreWhitespace: Bool = false
+    ) async -> String {
         var arguments = ["-C", directory, "diff", "--no-color"]
         if staged { arguments.append("--cached") }
+        if ignoreWhitespace { arguments.append("-w") }
         arguments.append(contentsOf: ["--", path])
         let result = await git(arguments)
         if result.exitCode != 0, !result.stderr.isEmpty {
@@ -102,19 +108,99 @@ struct GitStatusService {
         directory: String,
         path: String,
         source: DiffSource,
-        status: GitFileChange.Status
+        status: GitFileChange.Status,
+        ignoreWhitespace: Bool = false
     ) async -> String {
         switch source {
         case .staged:
-            return await diff(directory: directory, path: path, staged: true)
+            return await diff(directory: directory, path: path, staged: true, ignoreWhitespace: ignoreWhitespace)
         case .workingTree:
             if status == .untracked {
                 return untrackedDiff(directory: directory, path: path)
             }
-            return await diff(directory: directory, path: path, staged: false)
+            return await diff(directory: directory, path: path, staged: false, ignoreWhitespace: ignoreWhitespace)
         case .sessionWrite:
             return ""
         }
+    }
+
+    /// Reads the full UTF-8 lines of the new-side file so `DiffReviewView` can
+    /// expand hidden unchanged lines between hunks. Returns `nil` for binary,
+    /// oversized, unreadable, or session-write diffs.
+    func fileLines(directory: String, path: String, source: DiffSource) async -> [String]? {
+        switch source {
+        case .workingTree:
+            let fullPath = path.isAbsolutePath
+                ? path
+                : (directory as NSString).appendingPathComponent(path)
+            let resolvedURL = URL(fileURLWithPath: fullPath).resolvingSymlinksInPath()
+            let values = try? resolvedURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values?.isRegularFile == true,
+                  let size = values?.fileSize, size < maxDiffBytes,
+                  let data = try? Data(contentsOf: resolvedURL),
+                  !data.contains(0),
+                  let text = String(data: data, encoding: .utf8) else {
+                return nil
+            }
+            return Self.splitFileLines(text)
+
+        case .staged:
+            let relative = Self.relativePath(of: path, from: directory)
+            let result = await git(["-C", directory, "show", ":\(relative)"])
+            guard result.exitCode == 0,
+                  result.stdout.utf8.count < maxDiffBytes,
+                  !result.stdout.utf8.contains(0) else {
+                return nil
+            }
+            return Self.splitFileLines(result.stdout)
+
+        case .sessionWrite:
+            return nil
+        }
+    }
+
+    /// Applies a single-hunk unified patch using `git apply`.
+    /// Returns `nil` on success, or git's stderr message on failure.
+    func applyPatch(
+        directory: String,
+        patch: String,
+        cached: Bool,
+        reverse: Bool
+    ) async -> String? {
+        var arguments = ["-C", directory, "apply", "--whitespace=nowarn"]
+        if cached { arguments.append("--cached") }
+        if reverse { arguments.append("-R") }
+        arguments.append("-")
+        let result = await git(arguments, stdinData: Data(patch.utf8))
+        if result.exitCode == 0 {
+            return nil
+        }
+        let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        return message.isEmpty ? L10n.string("git apply failed with exit code \(result.exitCode).") : message
+    }
+
+    private static func splitFileLines(_ text: String) -> [String] {
+        guard !text.isEmpty else { return [] }
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if text.hasSuffix("\n") {
+            lines.removeLast()
+        }
+        return lines
+    }
+
+    private static func relativePath(of path: String, from directory: String) -> String {
+        guard path.isAbsolutePath else { return path }
+        let normalizedDir = directory.hasSuffix("/") ? directory : directory + "/"
+        if path.hasPrefix(normalizedDir) {
+            return String(path.dropFirst(normalizedDir.count))
+        }
+        let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        let resolvedDir = URL(fileURLWithPath: directory).resolvingSymlinksInPath().path
+        let resolvedPrefix = resolvedDir.hasSuffix("/") ? resolvedDir : resolvedDir + "/"
+        if resolvedPath.hasPrefix(resolvedPrefix) {
+            return String(resolvedPath.dropFirst(resolvedPrefix.count))
+        }
+        return path
     }
 
     /// Synthesizes an all-addition unified diff for an untracked UTF-8 text file.
@@ -289,13 +375,14 @@ struct GitStatusService {
 
     // MARK: - Process
 
-    private func git(_ arguments: [String]) async -> PiDiscoveryService.CommandResult {
+    private func git(_ arguments: [String], stdinData: Data? = nil) async -> PiDiscoveryService.CommandResult {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
                 process.executableURL = self.executable
                 process.arguments = arguments
-                process.standardInput = FileHandle.nullDevice
+                let stdinPipe = stdinData != nil ? Pipe() : nil
+                process.standardInput = stdinPipe ?? FileHandle.nullDevice
                 let out = Pipe()
                 let err = Pipe()
                 process.standardOutput = out
@@ -310,6 +397,11 @@ struct GitStatusService {
                         exitCode: -1
                     ))
                     return
+                }
+
+                if let stdinPipe, let stdinData {
+                    try? stdinPipe.fileHandleForWriting.write(contentsOf: stdinData)
+                    try? stdinPipe.fileHandleForWriting.close()
                 }
 
                 let outData = (try? out.fileHandleForReading.readToEnd()) ?? Data()

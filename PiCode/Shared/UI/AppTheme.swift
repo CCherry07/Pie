@@ -106,6 +106,19 @@ enum AppTheme {
             : NSColor(srgbRed: 0.76, green: 0.18, blue: 0.20, alpha: 0.09)
     })
 
+    /// Higher-contrast intra-line word diff fills layered on top of line fills.
+    static let diffAddedWordFill = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.20, green: 0.68, blue: 0.36, alpha: 0.34)
+            : NSColor(srgbRed: 0.13, green: 0.60, blue: 0.28, alpha: 0.25)
+    })
+
+    static let diffRemovedWordFill = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.85, green: 0.28, blue: 0.30, alpha: 0.34)
+            : NSColor(srgbRed: 0.80, green: 0.18, blue: 0.20, alpha: 0.25)
+    })
+
     static let diffAddedAccent = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             ? NSColor(srgbRed: 0.39, green: 0.69, blue: 0.48, alpha: 1)

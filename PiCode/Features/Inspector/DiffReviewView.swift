@@ -2,10 +2,13 @@
 //  DiffReviewView.swift
 //  PiCode
 //
-//  Self-owned Unified / Split diff viewer with source switching, low-saturation
-//  diff highlighting, inline line-level review comments, stale-comment notice,
-//  and a bottom pool bar that inserts formatted comments into the composer
-//  (never auto-sends) with an undoable toast.
+//  Native Unified / Split diff viewer with:
+//  - Syntax highlighting + Myers intra-line word diff fills
+//  - Source switching (Working Tree / Staged / Session Write) & Ignore Whitespace
+//  - Elevated Hunk headers with function context and single-hunk Stage / Unstage / Revert
+//  - Expandable unchanged context lines between and around hunks
+//  - Inline Find (⌘F) & Prev/Next hunk navigation
+//  - Inline line-level review comments, stale-comment notice, and composer pool bar
 //
 
 import SwiftUI
@@ -18,13 +21,32 @@ struct DiffReviewView: View {
     @Binding var wrapsText: Bool
 
     @AppStorage("inspectorDiffLayoutMode") private var layoutModeRaw = DiffLayoutMode.unified.rawValue
+    @AppStorage("inspectorDiffIgnoreWhitespace") private var ignoreWhitespace = false
+    @AppStorage("inspectorDiffShowRawHeaders") private var showRawHeaders = false
 
     @State private var diffText: String?
     @State private var parsedLines: [GitDiffLine] = []
-    @State private var splitRows: [SplitDiffRow] = []
+    @State private var hunks: [DiffHunk] = []
+    @State private var hunksByID: [Int: DiffHunk] = [:]
+    @State private var wordHighlights: [Int: [DiffUTF16Range]] = [:]
+    @State private var sourceFileLines: [String]?
+    @State private var expandedRanges = DiffExpandedRanges()
+    @State private var displayItems: [DiffDisplayItem] = []
+    @State private var splitRows: [EnhancedSplitDiffRow] = []
+
     @State private var loadedSourcePathKey: String?
     @State private var isLoading = true
     @State private var showsStaleComments = false
+
+    @State private var isFindVisible = false
+    @State private var findQuery = ""
+    @State private var currentMatchIndex = 0
+    @State private var currentHunkIndex = 0
+    @State private var scrollTargetID: String?
+
+    @State private var applyingHunkID: Int?
+    @State private var pendingRevertHunk: DiffHunk?
+    @State private var hunkError: String?
 
     @State private var activeComposerAnchor: DiffCommentAnchor?
     @State private var composerDraft = ""
@@ -69,17 +91,48 @@ struct DiffReviewView: View {
         return path
     }
 
+    private var syntaxLanguage: SyntaxLanguage {
+        SyntaxLanguage(path: normalizedPath)
+    }
+
+    private var totalAdditions: Int {
+        parsedLines.reduce(0) { $0 + ($1.kind == .addition ? 1 : 0) }
+    }
+
+    private var totalDeletions: Int {
+        parsedLines.reduce(0) { $0 + ($1.kind == .deletion ? 1 : 0) }
+    }
+
+    private var visibleLines: [GitDiffLine] {
+        displayItems.compactMap { item in
+            guard case .line(let line) = item else { return nil }
+            return line
+        }
+    }
+
+    private var searchMatches: [DiffSearchMatch] {
+        guard isFindVisible, !findQuery.isEmpty else { return [] }
+        return DiffSearchMatcher.matches(query: findQuery, in: displayItems)
+    }
+
+    private var activeSearchMatch: DiffSearchMatch? {
+        let matches = searchMatches
+        guard !matches.isEmpty else { return nil }
+        let safeIndex = min(max(currentMatchIndex, 0), matches.count - 1)
+        return matches[safeIndex]
+    }
+
     private var commentPartition: (anchored: [DiffReviewComment], stale: [DiffReviewComment]) {
         DiffCommentFormatter.partition(
             comments: controller.diffComments,
-            diffLines: parsedLines,
+            diffLines: visibleLines,
             filePath: normalizedPath,
             source: source
         )
     }
 
     private var sourcePathKey: String {
-        "\(ObjectIdentifier(controller))::\(source.rawValue)::\(normalizedPath)"
+        "\(ObjectIdentifier(controller))::\(source.rawValue)::\(normalizedPath)::\(ignoreWhitespace)"
     }
 
     private var reloadToken: String {
@@ -94,16 +147,50 @@ struct DiffReviewView: View {
             let effectiveLayout = effectiveLayoutMode(for: availableWidth)
             let isSplitFallback = layoutMode == .split && availableWidth < AppState.minSplitDiffInspectorWidth
             let partition = commentPartition
+            let matches = searchMatches
+            let activeMatch = activeSearchMatch
 
             VStack(spacing: 0) {
                 headerRow
                 Rectangle()
                     .fill(AppTheme.cardStroke)
                     .frame(height: 1)
-                controlsBar(isSplitFallback: isSplitFallback)
+
+                controlsBar(
+                    isSplitFallback: isSplitFallback,
+                    effectiveLayout: effectiveLayout
+                )
                 Rectangle()
                     .fill(AppTheme.cardStroke)
                     .frame(height: 1)
+
+                if isFindVisible {
+                    DiffFindBarView(
+                        query: $findQuery,
+                        matchCount: matches.count,
+                        currentMatchIndex: min(currentMatchIndex, max(0, matches.count - 1)),
+                        onPrevious: { stepSearchMatch(by: -1, matches: matches, layout: effectiveLayout) },
+                        onNext: { stepSearchMatch(by: 1, matches: matches, layout: effectiveLayout) },
+                        onClose: closeFind
+                    )
+                    Rectangle()
+                        .fill(AppTheme.cardStroke)
+                        .frame(height: 1)
+                }
+
+                if let hunkError {
+                    BannerView(
+                        level: .warning,
+                        title: "Hunk operation failed",
+                        verbatimMessage: hunkError,
+                        onDismiss: { self.hunkError = nil }
+                    )
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    Rectangle()
+                        .fill(AppTheme.cardStroke)
+                        .frame(height: 1)
+                }
 
                 if !partition.stale.isEmpty {
                     staleCommentsBanner(partition.stale)
@@ -115,7 +202,9 @@ struct DiffReviewView: View {
                 contentArea(
                     availableWidth: availableWidth,
                     effectiveLayout: effectiveLayout,
-                    anchoredComments: partition.anchored
+                    anchoredComments: partition.anchored,
+                    matches: matches,
+                    activeMatch: activeMatch
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .safeAreaBar(edge: .bottom, spacing: 0) {
@@ -127,18 +216,47 @@ struct DiffReviewView: View {
                     }
                 }
             }
-            .background(AppTheme.background)
             .animation(.easeInOut(duration: 0.16), value: controller.diffComments.count)
+            .onChange(of: findQuery) { _, _ in
+                currentMatchIndex = 0
+                let updatedMatches = searchMatches
+                if let first = updatedMatches.first {
+                    scrollToLine(first.lineID, layout: effectiveLayout)
+                }
+            }
         }
+        .background(AppTheme.background)
         .task(id: reloadToken) {
             await loadDiff()
         }
         .onChange(of: source) { _, _ in
             dismissInlineEditors()
-            showsStaleComments = false
+            hunkError = nil
         }
         .onChange(of: path) { _, _ in
             dismissInlineEditors()
+            hunkError = nil
+        }
+        .onChange(of: showRawHeaders) { _, _ in
+            rebuildDisplayModel()
+        }
+        .alert(
+            "Revert this hunk?",
+            isPresented: Binding(
+                get: { pendingRevertHunk != nil },
+                set: { presented in if !presented { pendingRevertHunk = nil } }
+            ),
+            presenting: pendingRevertHunk
+        ) { hunk in
+            Button("Revert Hunk", role: .destructive) {
+                pendingRevertHunk = nil
+                Task { await applyHunk(hunk, cached: false, reverse: true) }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingRevertHunk = nil
+            }
+        } message: { _ in
+            Text("This discards the unstaged changes in this hunk on disk and cannot be undone.")
         }
     }
 
@@ -147,6 +265,7 @@ struct DiffReviewView: View {
     private var headerRow: some View {
         HStack(spacing: 8) {
             FileTypeIcon(path: absolutePath, size: 14)
+
             Text(verbatim: normalizedPath)
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
@@ -154,7 +273,22 @@ struct DiffReviewView: View {
                 .truncationMode(.middle)
                 .help(normalizedPath)
 
+            if totalAdditions > 0 || totalDeletions > 0 {
+                DiffStatView(additions: totalAdditions, deletions: totalDeletions)
+            }
+
             Spacer(minLength: 4)
+
+            Button {
+                toggleFind()
+            } label: {
+                HugeIcon(name: "search-01", size: 13)
+                    .foregroundStyle(isFindVisible ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+            .keyboardShortcut("f", modifiers: .command)
+            .help("Find in Diff (⌘F)")
+            .accessibilityLabel("Find in Diff (⌘F)")
 
             Button {
                 state.openInspectorTab(.file(path: absolutePath), line: nil)
@@ -185,6 +319,15 @@ struct DiffReviewView: View {
                 Toggle(isOn: $wrapsText) {
                     Label("Text Wrap", huge: "text-align-left")
                 }
+                if source != .sessionWrite {
+                    Toggle(isOn: $ignoreWhitespace) {
+                        Label("Ignore Whitespace", huge: "shrink")
+                    }
+                }
+                Divider()
+                Toggle(isOn: $showRawHeaders) {
+                    Text("Show Raw Git Headers")
+                }
             } label: {
                 HugeIcon(name: "settings-02", size: 13)
                     .foregroundStyle(.secondary)
@@ -197,21 +340,24 @@ struct DiffReviewView: View {
             .accessibilityLabel("Viewer settings")
         }
         .padding(.horizontal, 12)
-        .frame(height: 28)
+        .frame(height: 30)
         .background(AppTheme.background)
     }
 
-    private func controlsBar(isSplitFallback: Bool) -> some View {
+    private func controlsBar(
+        isSplitFallback: Bool,
+        effectiveLayout: DiffLayoutMode
+    ) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 sourcePicker
                 Spacer(minLength: 8)
-                layoutPickerGroup(isSplitFallback: isSplitFallback)
+                rightControlsGroup(isSplitFallback: isSplitFallback, effectiveLayout: effectiveLayout)
             }
             VStack(alignment: .leading, spacing: 6) {
                 sourcePicker
                 HStack(spacing: 8) {
-                    layoutPickerGroup(isSplitFallback: isSplitFallback)
+                    rightControlsGroup(isSplitFallback: isSplitFallback, effectiveLayout: effectiveLayout)
                     Spacer(minLength: 0)
                 }
             }
@@ -231,6 +377,68 @@ struct DiffReviewView: View {
         .controlSize(.small)
         .labelsHidden()
         .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func rightControlsGroup(
+        isSplitFallback: Bool,
+        effectiveLayout: DiffLayoutMode
+    ) -> some View {
+        HStack(spacing: 8) {
+            if source != .sessionWrite, ignoreWhitespace {
+                Button {
+                    ignoreWhitespace = false
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Ignore Whitespace")
+                            .font(.system(size: 10.5, weight: .medium))
+                        HugeIcon(name: "cancel-circle", size: 10)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(AppTheme.sidebarRowHighlight, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+            }
+
+            if hunks.count > 1 {
+                HStack(spacing: 2) {
+                    Button {
+                        stepHunk(by: -1, layout: effectiveLayout)
+                    } label: {
+                        HugeIcon(name: "arrow-up-01", size: 11)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Previous hunk")
+                    .accessibilityLabel("Previous hunk")
+
+                    Text(verbatim: "\(min(currentHunkIndex + 1, hunks.count))/\(hunks.count)")
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                        .fixedSize()
+
+                    Button {
+                        stepHunk(by: 1, layout: effectiveLayout)
+                    } label: {
+                        HugeIcon(name: "arrow-down-01", size: 11)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Next hunk")
+                    .accessibilityLabel("Next hunk")
+                }
+                .padding(.horizontal, 3)
+                .background(AppTheme.sidebarRowHighlight.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+
+            layoutPickerGroup(isSplitFallback: isSplitFallback)
+        }
     }
 
     private func layoutPickerGroup(isSplitFallback: Bool) -> some View {
@@ -307,24 +515,46 @@ struct DiffReviewView: View {
     private func contentArea(
         availableWidth: CGFloat,
         effectiveLayout: DiffLayoutMode,
-        anchoredComments: [DiffReviewComment]
+        anchoredComments: [DiffReviewComment],
+        matches: [DiffSearchMatch],
+        activeMatch: DiffSearchMatch?
     ) -> some View {
         if isLoading {
             ProgressView()
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if parsedLines.isEmpty {
+        } else if displayItems.isEmpty {
             EmptyStateView(
                 systemImage: "note-01",
                 title: "No text diff",
                 message: emptyMessage
             )
         } else {
-            switch effectiveLayout {
-            case .unified:
-                unifiedDiffView(availableWidth: availableWidth, anchoredComments: anchoredComments)
-            case .split:
-                splitDiffView(availableWidth: availableWidth, anchoredComments: anchoredComments)
+            ScrollViewReader { proxy in
+                Group {
+                    switch effectiveLayout {
+                    case .unified:
+                        unifiedDiffView(
+                            availableWidth: availableWidth,
+                            anchoredComments: anchoredComments,
+                            matches: matches,
+                            activeMatch: activeMatch
+                        )
+                    case .split:
+                        splitDiffView(
+                            availableWidth: availableWidth,
+                            anchoredComments: anchoredComments,
+                            matches: matches,
+                            activeMatch: activeMatch
+                        )
+                    }
+                }
+                .onChange(of: scrollTargetID) { _, target in
+                    guard let target else { return }
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        proxy.scrollTo(target, anchor: .center)
+                    }
+                }
             }
         }
     }
@@ -340,42 +570,65 @@ struct DiffReviewView: View {
         }
     }
 
+    private var contentBottomPadding: CGFloat { 12 }
+
     // MARK: - Unified layout
 
     private func unifiedDiffView(
         availableWidth: CGFloat,
-        anchoredComments: [DiffReviewComment]
+        anchoredComments: [DiffReviewComment],
+        matches: [DiffSearchMatch],
+        activeMatch: DiffSearchMatch?
     ) -> some View {
         let viewportWidth = max(0, availableWidth)
+        let language = syntaxLanguage
 
         return ScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(parsedLines) { line in
-                    let anchor = Self.commentAnchor(for: line)
-                    let lineComments = comments(for: anchor, in: anchoredComments)
+                ForEach(displayItems) { item in
+                    switch item {
+                    case .expandGap(let gap):
+                        expandGapRow(gap)
+                            .frame(minWidth: viewportWidth, alignment: .leading)
+                            .id(item.id)
 
-                    UnifiedDiffRowView(
-                        line: line,
-                        anchor: anchor,
-                        wrapsText: wrapsText,
-                        onAddComment: { openAddComposer(for: $0) }
-                    )
-                    .frame(minWidth: viewportWidth, alignment: .leading)
+                    case .line(let line) where line.kind == .hunk:
+                        hunkHeaderRow(for: line, contentWidth: viewportWidth)
+                            .frame(minWidth: viewportWidth, alignment: .leading)
+                            .id(item.id)
 
-                    if !lineComments.isEmpty || (anchor != nil && activeComposerAnchor == anchor) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(lineComments) { comment in
-                                commentCardOrEditor(comment, isStale: false)
+                    case .line(let line):
+                        let anchor = Self.commentAnchor(for: line)
+                        let lineComments = comments(for: anchor, in: anchoredComments)
+
+                        UnifiedDiffRowView(
+                            line: line,
+                            language: language,
+                            wordRanges: wordHighlights[line.id] ?? [],
+                            searchMatches: matches,
+                            activeSearchMatch: activeMatch,
+                            anchor: anchor,
+                            wrapsText: wrapsText,
+                            onAddComment: { openAddComposer(for: $0) }
+                        )
+                        .frame(minWidth: viewportWidth, alignment: .leading)
+                        .id(item.id)
+
+                        if !lineComments.isEmpty || (anchor != nil && activeComposerAnchor == anchor) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(lineComments) { comment in
+                                    commentCardOrEditor(comment, isStale: false)
+                                }
+                                if let anchor, activeComposerAnchor == anchor {
+                                    inlineAddComposer(for: anchor)
+                                }
                             }
-                            if let anchor, activeComposerAnchor == anchor {
-                                inlineAddComposer(for: anchor)
-                            }
+                            .frame(width: viewportWidth, alignment: .leading)
                         }
-                        .frame(width: viewportWidth, alignment: .leading)
                     }
                 }
             }
-            .padding(.bottom, 12)
+            .padding(.bottom, contentBottomPadding)
             .frame(minWidth: viewportWidth, alignment: .leading)
         }
         .scrollEdgeEffectStyle(.soft, for: .bottom)
@@ -385,17 +638,32 @@ struct DiffReviewView: View {
 
     private func splitDiffView(
         availableWidth: CGFloat,
-        anchoredComments: [DiffReviewComment]
+        anchoredComments: [DiffReviewComment],
+        matches: [DiffSearchMatch],
+        activeMatch: DiffSearchMatch?
     ) -> some View {
         let viewportWidth = max(0, availableWidth)
         let columnWidth = max(0, (viewportWidth - 1) / 2)
+        let language = syntaxLanguage
 
         return ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(splitRows) { row in
                     switch row.kind {
-                    case .metadata(let line), .hunk(let line):
-                        splitBannerRow(line: line, width: viewportWidth)
+                    case .expandGap(let gap):
+                        expandGapRow(gap)
+                            .frame(width: viewportWidth, alignment: .leading)
+                            .id(row.id)
+
+                    case .metadata(let line):
+                        splitMetadataRow(line: line, width: viewportWidth)
+                            .id(row.id)
+
+                    case .hunk(let line):
+                        hunkHeaderRow(for: line, contentWidth: viewportWidth)
+                            .frame(width: viewportWidth, alignment: .leading)
+                            .id(row.id)
+
                     case .pair(let oldLine, let newLine):
                         let oldAnchor = oldLine.flatMap(Self.commentAnchor(for:))
                         let newAnchor = newLine.flatMap(Self.commentAnchor(for:))
@@ -410,6 +678,10 @@ struct DiffReviewView: View {
                         HStack(alignment: .top, spacing: 0) {
                             SplitDiffCellView(
                                 line: oldLine,
+                                language: language,
+                                wordRanges: oldLine.flatMap { wordHighlights[$0.id] } ?? [],
+                                searchMatches: matches,
+                                activeSearchMatch: activeMatch,
                                 anchor: oldAnchor,
                                 isNewSide: false,
                                 wrapsText: wrapsText,
@@ -421,6 +693,10 @@ struct DiffReviewView: View {
                                 .frame(width: 1)
                             SplitDiffCellView(
                                 line: newLine,
+                                language: language,
+                                wordRanges: newLine.flatMap { wordHighlights[$0.id] } ?? [],
+                                searchMatches: matches,
+                                activeSearchMatch: activeMatch,
                                 anchor: newAnchor,
                                 isNewSide: true,
                                 wrapsText: wrapsText,
@@ -430,6 +706,7 @@ struct DiffReviewView: View {
                         }
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(width: viewportWidth, alignment: .leading)
+                        .id(row.id)
 
                         if !rowComments.isEmpty || showComposer {
                             VStack(alignment: .leading, spacing: 0) {
@@ -445,14 +722,53 @@ struct DiffReviewView: View {
                     }
                 }
             }
-            .padding(.bottom, 12)
+            .padding(.bottom, contentBottomPadding)
             .frame(width: viewportWidth, alignment: .leading)
         }
         .scrollEdgeEffectStyle(.soft, for: .bottom)
     }
 
-    private func splitBannerRow(line: GitDiffLine, width: CGFloat) -> some View {
-        Text(line.text)
+    private func hunkHeaderRow(for line: GitDiffLine, contentWidth: CGFloat? = nil) -> some View {
+        let hunk = hunksByID[line.id]
+        return DiffHunkHeaderRowView(
+            rawLine: line,
+            hunk: hunk,
+            source: source,
+            ignoreWhitespace: ignoreWhitespace,
+            isApplying: hunk != nil && applyingHunkID == hunk?.id,
+            contentWidth: contentWidth,
+            onStageHunk: source == .workingTree ? { target in
+                Task { await applyHunk(target, cached: true, reverse: false) }
+            } : nil,
+            onUnstageHunk: source == .staged ? { target in
+                Task { await applyHunk(target, cached: true, reverse: true) }
+            } : nil,
+            onRevertHunk: source == .workingTree ? { target in
+                pendingRevertHunk = target
+            } : nil
+        )
+    }
+
+    private func expandGapRow(_ gap: DiffContextGap) -> some View {
+        DiffExpandGapRowView(
+            gap: gap,
+            onExpandDown: {
+                expandedRanges.expandDown(gapID: gap.id, by: 20)
+                rebuildDisplayModel()
+            },
+            onExpandUp: {
+                expandedRanges.expandUp(gapID: gap.id, by: 20)
+                rebuildDisplayModel()
+            },
+            onExpandAll: {
+                expandedRanges.expandAll(gap: gap)
+                rebuildDisplayModel()
+            }
+        )
+    }
+
+    private func splitMetadataRow(line: GitDiffLine, width: CGFloat) -> some View {
+        Text(verbatim: line.text)
             .font(Typography.codeBlockCompact)
             .foregroundStyle(DiffLineStyle.foreground(for: line.kind))
             .lineLimit(1)
@@ -462,6 +778,100 @@ struct DiffReviewView: View {
             .frame(width: width, alignment: .leading)
             .frame(minHeight: 20, alignment: .leading)
             .background(DiffLineStyle.rowBackground(for: line.kind))
+    }
+
+    // MARK: - Find & Hunk navigation
+
+    private func toggleFind() {
+        if isFindVisible {
+            closeFind()
+        } else {
+            isFindVisible = true
+        }
+    }
+
+    private func closeFind() {
+        isFindVisible = false
+        findQuery = ""
+        currentMatchIndex = 0
+    }
+
+    private func stepSearchMatch(
+        by delta: Int,
+        matches: [DiffSearchMatch],
+        layout: DiffLayoutMode
+    ) {
+        guard !matches.isEmpty else { return }
+        let next = (currentMatchIndex + delta + matches.count) % matches.count
+        currentMatchIndex = next
+        scrollToLine(matches[next].lineID, layout: layout)
+    }
+
+    private func stepHunk(by delta: Int, layout: DiffLayoutMode) {
+        guard !hunks.isEmpty else { return }
+        let next = (currentHunkIndex + delta + hunks.count) % hunks.count
+        currentHunkIndex = next
+        scrollToLine(hunks[next].id, layout: layout)
+    }
+
+    private func scrollToLine(_ lineID: Int, layout: DiffLayoutMode) {
+        let target: String?
+        switch layout {
+        case .unified:
+            target = "line-\(lineID)"
+        case .split:
+            target = splitRows.first { row in
+                switch row.kind {
+                case .hunk(let line):
+                    return line.id == lineID
+                case .metadata(let line):
+                    return line.id == lineID
+                case .pair(let old, let new):
+                    return old?.id == lineID || new?.id == lineID
+                case .expandGap:
+                    return false
+                }
+            }?.id
+        }
+        guard let target else { return }
+        // Reset first when re-targeting the same row so onChange always fires.
+        if scrollTargetID == target {
+            scrollTargetID = nil
+            DispatchQueue.main.async { scrollTargetID = target }
+        } else {
+            scrollTargetID = target
+        }
+    }
+
+    // MARK: - Single-hunk git apply
+
+    private func applyHunk(_ hunk: DiffHunk, cached: Bool, reverse: Bool) async {
+        guard applyingHunkID == nil, let patch = hunk.patchText else { return }
+        applyingHunkID = hunk.id
+        hunkError = nil
+        let error = await controller.applyDiffHunkPatch(patch, cached: cached, reverse: reverse)
+        applyingHunkID = nil
+
+        if let error {
+            hunkError = error
+            return
+        }
+
+        if !cached && reverse {
+            if let openBuffer = state.sharedDocuments.buffer(for: absolutePath), !openBuffer.isDirty {
+                try? state.sharedDocuments.reloadFromDisk(path: absolutePath)
+            }
+        }
+
+        let toastMessage: String = if cached && !reverse {
+            L10n.string("Staged hunk")
+        } else if cached && reverse {
+            L10n.string("Unstaged hunk")
+        } else {
+            L10n.string("Reverted hunk")
+        }
+        state.showToast(toastMessage, duration: 2.5)
+        await loadDiff()
     }
 
     // MARK: - Inline comment helpers
@@ -647,7 +1057,7 @@ struct DiffReviewView: View {
         }
     }
 
-    // MARK: - Loading & styling
+    // MARK: - Loading & model sync
 
     private func effectiveLayoutMode(for width: CGFloat) -> DiffLayoutMode {
         guard layoutMode == .split, width >= AppState.minSplitDiffInspectorWidth else {
@@ -661,21 +1071,58 @@ struct DiffReviewView: View {
         if loadedSourcePathKey != currentKey {
             isLoading = true
         }
-        let result = await controller.diff(for: resolvedChange(), source: source)
+        let change = resolvedChange()
+        async let diffFetch = controller.diff(
+            for: change,
+            source: source,
+            ignoreWhitespace: ignoreWhitespace
+        )
+        async let linesFetch = controller.diffFileLines(for: normalizedPath, source: source)
+
+        let result = await diffFetch
+        let fileLines = await linesFetch
         guard !Task.isCancelled, sourcePathKey == currentKey else { return }
-        if diffText != result || loadedSourcePathKey != currentKey {
+
+        let diffChanged = diffText != result || loadedSourcePathKey != currentKey
+        if diffChanged || sourceFileLines != fileLines {
             diffText = result
+            sourceFileLines = fileLines
+            if diffChanged {
+                expandedRanges = DiffExpandedRanges()
+                currentHunkIndex = 0
+                currentMatchIndex = 0
+            }
             if result.isEmpty {
                 parsedLines = []
+                hunks = []
+                hunksByID = [:]
+                wordHighlights = [:]
+                displayItems = []
                 splitRows = []
             } else {
                 let parsed = InspectorArtifactRendering.parseDiff(result)
+                let extractedHunks = DiffHunkExtractor.extractHunks(from: result)
                 parsedLines = parsed
-                splitRows = DiffCommentFormatter.pairSplitRows(parsed)
+                hunks = extractedHunks
+                hunksByID = Dictionary(uniqueKeysWithValues: extractedHunks.map { ($0.id, $0) })
+                wordHighlights = DiffWordHighlighter.highlights(for: parsed)
+                rebuildDisplayModel()
             }
         }
         loadedSourcePathKey = currentKey
         isLoading = false
+    }
+
+    private func rebuildDisplayModel() {
+        let items = DiffContextExpander.buildDisplayItems(
+            lines: parsedLines,
+            hunks: hunks,
+            fileLines: sourceFileLines,
+            expanded: expandedRanges,
+            showRawHeaders: showRawHeaders
+        )
+        displayItems = items
+        splitRows = EnhancedSplitDiffRow.build(from: items)
     }
 
     private func resolvedChange() -> GitFileChange {
@@ -735,6 +1182,10 @@ struct DiffReviewView: View {
 
 private struct UnifiedDiffRowView: View {
     var line: GitDiffLine
+    var language: SyntaxLanguage
+    var wordRanges: [DiffUTF16Range]
+    var searchMatches: [DiffSearchMatch]
+    var activeSearchMatch: DiffSearchMatch?
     var anchor: DiffCommentAnchor?
     var wrapsText: Bool
     var onAddComment: (DiffCommentAnchor) -> Void
@@ -742,42 +1193,59 @@ private struct UnifiedDiffRowView: View {
     @State private var isHovered = false
 
     var body: some View {
+        let attributed = DiffCodeLineRenderer.attributedText(
+            line: line,
+            language: language,
+            wordRanges: wordRanges,
+            searchMatches: searchMatches,
+            activeSearchMatch: activeSearchMatch
+        )
+
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             DiffCommentActionGutter(anchor: anchor, isVisible: isHovered, onAddComment: onAddComment)
                 .background(DiffLineStyle.gutterBackground(for: line.kind))
 
-            Text(line.oldLine.map(String.init) ?? "")
-                .frame(width: 40, alignment: .trailing)
+            Text(verbatim: line.oldLine.map(String.init) ?? "")
+                .frame(width: 38, alignment: .trailing)
                 .padding(.trailing, 6)
                 .foregroundStyle(.tertiary)
                 .background(DiffLineStyle.gutterBackground(for: line.kind))
 
-            Text(line.newLine.map(String.init) ?? "")
-                .frame(width: 40, alignment: .trailing)
+            Text(verbatim: line.newLine.map(String.init) ?? "")
+                .frame(width: 38, alignment: .trailing)
                 .padding(.trailing, 6)
                 .foregroundStyle(.tertiary)
                 .background(DiffLineStyle.gutterBackground(for: line.kind))
 
-            Text(line.marker)
+            Text(verbatim: line.marker)
                 .frame(width: 16, alignment: .center)
                 .foregroundStyle(DiffLineStyle.markerColor(for: line.kind))
 
-            Text(line.text)
-                .foregroundStyle(DiffLineStyle.foreground(for: line.kind))
+            Text(attributed)
                 .fixedSize(horizontal: !wrapsText, vertical: false)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.trailing, 12)
                 .textSelection(.enabled)
         }
+        .padding(.leading, 2)
         .font(Typography.codeBlockCompact)
         .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
         .background(DiffLineStyle.rowBackground(for: line.kind))
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(DiffLineStyle.accentBarColor(for: line.kind))
+                .frame(width: 2)
+        }
         .onHover { isHovered = $0 }
     }
 }
 
 private struct SplitDiffCellView: View {
     var line: GitDiffLine?
+    var language: SyntaxLanguage
+    var wordRanges: [DiffUTF16Range]
+    var searchMatches: [DiffSearchMatch]
+    var activeSearchMatch: DiffSearchMatch?
     var anchor: DiffCommentAnchor?
     var isNewSide: Bool
     var wrapsText: Bool
@@ -790,30 +1258,36 @@ private struct SplitDiffCellView: View {
         if let line {
             let lineNumber = isNewSide ? line.newLine : line.oldLine
             let marker = (line.kind == .context) ? "" : line.marker
+            let attributed = DiffCodeLineRenderer.attributedText(
+                line: line,
+                language: language,
+                wordRanges: wordRanges,
+                searchMatches: searchMatches,
+                activeSearchMatch: activeSearchMatch
+            )
+
             HStack(alignment: wrapsText ? .firstTextBaseline : .top, spacing: 0) {
                 DiffCommentActionGutter(anchor: anchor, isVisible: isHovered, onAddComment: onAddComment)
                     .background(DiffLineStyle.gutterBackground(for: line.kind))
 
-                Text(lineNumber.map(String.init) ?? "")
-                    .frame(width: 38, alignment: .trailing)
+                Text(verbatim: lineNumber.map(String.init) ?? "")
+                    .frame(width: 36, alignment: .trailing)
                     .padding(.trailing, 5)
                     .foregroundStyle(.tertiary)
                     .background(DiffLineStyle.gutterBackground(for: line.kind))
 
-                Text(marker)
+                Text(verbatim: marker)
                     .frame(width: 14, alignment: .center)
                     .foregroundStyle(DiffLineStyle.markerColor(for: line.kind))
 
                 if wrapsText {
-                    Text(line.text)
-                        .foregroundStyle(DiffLineStyle.foreground(for: line.kind))
+                    Text(attributed)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.trailing, 8)
                         .textSelection(.enabled)
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        Text(line.text)
-                            .foregroundStyle(DiffLineStyle.foreground(for: line.kind))
+                        Text(attributed)
                             .fixedSize(horizontal: true, vertical: false)
                             .padding(.trailing, 8)
                             .textSelection(.enabled)
@@ -821,11 +1295,17 @@ private struct SplitDiffCellView: View {
                     .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
                 }
             }
+            .padding(.leading, 2)
             .font(Typography.codeBlockCompact)
             .padding(.vertical, 1)
             .frame(width: width, alignment: .leading)
             .frame(minHeight: 20, maxHeight: .infinity, alignment: .topLeading)
             .background(DiffLineStyle.rowBackground(for: line.kind))
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(DiffLineStyle.accentBarColor(for: line.kind))
+                    .frame(width: 2)
+            }
             .onHover { isHovered = $0 }
         } else {
             Color.primary.opacity(0.025)
@@ -876,6 +1356,14 @@ private enum DiffLineStyle {
         }
     }
 
+    static func accentBarColor(for kind: GitDiffLine.Kind) -> Color {
+        switch kind {
+        case .addition: return AppTheme.diffAddedAccent.opacity(0.85)
+        case .deletion: return AppTheme.diffRemovedAccent.opacity(0.85)
+        default: return .clear
+        }
+    }
+
     static func markerColor(for kind: GitDiffLine.Kind) -> Color {
         switch kind {
         case .addition: return AppTheme.diffAddedAccent
@@ -888,7 +1376,7 @@ private enum DiffLineStyle {
         switch kind {
         case .addition: return AppTheme.diffAddedFill
         case .deletion: return AppTheme.diffRemovedFill
-        case .hunk: return Color.accentColor.opacity(0.08)
+        case .hunk: return AppTheme.elevated
         case .metadata: return Color.primary.opacity(0.025)
         case .context: return .clear
         }
@@ -898,7 +1386,7 @@ private enum DiffLineStyle {
         switch kind {
         case .addition: return AppTheme.diffAddedFill
         case .deletion: return AppTheme.diffRemovedFill
-        case .hunk: return Color.accentColor.opacity(0.05)
+        case .hunk: return AppTheme.elevated
         default: return Color.primary.opacity(0.02)
         }
     }

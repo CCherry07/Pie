@@ -58,6 +58,8 @@ struct Stage2CoreTest {
         testDraftStorePreservingAttachments()
         testContextBudgetSnapshot()
         testFileIconResolver()
+        testDiffEnhancements()
+        await testGitHunkApplyEndToEnd()
 
         if failures > 0 {
             print("FAILED: \(failures) failure(s) out of \(assertions) assertion(s)")
@@ -1186,5 +1188,202 @@ struct Stage2CoreTest {
                 )
             }
         }
+    }
+
+    // 14. Native Diff Review enhancements: word diff, hunk patch extraction, context expansion, search
+    @MainActor private static func testDiffEnhancements() {
+        // 1. Intra-line word diff highlights only changed tokens
+        let pair = DiffWordHighlighter.diffPair(
+            old: "let timeout = 30 // seconds",
+            new: "let timeout = 60 // seconds"
+        )
+        expectEqual(pair.oldRanges.count, 1, "Single token replacement yields 1 old highlight range")
+        expectEqual(pair.newRanges.count, 1, "Single token replacement yields 1 new highlight range")
+        let oldNS = "let timeout = 30 // seconds" as NSString
+        let newNS = "let timeout = 60 // seconds" as NSString
+        expectEqual(oldNS.substring(with: pair.oldRanges[0].nsRange), "30", "Old highlight isolates '30'")
+        expectEqual(newNS.substring(with: pair.newRanges[0].nsRange), "60", "New highlight isolates '60'")
+
+        // Completely unrelated lines skip noisy highlight
+        let unrelated = DiffWordHighlighter.diffPair(
+            old: "import Foundation",
+            new: "return calculateTotal(items: cart)"
+        )
+        expectEqual(unrelated.oldRanges.count, 0, "Wildly different lines skip noisy old highlight")
+        expectEqual(unrelated.newRanges.count, 0, "Wildly different lines skip noisy new highlight")
+
+        // Unicode / CJK UTF-16 offset safety
+        let cjk = DiffWordHighlighter.diffPair(
+            old: "let title = \"你好世界\"",
+            new: "let title = \"你好地球\""
+        )
+        expect(!cjk.oldRanges.isEmpty && !cjk.newRanges.isEmpty, "CJK replacement produces valid UTF-16 highlight ranges")
+
+        // 2. Hunk header parsing (including section heading and omitted count)
+        let parsedHeader = DiffHunkHeader.parse("@@ -42,7 +45,9 @@ func loadDiff() async")
+        expectEqual(parsedHeader?.oldStart, 42, "Parsed oldStart")
+        expectEqual(parsedHeader?.oldCount, 7, "Parsed oldCount")
+        expectEqual(parsedHeader?.newStart, 45, "Parsed newStart")
+        expectEqual(parsedHeader?.newCount, 9, "Parsed newCount")
+        expectEqual(parsedHeader?.sectionHeading, "func loadDiff() async", "Parsed section heading")
+
+        let singleLineHeader = DiffHunkHeader.parse("@@ -1 +1 @@")
+        expectEqual(singleLineHeader?.oldCount, 1, "Omitted oldCount defaults to 1")
+        expectEqual(singleLineHeader?.newCount, 1, "Omitted newCount defaults to 1")
+
+        // 3. Single-hunk extraction & patch synthesis
+        let sampleDiff = """
+        diff --git a/Demo.swift b/Demo.swift
+        index 1111111..2222222 100644
+        --- a/Demo.swift
+        +++ b/Demo.swift
+        @@ -2,3 +2,3 @@ struct Demo {
+         let a = 1
+        -let b = 2
+        +let b = 20
+         let c = 3
+        @@ -20,3 +20,4 @@ extension Demo {
+         func run() {
+        +    print("hi")
+         }
+        """
+        let hunks = DiffHunkExtractor.extractHunks(from: sampleDiff)
+        expectEqual(hunks.count, 2, "Extracts both hunks")
+        expectEqual(hunks[0].additions, 1, "Hunk 0 additions")
+        expectEqual(hunks[0].deletions, 1, "Hunk 0 deletions")
+        expect(hunks[0].canApply, "Hunk 0 synthesizes valid standalone git apply patch")
+        expect(hunks[0].patchText?.contains("--- a/Demo.swift\n+++ b/Demo.swift\n@@ -2,3 +2,3 @@") == true, "Hunk 0 patch includes git headers + hunk")
+        expect(hunks[0].patchText?.contains("extension Demo") == false, "Hunk 0 patch excludes Hunk 1 body")
+        expectEqual(hunks[1].additions, 1, "Hunk 1 additions")
+        expectEqual(hunks[1].deletions, 0, "Hunk 1 deletions")
+        expect(hunks[1].patchText?.contains("+    print(\"hi\")") == true, "Hunk 1 patch includes its addition")
+
+        // 4. Expandable context gaps (leading, between, trailing)
+        let fileLines = (1...30).map { "line \($0)" }
+        let diffLines: [GitDiffLine] = [
+            GitDiffLine(id: 0, kind: .metadata, text: "diff --git a/Demo.swift b/Demo.swift", oldLine: nil, newLine: nil),
+            GitDiffLine(id: 1, kind: .metadata, text: "index 1111111..2222222 100644", oldLine: nil, newLine: nil),
+            GitDiffLine(id: 2, kind: .metadata, text: "--- a/Demo.swift", oldLine: nil, newLine: nil),
+            GitDiffLine(id: 3, kind: .metadata, text: "+++ b/Demo.swift", oldLine: nil, newLine: nil),
+            GitDiffLine(id: 4, kind: .hunk, text: "@@ -5,2 +5,2 @@", oldLine: nil, newLine: nil),
+            GitDiffLine(id: 5, kind: .deletion, text: "old 5", oldLine: 5, newLine: nil),
+            GitDiffLine(id: 6, kind: .addition, text: "line 5", oldLine: nil, newLine: 5),
+            GitDiffLine(id: 7, kind: .context, text: "line 6", oldLine: 6, newLine: 6),
+            GitDiffLine(id: 8, kind: .hunk, text: "@@ -20,2 +20,2 @@", oldLine: nil, newLine: nil),
+            GitDiffLine(id: 9, kind: .context, text: "line 20", oldLine: 20, newLine: 20),
+            GitDiffLine(id: 10, kind: .addition, text: "line 21", oldLine: nil, newLine: 21),
+        ]
+        let mockHunks = [
+            DiffHunk(id: 4, index: 0, header: DiffHunkHeader(oldStart: 5, oldCount: 2, newStart: 5, newCount: 2, sectionHeading: nil), additions: 1, deletions: 1, patchText: nil),
+            DiffHunk(id: 8, index: 1, header: DiffHunkHeader(oldStart: 20, oldCount: 2, newStart: 20, newCount: 2, sectionHeading: nil), additions: 1, deletions: 0, patchText: nil),
+        ]
+        var expanded = DiffExpandedRanges()
+        let itemsInitial = DiffContextExpander.buildDisplayItems(lines: diffLines, hunks: mockHunks, fileLines: fileLines, expanded: expanded)
+        let gaps = itemsInitial.compactMap { item -> DiffContextGap? in
+            if case .expandGap(let g) = item { return g }
+            return nil
+        }
+        expectEqual(gaps.count, 3, "Generates leading (1..4), between (7..19), and trailing (22..30) gaps")
+        expectEqual(gaps[0].hiddenCount, 4, "Leading gap hides lines 1..4")
+        expectEqual(gaps[1].hiddenCount, 13, "Between gap hides lines 7..19")
+        expectEqual(gaps[2].hiddenCount, 9, "Trailing gap hides lines 22..30")
+
+        // Expand 5 lines down in the between gap -> remaining shrinks from 13 to 8
+        expanded.expandDown(gapID: gaps[1].id, by: 5)
+        let itemsAfterExpand = DiffContextExpander.buildDisplayItems(lines: diffLines, hunks: mockHunks, fileLines: fileLines, expanded: expanded)
+        let remainingBetween = itemsAfterExpand.compactMap { item -> DiffContextGap? in
+            if case .expandGap(let g) = item, g.id == gaps[1].id { return g }
+            return nil
+        }.first
+        expectEqual(remainingBetween?.hiddenCount, 8, "Expanding 5 lines down leaves 8 hidden lines")
+        expectEqual(remainingBetween?.newStartLine, 12, "Remaining between gap now starts at line 12")
+
+        // 5. In-diff search skips metadata & hunk headers and finds case-insensitive UTF-16 ranges
+        let searchMatches = DiffSearchMatcher.matches(query: "LINE", in: itemsAfterExpand)
+        expect(searchMatches.count >= 8, "Search finds expanded and diff lines case-insensitively")
+        expect(!searchMatches.contains { $0.lineID == 4 || $0.lineID == 8 }, "Search skips hunk header lines")
+    }
+
+    // 15. End-to-end single-hunk git apply (stage, unstage, revert) on a temp repo
+    @MainActor private static func testGitHunkApplyEndToEnd() async {
+        guard let dir = try? makeTempDir() else {
+            expect(false, "Failed to create temp dir for git hunk test")
+            return
+        }
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func runGit(_ args: [String]) -> Int32 {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = ["-C", dir.path] + args
+            process.standardOutput = Pipe()
+            process.standardError = Pipe()
+            try? process.run()
+            process.waitUntilExit()
+            return process.terminationStatus
+        }
+
+        expectEqual(runGit(["init"]), 0, "git init succeeds")
+        expectEqual(runGit(["config", "user.email", "test@pie.local"]), 0, "git config email")
+        expectEqual(runGit(["config", "user.name", "Pie Test"]), 0, "git config name")
+
+        let fileURL = dir.appendingPathComponent("Sample.swift")
+        let initialLines = (1...24).map { "let line\($0) = \($0)" }
+        try? (initialLines.joined(separator: "\n") + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
+        expectEqual(runGit(["add", "Sample.swift"]), 0, "git add succeeds")
+        expectEqual(runGit(["commit", "-m", "init"]), 0, "git commit succeeds")
+
+        // Modify line 2 (hunk 0) and line 22 (hunk 1)
+        var modified = initialLines
+        modified[1] = "let line2 = 200"
+        modified[21] = "let line22 = 2200"
+        try? (modified.joined(separator: "\n") + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let service = GitStatusService()
+        let rawDiff = await service.diff(directory: dir.path, path: "Sample.swift", staged: false)
+        let hunks = DiffHunkExtractor.extractHunks(from: rawDiff)
+        expectEqual(hunks.count, 2, "Real git diff yields 2 separate hunks")
+
+        // Stage ONLY hunk 0
+        guard let hunk0Patch = hunks.first?.patchText else {
+            expect(false, "Hunk 0 should produce an applicable patch")
+            return
+        }
+        let stageErr = await service.applyPatch(directory: dir.path, patch: hunk0Patch, cached: true, reverse: false)
+        expect(stageErr == nil, "Staging hunk 0 via git apply --cached succeeds (got: \(stageErr ?? "nil"))")
+
+        let stagedDiffAfter = await service.diff(directory: dir.path, path: "Sample.swift", staged: true)
+        expect(stagedDiffAfter.contains("+let line2 = 200"), "Staged diff now contains hunk 0")
+        expect(!stagedDiffAfter.contains("+let line22 = 2200"), "Staged diff does not contain hunk 1")
+
+        let unstagedDiffAfterStage = await service.diff(directory: dir.path, path: "Sample.swift", staged: false)
+        expect(!unstagedDiffAfterStage.contains("+let line2 = 200"), "Working tree diff no longer shows staged hunk 0")
+        expect(unstagedDiffAfterStage.contains("+let line22 = 2200"), "Working tree diff still shows hunk 1")
+
+        // Unstage hunk 0
+        let stagedHunks = DiffHunkExtractor.extractHunks(from: stagedDiffAfter)
+        guard let stagedHunk0Patch = stagedHunks.first?.patchText else {
+            expect(false, "Staged hunk 0 should produce an applicable patch")
+            return
+        }
+        let unstageErr = await service.applyPatch(directory: dir.path, patch: stagedHunk0Patch, cached: true, reverse: true)
+        expect(unstageErr == nil, "Unstaging hunk 0 via git apply --cached -R succeeds (got: \(unstageErr ?? "nil"))")
+        let stagedDiffEmpty = await service.diff(directory: dir.path, path: "Sample.swift", staged: true)
+        expect(stagedDiffEmpty.isEmpty, "Staged diff is empty after unstaging hunk 0")
+
+        // Revert ONLY hunk 1 in working tree
+        guard let hunk1Patch = hunks.last?.patchText else {
+            expect(false, "Hunk 1 should produce an applicable patch")
+            return
+        }
+        let revertErr = await service.applyPatch(directory: dir.path, patch: hunk1Patch, cached: false, reverse: true)
+        expect(revertErr == nil, "Reverting hunk 1 via git apply -R succeeds (got: \(revertErr ?? "nil"))")
+        let finalDisk = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
+        expect(finalDisk.contains("let line2 = 200"), "Hunk 0 edit remains intact on disk")
+        expect(finalDisk.contains("let line22 = 22\n"), "Hunk 1 edit was cleanly reverted on disk")
+
+        // Also verify fileLines loads working tree lines
+        let loadedLines = await service.fileLines(directory: dir.path, path: "Sample.swift", source: .workingTree)
+        expectEqual(loadedLines?.count, 24, "fileLines loads all 24 lines cleanly")
     }
 }

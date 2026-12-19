@@ -1408,7 +1408,11 @@ final class PiSessionController {
         return await diff(for: change, source: source)
     }
 
-    func diff(for change: GitFileChange, source: DiffSource) async -> String {
+    func diff(
+        for change: GitFileChange,
+        source: DiffSource,
+        ignoreWhitespace: Bool = false
+    ) async -> String {
         switch source {
         case .sessionWrite:
             return SessionWriteDiffBuilder.combinedDiff(for: change.path, in: allBaseItems)
@@ -1417,9 +1421,27 @@ final class PiSessionController {
                 directory: projectPath,
                 path: change.path,
                 source: source,
-                status: change.status
+                status: change.status,
+                ignoreWhitespace: ignoreWhitespace
             )
         }
+    }
+
+    func diffFileLines(for path: String, source: DiffSource) async -> [String]? {
+        await gitService.fileLines(directory: projectPath, path: path, source: source)
+    }
+
+    func applyDiffHunkPatch(_ patch: String, cached: Bool, reverse: Bool) async -> String? {
+        let error = await gitService.applyPatch(
+            directory: projectPath,
+            patch: patch,
+            cached: cached,
+            reverse: reverse
+        )
+        if error == nil {
+            await refreshGit()
+        }
+        return error
     }
 
     func fullGitDiff() async -> String {
