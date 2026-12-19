@@ -109,12 +109,12 @@ struct ComposerAccessControl: View {
             isShowingPopover = true
         } label: {
             HStack(spacing: 5) {
-                HugeIcon(name: "alert-01")
+                HugeIcon(name: controlSymbol)
                     .font(.system(size: 13))
                 Text(accessLabel)
                     .font(.system(size: 13.5))
             }
-            .foregroundStyle(Color.orange)
+            .foregroundStyle(controlForeground)
             .frame(height: 24)
             .contentShape(Rectangle())
         }
@@ -205,6 +205,29 @@ struct ComposerAccessControl: View {
         case .untrusted: return "lock"
         case .unknown: return "lock"
         }
+    }
+
+    private var controlSymbol: String {
+        if controller.connection.isProblem || controller.trustState == .asked || controller.trustState == .untrusted {
+            return "alert-01"
+        }
+        if case .retrying = controller.runtime {
+            return "alert-01"
+        }
+        return symbol
+    }
+
+    private var controlForeground: Color {
+        if controller.connection.isProblem {
+            return .red
+        }
+        if controller.trustState == .asked || controller.trustState == .untrusted {
+            return .orange
+        }
+        if case .retrying = controller.runtime {
+            return .orange
+        }
+        return .secondary
     }
 
     private var tint: Color {

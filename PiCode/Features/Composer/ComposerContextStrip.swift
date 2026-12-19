@@ -113,7 +113,7 @@ struct ComposerContextStrip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.primary.opacity(0.85))
+        .foregroundStyle(.secondary)
         .help(help)
     }
 }

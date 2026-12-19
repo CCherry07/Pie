@@ -2043,6 +2043,16 @@
         }
       }
     },
+    "Context window usage: %lld%%": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上下文窗口占用：%lld%%"
+          }
+        }
+      }
+    },
     "Copied": {
       "localizations": {
         "zh-Hans": {
@@ -9288,6 +9298,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "保存在 Pi 智能体目录的 auth.json 中。"
+          }
+        }
+      }
+    },
+    "ctx %lld%%": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上下文 %lld%%"
           }
         }
       }

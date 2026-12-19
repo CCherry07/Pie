@@ -71,6 +71,9 @@ struct ComposerView: View {
     /// extension widgets, the queue. Drawn in the same light, borderless band
     /// as the context strip, tucked behind the top of the box.
     var tray: AnyView? = nil
+    /// Opens the right-hand Context inspector tab when the user clicks the
+    /// compact context usage chip in the control row.
+    var onOpenContext: (() -> Void)? = nil
 
     @State private var text = ""
     @State private var attachments: [Attachment] = []
@@ -246,6 +249,24 @@ struct ComposerView: View {
         .padding(.top, ComposerMetrics.boxTopPadding)
         .padding(.bottom, ComposerMetrics.boxBottomPadding)
         .background(AppTheme.composerFill, in: RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous))
+        .overlay {
+            if !isDropTargeted {
+                RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            stops: [
+                                .init(color: AppTheme.composerTopHighlight, location: 0),
+                                .init(color: AppTheme.composerTopHighlight.opacity(0.35), location: 0.12),
+                                .init(color: .clear, location: 0.32)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1
+                    )
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous)
                 .stroke(isDropTargeted ? Color.accentColor : AppTheme.composerStroke, lineWidth: isDropTargeted ? 2 : 1)
@@ -442,6 +463,9 @@ struct ComposerView: View {
             // one action — choose how, then do it — so they sit apart from the
             // attachment controls and with a clear gap between them.
             HStack(spacing: 12) {
+                if let contextPercent = controller.contextUsagePercent {
+                    contextUsageChip(percent: contextPercent)
+                }
                 modelThinkingMenu
                 iconButton("mic-01", size: 15, help: "Dictate (uses macOS Dictation)") {
                     startDictation()
@@ -451,6 +475,42 @@ struct ComposerView: View {
         }
         .frame(height: ComposerMetrics.controlRowHeight)
         .font(.system(size: 13))
+    }
+
+    @ViewBuilder
+    private func contextUsageChip(percent: Double) -> some View {
+        let clamped = min(max(percent, 0), 100)
+        let rounded = Int(clamped.rounded())
+        let progress = clamped / 100
+        let isWarning = clamped >= 80
+        let tint: Color = isWarning ? .orange : .secondary
+
+        Button {
+            onOpenContext?()
+        } label: {
+            HStack(spacing: 5) {
+                ZStack {
+                    Circle()
+                        .stroke(tint.opacity(0.22), lineWidth: 1.75)
+                    Circle()
+                        .trim(from: 0, to: progress)
+                        .stroke(tint, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 12, height: 12)
+
+                Text("ctx \(rounded)%")
+                    .font(.system(size: 12, weight: .regular).monospacedDigit())
+                    .foregroundStyle(tint)
+                    .lineLimit(1)
+            }
+            .frame(height: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help("Context window usage: \(rounded)%")
+        .accessibilityLabel("Context window usage: \(rounded)%")
     }
 
     /// Asks the focused composer to start macOS Dictation, the same action
