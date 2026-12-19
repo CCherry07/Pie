@@ -29,9 +29,10 @@
 //  it — the step inside the run is where it is read.
 //
 //  A chevron says one thing: this line opens a list. It appears only on a run of
-//  several steps, because that is the only run with a list under it. The line is
-//  still the control — clicking anywhere along it opens the list or the step, the
-//  pointer lifts the dimming, and the tooltip names what will happen.
+//  several steps, because that is the only run with a list under it, and sits on
+//  the leading edge right beside the group icon so disclosure stays near the eye.
+//  The whole line is still the control — clicking anywhere along it opens the list
+//  or the step, the pointer lifts the dimming, and the tooltip names what will happen.
 //  `TranscriptRowView` hands every quiet step here rather than drawing a line of
 //  its own.
 //
@@ -69,17 +70,17 @@ struct ToolGroupView: View {
             header
 
             if isExpanded {
-                // The list a run of several steps opens. A step is a line that
-                // opens its content in the inspector, and the indent starts inside
-                // that content rather than under the labels, so the run and
-                // everything under it read as one block. A run of one step never
-                // gets here: it opens its content directly.
+                // The list a run of several steps opens. Indented to align each step's
+                // icon directly beneath the group's icon (12pt chevron + 6pt spacing).
+                // A run of one step never gets here: it opens its content directly.
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(steps) { item in
                         ToolActionRow(item: item, controller: controller)
                     }
                 }
+                .padding(.leading, 18)
                 .padding(.top, 2)
+                .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -95,7 +96,18 @@ struct ToolGroupView: View {
                 withAnimation(.easeOut(duration: 0.15)) { isExpanded.toggle() }
             }
         } label: {
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
+                // A run of one task has no list to disclose: the line *is* the
+                // step, and clicking it opens the task's content in the right
+                // panel. Only a run of several keeps the leading disclosure chevron.
+                if singleStep == nil {
+                    HugeIcon(name: "arrow-right-01")
+                        .imageScale(.small)
+                        .foregroundStyle(isHovering ? .secondary : .tertiary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 12, alignment: .center)
+                }
+
                 HugeIcon(name: row.groupSystemImage)
                     .imageScale(.small)
                     .foregroundStyle(.secondary)
@@ -104,26 +116,16 @@ struct ToolGroupView: View {
                 Text(headline)
                     // Dimmed, and *not* a heading: this line is a footnote to the
                     // conversation, which is the whole reason it is one line. Hovering
-                    // lifts the dimming, which is half the affordance — the chevron at
-                    // the far end is the other half, on the runs that still open a list.
+                    // lifts the dimming alongside the leading disclosure chevron.
                     .font(Typography.body)
                     .foregroundStyle(isHovering ? Color.primary : Color.secondary)
 
                 summary
 
-                Spacer(minLength: 0)
-
                 status
+                    .fixedSize()
 
-                // A run of one task has no list to disclose: the line *is* the
-                // step, and clicking it opens the task's content in the right
-                // panel. Only a run of several keeps the chevron.
-                if singleStep == nil {
-                    HugeIcon(name: "arrow-right-01")
-                        .imageScale(.small)
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                }
+                Spacer(minLength: 0)
             }
             .contentShape(Rectangle())
         }

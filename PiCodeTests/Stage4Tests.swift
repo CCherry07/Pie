@@ -892,4 +892,143 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(PaletteCommand.toggleSidecar.shortcutHint, "⌥⌘L")
         XCTAssertEqual(PaletteCommand.askSidecar.shortcutHint, "⇧⌘L")
     }
+
+    // MARK: - Streaming Text Fade-In & Tool Group Disclosure
+
+    func testStreamingTextRevealTrackerSkipsHistoricTextAndStaggersStreamedBursts() {
+        // 1. Historical non-streaming block is immediately opaque with zero animation
+        let historic = StreamingTextRevealTracker()
+        historic.recordSliceCount(42, isStreaming: false, now: 100.0)
+        XCTAssertFalse(historic.wasEverStreaming)
+        XCTAssertFalse(historic.isAnimating(at: 100.0))
+        XCTAssertEqual(
+            StreamingTextRevealTracker.opacity(
+                forSliceAt: 0,
+                birthTimes: historic.birthTimes,
+                now: 100.0,
+                hidesUnregisteredTail: false
+            ),
+            1.0
+        )
+
+        // 2. Streaming burst staggers glyph birth times left-to-right and fades smoothly via smoothstep
+        let live = StreamingTextRevealTracker()
+        live.recordSliceCount(6, isStreaming: true, now: 10.0)
+        XCTAssertTrue(live.wasEverStreaming)
+        XCTAssertTrue(live.isAnimating(at: 10.0))
+        XCTAssertEqual(live.birthTimes.count, 6)
+        XCTAssertEqual(live.birthTimes[0], 10.0, accuracy: 0.0001)
+        XCTAssertGreaterThan(live.birthTimes[5], live.birthTimes[0], "Later glyphs in a burst must stagger behind earlier glyphs")
+
+        // At birth instant: 0 opacity; halfway through fadeDuration: 0.5 smoothstep; after fadeUntil: 1.0
+        let midTime = 10.0 + StreamingTextRevealTracker.fadeDuration * 0.5
+        let firstAtStart = StreamingTextRevealTracker.opacity(
+            forSliceAt: 0, birthTimes: live.birthTimes, now: 10.0, hidesUnregisteredTail: true
+        )
+        let firstAtMid = StreamingTextRevealTracker.opacity(
+            forSliceAt: 0, birthTimes: live.birthTimes, now: midTime, hidesUnregisteredTail: true
+        )
+        let lastAtMid = StreamingTextRevealTracker.opacity(
+            forSliceAt: 5, birthTimes: live.birthTimes, now: midTime, hidesUnregisteredTail: true
+        )
+        XCTAssertEqual(firstAtStart, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(firstAtMid, 0.5, accuracy: 0.001)
+        XCTAssertLessThan(lastAtMid, firstAtMid, "Trailing glyph must lag smoothly behind leading glyph")
+
+        // Unregistered tail slices stay hidden while streaming (no 1-frame flash) and visible when not streaming
+        XCTAssertEqual(
+            StreamingTextRevealTracker.opacity(
+                forSliceAt: 6, birthTimes: live.birthTimes, now: midTime, hidesUnregisteredTail: true
+            ),
+            0.0
+        )
+        XCTAssertEqual(
+            StreamingTextRevealTracker.opacity(
+                forSliceAt: 6, birthTimes: live.birthTimes, now: midTime, hidesUnregisteredTail: false
+            ),
+            1.0
+        )
+
+        // 3. Markdown delimiter collapse shrinks count without resetting earlier glyphs
+        live.recordSliceCount(4, isStreaming: true, now: 10.2)
+        XCTAssertEqual(live.birthTimes.count, 4)
+        XCTAssertEqual(live.birthTimes[0], 10.0, accuracy: 0.0001)
+
+        // 4. Final chunk arriving as isStreaming flips false still fades softly instead of snapping
+        live.recordSliceCount(8, isStreaming: false, now: 10.5)
+        XCTAssertEqual(live.birthTimes.count, 8)
+        XCTAssertTrue(live.isAnimating(at: 10.5))
+        XCTAssertFalse(live.isAnimating(at: live.fadeUntil + 0.01))
+        XCTAssertEqual(
+            StreamingTextRevealTracker.opacity(
+                forSliceAt: 7, birthTimes: live.birthTimes, now: live.fadeUntil + 0.01, hidesUnregisteredTail: false
+            ),
+            1.0
+        )
+    }
+
+    func testStreamingFadeSessionMaintainsHeadingContinuityAcrossSlugUpdates() {
+        let session = StreamingFadeSession()
+
+        let t1 = session.acquireHeadingTracker(level: 2, sliceCount: 3, isStreaming: true, now: 20.0)
+        XCTAssertEqual(t1.birthTimes.count, 3)
+
+        // Incremental characters on the same heading level reuse the same tracker without resetting glyphs 0..<3
+        let t2 = session.acquireHeadingTracker(level: 2, sliceCount: 7, isStreaming: true, now: 20.05)
+        XCTAssertTrue(t1 === t2, "Growing heading must reuse tracker across Textual slug ID rebuilds")
+        XCTAssertEqual(t2.birthTimes.count, 7)
+        XCTAssertEqual(t2.birthTimes[0], 20.0, accuracy: 0.0001)
+
+        // A distinct later heading starts a fresh tracker
+        let t3 = session.acquireHeadingTracker(level: 2, sliceCount: 2, isStreaming: true, now: 25.0)
+        XCTAssertFalse(t3 === t1)
+        XCTAssertEqual(t3.birthTimes.count, 2)
+    }
+
+    func testStreamingMarkdownViewAndToolGroupViewMountAndLayoutCleanly() {
+        let (_, main, _, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 420),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+
+        // Mount streaming MarkdownView with heading, prose, list, and code block
+        let sampleMarkdown = """
+        ## Summary
+
+        这段 diff 的意思是：勾选待办时，切换完成状态的行为没变。
+
+        - First `inline` item
+        - Second item
+
+        ```swift
+        let smooth = true
+        ```
+        """
+        let mdHost = NSHostingView(rootView: MarkdownView(text: sampleMarkdown, isStreaming: true))
+        window.contentView = mdHost
+        window.layoutIfNeeded()
+        XCTAssertGreaterThan(mdHost.fittingSize.height, 40)
+
+        // Mount multi-step ToolGroupView (leading disclosure chevron) and verify layout
+        var step1 = TranscriptItem(id: "t-1", kind: .toolCall, text: "read", isStreaming: false, timestamp: Date().addingTimeInterval(-7.2))
+        step1.toolName = "read"
+        step1.toolStatus = .success
+        step1.toolEndedAt = Date().addingTimeInterval(-4.0)
+        var step2 = TranscriptItem(id: "t-2", kind: .toolCall, text: "bash", isStreaming: false, timestamp: Date().addingTimeInterval(-3.5))
+        step2.toolName = "bash"
+        step2.toolStatus = .success
+        step2.toolEndedAt = Date()
+        let groupRow = TranscriptRow.group([step1, step2], isLiveTurn: false, workedFor: 7.2)
+
+        let groupHost = NSHostingView(rootView: ToolGroupView(row: groupRow, controller: main))
+        window.contentView = groupHost
+        window.layoutIfNeeded()
+        XCTAssertGreaterThan(groupHost.fittingSize.height, 14)
+        window.contentView = nil
+    }
 }
