@@ -160,6 +160,85 @@ struct WindowVibrancy: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 
+/// Interactive titlebar surface for `.hiddenTitleBar` windows whose SwiftUI
+/// chrome extends into the top band via `.ignoresSafeArea()`.
+///
+/// With a transparent full-size titlebar, AppKit routes clicks in the header
+/// strip to the `NSHostingView` rather than `NSTitlebarView`, which suppresses
+/// native double-click zoom/minimize. Placing this surface behind the leading
+/// and trailing header buttons restores both smooth window dragging and the
+/// user's configured macOS titlebar double-click action (`AppleActionOnDoubleClick`).
+struct TitlebarDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> TitlebarDragNSView {
+        TitlebarDragNSView()
+    }
+
+    func updateNSView(_ nsView: TitlebarDragNSView, context: Context) {}
+}
+
+final class TitlebarDragNSView: NSView {
+    private var pendingMouseDown: NSEvent?
+    private var isPendingDoubleClick = false
+
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        pendingMouseDown = nil
+        isPendingDoubleClick = false
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        pendingMouseDown = event
+        isPendingDoubleClick = (event.clickCount == 2)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let down = pendingMouseDown else { return }
+        let dx = event.locationInWindow.x - down.locationInWindow.x
+        let dy = event.locationInWindow.y - down.locationInWindow.y
+        if hypot(dx, dy) >= 2 {
+            pendingMouseDown = nil
+            isPendingDoubleClick = false
+            window?.performDrag(with: down)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let shouldHandleDoubleClick = isPendingDoubleClick
+        pendingMouseDown = nil
+        isPendingDoubleClick = false
+        guard shouldHandleDoubleClick else { return }
+
+        let localPoint = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(localPoint),
+              let window,
+              !window.styleMask.contains(.fullScreen) else { return }
+
+        performTitlebarDoubleClickAction(in: window)
+    }
+
+    private func performTitlebarDoubleClickAction(in window: NSWindow) {
+        let defaults = UserDefaults.standard
+        if let action = defaults.string(forKey: "AppleActionOnDoubleClick") {
+            switch action {
+            case "None":
+                return
+            case "Minimize":
+                window.performMiniaturize(nil)
+            default:
+                window.performZoom(nil)
+            }
+        } else if defaults.bool(forKey: "AppleMiniaturizeOnDoubleClick") {
+            window.performMiniaturize(nil)
+        } else {
+            window.performZoom(nil)
+        }
+    }
+}
+
 extension NSColor {
     /// An opaque sRGB colour from `0xRRGGBB`.
     convenience init(rgb: UInt32) {

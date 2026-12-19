@@ -90,6 +90,10 @@ struct RootView: View {
                 }
             }
         }
+        .overlay(alignment: .top) {
+            TitlebarDragArea()
+                .frame(height: WindowChromeMetrics.titlebarHeight)
+        }
         .overlay(alignment: .topLeading) { titlebarLeadingControls }
         .overlay(alignment: .topTrailing) { titlebarTrailingControls }
         .ignoresSafeArea()
