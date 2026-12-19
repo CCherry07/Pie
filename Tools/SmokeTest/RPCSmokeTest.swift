@@ -1,12 +1,24 @@
 //
 //  PiCode RPC smoke test.
 //
-//  Compiles the Foundation-only parts of PiCode (models, services, shared text)
-//  together with this file, starts a real `pi --mode rpc` child in a throwaway
-//  directory using the same PiRPCClient the app uses, and checks the read-only
-//  RPC surface: state, models, commands, stats, tree, fork messages, bash.
+//  Compiles the Foundation-only parts of PiCode (Models, Harness, Services,
+//  Shared) together with MockOpenAIServer and this file, launches a real
+//  `pi --mode rpc --approve` child inside an isolated temporary `PI_AGENT_DIR`
+//  pointed at the local loopback mock provider, and exercises:
 //
-//  It deliberately does NOT send a prompt: that would spend the user's credits.
+//    1. Outgoing RPC wire format encoding checks.
+//    2. Read-only & session metadata RPC commands: get_state,
+//       get_available_models, get_commands, get_available_thinking_levels,
+//       get_session_stats, get_tree, get_fork_messages, get_messages, bash,
+//       set_session_name, unknown-command rejection.
+//    3. Live streaming `prompt` + persisted v4 JSONL decoded by SessionIndex.
+//    4. Mid-turn `SLOW_TURN` + `steer` + `follow_up`, then `SLOW_TURN` + `abort`.
+//    5. Session evolution: `compact`, `fork`, `switch_session` (valid v4 and
+//       rejected legacy v3 without corrupting the active session).
+//
+//  Supports `PI_TEST_BINARY` to override executable discovery (matching
+//  `PiPathsTest.swift`). Zero API credits are spent and the user's real
+//  `~/.pi/agent` directory is never modified.
 //
 
 import Foundation
@@ -19,7 +31,8 @@ enum RPCSmokeTest {
 }
 
 @MainActor
-func runSmokeTest() async -> Int32 {    var failures = 0
+func runSmokeTest() async -> Int32 {
+    var failures = 0
     func check(_ name: String, _ condition: Bool, _ detail: String = "") {
         if condition {
             print("  ok   \(name)\(detail.isEmpty ? "" : " — \(detail)")")
@@ -32,36 +45,142 @@ func runSmokeTest() async -> Int32 {    var failures = 0
     print("== outgoing wire format ==")
     checkWireFormat(check)
 
-    print("== discovery ==")
-    let discovery = PiDiscoveryService()
-    let result = await discovery.discover()
-    guard case .found(let installation) = result else {
-        print("  FAIL pi not found: \(result)")
+    print("== isolation & real ~/.pi/agent guard ==")
+    let realAgent = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".pi/agent")
+    let realFiles = [
+        realAgent.appendingPathComponent("trust.json"),
+        realAgent.appendingPathComponent("auth.json"),
+        realAgent.appendingPathComponent("models.json")
+    ]
+    func fileStamp(_ url: URL) -> String {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return "missing"
+        }
+        let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return "\(size)-\(mtime)"
+    }
+    let realStampsBefore = realFiles.map(fileStamp)
+
+    let envAgentDir = ProcessInfo.processInfo.environment["PI_AGENT_DIR"] ?? ""
+    let ownsAgentDir: Bool
+    let agentDir: URL
+    if !envAgentDir.isEmpty {
+        agentDir = URL(fileURLWithPath: envAgentDir).standardizedFileURL
+        ownsAgentDir = false
+    } else {
+        agentDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("picode-smoke-agent-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        ownsAgentDir = true
+    }
+    try? FileManager.default.createDirectory(at: agentDir, withIntermediateDirectories: true)
+    let isIsolated = PiPaths.agentDirectory.standardizedFileURL.path == agentDir.path
+        && agentDir.path != realAgent.standardizedFileURL.path
+    check("PI_AGENT_DIR isolated from ~/.pi/agent", isIsolated, PiPaths.agentDirectory.path)
+    if !isIsolated {
+        print("  FAIL refusing to run mutating smoke test against non-isolated agent dir")
         return 1
     }
-    check("pi found", true, "\(installation.displayPath) v\(installation.version) via \(installation.origin)")
 
     let sandbox = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("picode-smoke-project", isDirectory: true)
+        .appendingPathComponent("picode-smoke-project-\(UUID().uuidString.prefix(8))", isDirectory: true)
     try? FileManager.default.createDirectory(at: sandbox, withIntermediateDirectories: true)
+    defer {
+        try? FileManager.default.removeItem(at: sandbox)
+        if ownsAgentDir {
+            try? FileManager.default.removeItem(at: agentDir)
+        }
+    }
 
-    print("== session index (before) ==")
-    let index = SessionIndex()
-    let before = index.loadAllSessions()
-    print("  indexed \(before.count) session(s) from \(PiPaths.sessionsDirectory.path.abbreviatingHomeDirectory)")
+    print("== binary discovery ==")
+    let executableURL: URL
+    let shellPath: String?
+    if let overridePath = ProcessInfo.processInfo.environment["PI_TEST_BINARY"], !overridePath.isEmpty {
+        executableURL = URL(fileURLWithPath: overridePath)
+        shellPath = nil
+        let executableExists = FileManager.default.isExecutableFile(atPath: executableURL.path)
+        check("PI_TEST_BINARY executable exists", executableExists, executableURL.path)
+        guard executableExists else { return 1 }
+    } else {
+        let discovery = PiDiscoveryService()
+        let result = await discovery.discover()
+        guard case .found(let installation) = result else {
+            print("  FAIL pi not found: \(result)")
+            return 1
+        }
+        executableURL = installation.executableURL
+        shellPath = installation.shellPath
+        check("pi found", true, "\(installation.displayPath) v\(installation.version) via \(installation.origin)")
+    }
 
-    print("== launch `pi --mode rpc` ==")
+    print("== loopback mock OpenAI server ==")
+    let mockServer = MockOpenAIServer(slowChunkCount: 20, slowChunkDelayMilliseconds: 120)
+    do {
+        try mockServer.start()
+        check("mock server listening", mockServer.port > 0, mockServer.baseURL.absoluteString)
+    } catch {
+        check("mock server listening", false, "\(error)")
+        return 1
+    }
+    defer { mockServer.stop() }
+
+    let mockProviderID = "mock-local"
+    let mockModelID = "mock-model"
+    let mockAPIKey = "sk-mock-smoke-token"
+    let modelsFile = agentDir.appendingPathComponent("models.json")
+    let authFile = agentDir.appendingPathComponent("auth.json")
+    let settingsFile = agentDir.appendingPathComponent("settings.json")
+
+    let customProvider = PiProviderService.CustomProvider(
+        id: mockProviderID,
+        baseURL: mockServer.baseURL.absoluteString,
+        api: "openai-completions",
+        apiKey: mockAPIKey,
+        models: [
+            PiProviderService.CustomModel(
+                id: mockModelID,
+                name: "Mock Smoke Model",
+                reasoning: false,
+                acceptsImages: false,
+                contextWindow: 128_000,
+                maxTokens: 4096
+            )
+        ]
+    )
+    do {
+        try PiProviderService.saveCustomProviders([customProvider], at: modelsFile)
+        try PiProviderService.setAPIKey(mockAPIKey, for: mockProviderID, at: authFile)
+        let settingsPayload: JSONValue = .object([
+            "defaultProvider": .string(mockProviderID),
+            "defaultModel": .string(mockModelID),
+            "compaction": .object([
+                "enabled": .bool(false),
+                "reserveTokens": .number(1),
+                "keepRecentTokens": .number(1)
+            ])
+        ])
+        let settingsData = try JSONCoding.line(settingsPayload)
+        try settingsData.write(to: settingsFile, options: .atomic)
+        check("isolated config written", true, "models.json + auth.json + settings.json")
+    } catch {
+        check("isolated config written", false, "\(error)")
+        return 1
+    }
+
+    print("== launch `pi --mode rpc --approve` ==")
+    var launchEnv = PiDiscoveryService.launchEnvironment(executable: executableURL, shellPath: shellPath)
+    launchEnv["PI_AGENT_DIR"] = agentDir.path
     let client = PiRPCClient(
-        executableURL: installation.executableURL,
+        executableURL: executableURL,
         workingDirectory: sandbox,
         arguments: ["--mode", "rpc", "--approve"],
-        environment: PiDiscoveryService.launchEnvironment(executable: installation.executableURL, shellPath: installation.shellPath)
+        environment: launchEnv
     )
 
-    let eventCounter = Counter()
+    let eventRecorder = EventRecorder()
     let stderrBox = StringBox()
     client.onEvent = { event, _ in
-        eventCounter.increment(event.typeName)
+        eventRecorder.record(event.typeName)
     }
     client.onStderr = { text in
         stderrBox.append(text)
@@ -70,18 +189,18 @@ func runSmokeTest() async -> Int32 {    var failures = 0
 
     do {
         try client.start()
+        check("process started", true, executableURL.lastPathComponent)
     } catch {
-        print("  FAIL start: \(error)")
+        check("process started", false, "\(error)")
         return 1
     }
-    check("process started", true, "pid \(ProcessInfo.processInfo.processIdentifier) parent")
+    defer { client.stop() }
 
-    // Give Pi a moment to boot, then ask the read-only surface.
     try? await Task.sleep(nanoseconds: 400_000_000)
 
-    func request(_ command: RPCCommand, _ label: String) async -> JSONValue? {
+    func request(_ command: RPCCommand, _ label: String, timeout: TimeInterval = 30) async -> JSONValue? {
         do {
-            let response = try await client.send(command, timeout: 30)
+            let response = try await client.send(command, timeout: timeout)
             check("\(label) answered", response.success, response.error ?? "")
             return response.data
         } catch {
@@ -90,60 +209,92 @@ func runSmokeTest() async -> Int32 {    var failures = 0
         }
     }
 
-    let state = await request(.getState, "get_state")
-    // Pi reports the session file it will write, which is the authoritative way
-    // to find (and later clean up) this run's session.
-    let sessionFileFromState = state?.string("sessionFile")
+    func waitUntil(timeout: TimeInterval = 15, _ predicate: () async -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await predicate() { return true }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        return await predicate()
+    }
+
+    func waitForIdle(timeout: TimeInterval = 15) async -> JSONValue? {
+        var lastState: JSONValue?
+        let idle = await waitUntil(timeout: timeout) {
+            guard let response = try? await client.send(.getState, timeout: 10),
+                  response.success,
+                  let data = response.data
+            else { return false }
+            lastState = data
+            return data.bool("isStreaming") == false
+        }
+        if !idle { return nil }
+        return lastState
+    }
+
+    print("== phase 1: read-only & session metadata ==")
+    var state = await request(.getState, "get_state")
+    let initialSessionFile = state?.string("sessionFile")
     if let state {
-        check("state has cwd-independent session info", state.object("sessionFile") != nil || state.string("sessionId") != nil,
+        check("state has session info", state.string("sessionFile") != nil || state.string("sessionId") != nil,
               state.string("sessionFile") ?? state.string("sessionId") ?? "")
-        check("state reports a model", state.object("model") != nil, state.object("model")?.string("id") ?? "")
+        let activeProvider = state.object("model")?.string("provider") ?? ""
+        let activeModel = state.object("model")?.string("id") ?? ""
+        check("state reports mock model", activeProvider == mockProviderID && activeModel == mockModelID,
+              "\(activeProvider)/\(activeModel)")
+        if activeProvider != mockProviderID || activeModel != mockModelID {
+            _ = await request(.setModel(provider: mockProviderID, modelId: mockModelID), "set_model(mock)")
+        }
     }
 
     let models = await request(.getAvailableModels, "get_available_models")
     let modelList = models?.array("models")?.compactMap(PiModel.init(json:)) ?? []
-    check("models parsed by PiModel", !modelList.isEmpty, "\(modelList.count) models, e.g. \(modelList.first?.qualifiedID ?? "-")")
+    check("models parsed by PiModel", !modelList.isEmpty, "\(modelList.count) model(s)")
+    check("mock model listed in catalog",
+          modelList.contains { $0.provider == mockProviderID && $0.id == mockModelID },
+          modelList.first?.qualifiedID ?? "-")
 
     let commands = await request(.getCommands, "get_commands")
     let commandList = commands?.array("commands")?.map(PiCommand.init(json:)) ?? []
-    check("commands parsed by PiCommand", !commandList.isEmpty, "\(commandList.count) commands, first: \(commandList.first?.invocation ?? "-")")
+    check("commands parsed by PiCommand", !commandList.isEmpty,
+          "\(commandList.count) command(s), first: \(commandList.first?.invocation ?? "-")")
 
     let levels = await request(.getAvailableThinkingLevels, "get_available_thinking_levels")
-    check("thinking levels returned", levels != nil, (levels?.array("levels")?.compactMap(\.stringValue) ?? []).joined(separator: ","))
+    check("thinking levels returned", levels != nil,
+          (levels?.array("levels")?.compactMap(\.stringValue) ?? []).joined(separator: ","))
 
-    let stats = await request(.getSessionStats, "get_session_stats")
-    if let stats {
+    if let stats = await request(.getSessionStats, "get_session_stats") {
         let parsed = PiSessionStats(json: stats)
         check("stats parsed", parsed.totalMessages >= 0, "messages \(parsed.totalMessages)")
     }
 
-    let tree = await request(.getTree, "get_tree")
-    if let tree {
+    if let tree = await request(.getTree, "get_tree") {
         let nodes = tree.array("tree")?.map(PiTreeNode.init(json:)) ?? []
         check("tree parsed", true, "\(nodes.count) root node(s), leaf \(tree.string("leafId") ?? "-")")
     }
 
-    let forks = await request(.getForkMessages, "get_fork_messages")
-    let forkPoints = forks?.array("messages")?.map(PiForkPoint.init(json:)) ?? []
-    check("fork points parsed", forks != nil, "\(forkPoints.count) fork points")
+    let initialForks = await request(.getForkMessages, "get_fork_messages")
+    let initialForkPoints = initialForks?.array("messages")?.map(PiForkPoint.init(json:)) ?? []
+    check("fork points parsed", initialForks != nil, "\(initialForkPoints.count) fork point(s)")
 
-    let messages = await request(.getMessages, "get_messages")
-    if let messages {
+    if let messages = await request(.getMessages, "get_messages") {
         let decoded = messages.array("messages")?.map(PiMessage.init(raw:)) ?? []
         check("messages parsed", true, "\(decoded.count) message(s)")
     }
 
-    print("== bash through Pi's own tool ==")
     if let bash = await request(.bash(command: "echo picode-smoke:$(pwd)"), "bash") {
         let output = bash.string("output") ?? ""
-        check("bash output captured", output.contains("picode-smoke:"), output.trimmingCharacters(in: .whitespacesAndNewlines))
+        check("bash output captured", output.contains("picode-smoke:"),
+              output.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    print("== trust file untouched ==")
-    check("no trust decision was written", !FileManager.default.fileExists(atPath: PiPaths.trustFile.path),
-          PiPaths.trustFile.path.abbreviatingHomeDirectory)
+    let expectedSessionName = "Smoke Session Title"
+    _ = await request(.setSessionName(name: expectedSessionName), "set_session_name")
+    state = await request(.getState, "get_state (after rename)")
+    check("state reflects sessionName", state?.string("sessionName") == expectedSessionName,
+          state?.string("sessionName") ?? "-")
 
-    print("== unknown command is rejected, not ignored ==")
+    print("== unknown command rejected ==")
     do {
         _ = try await client.sendAwaitingResponse(
             .object(["id": .string("smoke-unknown"), "type": .string("picode_no_such_command")]),
@@ -161,54 +312,183 @@ func runSmokeTest() async -> Int32 {    var failures = 0
         check("unknown command reports failure", false, "\(error)")
     }
 
+    print("== phase 2: streaming prompt & v4 persistence ==")
+    eventRecorder.reset()
+    mockServer.resetRequests()
+    let firstPromptText = "Hello mock smoke prompt"
+    _ = await request(.prompt(message: firstPromptText, images: [], behavior: nil), "prompt(normal)", timeout: 30)
+
+    let firstTurnEnded = await waitUntil(timeout: 15) {
+        eventRecorder.count("agent_end") >= 1
+    }
+    check("normal prompt emitted agent_end", firstTurnEnded, eventRecorder.summary)
+    check("normal prompt emitted agent_start", eventRecorder.count("agent_start") >= 1,
+          "count=\(eventRecorder.count("agent_start"))")
+    check("normal prompt emitted message_update", eventRecorder.count("message_update") >= 1,
+          "count=\(eventRecorder.count("message_update"))")
+    check("normal prompt emitted message_end", eventRecorder.count("message_end") >= 1,
+          "count=\(eventRecorder.count("message_end"))")
+
+    let stateAfterPrompt = await waitForIdle(timeout: 10)
+    check("session idle after normal prompt", stateAfterPrompt != nil)
+    let activeSessionFile = stateAfterPrompt?.string("sessionFile") ?? initialSessionFile
+
+    let normalRequests = mockServer.snapshotRequests()
+    check("mock server received normal prompt",
+          normalRequests.contains { $0.allText.contains(firstPromptText) },
+          "requests=\(normalRequests.count)")
+
+    let index = SessionIndex()
+    if let sessionPath = activeSessionFile {
+        let sessionURL = URL(fileURLWithPath: sessionPath)
+        let parsed = await waitUntil(timeout: 5) {
+            guard let ref = index.parse(fileURL: sessionURL) else { return false }
+            return ref.formatVersion == .v4
+                && ref.name == expectedSessionName
+                && (ref.firstUserMessage?.contains(firstPromptText) ?? false)
+                && ref.messageCount >= 2
+        }
+        let ref = index.parse(fileURL: sessionURL)
+        check("persisted v4 JSONL parsed by SessionIndex", parsed,
+              ref.map { "format=\($0.formatVersion.rawValue) name=\($0.name ?? "-") first=\($0.firstUserMessage ?? "-") msgs=\($0.messageCount)" } ?? "nil")
+        let rawContent = (try? String(contentsOf: sessionURL, encoding: .utf8)) ?? ""
+        let firstLineData = rawContent.split(separator: "\n", omittingEmptySubsequences: true).first?.data(using: .utf8)
+        let header = firstLineData.flatMap { try? JSONCoding.decode($0) }
+        check("v4 header has kind/version/cwd",
+              header?.string("kind") == "header"
+                && header?.int("version") == 4
+                && header?.string("cwd").map(CanonicalPath.of) == CanonicalPath.of(sandbox.path),
+              header.map { "kind=\($0.string("kind") ?? "-") version=\($0.int("version") ?? -1)" } ?? "missing")
+    } else {
+        check("session file path available", false, "nil")
+    }
+
+    print("== phase 3: SLOW_TURN + steer + follow_up, then abort ==")
+    eventRecorder.reset()
+    let beforeControlCount = mockServer.snapshotRequests().count
+    let steerMarker = "STEER_MARKER_SMOKE"
+    let followUpMarker = "FOLLOW_UP_MARKER_SMOKE"
+
+    _ = await request(.prompt(message: "SLOW_TURN steer-and-followup", images: [], behavior: nil), "prompt(SLOW_TURN #1)", timeout: 30)
+    let streamingStarted = await waitUntil(timeout: 10) {
+        eventRecorder.count("message_update") >= 1
+    }
+    check("SLOW_TURN #1 started streaming", streamingStarted, eventRecorder.summary)
+
+    _ = await request(.steer(message: steerMarker, images: []), "steer", timeout: 15)
+    _ = await request(.followUp(message: followUpMarker, images: []), "follow_up", timeout: 15)
+
+    let controlsDelivered = await waitUntil(timeout: 20) {
+        let recent = Array(mockServer.snapshotRequests().dropFirst(beforeControlCount))
+        let sawSteer = recent.contains { $0.allText.contains(steerMarker) }
+        let sawFollowUp = recent.contains { $0.allText.contains(followUpMarker) }
+        return sawSteer && sawFollowUp
+    }
+    let recentRequests = Array(mockServer.snapshotRequests().dropFirst(beforeControlCount))
+    check("steer delivered to model", recentRequests.contains { $0.allText.contains(steerMarker) },
+          "requests_since=\(recentRequests.count)")
+    check("follow_up delivered to model", recentRequests.contains { $0.allText.contains(followUpMarker) },
+          "requests_since=\(recentRequests.count)")
+    check("steer + follow_up completed", controlsDelivered)
+    let idleAfterControls = await waitForIdle(timeout: 15)
+    check("session idle after steer/follow_up", idleAfterControls != nil)
+
+    // Second slow turn specifically to exercise abort.
+    eventRecorder.reset()
+    _ = await request(.prompt(message: "SLOW_TURN abort-me", images: [], behavior: nil), "prompt(SLOW_TURN #2)", timeout: 30)
+    let secondStreamingStarted = await waitUntil(timeout: 10) {
+        eventRecorder.count("message_update") >= 1
+    }
+    check("SLOW_TURN #2 started streaming", secondStreamingStarted, eventRecorder.summary)
+
+    _ = await request(.abort, "abort", timeout: 15)
+    let idleAfterAbort = await waitForIdle(timeout: 15)
+    check("session recovered to idle after abort", idleAfterAbort != nil && idleAfterAbort?.bool("isStreaming") == false,
+          idleAfterAbort.map { "isStreaming=\($0.bool("isStreaming") ?? true)" } ?? "timeout")
+
+    print("== phase 4: compact, fork, switch_session (v4 & v3) ==")
+    let compactData = await request(.compact(customInstructions: "Focus on smoke test verification"), "compact", timeout: 60)
+    let sawCompactionRequest = mockServer.snapshotRequests().contains(where: \.isCompaction)
+    check("mock server received compaction request", sawCompactionRequest)
+    let compactSummary = compactData?.string("summary") ?? ""
+    check("compact returned mock summary", compactSummary.contains("Mock compaction summary ok"),
+          String(compactSummary.prefix(80)))
+
+    let originalSessionPath = idleAfterAbort?.string("sessionFile") ?? activeSessionFile
+    let forksData = await request(.getForkMessages, "get_fork_messages (populated)")
+    let forkPoints = forksData?.array("messages")?.map(PiForkPoint.init(json:)) ?? []
+    check("fork points populated", !forkPoints.isEmpty, "\(forkPoints.count) fork point(s)")
+
+    if let targetFork = forkPoints.first {
+        if let forkData = await request(.fork(entryId: targetFork.entryId), "fork", timeout: 30) {
+            check("fork not cancelled", forkData.bool("cancelled") == false,
+                  "text=\(forkData.string("text") ?? "-")")
+        }
+    } else {
+        check("fork executed", false, "no user fork entry available")
+    }
+
+    if let originalSessionPath {
+        if let switched = await request(.switchSession(path: originalSessionPath), "switch_session(v4)", timeout: 30) {
+            check("switch_session(v4) not cancelled", switched.bool("cancelled") == false)
+        }
+        let afterSwitchV4 = await request(.getState, "get_state (after v4 switch)")
+        let switchedPath = afterSwitchV4?.string("sessionFile")
+        check("active session points to v4 file",
+              switchedPath.map(CanonicalPath.of) == CanonicalPath.of(originalSessionPath),
+              switchedPath ?? "-")
+
+        let legacyV3URL = sandbox.appendingPathComponent("legacy-v3-smoke.jsonl")
+        let legacyV3Content = [
+            #"{"type":"session","id":"legacy-v3-smoke","timestamp":"2026-01-01T00:00:00.000Z","cwd":"\#(sandbox.path)"}"#,
+            #"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":"old v3 message"}}"#
+        ].joined(separator: "\n") + "\n"
+        try? Data(legacyV3Content.utf8).write(to: legacyV3URL, options: .atomic)
+        check("synthetic v3 detected as legacyV3",
+              PiSessionJSONLDecoder.detectFormat(fileURL: legacyV3URL) == .legacyV3)
+
+        var v3Rejected = false
+        var v3Detail = ""
+        do {
+            let response = try await client.send(.switchSession(path: legacyV3URL.path), timeout: 20)
+            v3Rejected = !response.success
+            v3Detail = response.error ?? "unexpected success"
+        } catch let error as PiRPCError {
+            if case .commandFailed(_, let message) = error {
+                v3Rejected = true
+                v3Detail = message
+            } else {
+                v3Detail = "\(error)"
+            }
+        } catch {
+            v3Detail = "\(error)"
+        }
+        check("switch_session(v3) rejected", v3Rejected, v3Detail)
+
+        let afterV3Attempt = await request(.getState, "get_state (after v3 rejection)")
+        let preservedPath = afterV3Attempt?.string("sessionFile")
+        check("active session preserved after v3 rejection",
+              preservedPath.map(CanonicalPath.of) == CanonicalPath.of(originalSessionPath),
+              preservedPath ?? "-")
+        if let messagesAfterV3 = await request(.getMessages, "get_messages (after v3 rejection)") {
+            let count = messagesAfterV3.array("messages")?.count ?? 0
+            check("messages intact after v3 rejection", count >= 2, "\(count) message(s)")
+        }
+    } else {
+        check("original v4 session path available for switch_session", false, "nil")
+    }
+
+    print("== trust & real ~/.pi/agent untouched ==")
+    check("no trust decision written in temp PI_AGENT_DIR",
+          !FileManager.default.fileExists(atPath: PiPaths.trustFile.path),
+          PiPaths.trustFile.path)
+    let realStampsAfter = realFiles.map(fileStamp)
+    check("real ~/.pi/agent files untouched", realStampsBefore == realStampsAfter,
+          realStampsBefore == realStampsAfter ? "unchanged" : "before=\(realStampsBefore) after=\(realStampsAfter)")
+
     client.stop()
-    try? await Task.sleep(nanoseconds: 300_000_000)
+    try? await Task.sleep(nanoseconds: 250_000_000)
 
-    print("== session index (after) ==")
-    let after = index.loadAllSessions()
-    print("  indexed \(after.count) session(s)")
-    let created = after.filter { !before.contains($0) }
-    for session in created {
-        print("  new session: \(session.filePath ?? "-")")
-        if let path = session.filePath {
-            let content = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
-            let records = content
-                .split(separator: "\n", omittingEmptySubsequences: true)
-                .compactMap { line -> JSONValue? in
-                    guard let data = line.data(using: .utf8) else { return nil }
-                    return try? JSONCoding.decode(data)
-                }
-            check("session file is valid jsonl", !records.isEmpty, "\(records.count) records, \(content.count) bytes")
-            check("session header has cwd", records.first?.string("cwd") == sandbox.path,
-                  records.first?.string("cwd") ?? "-")
-            check("session header has type/id", records.first?.string("type") != nil && records.first?.string("id") != nil,
-                  records.first.map { "\($0.string("type") ?? "-")/\($0.string("id") ?? "-")" } ?? "-")
-        }
-    }
-    check("events were delivered", eventCounter.total > 0, "\(eventCounter.total) events: \(eventCounter.summary)")
-
-    print("== cleanup ==")
-    for session in created {
-        if let path = session.filePath {
-            try? FileManager.default.removeItem(atPath: path)
-            print("  removed \(path.abbreviatingHomeDirectory)")
-        }
-    }
-    // Pi creates the project's session folder eagerly. This run never sent a
-    // prompt, so there is no session file, and the empty folder can go.
-    try? FileManager.default.removeItem(at: sandbox)
-    if let sessionFileFromState {
-        let file = URL(fileURLWithPath: sessionFileFromState)
-        if FileManager.default.fileExists(atPath: file.path) {
-            try? FileManager.default.removeItem(at: file)
-            print("  removed session \(file.lastPathComponent)")
-        }
-        let folder = file.deletingLastPathComponent()
-        if (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true {
-            try? FileManager.default.removeItem(at: folder)
-            print("  removed \(folder.path.abbreviatingHomeDirectory)")
-        }
-    }
     if !stderrBox.text.isEmpty {
         print("== pi stderr ==")
         print(stderrBox.text.prefix(2000))
@@ -218,14 +498,37 @@ func runSmokeTest() async -> Int32 {    var failures = 0
     return failures == 0 ? 0 : 1
 }
 
-final class Counter: @unchecked Sendable {    private let lock = NSLock()
+final class EventRecorder: @unchecked Sendable {
+    private let lock = NSLock()
     private var counts: [String: Int] = [:]
-    func increment(_ key: String) {
-        lock.lock(); counts[key, default: 0] += 1; lock.unlock()
+
+    func record(_ key: String) {
+        lock.lock()
+        counts[key, default: 0] += 1
+        lock.unlock()
     }
-    var total: Int { lock.lock(); defer { lock.unlock() }; return counts.values.reduce(0, +) }
+
+    func reset() {
+        lock.lock()
+        counts.removeAll()
+        lock.unlock()
+    }
+
+    func count(_ key: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return counts[key] ?? 0
+    }
+
+    var total: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return counts.values.reduce(0, +)
+    }
+
     var summary: String {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         return counts.sorted { $0.value > $1.value }.prefix(6).map { "\($0.key)×\($0.value)" }.joined(separator: ", ")
     }
 }
@@ -265,7 +568,6 @@ func checkWireFormat(_ report: (String, Bool, String) -> Void) {
         .exportHTML(outputPath: "/tmp/o.html"), .bash(command: "ls"),
     ]
 
-    // Every case must carry the documented method name and its own id.
     let mismatched = cases.filter { $0.json(id: "x").string("type") != $0.name }
     check("every command encodes its method name", mismatched.isEmpty,
           mismatched.map(\.name).joined(separator: ", "))
@@ -302,8 +604,6 @@ func checkWireFormat(_ report: (String, Bool, String) -> Void) {
          .object(["id": .string("1"), "type": .string("bash"), "command": .string("ls")])),
         ("get_entries+since", .getEntries(since: "abc"),
          .object(["id": .string("1"), "type": .string("get_entries"), "since": .string("abc")])),
-        // Omitted optionals must not be sent as null: Pi treats a present-but-null
-        // field differently from an absent one for several commands.
         ("compact without instructions", .compact(customInstructions: nil),
          .object(["id": .string("1"), "type": .string("compact")])),
         ("new_session without parent", .newSession(parentSession: nil),
@@ -316,8 +616,6 @@ func checkWireFormat(_ report: (String, Bool, String) -> Void) {
               actual == expected ? "" : "got \(actual.prettyDescription)")
     }
 
-    // Extension UI answers are the only messages with no response, so a wrong
-    // key here fails silently forever.
     let request = ExtensionUIRequest(
         json: .object([
             "type": .string("extension_ui_request"),
