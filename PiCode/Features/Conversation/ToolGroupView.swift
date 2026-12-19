@@ -29,8 +29,8 @@
 //  it — the step inside the run is where it is read.
 //
 //  A chevron says one thing: this line opens a list. It appears only on a run of
-//  several steps, because that is the only run with a list under it, and sits on
-//  the leading edge right beside the group icon so disclosure stays near the eye.
+//  several steps, because that is the only run with a list under it, and sits
+//  immediately beside the headline label rather than pushed to the far trailing edge.
 //  The whole line is still the control — clicking anywhere along it opens the list
 //  or the step, the pointer lifts the dimming, and the tooltip names what will happen.
 //  `TranscriptRowView` hands every quiet step here rather than drawing a line of
@@ -70,15 +70,14 @@ struct ToolGroupView: View {
             header
 
             if isExpanded {
-                // The list a run of several steps opens. Indented to align each step's
-                // icon directly beneath the group's icon (12pt chevron + 6pt spacing).
-                // A run of one step never gets here: it opens its content directly.
+                // The list a run of several steps opens. Every row's 16pt icon sits on
+                // the same leading rail as the group header icon. A run of one step
+                // never gets here: it opens its content directly.
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(steps) { item in
                         ToolActionRow(item: item, controller: controller)
                     }
                 }
-                .padding(.leading, 18)
                 .padding(.top, 2)
                 .transition(.opacity)
             }
@@ -97,17 +96,6 @@ struct ToolGroupView: View {
             }
         } label: {
             HStack(spacing: 6) {
-                // A run of one task has no list to disclose: the line *is* the
-                // step, and clicking it opens the task's content in the right
-                // panel. Only a run of several keeps the leading disclosure chevron.
-                if singleStep == nil {
-                    HugeIcon(name: "arrow-right-01")
-                        .imageScale(.small)
-                        .foregroundStyle(isHovering ? .secondary : .tertiary)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        .frame(width: 12, alignment: .center)
-                }
-
                 HugeIcon(name: row.groupSystemImage)
                     .imageScale(.small)
                     .foregroundStyle(.secondary)
@@ -116,11 +104,22 @@ struct ToolGroupView: View {
                 Text(headline)
                     // Dimmed, and *not* a heading: this line is a footnote to the
                     // conversation, which is the whole reason it is one line. Hovering
-                    // lifts the dimming alongside the leading disclosure chevron.
+                    // lifts the dimming alongside the disclosure chevron beside it.
                     .font(Typography.body)
                     .foregroundStyle(isHovering ? Color.primary : Color.secondary)
 
                 summary
+
+                // A run of one task has no list to disclose: the line *is* the
+                // step, and clicking it opens the task's content in the right
+                // panel. Only a run of several keeps the disclosure chevron,
+                // placed right next to the headline rather than at the far right.
+                if singleStep == nil {
+                    HugeIcon(name: "arrow-right-01")
+                        .imageScale(.small)
+                        .foregroundStyle(isHovering ? .secondary : .tertiary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                }
 
                 status
                     .fixedSize()

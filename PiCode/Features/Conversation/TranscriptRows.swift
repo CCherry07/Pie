@@ -224,7 +224,7 @@ enum TranscriptRow: Identifiable, Equatable {
     /// knows — so the wrench is a defensive default, not a case.
     var groupSystemImage: String {
         visibleSteps.compactMap { QuietFamily.of($0) }.first?.systemImage
-            ?? "wrench.and.screwdriver"
+            ?? "wrench-01"
     }
 
     /// Whether the run is currently producing reasoning, which the folded line says
