@@ -220,8 +220,8 @@ struct InspectorTabBar: View {
 
             if !workspace.dynamicTabs.isEmpty {
                 Rectangle()
-                    .fill(AppTheme.cardStroke)
-                    .frame(width: 1, height: 16)
+                    .fill(AppTheme.cardStroke.opacity(0.6))
+                    .frame(width: 0.5, height: 16)
                     .padding(.trailing, 4)
 
                 ScrollViewReader { proxy in
@@ -271,11 +271,11 @@ struct InspectorTabBar: View {
             }
         }
         .frame(height: 38)
-        .background(AppTheme.elevated)
+        .background(AppTheme.background)
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(AppTheme.cardStroke)
-                .frame(height: 1)
+                .fill(AppTheme.cardStroke.opacity(0.55))
+                .frame(height: 0.5)
         }
     }
 
@@ -285,38 +285,13 @@ struct InspectorTabBar: View {
         icon: String,
         badgeCount: Int
     ) -> some View {
-        let isActive = workspace.activeTab == tab
-        return Button {
-            state.openInspectorTab(tab, line: nil)
-        } label: {
-            HStack(spacing: 4) {
-                HugeIcon(name: icon, size: 13)
-                Text(title)
-                    .font(.system(size: 12, weight: isActive ? .medium : .regular))
-                    .lineLimit(1)
-                if badgeCount > 0 {
-                    Text(verbatim: "\(badgeCount)")
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(isActive ? Color.primary : Color.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            Capsule()
-                                .fill(isActive ? AppTheme.railSelection : AppTheme.sidebarRowHighlight)
-                        )
-                }
-            }
-            .foregroundStyle(isActive ? Color.primary : Color.secondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isActive ? AppTheme.sidebarRowHighlight : .clear)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isActive ? .isSelected : [])
+        InspectorPinnedTabChip(
+            title: title,
+            icon: icon,
+            badgeCount: badgeCount,
+            isActive: workspace.activeTab == tab,
+            action: { state.openInspectorTab(tab, line: nil) }
+        )
     }
 
     private func isDirty(_ tab: InspectorTab) -> Bool {
@@ -399,6 +374,60 @@ struct InspectorTabBar: View {
     }
 }
 
+private struct InspectorPinnedTabChip: View {
+    var title: LocalizedStringKey
+    var icon: String
+    var badgeCount: Int
+    var isActive: Bool
+    var action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                HugeIcon(name: icon, size: 13)
+                Text(title)
+                    .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                    .lineLimit(1)
+                if badgeCount > 0 {
+                    Text(verbatim: "\(badgeCount)")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(
+                            Capsule()
+                                .fill(isActive ? AppTheme.railSelection : AppTheme.sidebarRowHighlight)
+                        )
+                }
+            }
+            .foregroundStyle(isActive ? Color.primary : (isHovering ? Color.primary.opacity(0.88) : Color.secondary))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background {
+                if isActive {
+                    Capsule()
+                        .fill(AppTheme.settingsCard)
+                        .overlay(
+                            Capsule()
+                                .stroke(AppTheme.cardStroke.opacity(0.8), lineWidth: 0.5)
+                        )
+                        .shadow(color: Color.black.opacity(0.06), radius: 1.5, y: 0.5)
+                } else if isHovering {
+                    Capsule()
+                        .fill(AppTheme.sidebarRowHighlight.opacity(0.55))
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+}
+
 private struct InspectorDynamicTabChip: View {
     var tab: InspectorTab
     var isActive: Bool
@@ -460,13 +489,24 @@ private struct InspectorDynamicTabChip: View {
             .frame(width: 14, height: 14)
         }
         .foregroundStyle(isActive ? Color.primary : Color.secondary)
-        .padding(.leading, 8)
-        .padding(.trailing, 4)
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
         .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isActive ? AppTheme.sidebarRowHighlight : (isHovering ? AppTheme.sidebarRowHighlight.opacity(0.55) : .clear))
-        )
+        .background {
+            if isActive {
+                Capsule()
+                    .fill(AppTheme.settingsCard)
+                    .overlay(
+                        Capsule()
+                            .stroke(AppTheme.cardStroke.opacity(0.8), lineWidth: 0.5)
+                    )
+                    .shadow(color: Color.black.opacity(0.06), radius: 1.5, y: 0.5)
+            } else if isHovering {
+                Capsule()
+                    .fill(AppTheme.sidebarRowHighlight.opacity(0.55))
+            }
+        }
+        .contentShape(Capsule())
         .onHover { isHovering = $0 }
         .help(tooltip)
         .contextMenu {
@@ -726,22 +766,27 @@ struct ChangesPane: View {
     @State private var showsSessionChanges = true
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Rectangle().fill(AppTheme.cardStroke).frame(height: 1)
-            content
-        }
-        .background(AppTheme.background)
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaBar(edge: .top, spacing: 0) {
+                header
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
+                    .padding(.bottom, 6)
+            }
+            .background(AppTheme.background)
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Source", selection: $showsSessionChanges) {
-                Text("Session").tag(true)
-                Text("Git").tag(false)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            DiffSegmentedControl(
+                selection: $showsSessionChanges,
+                options: [
+                    DiffSegmentedOption(value: true, title: "Session"),
+                    DiffSegmentedOption(value: false, title: "Git")
+                ],
+                expandsHorizontally: true
+            )
 
             HStack(spacing: 8) {
                 if let branch = controller.git.branch {
@@ -753,17 +798,25 @@ struct ChangesPane: View {
                 }
                 DiffStatView(additions: additions, deletions: deletions)
                 Spacer(minLength: 0)
-                Button {
+                DiffCircularIconButton(
+                    iconName: "refresh",
+                    iconSize: 12,
+                    diameter: 22,
+                    help: "Refresh changes"
+                ) {
                     Task { await controller.refreshGit(immediately: true) }
-                } label: {
-                    HugeIcon(name: "refresh")
                 }
-                .buttonStyle(.borderless)
-                .help("Refresh changes")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .piGlassSurface(
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous),
+            interactive: false,
+            fallbackFill: AppTheme.elevated,
+            fallbackStroke: AppTheme.cardStroke,
+            fallbackShadow: AppTheme.composerShadow
+        )
     }
 
     @ViewBuilder
@@ -890,6 +943,7 @@ struct ChangesPane: View {
             }
             .padding(.vertical, 6)
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .background(AppTheme.background)
     }
 
@@ -968,21 +1022,19 @@ struct ChangeRow: View {
             }
             .buttonStyle(.plain)
 
-            Button(action: onOpenFile) {
-                HugeIcon(name: "note-01", size: 12)
-                    .foregroundStyle(isHovering ? Color.primary : Color.secondary.opacity(0.6))
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+            DiffCircularIconButton(
+                iconName: "note-01",
+                iconSize: 12,
+                diameter: 22,
+                help: "Edit file",
+                action: onOpenFile
+            )
             .opacity(isHovering || isActive ? 1 : 0.45)
-            .help("Edit file")
-            .accessibilityLabel("Edit file")
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(isActive ? AppTheme.sidebarRowHighlight : (isHovering ? AppTheme.sidebarRowHighlight.opacity(0.55) : .clear))
                 .padding(.horizontal, 6)
         )

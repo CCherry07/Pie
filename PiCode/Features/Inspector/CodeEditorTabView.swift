@@ -330,13 +330,15 @@ struct CodeEditorTabView: View {
             if Self.isDegradedPlaceholder(buffer) {
                 degradedReadOnlyView(reason: buffer.readOnlyReason)
             } else {
-                SourceEditor(
-                    textBinding(for: buffer),
-                    language: detectedLanguage,
-                    configuration: editorConfiguration(isEditable: !buffer.isReadOnly),
-                    state: $editorState,
-                    coordinators: [coordinator]
-                )
+                StandardAppearanceHost(colorScheme: colorScheme) {
+                    SourceEditor(
+                        textBinding(for: buffer),
+                        language: detectedLanguage,
+                        configuration: editorConfiguration(isEditable: !buffer.isReadOnly),
+                        state: $editorState,
+                        coordinators: [coordinator]
+                    )
+                }
             }
         } else {
             ProgressView()
@@ -523,6 +525,65 @@ struct CodeEditorTabView: View {
         default:
             return L10n.string("File is read-only on disk.")
         }
+    }
+}
+
+// MARK: - Standard NSAppearance isolation for CodeEditSourceEditor
+
+/// Isolates `CodeEditSourceEditor` from the native `.inspector`'s vibrant
+/// (`NSAppearanceNameVibrantLight` / `NSAppearanceNameVibrantDark`) and
+/// accessibility high-contrast appearances.
+///
+/// Upstream `CodeEditSourceEditor` 0.15.2's `NSColor(light:dark:)` helper
+/// (used inside `LineFoldRibbonView.init`) only switches on `.aqua` and
+/// `.darkAqua`, returning a bare abstract `NSColor()` for all other appearances
+/// and throwing `NSInvalidArgumentException` when `.cgColor` is evaluated.
+private struct StandardAppearanceHost<Content: View>: NSViewRepresentable {
+    var colorScheme: ColorScheme
+    @ViewBuilder var content: () -> Content
+
+    private var targetAppearance: NSAppearance? {
+        NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
+    }
+
+    func makeNSView(context: Context) -> NSHostingView<Content> {
+        let appearance = targetAppearance
+        let root = content()
+        var hosting: NSHostingView<Content>!
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance {
+                hosting = NSHostingView(rootView: root)
+                hosting.appearance = appearance
+                hosting.sizingOptions = []
+            }
+        } else {
+            hosting = NSHostingView(rootView: root)
+            hosting.sizingOptions = []
+        }
+        return hosting
+    }
+
+    func updateNSView(_ nsView: NSHostingView<Content>, context: Context) {
+        let appearance = targetAppearance
+        if nsView.appearance?.name != appearance?.name {
+            nsView.appearance = appearance
+        }
+        let root = content()
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance {
+                nsView.rootView = root
+            }
+        } else {
+            nsView.rootView = root
+        }
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        nsView: NSHostingView<Content>,
+        context: Context
+    ) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
     }
 }
 

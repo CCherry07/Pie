@@ -87,7 +87,7 @@ struct SplitDiffRow: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Draft line-level review comment attached to a specific file, diff source, side, and line.
+/// Draft line- or range-level review comment attached to a specific file, diff source, side, and line(s).
 struct DiffReviewComment: Identifiable, Equatable, Sendable {
     enum Side: String, Codable, Hashable, Sendable {
         case old
@@ -100,8 +100,27 @@ struct DiffReviewComment: Identifiable, Equatable, Sendable {
     let source: DiffSource
     let side: Side
     let lineNumber: Int
+    let endLineNumber: Int
     let linePreview: String
+    let codeSnippet: String?
     var body: String
+
+    var isMultiLine: Bool {
+        endLineNumber > lineNumber || snippetLineCount > 1
+    }
+
+    var lineRange: ClosedRange<Int> {
+        lineNumber...endLineNumber
+    }
+
+    var selectedLineCount: Int {
+        max(1, max(endLineNumber - lineNumber + 1, snippetLineCount))
+    }
+
+    private var snippetLineCount: Int {
+        guard let codeSnippet, !codeSnippet.isEmpty else { return 0 }
+        return codeSnippet.split(separator: "\n", omittingEmptySubsequences: false).count
+    }
 
     init(
         id: UUID = UUID(),
@@ -109,21 +128,254 @@ struct DiffReviewComment: Identifiable, Equatable, Sendable {
         source: DiffSource,
         side: Side,
         lineNumber: Int,
+        endLineNumber: Int? = nil,
         linePreview: String,
+        codeSnippet: String? = nil,
         body: String
     ) {
         self.id = id
         self.filePath = filePath
         self.source = source
         self.side = side
-        self.lineNumber = lineNumber
+        let normalizedEnd = endLineNumber ?? lineNumber
+        self.lineNumber = min(lineNumber, normalizedEnd)
+        self.endLineNumber = max(lineNumber, normalizedEnd)
         let collapsed = linePreview.oneLinePreview(limit: 120)
         if collapsed.count > 120 {
             self.linePreview = String(collapsed.prefix(119)) + "…"
         } else {
             self.linePreview = collapsed
         }
+        self.codeSnippet = Self.normalizeSnippet(codeSnippet)
         self.body = body
+    }
+
+    private static func normalizeSnippet(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .newlines)
+        guard !trimmed.isEmpty else { return nil }
+        let maxLines = 40
+        let maxChars = 2_400
+        let lines = trimmed.split(separator: "\n", omittingEmptySubsequences: false)
+        var clipped = lines.prefix(maxLines).joined(separator: "\n")
+        if lines.count > maxLines {
+            clipped += "\n…"
+        }
+        if clipped.count > maxChars {
+            clipped = String(clipped.prefix(maxChars - 1)) + "…"
+        }
+        return clipped
+    }
+}
+
+/// Resolved single-line or multi-line anchor produced from a user selection in a diff.
+struct DiffSelectionRangeAnchor: Equatable, Hashable, Sendable {
+    let side: DiffReviewComment.Side
+    let startLine: Int
+    let endLine: Int
+    let linePreview: String
+    let codeSnippet: String?
+    let selectedLineIDs: Set<Int>
+
+    let startUTF16Offset: Int?
+    let endUTF16Offset: Int?
+
+    var isMultiLine: Bool {
+        endLine > startLine || selectedLineIDs.count > 1
+    }
+
+    var lineCount: Int {
+        max(selectedLineIDs.count, endLine - startLine + 1)
+    }
+
+    init(
+        side: DiffReviewComment.Side,
+        startLine: Int,
+        endLine: Int,
+        linePreview: String,
+        codeSnippet: String?,
+        selectedLineIDs: Set<Int>,
+        startUTF16Offset: Int? = nil,
+        endUTF16Offset: Int? = nil
+    ) {
+        self.side = side
+        self.startLine = startLine
+        self.endLine = endLine
+        self.linePreview = linePreview
+        self.codeSnippet = codeSnippet
+        self.selectedLineIDs = selectedLineIDs
+        self.startUTF16Offset = startUTF16Offset
+        self.endUTF16Offset = endUTF16Offset
+    }
+}
+
+/// Builds a `DiffSelectionRangeAnchor` from one or more selected `GitDiffLine`s,
+/// optionally sliced to exact UTF-16 character bounds on the first and last line.
+enum DiffCommentRangeBuilder {
+    static func build(
+        from selectedLines: [GitDiffLine],
+        forcedSide: DiffReviewComment.Side? = nil,
+        startUTF16Offset: Int? = nil,
+        endUTF16Offset: Int? = nil
+    ) -> DiffSelectionRangeAnchor? {
+        let codeLines = selectedLines.filter { $0.kind != .metadata && $0.kind != .hunk }
+        guard !codeLines.isEmpty else { return nil }
+
+        let lineIDs = Set(codeLines.map(\.id))
+
+        if codeLines.count == 1, let single = codeLines.first {
+            guard let resolved = singleLineTarget(single, forcedSide: forcedSide) else { return nil }
+            let nsText = single.text as NSString
+            let length = nsText.length
+            var normalizedStart: Int?
+            var normalizedEnd: Int?
+            var excerpt: String?
+            if let s = startUTF16Offset, let e = endUTF16Offset {
+                let lo = min(max(0, min(s, e)), length)
+                let hi = min(max(0, max(s, e)), length)
+                if hi > lo {
+                    let sliced = nsText.substring(with: NSRange(location: lo, length: hi - lo))
+                    if !sliced.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        normalizedStart = lo
+                        normalizedEnd = hi
+                        excerpt = sliced
+                    }
+                }
+            }
+            return DiffSelectionRangeAnchor(
+                side: resolved.side,
+                startLine: resolved.lineNumber,
+                endLine: resolved.lineNumber,
+                linePreview: excerpt ?? single.text,
+                codeSnippet: excerpt ?? (single.text.isEmpty ? nil : single.text),
+                selectedLineIDs: lineIDs,
+                startUTF16Offset: normalizedStart,
+                endUTF16Offset: normalizedEnd
+            )
+        }
+
+        let hasAdditions = codeLines.contains { $0.kind == .addition }
+        let hasDeletions = codeLines.contains { $0.kind == .deletion }
+        let isMixedDiffSides = hasAdditions && hasDeletions
+
+        let resolvedSide: DiffReviewComment.Side
+        if let forcedSide {
+            resolvedSide = forcedSide
+        } else if !hasAdditions && !hasDeletions {
+            resolvedSide = .context
+        } else if !hasDeletions {
+            resolvedSide = .new
+        } else if !hasAdditions {
+            resolvedSide = .old
+        } else if let last = codeLines.last {
+            resolvedSide = (last.kind == .deletion) ? .old : .new
+        } else {
+            resolvedSide = .new
+        }
+
+        let numbers: [Int] = codeLines.compactMap { line in
+            switch resolvedSide {
+            case .old: return line.oldLine
+            case .new: return line.newLine
+            case .context: return line.newLine ?? line.oldLine
+            }
+        }
+        let snippet = formatSnippet(
+            codeLines,
+            includeDiffMarkers: isMixedDiffSides,
+            startUTF16Offset: startUTF16Offset,
+            endUTF16Offset: endUTF16Offset
+        )
+        guard let startLine = numbers.min(), let endLine = numbers.max() else {
+            guard let fallback = codeLines.last.flatMap({ singleLineTarget($0, forcedSide: forcedSide) }) else {
+                return nil
+            }
+            return DiffSelectionRangeAnchor(
+                side: fallback.side,
+                startLine: fallback.lineNumber,
+                endLine: fallback.lineNumber,
+                linePreview: codeLines.first?.text ?? "",
+                codeSnippet: snippet,
+                selectedLineIDs: lineIDs,
+                startUTF16Offset: startUTF16Offset,
+                endUTF16Offset: endUTF16Offset
+            )
+        }
+
+        let preview = codeLines.first(where: { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty })?.text
+            ?? codeLines.first?.text
+            ?? ""
+
+        return DiffSelectionRangeAnchor(
+            side: resolvedSide,
+            startLine: startLine,
+            endLine: endLine,
+            linePreview: preview,
+            codeSnippet: snippet,
+            selectedLineIDs: lineIDs,
+            startUTF16Offset: startUTF16Offset,
+            endUTF16Offset: endUTF16Offset
+        )
+    }
+
+    private static func singleLineTarget(
+        _ line: GitDiffLine,
+        forcedSide: DiffReviewComment.Side?
+    ) -> (side: DiffReviewComment.Side, lineNumber: Int)? {
+        if let forcedSide {
+            switch forcedSide {
+            case .old:
+                guard let n = line.oldLine else { return nil }
+                return (.old, n)
+            case .new:
+                guard let n = line.newLine else { return nil }
+                return (.new, n)
+            case .context:
+                guard let n = line.newLine ?? line.oldLine else { return nil }
+                return (.context, n)
+            }
+        }
+        switch line.kind {
+        case .addition:
+            guard let n = line.newLine else { return nil }
+            return (.new, n)
+        case .deletion:
+            guard let n = line.oldLine else { return nil }
+            return (.old, n)
+        case .context:
+            guard let n = line.newLine ?? line.oldLine else { return nil }
+            return (.context, n)
+        case .metadata, .hunk:
+            return nil
+        }
+    }
+
+    private static func formatSnippet(
+        _ lines: [GitDiffLine],
+        includeDiffMarkers: Bool,
+        startUTF16Offset: Int?,
+        endUTF16Offset: Int?
+    ) -> String {
+        lines.enumerated().map { idx, line in
+            let text: String
+            if idx == 0, let s = startUTF16Offset {
+                let ns = line.text as NSString
+                let clamped = min(max(0, s), ns.length)
+                text = ns.substring(from: clamped)
+            } else if idx == lines.count - 1, let e = endUTF16Offset {
+                let ns = line.text as NSString
+                let clamped = min(max(0, e), ns.length)
+                text = ns.substring(to: clamped)
+            } else {
+                text = line.text
+            }
+            guard includeDiffMarkers else { return text }
+            switch line.kind {
+            case .addition: return "+\(text)"
+            case .deletion: return "-\(text)"
+            default: return " \(text)"
+            }
+        }.joined(separator: "\n")
     }
 }
 
@@ -222,14 +474,38 @@ enum DiffCommentFormatter {
 
         var sections: [String] = ["Review comments:"]
         for key in orderedKeys {
-            let groupComments = (grouped[key] ?? []).sorted { $0.lineNumber < $1.lineNumber }
+            let groupComments = (grouped[key] ?? []).sorted {
+                if $0.lineNumber != $1.lineNumber { return $0.lineNumber < $1.lineNumber }
+                return $0.endLineNumber < $1.endLineNumber
+            }
             var lines: [String] = ["### `\(key.filePath)` (\(key.source.promptLabel))"]
             for comment in groupComments {
-                var header = "- **Line \(comment.lineNumber) (\(comment.side.rawValue))**"
-                if !comment.linePreview.isEmpty {
-                    header += ": \(inlineCode(comment.linePreview))"
+                let hasMultilineSnippet = comment.codeSnippet?.contains("\n") == true
+                if comment.isMultiLine || hasMultilineSnippet {
+                    let lineSpec = comment.endLineNumber > comment.lineNumber
+                        ? "Lines \(comment.lineNumber)–\(comment.endLineNumber)"
+                        : "Line \(comment.lineNumber)"
+                    var header = "- **\(lineSpec) (\(comment.side.rawValue))**"
+                    if comment.codeSnippet == nil, !comment.linePreview.isEmpty {
+                        header += ": \(inlineCode(comment.linePreview))"
+                    }
+                    lines.append(header)
+                    if let snippet = comment.codeSnippet, !snippet.isEmpty {
+                        let fence = fencedCodeDelimiter(for: snippet)
+                        lines.append("  \(fence)")
+                        for snippetLine in snippet.split(separator: "\n", omittingEmptySubsequences: false) {
+                            lines.append("  \(snippetLine)")
+                        }
+                        lines.append("  \(fence)")
+                    }
+                } else {
+                    var header = "- **Line \(comment.lineNumber) (\(comment.side.rawValue))**"
+                    let inlineTarget = comment.codeSnippet ?? comment.linePreview
+                    if !inlineTarget.isEmpty {
+                        header += ": \(inlineCode(inlineTarget))"
+                    }
+                    lines.append(header)
                 }
-                lines.append(header)
                 let trimmedBody = comment.body.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmedBody.isEmpty {
                     for bodyLine in trimmedBody.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -243,16 +519,31 @@ enum DiffCommentFormatter {
     }
 
     private static func isAnchored(_ comment: DiffReviewComment, in diffLines: [GitDiffLine]) -> Bool {
-        diffLines.contains { line in
+        let anchorLine = comment.endLineNumber
+        return diffLines.contains { line in
             switch comment.side {
             case .old:
-                return line.kind != .metadata && line.kind != .hunk && line.oldLine == comment.lineNumber
+                return line.kind != .metadata && line.kind != .hunk && line.oldLine == anchorLine
             case .new:
-                return line.kind != .metadata && line.kind != .hunk && line.newLine == comment.lineNumber
+                return line.kind != .metadata && line.kind != .hunk && line.newLine == anchorLine
             case .context:
-                return line.kind == .context && (line.newLine ?? line.oldLine) == comment.lineNumber
+                return line.kind == .context && (line.newLine ?? line.oldLine) == anchorLine
             }
         }
+    }
+
+    private static func fencedCodeDelimiter(for text: String) -> String {
+        var longestRun = 0
+        var currentRun = 0
+        for character in text {
+            if character == "`" {
+                currentRun += 1
+                if currentRun > longestRun { longestRun = currentRun }
+            } else {
+                currentRun = 0
+            }
+        }
+        return String(repeating: "`", count: max(3, longestRun + 1))
     }
 
     private static func inlineCode(_ text: String) -> String {
@@ -324,21 +615,29 @@ enum SessionWriteDiffBuilder {
         guard !blocks.isEmpty else { return nil }
         let unified = formatUnified(blocks)
         guard !unified.isEmpty else { return nil }
-        if blocks.count == 1, blocks[0].old.isEmpty {
-            let count = unified.split(separator: "\n", omittingEmptySubsequences: false).count
-            return "@@ -0,0 +1,\(count) @@\n" + unified
-        }
         return unified
     }
 
     private static func formatUnified(_ blocks: [(old: String, new: String)]) -> String {
-        var lines: [String] = []
+        var sections: [String] = []
+        var oldCursor = 1
+        var newCursor = 1
         for (index, block) in blocks.enumerated() {
-            if blocks.count > 1 { lines.append("@@ edit \(index + 1)") }
-            append(block.old, marker: "-", to: &lines)
-            append(block.new, marker: "+", to: &lines)
+            var blockLines: [String] = []
+            append(block.old, marker: "-", to: &blockLines)
+            append(block.new, marker: "+", to: &blockLines)
+            guard !blockLines.isEmpty else { continue }
+            let oldCount = blockLines.reduce(0) { $0 + ($1.hasPrefix("-") ? 1 : 0) }
+            let newCount = blockLines.reduce(0) { $0 + ($1.hasPrefix("+") ? 1 : 0) }
+            let oldStart = oldCount > 0 ? oldCursor : 0
+            let newStart = newCount > 0 ? newCursor : 0
+            let heading = blocks.count > 1 ? " edit \(index + 1)" : ""
+            sections.append("@@ -\(oldStart),\(oldCount) +\(newStart),\(newCount) @@\(heading)")
+            sections.append(contentsOf: blockLines)
+            oldCursor += oldCount
+            newCursor += newCount
         }
-        return lines.joined(separator: "\n")
+        return sections.joined(separator: "\n")
     }
 
     private static func append(_ text: String, marker: String, to lines: inout [String]) {

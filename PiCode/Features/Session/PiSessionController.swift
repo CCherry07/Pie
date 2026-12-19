@@ -1502,7 +1502,9 @@ final class PiSessionController {
         source: DiffSource,
         side: DiffReviewComment.Side,
         lineNumber: Int,
+        endLineNumber: Int? = nil,
         linePreview: String,
+        codeSnippet: String? = nil,
         body: String
     ) -> DiffReviewComment {
         let comment = DiffReviewComment(
@@ -1510,7 +1512,9 @@ final class PiSessionController {
             source: source,
             side: side,
             lineNumber: lineNumber,
+            endLineNumber: endLineNumber,
             linePreview: linePreview,
+            codeSnippet: codeSnippet,
             body: body
         )
         diffComments.append(comment)

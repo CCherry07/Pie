@@ -59,6 +59,7 @@ struct Stage2CoreTest {
         testContextBudgetSnapshot()
         testFileIconResolver()
         testDiffEnhancements()
+        testMultiLineDiffCommentRanges()
         await testGitHunkApplyEndToEnd()
 
         if failures > 0 {
@@ -1408,5 +1409,134 @@ struct Stage2CoreTest {
         expect(largeDiff.utf8.count > 128_000, "large working-tree diff exceeds 128KB")
         let stageLargeErr = await service.applyPatch(directory: dir.path, patch: largeDiff, cached: true, reverse: false)
         expect(stageLargeErr == nil, "staging >128KB patch succeeds without deadlock (got: \(stageLargeErr ?? "nil"))")
+    }
+
+    @MainActor private static func testMultiLineDiffCommentRanges() {
+        let lines: [GitDiffLine] = [
+            GitDiffLine(id: 1, kind: .hunk, text: "@@ -10,6 +9,5 @@", oldLine: nil, newLine: nil),
+            GitDiffLine(id: 2, kind: .deletion, text: "## React Compiler", oldLine: 10, newLine: nil),
+            GitDiffLine(id: 3, kind: .deletion, text: "The React Compiler is enabled.", oldLine: 11, newLine: nil),
+            GitDiffLine(id: 4, kind: .deletion, text: "Note: impacts perf.", oldLine: 12, newLine: nil),
+            GitDiffLine(id: 5, kind: .addition, text: "```sh", oldLine: nil, newLine: 9),
+            GitDiffLine(id: 6, kind: .addition, text: "npm install", oldLine: nil, newLine: 10),
+            GitDiffLine(id: 7, kind: .addition, text: "npm run dev", oldLine: nil, newLine: 11),
+            GitDiffLine(id: 8, kind: .addition, text: "```", oldLine: nil, newLine: 12),
+            GitDiffLine(id: 9, kind: .context, text: "footer", oldLine: 13, newLine: 13),
+        ]
+
+        // 1. Pure deletion range (old lines 10-12)
+        let delRange = DiffCommentRangeBuilder.build(from: Array(lines[1...3]))
+        expectEqual(delRange?.side, .old, "Pure deletion range resolves to .old side")
+        expectEqual(delRange?.startLine, 10, "Deletion range starts at 10")
+        expectEqual(delRange?.endLine, 12, "Deletion range ends at 12")
+        expectEqual(delRange?.isMultiLine, true, "Deletion range is multi-line")
+        expectEqual(delRange?.selectedLineIDs, Set([2, 3, 4]), "Deletion range tracks exact line IDs")
+
+        // 2. Addition + context range containing fenced backticks (new lines 9-13)
+        let addContextRange = DiffCommentRangeBuilder.build(from: Array(lines[4...8]))
+        expectEqual(addContextRange?.side, .new, "Addition + context range resolves to .new side")
+        expectEqual(addContextRange?.startLine, 9, "Addition + context range starts at 9")
+        expectEqual(addContextRange?.endLine, 13, "Addition + context range ends at 13")
+        expect(addContextRange?.codeSnippet?.contains("```sh") == true, "Snippet preserves fenced code lines")
+
+        // 3. Mixed deletion + addition range in Unified view includes diff markers
+        let mixedRange = DiffCommentRangeBuilder.build(from: Array(lines[2...6]))
+        expectEqual(mixedRange?.side, .new, "Mixed range ending on addition anchors to .new")
+        expectEqual(mixedRange?.endLine, 11, "Mixed range ends on last added line 11")
+        expect(mixedRange?.codeSnippet?.contains("-The React Compiler is enabled.") == true, "Mixed snippet prefixes deletions with -")
+        expect(mixedRange?.codeSnippet?.contains("+npm install") == true, "Mixed snippet prefixes additions with +")
+
+        // 4. Reverse lineNumber/endLineNumber normalizes automatically
+        let fourLineSnippet = DiffCommentRangeBuilder.build(from: Array(lines[4...7]))?.codeSnippet
+        let reversedComment = DiffReviewComment(
+            filePath: "README.md",
+            source: .workingTree,
+            side: .new,
+            lineNumber: 12,
+            endLineNumber: 9,
+            linePreview: "```sh",
+            codeSnippet: fourLineSnippet,
+            body: "Use pnpm instead"
+        )
+        expectEqual(reversedComment.lineNumber, 9, "Start line normalizes to lower bound")
+        expectEqual(reversedComment.endLineNumber, 12, "End line normalizes to upper bound")
+        expectEqual(reversedComment.isMultiLine, true, "Comment reports isMultiLine")
+        expectEqual(reversedComment.selectedLineCount, 4, "Comment reports 4 lines")
+
+        // 5. Partition anchors multi-line comments using endLineNumber
+        let partition = DiffCommentFormatter.partition(
+            comments: [reversedComment],
+            diffLines: lines,
+            filePath: "README.md",
+            source: .workingTree
+        )
+        expectEqual(partition.anchored.count, 1, "Multi-line comment anchors cleanly when endLine exists")
+        expectEqual(partition.stale.count, 0, "Multi-line comment is not stale")
+
+        // 6. Format escapes nested triple backticks with a 4-backtick outer fence
+        let formatted = DiffCommentFormatter.format([reversedComment])
+        expect(formatted.contains("- **Lines 9–12 (new)**"), "Formatted header includes line range")
+        expect(formatted.contains("  ````\n"), "Outer code fence widens to 4 backticks when snippet contains ```")
+        expect(formatted.contains("  npm install"), "Formatted snippet includes selected code")
+        expect(formatted.contains("  Use pnpm instead"), "Formatted output includes comment body")
+
+        // 7. Mixed 1-deletion + 1-addition pair still reports 2 selected lines
+        let pairComment = DiffReviewComment(
+            filePath: "README.md",
+            source: .workingTree,
+            side: .new,
+            lineNumber: 5,
+            endLineNumber: 5,
+            linePreview: "old",
+            codeSnippet: "-old\n+new",
+            body: "Keep old wording"
+        )
+        expectEqual(pairComment.isMultiLine, true, "1-deletion + 1-addition pair reports isMultiLine")
+        expectEqual(pairComment.selectedLineCount, 2, "1-deletion + 1-addition pair reports 2 lines")
+
+        // 8. SessionWriteDiffBuilder emits @@ hunk headers so deleted & added lines get real line numbers
+        let editItem = TranscriptItem(
+            id: "edit-1",
+            kind: .toolCall,
+            toolName: "edit",
+            toolArguments: .object([
+                "file_path": .string("README.md"),
+                "oldText": .string("old one\nold two"),
+                "newText": .string("new one")
+            ]),
+            toolStatus: .success
+        )
+        let sessionDiff = SessionWriteDiffBuilder.combinedDiff(for: "README.md", in: [editItem])
+        expect(sessionDiff.contains("@@ -1,2 +1,1 @@"), "SessionWriteDiffBuilder emits synthetic @@ header for edit deletions/additions")
+
+        // 9. Single-line intra-line snippet selection slices exact substring and formats cleanly inline
+        let inlineSnippet = DiffCommentRangeBuilder.build(
+            from: [lines[2]], // "The React Compiler is enabled."
+            startUTF16Offset: 4,
+            endUTF16Offset: 18
+        )
+        expectEqual(inlineSnippet?.side, .old, "Single deleted line snippet resolves to .old")
+        expectEqual(inlineSnippet?.startLine, 11, "Single line startLine == 11")
+        expectEqual(inlineSnippet?.endLine, 11, "Single line endLine == 11")
+        expectEqual(inlineSnippet?.codeSnippet, "React Compiler", "Exact intra-line substring extracted")
+        let inlineComment = DiffReviewComment(
+            filePath: "README.md",
+            source: .workingTree,
+            side: .old,
+            lineNumber: 11,
+            linePreview: inlineSnippet?.linePreview ?? "",
+            codeSnippet: inlineSnippet?.codeSnippet,
+            body: "Keep this mention"
+        )
+        let inlineFormatted = DiffCommentFormatter.format([inlineComment])
+        expect(inlineFormatted.contains("- **Line 11 (old)**: `React Compiler`"), "Single-line snippet formats inline without noisy fenced block")
+
+        // 10. Multi-line partial boundary selection slices start of first line and end of last line
+        let partialMulti = DiffCommentRangeBuilder.build(
+            from: [lines[2], lines[3]], // "The React Compiler is enabled." + "Note: impacts perf."
+            startUTF16Offset: 4,
+            endUTF16Offset: 13
+        )
+        expectEqual(partialMulti?.codeSnippet, "React Compiler is enabled.\nNote: impacts", "Multi-line partial selection trims unselected prefix/suffix")
     }
 }

@@ -4,8 +4,84 @@
     "" : {
       "shouldTranslate" : false
     },
-    "$" : {
+    "--verbose" : {
       "shouldTranslate" : false
+    },
+    "-%lld" : {
+      "shouldTranslate" : false
+    },
+    ", " : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "、"
+          }
+        }
+      }
+    },
+    ":%lld" : {
+      "shouldTranslate" : false
+    },
+    "“%@” has unsaved changes. Save before closing this tab?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”有未保存的更改。是否在关闭此标签页前保存？"
+          }
+        }
+      }
+    },
+    "“%@” has unsaved changes. Save before deleting this session?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”有未保存的更改。删除此会话前是否保存？"
+          }
+        }
+      }
+    },
+    "“%@” has unsaved changes. Save before hiding this session?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”有未保存的更改。隐藏此会话前是否保存？"
+          }
+        }
+      }
+    },
+    "“%@” has unsaved changes. Save before quitting?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”有未保存的更改。退出前是否保存？"
+          }
+        }
+      }
+    },
+    "“%@” uses the legacy v3 format, which pi-rs cannot resume. The file remains untouched on disk. Start a new v4 session to continue working in this project." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” 使用旧版 v3 格式，pi-rs 无法继续对话。原文件已原样保留在磁盘上，你可以新建 v4 会话继续在此项目中工作。"
+          }
+        }
+      }
+    },
+    "(cleared)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "（已清除）"
+          }
+        }
+      }
     },
     "%@\nPiCode indexes these files read-only and never rewrites them." : {
       "localizations" : {
@@ -20,12 +96,75 @@
     "%@  %@" : {
       "shouldTranslate" : false
     },
+    "%@ — %@, updated %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ — %@，更新于 %@"
+          }
+        }
+      }
+    },
+    "%@ — %@. %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ — %@。%@。"
+          }
+        }
+      }
+    },
+    "%@ — in memory, not on disk yet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ — 仅在内存中，尚未写入磁盘"
+          }
+        }
+      }
+    },
+    "%@ — right-click to open Pi settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ — 右键打开 Pi 设置"
+          }
+        }
+      }
+    },
+    "%@ — the harness new chats run on" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ — 新对话默认使用的 Harness"
+          }
+        }
+      }
+    },
+    "%@ · %@" : {
+      "shouldTranslate" : false
+    },
     "%@ (AppleScript-based and binary formats are not attached.)" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@（不支持附加基于 AppleScript 的文件和二进制格式。）"
+          }
+        }
+      }
+    },
+    "%@ → %@ tokens" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ → %@ tokens"
           }
         }
       }
@@ -268,79 +407,6 @@
         }
       }
     },
-    "%@ · %@" : {
-      "shouldTranslate" : false
-    },
-    "%@ — %@, updated %@" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ — %@，更新于 %@"
-          }
-        }
-      }
-    },
-    "%@ — %@. %@." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ — %@。%@。"
-          }
-        }
-      }
-    },
-    "%@ — in memory, not on disk yet" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ — 仅在内存中，尚未写入磁盘"
-          }
-        }
-      }
-    },
-    "%@ — right-click to open Pi settings" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ — 右键打开 Pi 设置"
-          }
-        }
-      }
-    },
-    "%@ — the harness new chats run on" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ — 新对话默认使用的 Harness"
-          }
-        }
-      }
-    },
-    "%@ → %@ tokens" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ → %@ tokens"
-          }
-        }
-      }
-    },
-    "%@'s default" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ 默认值"
-          }
-        }
-      }
-    },
     "%@, %lld steps" : {
       "localizations" : {
         "zh-Hans" : {
@@ -381,22 +447,32 @@
         }
       }
     },
-    "%@/mo" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@/月"
-          }
-        }
-      }
-    },
     "%@: %lld new model(s). Restart a session to use them." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@：新增 %lld 个模型。重启会话后即可使用。"
+          }
+        }
+      }
+    },
+    "%@'s default" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 默认值"
+          }
+        }
+      }
+    },
+    "%@/mo" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@/月"
           }
         }
       }
@@ -606,12 +682,53 @@
         }
       }
     },
-    "(cleared)" : {
+    "`%@` failed" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "（已清除）"
+            "value" : "`%@` 执行失败"
+          }
+        }
+      }
+    },
+    "`%@` failed: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "`%@` 执行失败：%@"
+          }
+        }
+      }
+    },
+    "`codex exec --json` completes each message as a whole, so assistant text appears per item rather than token by token. Follow-ups resume the same thread id." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "`codex exec --json` 会整条完成每条消息，因此助手文本按条显示而非逐 token 流式输出。追问会自动续接同一线程 ID。"
+          }
+        }
+      }
+    },
+    "`pi %@` failed:\n%@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "`pi %@` 执行失败：\n%@"
+          }
+        }
+      }
+    },
+    "`pi %@` failed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "`pi %@` 执行失败。"
           }
         }
       }
@@ -646,20 +763,31 @@
         }
       }
     },
-    ", " : {
+    "+%lld more lines" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "、"
+            "value" : "另有 %lld 行"
           }
         }
       }
     },
-    "-%lld" : {
+    "×%lld" : {
       "shouldTranslate" : false
     },
-    "--verbose" : {
+    "⌘↩ Submit · Esc Cancel" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "⌘↩ 提交 · Esc 取消"
+          }
+        }
+      }
+    },
+    "$" : {
       "shouldTranslate" : false
     },
     "1 chat" : {
@@ -715,20 +843,6 @@
     "128000" : {
       "shouldTranslate" : false
     },
-    ":%lld" : {
-      "shouldTranslate" : false
-    },
-    "A Pi fork with IDE tooling; speaks the same RPC shape." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "集成 IDE 工具链的 Pi 分支，兼容相同 RPC 协议。"
-          }
-        }
-      }
-    },
     "A file or folder named “%@” already exists there." : {
       "localizations" : {
         "zh-Hans" : {
@@ -759,55 +873,23 @@
         }
       }
     },
+    "A Pi fork with IDE tooling; speaks the same RPC shape." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "集成 IDE 工具链的 Pi 分支，兼容相同 RPC 协议。"
+          }
+        }
+      }
+    },
     "A retry will follow" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "稍后将自动重试"
-          }
-        }
-      }
-    },
-    "API" : {
-      "shouldTranslate" : false
-    },
-    "API & accounts" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API 与账号"
-          }
-        }
-      }
-    },
-    "API credentials" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API 凭证"
-          }
-        }
-      }
-    },
-    "API key" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API 密钥"
-          }
-        }
-      }
-    },
-    "API key + environment" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API 密钥 + 环境变量"
           }
         }
       }
@@ -923,38 +1005,6 @@
         }
       }
     },
-    "Add Harness" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加 Harness"
-          }
-        }
-      }
-    },
-    "Add Harness…" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加 Harness…"
-          }
-        }
-      }
-    },
-    "Add Provider…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加服务商…"
-          }
-        }
-      }
-    },
     "Add a harness" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -997,6 +1047,28 @@
         }
       }
     },
+    "Add Harness" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加 Harness"
+          }
+        }
+      }
+    },
+    "Add Harness…" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加 Harness…"
+          }
+        }
+      }
+    },
     "Add one for an OpenAI- or Anthropic-compatible server, a gateway, or a local runtime." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1013,6 +1085,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加项目"
+          }
+        }
+      }
+    },
+    "Add Provider…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加服务商…"
           }
         }
       }
@@ -1098,6 +1180,19 @@
         }
       }
     },
+    "and %lld more" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以及另外 %lld 个"
+          }
+        }
+      }
+    },
+    "anthropic" : {
+      "shouldTranslate" : false
+    },
     "Anthropic's CLI, driven over its stream-json control protocol." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1125,6 +1220,49 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "任一方式均可将 `pi` 添加到 PATH 中。"
+          }
+        }
+      }
+    },
+    "API" : {
+      "shouldTranslate" : false
+    },
+    "API & accounts" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 与账号"
+          }
+        }
+      }
+    },
+    "API credentials" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 凭证"
+          }
+        }
+      }
+    },
+    "API key" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 密钥"
+          }
+        }
+      }
+    },
+    "API key + environment" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 密钥 + 环境变量"
           }
         }
       }
@@ -1402,22 +1540,22 @@
         }
       }
     },
-    "Branch from This Response…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "从此回复分叉…"
-          }
-        }
-      }
-    },
     "Branch from response" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "从此回复分叉"
+          }
+        }
+      }
+    },
+    "Branch from This Response…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从此回复分叉…"
           }
         }
       }
@@ -1478,6 +1616,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "内置"
+          }
+        }
+      }
+    },
+    "cache %lld%%" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "cache %lld%%"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缓存 %lld%%"
           }
         }
       }
@@ -1693,6 +1848,26 @@
         }
       }
     },
+    "chats hidden" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对话已折叠"
+          }
+        }
+      }
+    },
+    "chats shown" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对话已展开"
+          }
+        }
+      }
+    },
     "Check %@ Version" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1700,6 +1875,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "检查 %@ 版本"
+          }
+        }
+      }
+    },
+    "Check again" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新检查"
           }
         }
       }
@@ -1720,16 +1905,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "检查 Pi 版本"
-          }
-        }
-      }
-    },
-    "Check again" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重新检查"
           }
         }
       }
@@ -1780,16 +1955,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "选择"
-          }
-        }
-      }
-    },
-    "Choose Location" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择存放位置"
           }
         }
       }
@@ -1855,6 +2020,16 @@
         }
       }
     },
+    "Choose Location" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择存放位置"
+          }
+        }
+      }
+    },
     "Choose the interface language for PiCode." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1875,17 +2050,6 @@
         }
       }
     },
-    "Claude Code OAuth is ready." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Claude Code OAuth 已就绪。"
-          }
-        }
-      }
-    },
     "Claude Code is using its saved account." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1893,6 +2057,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Claude Code 正在使用已保存的账号。"
+          }
+        }
+      }
+    },
+    "Claude Code OAuth is ready." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code OAuth 已就绪。"
           }
         }
       }
@@ -1999,22 +2174,22 @@
         }
       }
     },
-    "Clone Current Branch" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "克隆当前分支"
-          }
-        }
-      }
-    },
     "Clone cancelled by an extension" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "克隆已被扩展取消"
+          }
+        }
+      }
+    },
+    "Clone Current Branch" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "克隆当前分支"
           }
         }
       }
@@ -2160,7 +2335,7 @@
         }
       }
     },
-    "Compact Context" : {
+    "Compact context" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2170,7 +2345,7 @@
         }
       }
     },
-    "Compact context" : {
+    "Compact Context" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2478,118 +2653,6 @@
         }
       }
     },
-    "Copy Entry ID" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制条目 ID"
-          }
-        }
-      }
-    },
-    "Copy Last Response" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制上一条回复"
-          }
-        }
-      }
-    },
-    "Copy Message" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制消息"
-          }
-        }
-      }
-    },
-    "Copy Output" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制输出"
-          }
-        }
-      }
-    },
-    "Copy Parent ID" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制父条目 ID"
-          }
-        }
-      }
-    },
-    "Copy Path" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制路径"
-          }
-        }
-      }
-    },
-    "Copy Relative Path" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制相对路径"
-          }
-        }
-      }
-    },
-    "Copy Response" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制回复"
-          }
-        }
-      }
-    },
-    "Copy Session Path" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制会话路径"
-          }
-        }
-      }
-    },
-    "Copy Summary" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制摘要"
-          }
-        }
-      }
-    },
-    "Copy Transcript" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制完整对话记录"
-          }
-        }
-      }
-    },
     "Copy code" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2610,7 +2673,28 @@
         }
       }
     },
+    "Copy Entry ID" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制条目 ID"
+          }
+        }
+      }
+    },
     "Copy last response" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制上一条回复"
+          }
+        }
+      }
+    },
+    "Copy Last Response" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2640,6 +2724,16 @@
         }
       }
     },
+    "Copy Message" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制消息"
+          }
+        }
+      }
+    },
     "Copy output" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2650,7 +2744,38 @@
         }
       }
     },
+    "Copy Output" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制输出"
+          }
+        }
+      }
+    },
+    "Copy Parent ID" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制父条目 ID"
+          }
+        }
+      }
+    },
     "Copy path" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制路径"
+          }
+        }
+      }
+    },
+    "Copy Path" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2670,12 +2795,52 @@
         }
       }
     },
+    "Copy Relative Path" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制相对路径"
+          }
+        }
+      }
+    },
+    "Copy Response" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制回复"
+          }
+        }
+      }
+    },
     "Copy session file path" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制会话文件路径"
+          }
+        }
+      }
+    },
+    "Copy Session Path" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制会话路径"
+          }
+        }
+      }
+    },
+    "Copy Summary" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制摘要"
           }
         }
       }
@@ -2733,6 +2898,16 @@
       }
     },
     "Copy transcript" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制完整对话记录"
+          }
+        }
+      }
+    },
+    "Copy Transcript" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2822,16 +2997,6 @@
         }
       }
     },
-    "Could not read %@." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法读取 %@。"
-          }
-        }
-      }
-    },
     "Could not read %@: %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2842,12 +3007,12 @@
         }
       }
     },
-    "Could not read the diff for %@." : {
+    "Could not read %@." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法读取 %@ 的差异。"
+            "value" : "无法读取 %@。"
           }
         }
       }
@@ -2858,6 +3023,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法读取 %@ 的差异：\n%@"
+          }
+        }
+      }
+    },
+    "Could not read the diff for %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取 %@ 的差异。"
           }
         }
       }
@@ -2912,6 +3087,16 @@
         }
       }
     },
+    "Create a new folder on disk and open a Pi session in it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在磁盘上创建新文件夹并在其中开启 Pi 会话。"
+          }
+        }
+      }
+    },
     "Create Chat" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2932,12 +3117,12 @@
         }
       }
     },
-    "Create a new folder on disk and open a Pi session in it." : {
+    "created" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在磁盘上创建新文件夹并在其中开启 Pi 会话。"
+            "value" : "已创建"
           }
         }
       }
@@ -2948,6 +3133,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在创建…"
+          }
+        }
+      }
+    },
+    "ctx %lld%%" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上下文 %lld%%"
           }
         }
       }
@@ -2979,6 +3174,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "当前叶节点：%@"
+          }
+        }
+      }
+    },
+    "custom" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义"
           }
         }
       }
@@ -3043,6 +3248,12 @@
         }
       }
     },
+    "deepseek" : {
+      "shouldTranslate" : false
+    },
+    "deepseek-chat, deepseek-reasoner" : {
+      "shouldTranslate" : false
+    },
     "DeepSeek's plugin-composed harness; drives over JSON-RPC stdio." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -3050,6 +3261,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "DeepSeek 的插件化 Harness，通过 stdio JSON-RPC 驱动。"
+          }
+        }
+      }
+    },
+    "default" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认"
           }
         }
       }
@@ -3114,6 +3335,16 @@
         }
       }
     },
+    "Delete comment" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除批注"
+          }
+        }
+      }
+    },
     "Delete Session?" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3134,22 +3365,22 @@
         }
       }
     },
-    "Delete comment" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "删除批注"
-          }
-        }
-      }
-    },
     "Delete this chat" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "删除此对话"
+          }
+        }
+      }
+    },
+    "deleted" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已删除"
           }
         }
       }
@@ -3195,6 +3426,7 @@
       }
     },
     "Diff layout" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3205,6 +3437,7 @@
       }
     },
     "Diff source" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3334,6 +3567,16 @@
         }
       }
     },
+    "Drag text or click line numbers to comment" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖动选中代码或点击行号即可添加批注"
+          }
+        }
+      }
+    },
     "Drag to resize the terminal" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3385,26 +3628,6 @@
         }
       }
     },
-    "Edit File" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "编辑文件"
-          }
-        }
-      }
-    },
-    "Edit Message…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "编辑消息…"
-          }
-        }
-      }
-    },
     "Edit comment" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3416,6 +3639,16 @@
       }
     },
     "Edit file" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑文件"
+          }
+        }
+      }
+    },
+    "Edit File" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3445,6 +3678,16 @@
         }
       }
     },
+    "Edit Message…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑消息…"
+          }
+        }
+      }
+    },
     "Edit text" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3465,7 +3708,27 @@
         }
       }
     },
+    "edited file" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑了文件"
+          }
+        }
+      }
+    },
     "Edited file" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑了文件"
+          }
+        }
+      }
+    },
+    "edited files" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3481,6 +3744,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "编辑了文件"
+          }
+        }
+      }
+    },
+    "Editing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑中"
           }
         }
       }
@@ -3505,22 +3778,22 @@
         }
       }
     },
-    "Expand all hidden lines" : {
+    "exit %lld" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "展开全部隐藏行"
+            "value" : "退出码 %lld"
           }
         }
       }
     },
-    "Expand into editor" : {
+    "exit code %d" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "展开回输入框"
+            "value" : "退出码 %d"
           }
         }
       }
@@ -3545,12 +3818,22 @@
         }
       }
     },
-    "Export Session as HTML…" : {
+    "Expand all hidden lines" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "导出会话为 HTML…"
+            "value" : "展开全部隐藏行"
+          }
+        }
+      }
+    },
+    "Expand into editor" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开回输入框"
           }
         }
       }
@@ -3561,6 +3844,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "导出为 HTML…"
+          }
+        }
+      }
+    },
+    "Export Session as HTML…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出会话为 HTML…"
           }
         }
       }
@@ -3591,6 +3884,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "导出会话失败"
+          }
+        }
+      }
+    },
+    "extension" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "扩展"
           }
         }
       }
@@ -3715,22 +4018,22 @@
         }
       }
     },
-    "Files Pi edits during this session appear here." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pi 在此会话中编辑的文件会显示在这里。"
-          }
-        }
-      }
-    },
     "Files larger than 2 MB are read-only in the inspector." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "超过 2 MB 的文件在检查器中为只读。"
+          }
+        }
+      }
+    },
+    "Files Pi edits during this session appear here." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pi 在此会话中编辑的文件会显示在这里。"
           }
         }
       }
@@ -3775,22 +4078,22 @@
         }
       }
     },
-    "Folder created, but git init failed." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "文件夹已创建，但 git init 失败。"
-          }
-        }
-      }
-    },
     "Folder created, but git init failed: %@" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "文件夹已创建，但 git init 失败：%@"
+          }
+        }
+      }
+    },
+    "Folder created, but git init failed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件夹已创建，但 git init 失败。"
           }
         }
       }
@@ -3825,22 +4128,22 @@
         }
       }
     },
-    "Fork Session" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分叉会话"
-          }
-        }
-      }
-    },
     "Fork cancelled by an extension" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "分叉已被扩展取消"
+          }
+        }
+      }
+    },
+    "Fork from last message…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从最后一条消息分叉…"
           }
         }
       }
@@ -3856,12 +4159,22 @@
         }
       }
     },
-    "Fork from last message…" : {
+    "Fork Session" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "从最后一条消息分叉…"
+            "value" : "分叉会话"
+          }
+        }
+      }
+    },
+    "Fork…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分叉…"
           }
         }
       }
@@ -3902,16 +4215,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在分叉…"
-          }
-        }
-      }
-    },
-    "Fork…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分叉…"
           }
         }
       }
@@ -3965,6 +4268,16 @@
     },
     "Git" : {
       "shouldTranslate" : false
+    },
+    "git apply failed with exit code %d." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "git apply 执行失败（退出码 %d）。"
+          }
+        }
+      }
     },
     "Global Shortcuts" : {
       "localizations" : {
@@ -4020,36 +4333,6 @@
         }
       }
     },
-    "Hide PiCode" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "隐藏 PiCode"
-          }
-        }
-      }
-    },
-    "Hide Pinned" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "隐藏已置顶"
-          }
-        }
-      }
-    },
-    "Hide Projects" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "隐藏项目"
-          }
-        }
-      }
-    },
     "Hide arguments" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4086,6 +4369,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "隐藏通知"
+          }
+        }
+      }
+    },
+    "Hide pending comments" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide pending comments"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收起待发送批注"
+          }
+        }
+      }
+    },
+    "Hide PiCode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏 PiCode"
+          }
+        }
+      }
+    },
+    "Hide Pinned" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏已置顶"
+          }
+        }
+      }
+    },
+    "Hide Projects" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏项目"
           }
         }
       }
@@ -4171,6 +4500,9 @@
         }
       }
     },
+    "https://api.deepseek.com/v1" : {
+      "shouldTranslate" : false
+    },
     "Hunk operation failed" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4217,6 +4549,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "图片会作为图像内容发送给 Pi，文本文件会以内联 @path 引用方式发送。"
+          }
+        }
+      }
+    },
+    "in memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅在内存"
           }
         }
       }
@@ -4341,16 +4683,6 @@
         }
       }
     },
-    "Install Pi" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安装 Pi"
-          }
-        }
-      }
-    },
     "Install a Pi package" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4387,6 +4719,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "从来源安装…"
+          }
+        }
+      }
+    },
+    "Install Pi" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装 Pi"
           }
         }
       }
@@ -4501,16 +4843,6 @@
         }
       }
     },
-    "Keep Working" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "继续当前工作"
-          }
-        }
-      }
-    },
     "Keep a compact status icon in the menu bar to monitor background sessions and jump back quickly." : {
       "localizations" : {
         "zh-Hans" : {
@@ -4537,6 +4869,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "保留已构建的对话屏数"
+          }
+        }
+      }
+    },
+    "Keep Working" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续当前工作"
           }
         }
       }
@@ -4601,6 +4943,17 @@
         }
       }
     },
+    "leaf" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "叶节点"
+          }
+        }
+      }
+    },
     "Legacy v3 session" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4627,6 +4980,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "第 %lld 行（%@）"
+          }
+        }
+      }
+    },
+    "Lines %lld–%lld (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %lld–%lld 行（%@）"
           }
         }
       }
@@ -4671,6 +5034,27 @@
         }
       }
     },
+    "local" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地"
+          }
+        }
+      }
+    },
+    "Local accounts ready" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地账号已就绪"
+          }
+        }
+      }
+    },
     "Local Claude credentials" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -4689,17 +5073,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "本地 Codex 凭据"
-          }
-        }
-      }
-    },
-    "Local accounts ready" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "本地账号已就绪"
           }
         }
       }
@@ -4754,22 +5127,8 @@
         }
       }
     },
-    "MCP tools" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MCP tools"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MCP 工具"
-          }
-        }
-      }
+    "ls -la" : {
+      "shouldTranslate" : false
     },
     "Manage Account…" : {
       "localizations" : {
@@ -4831,6 +5190,23 @@
         }
       }
     },
+    "MCP tools" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MCP tools"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MCP 工具"
+          }
+        }
+      }
+    },
     "Medium" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4864,6 +5240,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "菜单栏"
+          }
+        }
+      }
+    },
+    "message" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "消息"
           }
         }
       }
@@ -4905,6 +5291,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "最低"
+          }
+        }
+      }
+    },
+    "missing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缺失"
           }
         }
       }
@@ -4979,6 +5375,16 @@
         }
       }
     },
+    "modified" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已修改"
+          }
+        }
+      }
+    },
     "Modified" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5020,6 +5426,9 @@
           }
         }
       }
+    },
+    "my-app" : {
+      "shouldTranslate" : false
     },
     "Name" : {
       "localizations" : {
@@ -5071,7 +5480,7 @@
         }
       }
     },
-    "New Chat" : {
+    "New chat" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -5081,37 +5490,7 @@
         }
       }
     },
-    "New Project" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新建项目"
-          }
-        }
-      }
-    },
-    "New Project…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新建项目…"
-          }
-        }
-      }
-    },
-    "New Session" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新建会话"
-          }
-        }
-      }
-    },
-    "New chat" : {
+    "New Chat" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -5161,12 +5540,42 @@
         }
       }
     },
+    "New Project" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建项目"
+          }
+        }
+      }
+    },
+    "New Project…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建项目…"
+          }
+        }
+      }
+    },
     "New session" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "新会话"
+          }
+        }
+      }
+    },
+    "New Session" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建会话"
           }
         }
       }
@@ -5207,16 +5616,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下一个匹配项"
-          }
-        }
-      }
-    },
-    "No Pi account credentials configured." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "尚未配置 Pi 账号凭据。"
           }
         }
       }
@@ -5353,6 +5752,16 @@
         }
       }
     },
+    "no messages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无消息"
+          }
+        }
+      }
+    },
     "No models available" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5403,6 +5812,16 @@
         }
       }
     },
+    "No Pi account credentials configured." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未配置 Pi 账号凭据。"
+          }
+        }
+      }
+    },
     "No project is selected, so a project-scoped install has nowhere to go." : {
       "localizations" : {
         "zh-Hans" : {
@@ -5419,6 +5838,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "当前未选择项目。"
+          }
+        }
+      }
+    },
+    "no project resources" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无项目资源"
           }
         }
       }
@@ -5616,6 +6045,16 @@
         }
       }
     },
+    "not trusted" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未信任"
+          }
+        }
+      }
+    },
     "Not trusted" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5632,6 +6071,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此会话不信任项目资源"
+          }
+        }
+      }
+    },
+    "not written yet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未写入"
           }
         }
       }
@@ -5736,6 +6185,71 @@
         }
       }
     },
+    "now" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刚刚"
+          }
+        }
+      }
+    },
+    "npm" : {
+      "shouldTranslate" : false
+    },
+    "npm results for “%@”" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "npm 上关于“%@”的搜索结果"
+          }
+        }
+      }
+    },
+    "npm:@scope/pkg, git:github.com/user/repo, or /path/to/package" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "npm:@scope/pkg、git:github.com/user/repo 或 /path/to/package"
+          }
+        }
+      }
+    },
+    "of %@" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "/ %@"
+          }
+        }
+      }
+    },
+    "Off" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭"
+          }
+        }
+      }
+    },
+    "Oh My Pi owns account credentials in its agent database. Open OMP and use `/login`; shared third-party providers are synchronized separately." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Oh My Pi 在其智能体数据库中管理账号凭据。请打开 OMP 并运行 `/login`；共享第三方服务商会单独同步。"
+          }
+        }
+      }
+    },
     "OK" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5752,16 +6266,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "OMP 中断了分块 RPC 响应。"
-          }
-        }
-      }
-    },
-    "OMP sent RPC response chunks out of sequence." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "OMP 发送的 RPC 响应分块顺序异常。"
           }
         }
       }
@@ -5786,6 +6290,16 @@
         }
       }
     },
+    "OMP sent RPC response chunks out of sequence." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OMP 发送的 RPC 响应分块顺序异常。"
+          }
+        }
+      }
+    },
     "OMP's chunked RPC response length did not match its metadata." : {
       "localizations" : {
         "zh-Hans" : {
@@ -5802,27 +6316,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "OMP 重组后的 RPC 响应不是有效的 JSON。"
-          }
-        }
-      }
-    },
-    "Off" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "关闭"
-          }
-        }
-      }
-    },
-    "Oh My Pi owns account credentials in its agent database. Open OMP and use `/login`; shared third-party providers are synchronized separately." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Oh My Pi 在其智能体数据库中管理账号凭据。请打开 OMP 并运行 `/login`；共享第三方服务商会单独同步。"
           }
         }
       }
@@ -5857,6 +6350,26 @@
         }
       }
     },
+    "Open a project folder" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开项目文件夹"
+          }
+        }
+      }
+    },
+    "Open a session to choose a default model. The selected harness's own default is used until then." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开任意会话即可选择默认模型；在此之前将使用所选 Harness 的默认模型。"
+          }
+        }
+      }
+    },
     "Open Context Inspector" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5870,6 +6383,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开上下文检查器"
+          }
+        }
+      }
+    },
+    "Open in External Editor" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在外部编辑器打开"
+          }
+        }
+      }
+    },
+    "Open in Finder" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Finder 中打开"
+          }
+        }
+      }
+    },
+    "Open in Terminal" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在终端中打开"
+          }
+        }
+      }
+    },
+    "Open in VS Code" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 VS Code 中打开"
           }
         }
       }
@@ -5945,72 +6498,22 @@
         }
       }
     },
-    "Open a project folder" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打开项目文件夹"
-          }
-        }
-      }
-    },
-    "Open a session to choose a default model. The selected harness's own default is used until then." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打开任意会话即可选择默认模型；在此之前将使用所选 Harness 的默认模型。"
-          }
-        }
-      }
-    },
-    "Open in External Editor" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在外部编辑器打开"
-          }
-        }
-      }
-    },
-    "Open in Finder" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在 Finder 中打开"
-          }
-        }
-      }
-    },
-    "Open in Terminal" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在终端中打开"
-          }
-        }
-      }
-    },
-    "Open in VS Code" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在 VS Code 中打开"
-          }
-        }
-      }
-    },
     "Open with the default application" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用默认应用程序打开"
+          }
+        }
+      }
+    },
+    "Open…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开…"
           }
         }
       }
@@ -6043,16 +6546,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已打开 %@"
-          }
-        }
-      }
-    },
-    "Open…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打开…"
           }
         }
       }
@@ -6196,26 +6689,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pi %@ 位于 %@"
-          }
-        }
-      }
-    },
-    "Pi Settings…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pi 设置…"
-          }
-        }
-      }
-    },
-    "Pi Setup Help" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pi 安装指南"
           }
         }
       }
@@ -6392,6 +6865,26 @@
         }
       }
     },
+    "Pi Settings…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pi 设置…"
+          }
+        }
+      }
+    },
+    "Pi Setup Help" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pi 安装指南"
+          }
+        }
+      }
+    },
     "Pi stopped retrying." : {
       "localizations" : {
         "zh-Hans" : {
@@ -6483,6 +6976,9 @@
         }
       }
     },
+    "pi.dev/packages" : {
+      "shouldTranslate" : false
+    },
     "Pi's auth.json could not be parsed: %@. Fix or remove the entry first; PiCode will not overwrite a file it cannot read." : {
       "localizations" : {
         "zh-Hans" : {
@@ -6529,6 +7025,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pi 用户设置 (~/.pi/agent/settings.json)"
+          }
+        }
+      }
+    },
+    "Pick a file to preview it. Pi can open the same file from a `path:line` link in its answer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择一个文件即可预览。Pi 也可以通过回复中的 `path:line` 链接直接打开对应文件。"
           }
         }
       }
@@ -6626,16 +7132,6 @@
         }
       }
     },
-    "Pick a file to preview it. Pi can open the same file from a `path:line` link in its answer." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择一个文件即可预览。Pi 也可以通过回复中的 `path:line` 链接直接打开对应文件。"
-          }
-        }
-      }
-    },
     "Pin" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6696,6 +7192,16 @@
         }
       }
     },
+    "preview truncated" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览已截断"
+          }
+        }
+      }
+    },
     "Previous hunk" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6722,16 +7228,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "项目"
-          }
-        }
-      }
-    },
-    "Project Settings" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "项目设置"
           }
         }
       }
@@ -6816,6 +7312,16 @@
         }
       }
     },
+    "Project Settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目设置"
+          }
+        }
+      }
+    },
     "Project trusted" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6882,6 +7388,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "服务商同步失败：%@"
+          }
+        }
+      }
+    },
+    "provider/model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务商/模型"
           }
         }
       }
@@ -6986,17 +7502,27 @@
         }
       }
     },
-    "RPC payload log" : {
+    "ran command" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "RPC 负载日志"
+            "value" : "运行了命令"
           }
         }
       }
     },
     "Ran command" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运行了命令"
+          }
+        }
+      }
+    },
+    "ran commands" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -7027,7 +7553,37 @@
         }
       }
     },
+    "read" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "读取"
+          }
+        }
+      }
+    },
+    "read file" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "读取了文件"
+          }
+        }
+      }
+    },
     "Read file" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "读取了文件"
+          }
+        }
+      }
+    },
+    "read files" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -7189,16 +7745,6 @@
         }
       }
     },
-    "Reload Sessions" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重新加载会话"
-          }
-        }
-      }
-    },
     "Reload from disk" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7225,6 +7771,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "刷新扩展包"
+          }
+        }
+      }
+    },
+    "Reload Sessions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新加载会话"
           }
         }
       }
@@ -7300,16 +7856,6 @@
         }
       }
     },
-    "Remove this Pi credential?" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "确认移除此 Pi 凭据？"
-          }
-        }
-      }
-    },
     "Remove this configuration?" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7326,6 +7872,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "确认移除此扩展包？"
+          }
+        }
+      }
+    },
+    "Remove this Pi credential?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认移除此 Pi 凭据？"
           }
         }
       }
@@ -7400,16 +7956,6 @@
         }
       }
     },
-    "Renamed" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已重命名"
-          }
-        }
-      }
-    },
     "Rename…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7420,12 +7966,32 @@
         }
       }
     },
+    "Renamed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已重命名"
+          }
+        }
+      }
+    },
     "Repair" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "修复"
+          }
+        }
+      }
+    },
+    "repo" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仓库"
           }
         }
       }
@@ -7520,6 +8086,16 @@
         }
       }
     },
+    "Retrying (%lld/%lld): %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在重试 (%lld/%lld)：%@"
+          }
+        }
+      }
+    },
     "Retrying %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7546,16 +8122,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重试 %lld/%lld"
-          }
-        }
-      }
-    },
-    "Retrying (%lld/%lld): %@" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在重试 (%lld/%lld)：%@"
           }
         }
       }
@@ -7600,6 +8166,26 @@
         }
       }
     },
+    "Reveal auth.json" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Finder 中显示 auth.json"
+          }
+        }
+      }
+    },
+    "Reveal in Finder" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Finder 中显示"
+          }
+        }
+      }
+    },
     "Reveal Pi's Config Folder" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7626,26 +8212,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在 Finder 中显示会话文件"
-          }
-        }
-      }
-    },
-    "Reveal auth.json" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在 Finder 中显示 auth.json"
-          }
-        }
-      }
-    },
-    "Reveal in Finder" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在 Finder 中显示"
           }
         }
       }
@@ -7686,6 +8252,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已撤销代码块"
+          }
+        }
+      }
+    },
+    "RPC payload log" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RPC 负载日志"
           }
         }
       }
@@ -7774,6 +8350,16 @@
         }
       }
     },
+    "running" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运行中"
+          }
+        }
+      }
+    },
     "Running" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7822,6 +8408,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "运行 `opencode run --format json`，复用通过 `opencode auth login` 连接的服务商，模型列表来自本机 OpenCode 目录。"
+          }
+        }
+      }
+    },
+    "runs after this turn" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本轮结束后执行"
           }
         }
       }
@@ -8080,6 +8676,16 @@
         }
       }
     },
+    "Selected %lld lines" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已选 %lld 行"
+          }
+        }
+      }
+    },
     "Send" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8146,16 +8752,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "会话"
-          }
-        }
-      }
-    },
-    "Session Write" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "会话写入"
           }
         }
       }
@@ -8261,6 +8857,16 @@
         }
       }
     },
+    "Session Write" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话写入"
+          }
+        }
+      }
+    },
     "Sessions" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8281,22 +8887,22 @@
         }
       }
     },
-    "Set API Key…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "设置 API 密钥…"
-          }
-        }
-      }
-    },
     "Set a Pi API key" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "设置 Pi API 密钥"
+          }
+        }
+      }
+    },
+    "Set API Key…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置 API 密钥…"
           }
         }
       }
@@ -8331,22 +8937,22 @@
         }
       }
     },
-    "Settings (⌘,)" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "设置 (⌘,)"
-          }
-        }
-      }
-    },
     "Settings — updating…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "设置 — 正在更新…"
+          }
+        }
+      }
+    },
+    "Settings (⌘,)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置 (⌘,)"
           }
         }
       }
@@ -8472,56 +9078,6 @@
         }
       }
     },
-    "Show PiCode" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "显示 PiCode"
-          }
-        }
-      }
-    },
-    "Show PiCode in Menu Bar" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在菜单栏显示 PiCode"
-          }
-        }
-      }
-    },
-    "Show Pinned" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "显示已置顶"
-          }
-        }
-      }
-    },
-    "Show Projects" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "显示项目"
-          }
-        }
-      }
-    },
-    "Show Raw Git Headers" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "显示原始 Git 头信息"
-          }
-        }
-      }
-    },
     "Show all" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8642,6 +9198,72 @@
         }
       }
     },
+    "Show pending comments" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show pending comments"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开待发送批注"
+          }
+        }
+      }
+    },
+    "Show PiCode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示 PiCode"
+          }
+        }
+      }
+    },
+    "Show PiCode in Menu Bar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在菜单栏显示 PiCode"
+          }
+        }
+      }
+    },
+    "Show Pinned" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示已置顶"
+          }
+        }
+      }
+    },
+    "Show Projects" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示项目"
+          }
+        }
+      }
+    },
+    "Show Raw Git Headers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示原始 Git 头信息"
+          }
+        }
+      }
+    },
     "Show structured result" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8723,16 +9345,6 @@
         }
       }
     },
-    "Sign In…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "登录…"
-          }
-        }
-      }
-    },
     "Sign in with %@ to use a local subscription." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -8743,6 +9355,39 @@
           }
         }
       }
+    },
+    "Sign In…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录…"
+          }
+        }
+      }
+    },
+    "signal" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "信号"
+          }
+        }
+      }
+    },
+    "site" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主页"
+          }
+        }
+      }
+    },
+    "sk-…" : {
+      "shouldTranslate" : false
     },
     "Skills" : {
       "extractionState" : "manual",
@@ -8861,22 +9506,22 @@
         }
       }
     },
-    "Start a new Pi branch from this response" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "从此回复开启新的 Pi 分支"
-          }
-        }
-      }
-    },
     "Start a new chat on %@" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用 %@ 开启新对话"
+          }
+        }
+      }
+    },
+    "Start a new Pi branch from this response" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从此回复开启新的 Pi 分支"
           }
         }
       }
@@ -8911,16 +9556,6 @@
         }
       }
     },
-    "Steer Pi, or queue a follow-up…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "中途引导 Pi，或输入排队追问…"
-          }
-        }
-      }
-    },
     "Steer into the current turn" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8931,12 +9566,32 @@
         }
       }
     },
+    "Steer Pi, or queue a follow-up…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中途引导 Pi，或输入排队追问…"
+          }
+        }
+      }
+    },
     "Steering" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "中途引导"
+          }
+        }
+      }
+    },
+    "steers this turn" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将在本轮中途引导"
           }
         }
       }
@@ -8957,6 +9612,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止 Pi 并将排队内容放回输入框（Esc；⌘. 直接中止且不恢复）"
+          }
+        }
+      }
+    },
+    "stop reason: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止原因：%@"
           }
         }
       }
@@ -9011,6 +9676,16 @@
         }
       }
     },
+    "streaming" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "流式输出中"
+          }
+        }
+      }
+    },
     "Structured result" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9037,6 +9712,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "订阅与本地账号"
+          }
+        }
+      }
+    },
+    "summarization" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上下文摘要"
           }
         }
       }
@@ -9171,26 +9856,6 @@
         }
       }
     },
-    "The API key was empty." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API 密钥为空。"
-          }
-        }
-      }
-    },
-    "The Pi process is not running." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pi 进程未运行。"
-          }
-        }
-      }
-    },
     "The agent process is not running." : {
       "localizations" : {
         "zh-Hans" : {
@@ -9207,6 +9872,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "PiCode 围绕其构建的核心智能体运行时。"
+          }
+        }
+      }
+    },
+    "The API key was empty." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 密钥为空。"
           }
         }
       }
@@ -9247,6 +9922,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "修改未能发送，你的文本内容已保留。"
+          }
+        }
+      }
+    },
+    "the endpoint" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接口"
           }
         }
       }
@@ -9321,6 +10006,16 @@
         }
       }
     },
+    "The Pi process is not running." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pi 进程未运行。"
+          }
+        }
+      }
+    },
     "The project's .pi/settings.json" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9367,6 +10062,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没有可移除的“%@”凭据。"
+          }
+        }
+      }
+    },
+    "thinking" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "思考中"
           }
         }
       }
@@ -9427,26 +10132,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "思考中…"
-          }
-        }
-      }
-    },
-    "This Mac" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "本机全局"
-          }
-        }
-      }
-    },
-    "This Session" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅本次会话"
           }
         }
       }
@@ -9532,6 +10217,16 @@
         }
       }
     },
+    "This Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机全局"
+          }
+        }
+      }
+    },
     "This package will run with full access to your account. Extensions execute arbitrary code and skills can instruct the model to run commands. Install only what you trust." : {
       "localizations" : {
         "zh-Hans" : {
@@ -9598,6 +10293,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此项目已受信任"
+          }
+        }
+      }
+    },
+    "This Session" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅本次会话"
           }
         }
       }
@@ -9682,6 +10387,17 @@
         }
       }
     },
+    "Toggle sidebar (⌃⌘S)" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换侧边栏 (⌃⌘S)"
+          }
+        }
+      }
+    },
     "Toggle Terminal" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9692,13 +10408,12 @@
         }
       }
     },
-    "Toggle sidebar (⌃⌘S)" : {
-      "extractionState" : "stale",
+    "tool" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "切换侧边栏 (⌃⌘S)"
+            "value" : "工具"
           }
         }
       }
@@ -9780,16 +10495,6 @@
         }
       }
     },
-    "Trust Parent Folder Instead" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "改为信任父文件夹"
-          }
-        }
-      }
-    },
     "Trust for This Session" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9806,6 +10511,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "需要信任"
+          }
+        }
+      }
+    },
+    "Trust Parent Folder Instead" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "改为信任父文件夹"
           }
         }
       }
@@ -9850,6 +10565,26 @@
         }
       }
     },
+    "Trust…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "信任设置…"
+          }
+        }
+      }
+    },
+    "trusted" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已信任"
+          }
+        }
+      }
+    },
     "Trusted" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9866,16 +10601,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仅本次会话受信任"
-          }
-        }
-      }
-    },
-    "Trust…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "信任设置…"
           }
         }
       }
@@ -10021,12 +10746,32 @@
         }
       }
     },
+    "unknown" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知"
+          }
+        }
+      }
+    },
     "Unknown" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "未知"
+          }
+        }
+      }
+    },
+    "unknown event" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知事件"
           }
         }
       }
@@ -10392,6 +11137,16 @@
         }
       }
     },
+    "waiting for you" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待决定"
+          }
+        }
+      }
+    },
     "Waiting for your decision" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10452,7 +11207,7 @@
         }
       }
     },
-    "Working Tree" : {
+    "Working tree" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -10462,7 +11217,7 @@
         }
       }
     },
-    "Working tree" : {
+    "Working Tree" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -10538,676 +11293,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有 %lld 个未保存的文件"
-          }
-        }
-      }
-    },
-    "`%@` failed" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "`%@` 执行失败"
-          }
-        }
-      }
-    },
-    "`%@` failed: %@" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "`%@` 执行失败：%@"
-          }
-        }
-      }
-    },
-    "`codex exec --json` completes each message as a whole, so assistant text appears per item rather than token by token. Follow-ups resume the same thread id." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "`codex exec --json` 会整条完成每条消息，因此助手文本按条显示而非逐 token 流式输出。追问会自动续接同一线程 ID。"
-          }
-        }
-      }
-    },
-    "`pi %@` failed." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "`pi %@` 执行失败。"
-          }
-        }
-      }
-    },
-    "`pi %@` failed:\n%@" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "`pi %@` 执行失败：\n%@"
-          }
-        }
-      }
-    },
-    "and %lld more" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "以及另外 %lld 个"
-          }
-        }
-      }
-    },
-    "anthropic" : {
-      "shouldTranslate" : false
-    },
-    "cache %lld%%" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "cache %lld%%"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "缓存 %lld%%"
-          }
-        }
-      }
-    },
-    "chats hidden" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "对话已折叠"
-          }
-        }
-      }
-    },
-    "chats shown" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "对话已展开"
-          }
-        }
-      }
-    },
-    "created" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已创建"
-          }
-        }
-      }
-    },
-    "ctx %lld%%" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "上下文 %lld%%"
-          }
-        }
-      }
-    },
-    "custom" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自定义"
-          }
-        }
-      }
-    },
-    "deepseek" : {
-      "shouldTranslate" : false
-    },
-    "deepseek-chat, deepseek-reasoner" : {
-      "shouldTranslate" : false
-    },
-    "default" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "默认"
-          }
-        }
-      }
-    },
-    "deleted" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已删除"
-          }
-        }
-      }
-    },
-    "edited file" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "编辑了文件"
-          }
-        }
-      }
-    },
-    "edited files" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "编辑了文件"
-          }
-        }
-      }
-    },
-    "exit %lld" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "退出码 %lld"
-          }
-        }
-      }
-    },
-    "exit code %d" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "退出码 %d"
-          }
-        }
-      }
-    },
-    "extension" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "扩展"
-          }
-        }
-      }
-    },
-    "git apply failed with exit code %d." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "git apply 执行失败（退出码 %d）。"
-          }
-        }
-      }
-    },
-    "https://api.deepseek.com/v1" : {
-      "shouldTranslate" : false
-    },
-    "in memory" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅在内存"
-          }
-        }
-      }
-    },
-    "leaf" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "叶节点"
-          }
-        }
-      }
-    },
-    "local" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "本地"
-          }
-        }
-      }
-    },
-    "ls -la" : {
-      "shouldTranslate" : false
-    },
-    "message" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "消息"
-          }
-        }
-      }
-    },
-    "missing" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "缺失"
-          }
-        }
-      }
-    },
-    "modified" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已修改"
-          }
-        }
-      }
-    },
-    "my-app" : {
-      "shouldTranslate" : false
-    },
-    "no messages" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "暂无消息"
-          }
-        }
-      }
-    },
-    "no project resources" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无项目资源"
-          }
-        }
-      }
-    },
-    "not trusted" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未信任"
-          }
-        }
-      }
-    },
-    "not written yet" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "尚未写入"
-          }
-        }
-      }
-    },
-    "now" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "刚刚"
-          }
-        }
-      }
-    },
-    "npm" : {
-      "shouldTranslate" : false
-    },
-    "npm results for “%@”" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "npm 上关于“%@”的搜索结果"
-          }
-        }
-      }
-    },
-    "npm:@scope/pkg, git:github.com/user/repo, or /path/to/package" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "npm:@scope/pkg、git:github.com/user/repo 或 /path/to/package"
-          }
-        }
-      }
-    },
-    "of %@" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "/ %@"
-          }
-        }
-      }
-    },
-    "pi.dev/packages" : {
-      "shouldTranslate" : false
-    },
-    "preview truncated" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "预览已截断"
-          }
-        }
-      }
-    },
-    "provider/model" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "服务商/模型"
-          }
-        }
-      }
-    },
-    "ran command" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "运行了命令"
-          }
-        }
-      }
-    },
-    "ran commands" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "运行了命令"
-          }
-        }
-      }
-    },
-    "read" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "读取"
-          }
-        }
-      }
-    },
-    "read file" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "读取了文件"
-          }
-        }
-      }
-    },
-    "read files" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "读取了文件"
-          }
-        }
-      }
-    },
-    "repo" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仓库"
-          }
-        }
-      }
-    },
-    "running" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "运行中"
-          }
-        }
-      }
-    },
-    "runs after this turn" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "本轮结束后执行"
-          }
-        }
-      }
-    },
-    "signal" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "信号"
-          }
-        }
-      }
-    },
-    "site" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主页"
-          }
-        }
-      }
-    },
-    "sk-…" : {
-      "shouldTranslate" : false
-    },
-    "steers this turn" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将在本轮中途引导"
-          }
-        }
-      }
-    },
-    "stop reason: %@" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "停止原因：%@"
-          }
-        }
-      }
-    },
-    "streaming" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "流式输出中"
-          }
-        }
-      }
-    },
-    "summarization" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "上下文摘要"
-          }
-        }
-      }
-    },
-    "the endpoint" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接口"
-          }
-        }
-      }
-    },
-    "thinking" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "思考中"
-          }
-        }
-      }
-    },
-    "tool" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "工具"
-          }
-        }
-      }
-    },
-    "trusted" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已信任"
-          }
-        }
-      }
-    },
-    "unknown" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未知"
-          }
-        }
-      }
-    },
-    "unknown event" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未知事件"
-          }
-        }
-      }
-    },
-    "waiting for you" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "等待决定"
-          }
-        }
-      }
-    },
-    "×%lld" : {
-      "shouldTranslate" : false
-    },
-    "“%@” has unsaved changes. Save before closing this tab?" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“%@”有未保存的更改。是否在关闭此标签页前保存？"
-          }
-        }
-      }
-    },
-    "“%@” has unsaved changes. Save before deleting this session?" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“%@”有未保存的更改。删除此会话前是否保存？"
-          }
-        }
-      }
-    },
-    "“%@” has unsaved changes. Save before hiding this session?" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“%@”有未保存的更改。隐藏此会话前是否保存？"
-          }
-        }
-      }
-    },
-    "“%@” has unsaved changes. Save before quitting?" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“%@”有未保存的更改。退出前是否保存？"
-          }
-        }
-      }
-    },
-    "“%@” uses the legacy v3 format, which pi-rs cannot resume. The file remains untouched on disk. Start a new v4 session to continue working in this project." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“%@” 使用旧版 v3 格式，pi-rs 无法继续对话。原文件已原样保留在磁盘上，你可以新建 v4 会话继续在此项目中工作。"
-          }
-        }
-      }
-    },
-    "⌘↩ Submit · Esc Cancel" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌘↩ 提交 · Esc 取消"
           }
         }
       }

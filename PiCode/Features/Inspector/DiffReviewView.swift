@@ -38,6 +38,7 @@ struct DiffReviewView: View {
     @State private var loadedSourcePathKey: String?
     @State private var isLoading = true
     @State private var showsStaleComments = false
+    @State private var isCommentQueueExpanded = false
 
     @State private var isFindVisible = false
     @State private var findQuery = ""
@@ -53,6 +54,12 @@ struct DiffReviewView: View {
     @State private var composerDraft = ""
     @State private var editingCommentID: UUID?
     @State private var editingDraft = ""
+
+    @State private var dragSelection: DiffDragSelection?
+    @State private var lastAnchorLineID: Int?
+    @State private var lastAnchorSide: DiffReviewComment.Side?
+    @State private var hoveredComment: DiffReviewComment?
+    @State private var rowFrameTracker = DiffRowFrameTracker()
 
     private var sourceBinding: Binding<DiffSource> {
         Binding(
@@ -151,73 +158,40 @@ struct DiffReviewView: View {
             let matches = searchMatches
             let activeMatch = activeSearchMatch
 
-            VStack(spacing: 0) {
-                headerRow
-                Rectangle()
-                    .fill(AppTheme.cardStroke)
-                    .frame(height: 1)
-
-                controlsBar(
-                    isSplitFallback: isSplitFallback,
-                    effectiveLayout: effectiveLayout
-                )
-                Rectangle()
-                    .fill(AppTheme.cardStroke)
-                    .frame(height: 1)
-
-                if isFindVisible {
-                    DiffFindBarView(
-                        query: $findQuery,
-                        matchCount: matches.count,
-                        currentMatchIndex: min(currentMatchIndex, max(0, matches.count - 1)),
-                        onPrevious: { stepSearchMatch(by: -1, matches: matches, layout: effectiveLayout) },
-                        onNext: { stepSearchMatch(by: 1, matches: matches, layout: effectiveLayout) },
-                        onClose: closeFind
-                    )
-                    Rectangle()
-                        .fill(AppTheme.cardStroke)
-                        .frame(height: 1)
-                }
-
-                if let hunkError {
-                    BannerView(
-                        level: .warning,
-                        title: "Hunk operation failed",
-                        verbatimMessage: hunkError,
-                        onDismiss: { self.hunkError = nil }
-                    )
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    Rectangle()
-                        .fill(AppTheme.cardStroke)
-                        .frame(height: 1)
-                }
-
-                if !partition.stale.isEmpty {
-                    staleCommentsBanner(partition.stale)
-                    Rectangle()
-                        .fill(AppTheme.cardStroke)
-                        .frame(height: 1)
-                }
-
-                contentArea(
+            contentArea(
+                availableWidth: availableWidth,
+                effectiveLayout: effectiveLayout,
+                anchoredComments: partition.anchored,
+                matches: matches,
+                activeMatch: activeMatch
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaBar(edge: .top, spacing: 0) {
+                topFloatingChrome(
                     availableWidth: availableWidth,
+                    isSplitFallback: isSplitFallback,
                     effectiveLayout: effectiveLayout,
-                    anchoredComments: partition.anchored,
-                    matches: matches,
-                    activeMatch: activeMatch
+                    staleComments: partition.stale,
+                    matches: matches
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .safeAreaBar(edge: .bottom, spacing: 0) {
-                    if !controller.diffComments.isEmpty {
-                        commentPoolBar
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
+            }
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                if !controller.diffComments.isEmpty {
+                    commentPoolArea(effectiveLayout: effectiveLayout)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .animation(.spring(response: 0.26, dampingFraction: 0.88), value: isFindVisible)
+            .animation(.spring(response: 0.26, dampingFraction: 0.88), value: isCommentQueueExpanded)
             .animation(.easeInOut(duration: 0.16), value: controller.diffComments.count)
+            .animation(.easeInOut(duration: 0.16), value: showsStaleComments)
+            .onChange(of: controller.diffComments.count) { _, newCount in
+                if newCount == 0 {
+                    isCommentQueueExpanded = false
+                }
+            }
             .onChange(of: findQuery) { _, _ in
                 currentMatchIndex = 0
                 let updatedMatches = searchMatches
@@ -244,6 +218,9 @@ struct DiffReviewView: View {
         .onChange(of: showRawHeaders) { _, _ in
             rebuildDisplayModel()
         }
+        .onChange(of: wrapsText) { _, _ in
+            rowFrameTracker.reset()
+        }
         .alert(
             "Revert this hunk?",
             isPresented: Binding(
@@ -264,7 +241,76 @@ struct DiffReviewView: View {
         }
     }
 
-    // MARK: - Top bars
+    // MARK: - Top floating macOS 27 Liquid Glass chrome
+
+    private func topFloatingChrome(
+        availableWidth: CGFloat,
+        isSplitFallback: Bool,
+        effectiveLayout: DiffLayoutMode,
+        staleComments: [DiffReviewComment],
+        matches: [DiffSearchMatch]
+    ) -> some View {
+        GlassEffectContainer(spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(spacing: 0) {
+                    headerRow
+
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.065))
+                        .frame(height: 0.5)
+                        .padding(.horizontal, 10)
+
+                    controlsBar(
+                        isSplitFallback: isSplitFallback,
+                        effectiveLayout: effectiveLayout
+                    )
+                }
+                .piGlassSurface(
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous),
+                    interactive: false,
+                    fallbackFill: AppTheme.elevated,
+                    fallbackStroke: AppTheme.cardStroke,
+                    fallbackShadow: AppTheme.composerShadow
+                )
+
+                if isFindVisible {
+                    HStack(spacing: 0) {
+                        if availableWidth >= 380 {
+                            Spacer(minLength: 0)
+                        }
+                        DiffFindBarView(
+                            query: $findQuery,
+                            matchCount: matches.count,
+                            currentMatchIndex: min(currentMatchIndex, max(0, matches.count - 1)),
+                            onPrevious: { stepSearchMatch(by: -1, matches: matches, layout: effectiveLayout) },
+                            onNext: { stepSearchMatch(by: 1, matches: matches, layout: effectiveLayout) },
+                            onClose: closeFind
+                        )
+                        .frame(maxWidth: availableWidth < 380 ? .infinity : 340)
+                    }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                if let hunkError {
+                    BannerView(
+                        level: .warning,
+                        title: "Hunk operation failed",
+                        verbatimMessage: hunkError,
+                        onDismiss: { self.hunkError = nil }
+                    )
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                if !staleComments.isEmpty {
+                    staleCommentsBanner(staleComments)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
 
     private var headerRow: some View {
         HStack(spacing: 8) {
@@ -283,68 +329,42 @@ struct DiffReviewView: View {
 
             Spacer(minLength: 4)
 
-            Button {
-                toggleFind()
-            } label: {
-                HugeIcon(name: "search-01", size: 13)
-                    .foregroundStyle(isFindVisible ? Color.accentColor : Color.secondary)
-            }
-            .buttonStyle(.borderless)
-            .help("Find in Diff (⌘F)")
-            .accessibilityLabel("Find in Diff (⌘F)")
+            HStack(spacing: 2) {
+                DiffCircularIconButton(
+                    iconName: "search-01",
+                    isActive: isFindVisible,
+                    help: "Find in Diff (⌘F)",
+                    action: { toggleFind() }
+                )
 
-            Button {
-                state.openInspectorTab(.file(path: absolutePath), line: nil)
-            } label: {
-                HugeIcon(name: "note-01", size: 13)
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .help("Edit file")
-            .accessibilityLabel("Edit file")
+                DiffCircularIconButton(
+                    iconName: "note-01",
+                    help: "Edit file",
+                    action: { state.openInspectorTab(.file(path: absolutePath), line: nil) }
+                )
 
-            CopyButton(
-                text: normalizedPath,
-                help: "Copy Relative Path"
-            )
+                DiffHeaderCopyButton(
+                    text: normalizedPath,
+                    help: "Copy Relative Path"
+                )
 
-            Button {
-                WorkspaceLauncher.reveal(absolutePath)
-            } label: {
-                HugeIcon(name: "folder-02", size: 13)
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .help("Reveal in Finder")
-            .accessibilityLabel("Reveal in Finder")
+                DiffCircularIconButton(
+                    iconName: "folder-02",
+                    help: "Reveal in Finder",
+                    action: { WorkspaceLauncher.reveal(absolutePath) }
+                )
 
-            Menu {
-                Toggle(isOn: $wrapsText) {
-                    Label("Text Wrap", huge: "text-align-left")
-                }
-                if source != .sessionWrite {
-                    Toggle(isOn: $ignoreWhitespace) {
-                        Label("Ignore Whitespace", huge: "shrink")
-                    }
-                }
-                Divider()
-                Toggle(isOn: $showRawHeaders) {
-                    Text("Show Raw Git Headers")
-                }
-            } label: {
-                HugeIcon(name: "settings-02", size: 13)
-                    .foregroundStyle(.secondary)
-                    .contentShape(Rectangle())
+                DiffHeaderSettingsMenu(
+                    wrapsText: $wrapsText,
+                    ignoreWhitespace: $ignoreWhitespace,
+                    showRawHeaders: $showRawHeaders,
+                    allowsIgnoreWhitespace: source != .sessionWrite
+                )
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Viewer settings")
-            .accessibilityLabel("Viewer settings")
         }
-        .padding(.horizontal, 12)
-        .frame(height: 30)
-        .background(AppTheme.background)
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .padding(.vertical, 5)
     }
 
     private func controlsBar(
@@ -365,28 +385,40 @@ struct DiffReviewView: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(AppTheme.elevated)
     }
 
     private var sourcePicker: some View {
-        Picker("Diff source", selection: sourceBinding) {
-            Text("Working Tree").tag(DiffSource.workingTree)
-            Text("Staged").tag(DiffSource.staged)
-            Text("Session Write").tag(DiffSource.sessionWrite)
-        }
-        .pickerStyle(.segmented)
-        .controlSize(.small)
-        .labelsHidden()
-        .fixedSize(horizontal: true, vertical: false)
+        DiffSegmentedControl(
+            selection: sourceBinding,
+            options: [
+                DiffSegmentedOption(value: DiffSource.workingTree, title: "Working Tree"),
+                DiffSegmentedOption(value: DiffSource.staged, title: "Staged"),
+                DiffSegmentedOption(value: DiffSource.sessionWrite, title: "Session Write")
+            ]
+        )
     }
 
     private func rightControlsGroup(
         isSplitFallback: Bool,
         effectiveLayout: DiffLayoutMode
     ) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
+            if let selectionCount = activeSelectionLineCount, selectionCount > 1 {
+                Text(L10n.string("Selected \(selectionCount) lines"))
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(AppTheme.diffSelectionAccent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(AppTheme.diffSelectionFill, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(AppTheme.diffSelectionAccent.opacity(0.28), lineWidth: 0.5)
+                    )
+                    .fixedSize()
+            }
+
             if source != .sessionWrite, ignoreWhitespace {
                 Button {
                     ignoreWhitespace = false
@@ -397,47 +429,50 @@ struct DiffReviewView: View {
                         HugeIcon(name: "cancel-circle", size: 10)
                     }
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(AppTheme.sidebarRowHighlight, in: Capsule())
+                    .background(AppTheme.sidebarRowHighlight.opacity(0.75), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(AppTheme.cardStroke.opacity(0.55), lineWidth: 0.5)
+                    )
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
             }
 
             if hunks.count > 1 {
-                HStack(spacing: 2) {
-                    Button {
-                        stepHunk(by: -1, layout: effectiveLayout)
-                    } label: {
-                        HugeIcon(name: "arrow-up-01", size: 11)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Previous hunk")
-                    .accessibilityLabel("Previous hunk")
+                HStack(spacing: 1) {
+                    DiffCircularIconButton(
+                        iconName: "arrow-up-01",
+                        iconSize: 11,
+                        diameter: 20,
+                        help: "Previous hunk",
+                        action: { stepHunk(by: -1, layout: effectiveLayout) }
+                    )
 
                     Text(verbatim: "\(min(currentHunkIndex + 1, hunks.count))/\(hunks.count)")
-                        .font(.system(size: 10.5).monospacedDigit())
-                        .foregroundStyle(.tertiary)
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 3)
                         .fixedSize()
 
-                    Button {
-                        stepHunk(by: 1, layout: effectiveLayout)
-                    } label: {
-                        HugeIcon(name: "arrow-down-01", size: 11)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Next hunk")
-                    .accessibilityLabel("Next hunk")
+                    DiffCircularIconButton(
+                        iconName: "arrow-down-01",
+                        iconSize: 11,
+                        diameter: 20,
+                        help: "Next hunk",
+                        action: { stepHunk(by: 1, layout: effectiveLayout) }
+                    )
                 }
                 .padding(.horizontal, 3)
-                .background(AppTheme.sidebarRowHighlight.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .padding(.vertical, 2)
+                .background(Color.primary.opacity(0.065), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(AppTheme.cardStroke.opacity(0.45), lineWidth: 0.5)
+                )
             }
 
             layoutPickerGroup(isSplitFallback: isSplitFallback)
@@ -446,14 +481,13 @@ struct DiffReviewView: View {
 
     private func layoutPickerGroup(isSplitFallback: Bool) -> some View {
         HStack(spacing: 5) {
-            Picker("Diff layout", selection: layoutModeBinding) {
-                Text("Unified").tag(DiffLayoutMode.unified)
-                Text("Split").tag(DiffLayoutMode.split)
-            }
-            .pickerStyle(.segmented)
-            .controlSize(.small)
-            .labelsHidden()
-            .fixedSize(horizontal: true, vertical: false)
+            DiffSegmentedControl(
+                selection: layoutModeBinding,
+                options: [
+                    DiffSegmentedOption(value: DiffLayoutMode.unified, title: "Unified"),
+                    DiffSegmentedOption(value: DiffLayoutMode.split, title: "Split")
+                ]
+            )
             .help(
                 isSplitFallback
                     ? L10n.string("Split view requires at least 560 pt of width; showing Unified instead.")
@@ -472,7 +506,7 @@ struct DiffReviewView: View {
     // MARK: - Stale comments banner
 
     private func staleCommentsBanner(_ staleComments: [DiffReviewComment]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 6) {
             Button {
                 showsStaleComments.toggle()
             } label: {
@@ -484,24 +518,36 @@ struct DiffReviewView: View {
                         .foregroundStyle(.primary)
                     Spacer(minLength: 4)
                     Text(showsStaleComments ? "Hide" : "Show")
-                        .font(.caption2)
+                        .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
+                .padding(.vertical, 7)
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
-            .background(Color.orange.opacity(0.08))
+            .piGlassSurface(
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous),
+                interactive: true,
+                tint: Color.orange.opacity(0.10),
+                fallbackFill: AppTheme.elevated,
+                fallbackStroke: Color.orange.opacity(0.35),
+                fallbackShadow: nil
+            )
 
             if showsStaleComments {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(staleComments) { comment in
-                        commentCardOrEditor(comment, isStale: true)
+                ScrollView(.vertical) {
+                    GlassEffectContainer(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(staleComments) { comment in
+                                commentCardOrEditor(comment, isStale: true)
+                            }
+                        }
                     }
+                    .padding(.vertical, 4)
                 }
-                .padding(.vertical, 4)
-                .background(AppTheme.background)
+                .frame(maxHeight: 220)
+                .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             }
         }
     }
@@ -585,6 +631,7 @@ struct DiffReviewView: View {
     ) -> some View {
         let viewportWidth = max(0, availableWidth)
         let language = syntaxLanguage
+        let selectionSnapshot = resolvedSelectionSnapshot(for: nil)
 
         return ScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -601,8 +648,14 @@ struct DiffReviewView: View {
                             .id(item.id)
 
                     case .line(let line):
-                        let anchor = Self.commentAnchor(for: line)
-                        let lineComments = comments(for: anchor, in: anchoredComments)
+                        let isCommentable = Self.commentAnchor(for: line) != nil
+                        let lineComments = commentsAttachedTo(line: line, in: anchoredComments)
+                        let showComposer = activeComposerAnchor.map {
+                            Self.composerMatchesLine($0, line: line, forcedSide: nil)
+                        } ?? false
+                        let lineSelectionRange = selectionSnapshot.charRange(for: line)
+                        let isRowSelected = selectionSnapshot.isRowHighlighted(lineID: line.id)
+                        let hasAccentSelection = isRowSelected || lineSelectionRange != nil
 
                         UnifiedDiffRowView(
                             line: line,
@@ -610,31 +663,74 @@ struct DiffReviewView: View {
                             wordRanges: wordHighlights[line.id] ?? [],
                             searchMatches: matches,
                             activeSearchMatch: activeMatch,
-                            anchor: anchor,
+                            selectionRange: lineSelectionRange,
+                            isCommentable: isCommentable,
+                            isRowSelected: isRowSelected,
+                            hasAccentSelection: hasAccentSelection,
                             wrapsText: wrapsText,
-                            onAddComment: { openAddComposer(for: $0) }
+                            onTextRectChanged: { rect in
+                                rowFrameTracker.setUnifiedTextRect(lineID: line.id, rect: rect)
+                            },
+                            onGutterDragChanged: { locationY in
+                                handleGutterDragChanged(startLineID: line.id, locationY: locationY, forcedSide: nil)
+                            },
+                            onGutterDragEnded: { locationY in
+                                handleGutterDragEnded(startLineID: line.id, locationY: locationY, forcedSide: nil)
+                            },
+                            onCodeDragChanged: { startLocation, currentLocation in
+                                handleCodeAreaDragChanged(
+                                    startLineID: line.id,
+                                    startLocation: startLocation,
+                                    currentLocation: currentLocation,
+                                    forcedSide: nil
+                                )
+                            },
+                            onCodeDragEnded: { startLocation, endLocation in
+                                handleCodeAreaDragEnded(
+                                    startLineID: line.id,
+                                    startLocation: startLocation,
+                                    endLocation: endLocation,
+                                    forcedSide: nil
+                                )
+                            },
+                            onCodeDoubleTap: { tapLocation in
+                                handleCodeDoubleTap(line: line, tapLocation: tapLocation, forcedSide: nil)
+                            },
+                            onCodeSingleTap: {
+                                dismissEmptyComposerIfActive()
+                            },
+                            onQuickComment: {
+                                handleGutterDragEnded(startLineID: line.id, locationY: 0, forcedSide: nil, forceSingleLine: true)
+                            },
+                            onCopyLine: {
+                                state.copyToPasteboard(line.text)
+                            }
                         )
                         .frame(minWidth: viewportWidth, alignment: .leading)
+                        .onGeometryChange(for: ClosedRange<CGFloat>.self) { proxy in
+                            let rect = proxy.frame(in: .named("diffCanvas"))
+                            return rect.minY...max(rect.minY, rect.maxY)
+                        } action: { yRange in
+                            rowFrameTracker.setUnified(lineID: line.id, yRange: yRange)
+                        }
                         .id(item.id)
 
-                        if !lineComments.isEmpty || (anchor != nil && activeComposerAnchor == anchor) {
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(lineComments) { comment in
-                                    commentCardOrEditor(comment, isStale: false)
-                                }
-                                if let anchor, activeComposerAnchor == anchor {
-                                    inlineAddComposer(for: anchor)
-                                }
-                            }
-                            .frame(width: viewportWidth, alignment: .leading)
+                        if !lineComments.isEmpty || showComposer {
+                            commentThreadLane(
+                                comments: lineComments,
+                                composerAnchor: showComposer ? activeComposerAnchor : nil,
+                                width: viewportWidth
+                            )
                         }
                     }
                 }
             }
+            .coordinateSpace(name: "diffCanvas")
+            .padding(.top, 4)
             .padding(.bottom, contentBottomPadding)
             .frame(minWidth: viewportWidth, alignment: .leading)
         }
-        .scrollEdgeEffectStyle(.soft, for: .bottom)
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
     }
 
     // MARK: - Split layout
@@ -648,6 +744,8 @@ struct DiffReviewView: View {
         let viewportWidth = max(0, availableWidth)
         let columnWidth = max(0, (viewportWidth - 1) / 2)
         let language = syntaxLanguage
+        let oldSelectionSnapshot = resolvedSelectionSnapshot(for: .old)
+        let newSelectionSnapshot = resolvedSelectionSnapshot(for: .new)
 
         return ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -668,15 +766,20 @@ struct DiffReviewView: View {
                             .id(row.id)
 
                     case .pair(let oldLine, let newLine):
-                        let oldAnchor = oldLine.flatMap(Self.commentAnchor(for:))
-                        let newAnchor = newLine.flatMap(Self.commentAnchor(for:))
                         let rowComments = splitRowComments(
-                            oldAnchor: oldAnchor,
-                            newAnchor: newAnchor,
+                            oldLine: oldLine,
+                            newLine: newLine,
                             in: anchoredComments
                         )
-                        let showComposer = activeComposerAnchor != nil
-                            && (oldAnchor == activeComposerAnchor || newAnchor == activeComposerAnchor)
+                        let showComposer = activeComposerAnchor.map { anchor in
+                            let oldMatch = oldLine.map { Self.composerMatchesLine(anchor, line: $0, forcedSide: .old) } ?? false
+                            let newMatch = newLine.map { Self.composerMatchesLine(anchor, line: $0, forcedSide: .new) } ?? false
+                            return oldMatch || newMatch
+                        } ?? false
+                        let oldCharRange = oldLine.flatMap { oldSelectionSnapshot.charRange(for: $0) }
+                        let oldRowSelected = oldLine.map { oldSelectionSnapshot.isRowHighlighted(lineID: $0.id) } ?? false
+                        let newCharRange = newLine.flatMap { newSelectionSnapshot.charRange(for: $0) }
+                        let newRowSelected = newLine.map { newSelectionSnapshot.isRowHighlighted(lineID: $0.id) } ?? false
 
                         HStack(alignment: .top, spacing: 0) {
                             SplitDiffCellView(
@@ -685,11 +788,64 @@ struct DiffReviewView: View {
                                 wordRanges: oldLine.flatMap { wordHighlights[$0.id] } ?? [],
                                 searchMatches: matches,
                                 activeSearchMatch: activeMatch,
-                                anchor: oldAnchor,
+                                selectionRange: oldCharRange,
+                                isCommentable: oldLine?.oldLine != nil,
+                                isRowSelected: oldRowSelected,
+                                hasAccentSelection: oldRowSelected || oldCharRange != nil,
                                 isNewSide: false,
                                 wrapsText: wrapsText,
                                 width: columnWidth,
-                                onAddComment: { openAddComposer(for: $0) }
+                                onTextRectChanged: { rect in
+                                    if let oldLine { rowFrameTracker.setSplitOldTextRect(lineID: oldLine.id, rect: rect) }
+                                },
+                                onGutterDragChanged: { locationY in
+                                    if let oldLine {
+                                        handleGutterDragChanged(startLineID: oldLine.id, locationY: locationY, forcedSide: .old)
+                                    }
+                                },
+                                onGutterDragEnded: { locationY in
+                                    if let oldLine {
+                                        handleGutterDragEnded(startLineID: oldLine.id, locationY: locationY, forcedSide: .old)
+                                    }
+                                },
+                                onCodeDragChanged: { startLocation, currentLocation in
+                                    if let oldLine {
+                                        handleCodeAreaDragChanged(
+                                            startLineID: oldLine.id,
+                                            startLocation: startLocation,
+                                            currentLocation: currentLocation,
+                                            forcedSide: .old
+                                        )
+                                    }
+                                },
+                                onCodeDragEnded: { startLocation, endLocation in
+                                    if let oldLine {
+                                        handleCodeAreaDragEnded(
+                                            startLineID: oldLine.id,
+                                            startLocation: startLocation,
+                                            endLocation: endLocation,
+                                            forcedSide: .old
+                                        )
+                                    }
+                                },
+                                onCodeDoubleTap: { tapLocation in
+                                    if let oldLine {
+                                        handleCodeDoubleTap(line: oldLine, tapLocation: tapLocation, forcedSide: .old)
+                                    }
+                                },
+                                onCodeSingleTap: {
+                                    dismissEmptyComposerIfActive()
+                                },
+                                onQuickComment: {
+                                    if let oldLine {
+                                        handleGutterDragEnded(startLineID: oldLine.id, locationY: 0, forcedSide: .old, forceSingleLine: true)
+                                    }
+                                },
+                                onCopyLine: {
+                                    if let oldLine {
+                                        state.copyToPasteboard(oldLine.text)
+                                    }
+                                }
                             )
                             Rectangle()
                                 .fill(AppTheme.cardStroke)
@@ -700,35 +856,93 @@ struct DiffReviewView: View {
                                 wordRanges: newLine.flatMap { wordHighlights[$0.id] } ?? [],
                                 searchMatches: matches,
                                 activeSearchMatch: activeMatch,
-                                anchor: newAnchor,
+                                selectionRange: newCharRange,
+                                isCommentable: newLine?.newLine != nil,
+                                isRowSelected: newRowSelected,
+                                hasAccentSelection: newRowSelected || newCharRange != nil,
                                 isNewSide: true,
                                 wrapsText: wrapsText,
                                 width: columnWidth,
-                                onAddComment: { openAddComposer(for: $0) }
+                                onTextRectChanged: { rect in
+                                    if let newLine { rowFrameTracker.setSplitNewTextRect(lineID: newLine.id, rect: rect) }
+                                },
+                                onGutterDragChanged: { locationY in
+                                    if let newLine {
+                                        handleGutterDragChanged(startLineID: newLine.id, locationY: locationY, forcedSide: .new)
+                                    }
+                                },
+                                onGutterDragEnded: { locationY in
+                                    if let newLine {
+                                        handleGutterDragEnded(startLineID: newLine.id, locationY: locationY, forcedSide: .new)
+                                    }
+                                },
+                                onCodeDragChanged: { startLocation, currentLocation in
+                                    if let newLine {
+                                        handleCodeAreaDragChanged(
+                                            startLineID: newLine.id,
+                                            startLocation: startLocation,
+                                            currentLocation: currentLocation,
+                                            forcedSide: .new
+                                        )
+                                    }
+                                },
+                                onCodeDragEnded: { startLocation, endLocation in
+                                    if let newLine {
+                                        handleCodeAreaDragEnded(
+                                            startLineID: newLine.id,
+                                            startLocation: startLocation,
+                                            endLocation: endLocation,
+                                            forcedSide: .new
+                                        )
+                                    }
+                                },
+                                onCodeDoubleTap: { tapLocation in
+                                    if let newLine {
+                                        handleCodeDoubleTap(line: newLine, tapLocation: tapLocation, forcedSide: .new)
+                                    }
+                                },
+                                onCodeSingleTap: {
+                                    dismissEmptyComposerIfActive()
+                                },
+                                onQuickComment: {
+                                    if let newLine {
+                                        handleGutterDragEnded(startLineID: newLine.id, locationY: 0, forcedSide: .new, forceSingleLine: true)
+                                    }
+                                },
+                                onCopyLine: {
+                                    if let newLine {
+                                        state.copyToPasteboard(newLine.text)
+                                    }
+                                }
                             )
                         }
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(width: viewportWidth, alignment: .leading)
+                        .onGeometryChange(for: ClosedRange<CGFloat>.self) { proxy in
+                            let rect = proxy.frame(in: .named("diffCanvas"))
+                            return rect.minY...max(rect.minY, rect.maxY)
+                        } action: { yRange in
+                            if let oldLine { rowFrameTracker.setSplitOld(lineID: oldLine.id, yRange: yRange) }
+                            if let newLine { rowFrameTracker.setSplitNew(lineID: newLine.id, yRange: yRange) }
+                        }
                         .id(row.id)
 
                         if !rowComments.isEmpty || showComposer {
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(rowComments) { comment in
-                                    commentCardOrEditor(comment, isStale: false)
-                                }
-                                if let composerAnchor = activeComposerAnchor, showComposer {
-                                    inlineAddComposer(for: composerAnchor)
-                                }
-                            }
-                            .frame(width: viewportWidth, alignment: .leading)
+                            commentThreadLane(
+                                comments: rowComments,
+                                composerAnchor: showComposer ? activeComposerAnchor : nil,
+                                width: viewportWidth
+                            )
                         }
                     }
                 }
             }
+            .coordinateSpace(name: "diffCanvas")
+            .padding(.top, 4)
             .padding(.bottom, contentBottomPadding)
             .frame(width: viewportWidth, alignment: .leading)
         }
-        .scrollEdgeEffectStyle(.soft, for: .bottom)
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
     }
 
     private func hunkHeaderRow(for line: GitDiffLine, contentWidth: CGFloat? = nil) -> some View {
@@ -879,14 +1093,49 @@ struct DiffReviewView: View {
 
     // MARK: - Inline comment helpers
 
+    private func commentThreadLane(
+        comments: [DiffReviewComment],
+        composerAnchor: DiffCommentAnchor?,
+        width: CGFloat
+    ) -> some View {
+        GlassEffectContainer(spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(comments) { comment in
+                    commentCardOrEditor(comment, isStale: false)
+                }
+                if let composerAnchor {
+                    inlineAddComposer(for: composerAnchor)
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .frame(width: width, alignment: .leading)
+        .background(Color.primary.opacity(0.018))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(AppTheme.cardStroke.opacity(0.5))
+                .frame(height: 0.5)
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(AppTheme.cardStroke.opacity(0.5))
+                .frame(height: 0.5)
+        }
+    }
+
     @ViewBuilder
     private func commentCardOrEditor(_ comment: DiffReviewComment, isStale: Bool) -> some View {
         if editingCommentID == comment.id {
             DiffCommentComposer(
                 side: comment.side,
                 lineNumber: comment.lineNumber,
+                endLineNumber: comment.endLineNumber,
+                codeSnippet: comment.codeSnippet,
                 isEditing: true,
                 text: $editingDraft,
+                onCopySnippet: comment.codeSnippet.map { snippet in
+                    { state.copyToPasteboard(snippet) }
+                },
                 onSubmit: {
                     let trimmed = editingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
@@ -914,7 +1163,17 @@ struct DiffReviewView: View {
                         editingCommentID = nil
                         editingDraft = ""
                     }
+                    if hoveredComment?.id == comment.id {
+                        hoveredComment = nil
+                    }
                     controller.deleteDiffComment(id: comment.id)
+                },
+                onHoverChange: { hovering in
+                    if hovering {
+                        hoveredComment = comment
+                    } else if hoveredComment?.id == comment.id {
+                        hoveredComment = nil
+                    }
                 }
             )
         }
@@ -924,8 +1183,16 @@ struct DiffReviewView: View {
         DiffCommentComposer(
             side: anchor.side,
             lineNumber: anchor.lineNumber,
+            endLineNumber: anchor.endLineNumber,
+            codeSnippet: anchor.codeSnippet,
             isEditing: false,
             text: $composerDraft,
+            onCopySnippet: {
+                let text = anchor.codeSnippet ?? anchor.linePreview
+                if !text.isEmpty {
+                    state.copyToPasteboard(text)
+                }
+            },
             onSubmit: {
                 let trimmed = composerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
@@ -934,7 +1201,9 @@ struct DiffReviewView: View {
                     source: source,
                     side: anchor.side,
                     lineNumber: anchor.lineNumber,
+                    endLineNumber: anchor.endLineNumber,
                     linePreview: anchor.linePreview,
+                    codeSnippet: anchor.codeSnippet,
                     body: trimmed
                 )
                 activeComposerAnchor = nil
@@ -956,28 +1225,446 @@ struct DiffReviewView: View {
         activeComposerAnchor = anchor
     }
 
+    private func dismissEmptyComposerIfActive() {
+        guard activeComposerAnchor != nil,
+              composerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        activeComposerAnchor = nil
+        composerDraft = ""
+    }
+
     private func dismissInlineEditors() {
         activeComposerAnchor = nil
         composerDraft = ""
         editingCommentID = nil
         editingDraft = ""
+        dragSelection = nil
+        lastAnchorLineID = nil
+        lastAnchorSide = nil
+        hoveredComment = nil
     }
 
-    // MARK: - Bottom comment pool bar
+    // MARK: - Direct text & gutter selection
+
+    private var activeSelectionLineCount: Int? {
+        if let dragSelection {
+            let lines = selectedCodeLines(
+                between: dragSelection.startLineID,
+                and: dragSelection.currentLineID,
+                forcedSide: dragSelection.forcedSide
+            )
+            return lines.isEmpty ? nil : lines.count
+        }
+        if let activeComposerAnchor, activeComposerAnchor.isMultiLine {
+            return activeComposerAnchor.lineCount
+        }
+        return nil
+    }
+
+    private func handleGutterDragChanged(
+        startLineID: Int,
+        locationY: CGFloat,
+        forcedSide: DiffReviewComment.Side?
+    ) {
+        let hitID = rowFrameTracker.lineID(atY: locationY, forcedSide: forcedSide) ?? startLineID
+        let next = DiffDragSelection(
+            startLineID: startLineID,
+            currentLineID: hitID,
+            startUTF16Offset: nil,
+            currentUTF16Offset: nil,
+            forcedSide: forcedSide
+        )
+        if dragSelection != next {
+            dragSelection = next
+        }
+    }
+
+    private func handleGutterDragEnded(
+        startLineID: Int,
+        locationY: CGFloat,
+        forcedSide: DiffReviewComment.Side?,
+        forceSingleLine: Bool = false
+    ) {
+        let resolvedEndID: Int
+        if forceSingleLine {
+            resolvedEndID = startLineID
+        } else {
+            resolvedEndID = dragSelection?.currentLineID
+                ?? rowFrameTracker.lineID(atY: locationY, forcedSide: forcedSide)
+                ?? startLineID
+        }
+        dragSelection = nil
+
+        let isShiftHeld = !forceSingleLine && NSEvent.modifierFlags.contains(.shift)
+        let effectiveStartID: Int
+        let effectiveEndID: Int
+
+        if startLineID == resolvedEndID,
+           isShiftHeld,
+           let anchorID = lastAnchorLineID,
+           lastAnchorSide == forcedSide {
+            effectiveStartID = anchorID
+            effectiveEndID = startLineID
+        } else {
+            effectiveStartID = startLineID
+            effectiveEndID = resolvedEndID
+            lastAnchorLineID = startLineID
+            lastAnchorSide = forcedSide
+        }
+
+        let lines = selectedCodeLines(
+            between: effectiveStartID,
+            and: effectiveEndID,
+            forcedSide: forcedSide
+        )
+        guard let selection = DiffCommentRangeBuilder.build(from: lines, forcedSide: forcedSide) else {
+            return
+        }
+        openAddComposer(for: DiffCommentAnchor(
+            selection: selection,
+            firstLineID: lines.first?.id,
+            lastLineID: lines.last?.id
+        ))
+    }
+
+    private func handleCodeAreaDragChanged(
+        startLineID: Int,
+        startLocation: CGPoint,
+        currentLocation: CGPoint,
+        forcedSide: DiffReviewComment.Side?
+    ) {
+        let startOffset: Int
+        if let existing = dragSelection,
+           existing.startLineID == startLineID,
+           existing.forcedSide == forcedSide,
+           let cachedStart = existing.startUTF16Offset {
+            startOffset = cachedStart
+        } else {
+            startOffset = utf16Offset(at: startLocation, lineID: startLineID, forcedSide: forcedSide)
+        }
+
+        let hitID = rowFrameTracker.lineID(atY: currentLocation.y, forcedSide: forcedSide) ?? startLineID
+        let currentOffset = utf16Offset(at: currentLocation, lineID: hitID, forcedSide: forcedSide)
+
+        let next = DiffDragSelection(
+            startLineID: startLineID,
+            currentLineID: hitID,
+            startUTF16Offset: startOffset,
+            currentUTF16Offset: currentOffset,
+            forcedSide: forcedSide
+        )
+        if dragSelection != next {
+            dragSelection = next
+        }
+    }
+
+    private func handleCodeAreaDragEnded(
+        startLineID: Int,
+        startLocation: CGPoint,
+        endLocation: CGPoint,
+        forcedSide: DiffReviewComment.Side?
+    ) {
+        let active = dragSelection
+        dragSelection = nil
+
+        let startOffset = active?.startUTF16Offset
+            ?? utf16Offset(at: startLocation, lineID: startLineID, forcedSide: forcedSide)
+        let endLineID = active?.currentLineID
+            ?? rowFrameTracker.lineID(atY: endLocation.y, forcedSide: forcedSide)
+            ?? startLineID
+        let endOffset = active?.currentUTF16Offset
+            ?? utf16Offset(at: endLocation, lineID: endLineID, forcedSide: forcedSide)
+
+        let ordered = orderedCodeLines(forcedSide: forcedSide)
+        guard let firstIdx = ordered.firstIndex(where: { $0.id == startLineID }) else { return }
+        let secondIdx = ordered.firstIndex(where: { $0.id == endLineID }) ?? firstIdx
+
+        let slice: [GitDiffLine]
+        let normalizedStart: Int
+        let normalizedEnd: Int
+        if firstIdx < secondIdx {
+            slice = Array(ordered[firstIdx...secondIdx])
+            normalizedStart = startOffset
+            normalizedEnd = endOffset
+        } else if firstIdx > secondIdx {
+            slice = Array(ordered[secondIdx...firstIdx])
+            normalizedStart = endOffset
+            normalizedEnd = startOffset
+        } else {
+            let line = ordered[firstIdx]
+            slice = [line]
+            normalizedStart = min(startOffset, endOffset)
+            normalizedEnd = max(startOffset, endOffset)
+            // Ignore empty zero-width drags on non-empty single lines.
+            if normalizedStart == normalizedEnd && !line.text.isEmpty {
+                return
+            }
+        }
+
+        lastAnchorLineID = slice.first?.id
+        lastAnchorSide = forcedSide
+
+        guard let selection = DiffCommentRangeBuilder.build(
+            from: slice,
+            forcedSide: forcedSide,
+            startUTF16Offset: normalizedStart,
+            endUTF16Offset: normalizedEnd
+        ) else {
+            return
+        }
+        openAddComposer(for: DiffCommentAnchor(
+            selection: selection,
+            firstLineID: slice.first?.id,
+            lastLineID: slice.last?.id
+        ))
+    }
+
+    private func handleCodeDoubleTap(
+        line: GitDiffLine,
+        tapLocation: CGPoint,
+        forcedSide: DiffReviewComment.Side?
+    ) {
+        let offset = utf16Offset(at: tapLocation, lineID: line.id, forcedSide: forcedSide)
+        let word = DiffTextHitTester.wordRange(around: offset, in: line.text)
+        lastAnchorLineID = line.id
+        lastAnchorSide = forcedSide
+
+        guard let selection = DiffCommentRangeBuilder.build(
+            from: [line],
+            forcedSide: forcedSide,
+            startUTF16Offset: word?.location,
+            endUTF16Offset: word.map { $0.location + $0.length }
+        ) else {
+            return
+        }
+        openAddComposer(for: DiffCommentAnchor(
+            selection: selection,
+            firstLineID: line.id,
+            lastLineID: line.id
+        ))
+    }
+
+    private func utf16Offset(
+        at canvasPoint: CGPoint,
+        lineID: Int,
+        forcedSide: DiffReviewComment.Side?
+    ) -> Int {
+        guard let line = codeLine(id: lineID, forcedSide: forcedSide), !line.text.isEmpty else {
+            return 0
+        }
+        guard let textRect = rowFrameTracker.textRect(for: lineID, forcedSide: forcedSide) else {
+            return 0
+        }
+        let localPoint = CGPoint(
+            x: canvasPoint.x - textRect.minX,
+            y: canvasPoint.y - textRect.minY
+        )
+        return DiffTextHitTester.utf16Offset(
+            at: localPoint,
+            in: line.text,
+            maxWidth: textRect.width,
+            wrapsText: wrapsText
+        )
+    }
+
+    private func orderedCodeLines(forcedSide: DiffReviewComment.Side?) -> [GitDiffLine] {
+        if let forcedSide {
+            return splitRows.compactMap { row in
+                guard case .pair(let oldLine, let newLine) = row.kind else { return nil }
+                return forcedSide == .old ? oldLine : newLine
+            }
+        }
+        return visibleLines.filter { $0.kind != .metadata && $0.kind != .hunk }
+    }
+
+    private func codeLine(id: Int, forcedSide: DiffReviewComment.Side?) -> GitDiffLine? {
+        orderedCodeLines(forcedSide: forcedSide).first { $0.id == id }
+    }
+
+    private func selectedCodeLines(
+        between startID: Int,
+        and endID: Int,
+        forcedSide: DiffReviewComment.Side?
+    ) -> [GitDiffLine] {
+        let ordered = orderedCodeLines(forcedSide: forcedSide)
+        guard let firstIdx = ordered.firstIndex(where: { $0.id == startID }) else { return [] }
+        let secondIdx = ordered.firstIndex(where: { $0.id == endID }) ?? firstIdx
+        let lower = min(firstIdx, secondIdx)
+        let upper = max(firstIdx, secondIdx)
+        return Array(ordered[lower...upper])
+    }
+
+    private func resolvedSelectionSnapshot(for splitSide: DiffReviewComment.Side?) -> DiffResolvedSelectionSnapshot {
+        // 1. Live drag takes top priority
+        if let drag = dragSelection, drag.forcedSide == splitSide {
+            let ordered = orderedCodeLines(forcedSide: splitSide)
+            guard let firstIdx = ordered.firstIndex(where: { $0.id == drag.startLineID }) else {
+                return .empty
+            }
+            let secondIdx = ordered.firstIndex(where: { $0.id == drag.currentLineID }) ?? firstIdx
+            let isForward = firstIdx <= secondIdx
+            let lower = min(firstIdx, secondIdx)
+            let upper = max(firstIdx, secondIdx)
+            let slice = Array(ordered[lower...upper])
+            let ids = Set(slice.map(\.id))
+
+            guard let startOff = drag.startUTF16Offset, let endOff = drag.currentUTF16Offset else {
+                return DiffResolvedSelectionSnapshot(highlightedRowIDs: ids)
+            }
+            let effStart = isForward ? startOff : endOff
+            let effEnd = isForward ? endOff : startOff
+            return DiffResolvedSelectionSnapshot.characterSelection(
+                slice: slice,
+                startOffset: effStart,
+                endOffset: effEnd
+            )
+        }
+
+        // 2. Open inline composer selection
+        if let anchor = activeComposerAnchor {
+            let matchesSide: Bool
+            if let splitSide {
+                matchesSide = (anchor.side == splitSide || anchor.side == .context)
+            } else {
+                matchesSide = true
+            }
+            guard matchesSide else { return .empty }
+
+            if let startOff = anchor.startUTF16Offset,
+               let endOff = anchor.endUTF16Offset,
+               let firstID = anchor.firstLineID,
+               let lastID = anchor.lastLineID {
+                let slice = selectedCodeLines(between: firstID, and: lastID, forcedSide: splitSide)
+                if !slice.isEmpty {
+                    return DiffResolvedSelectionSnapshot.characterSelection(
+                        slice: slice,
+                        startOffset: startOff,
+                        endOffset: endOff
+                    )
+                }
+            }
+            let ids = !anchor.selectedLineIDs.isEmpty
+                ? anchor.selectedLineIDs
+                : lineIDs(matching: splitSide ?? anchor.side, range: anchor.lineNumber...anchor.endLineNumber)
+            return DiffResolvedSelectionSnapshot(highlightedRowIDs: ids)
+        }
+
+        // 3. Hovered existing comment card
+        if let hovered = hoveredComment {
+            if let splitSide, hovered.side != splitSide && hovered.side != .context {
+                return .empty
+            }
+            return DiffResolvedSelectionSnapshot(
+                highlightedRowIDs: lineIDs(matching: splitSide ?? hovered.side, range: hovered.lineRange)
+            )
+        }
+
+        return .empty
+    }
+
+    private func lineIDs(matching side: DiffReviewComment.Side, range: ClosedRange<Int>) -> Set<Int> {
+        var ids: Set<Int> = []
+        for line in visibleLines where line.kind != .metadata && line.kind != .hunk {
+            let lineNum: Int? = switch side {
+            case .old: line.oldLine
+            case .new: line.newLine
+            case .context: line.kind == .context ? (line.newLine ?? line.oldLine) : nil
+            }
+            if let lineNum, range.contains(lineNum) {
+                ids.insert(line.id)
+            }
+        }
+        return ids
+    }
+
+    // MARK: - Bottom comment pool bar & expandable Liquid Glass review queue
+
+    private func commentPoolArea(effectiveLayout: DiffLayoutMode) -> some View {
+        GlassEffectContainer(spacing: 6) {
+            VStack(spacing: 6) {
+                if isCommentQueueExpanded {
+                    commentQueueTray(effectiveLayout: effectiveLayout)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                commentPoolBar
+            }
+        }
+    }
+
+    private func commentQueueTray(effectiveLayout: DiffLayoutMode) -> some View {
+        ScrollView(.vertical) {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(controller.diffComments) { comment in
+                    DiffReviewQueueRow(
+                        comment: comment,
+                        absolutePath: InspectorPathHelper.absolutePath(
+                            for: comment.filePath,
+                            projectPath: controller.projectPath
+                        ),
+                        isCurrentFile: comment.filePath == normalizedPath && comment.source == source,
+                        onSelect: {
+                            jumpToReviewComment(comment, effectiveLayout: effectiveLayout)
+                        },
+                        onDelete: {
+                            if editingCommentID == comment.id {
+                                editingCommentID = nil
+                                editingDraft = ""
+                            }
+                            if hoveredComment?.id == comment.id {
+                                hoveredComment = nil
+                            }
+                            controller.deleteDiffComment(id: comment.id)
+                        }
+                    )
+                }
+            }
+            .padding(6)
+        }
+        .frame(maxHeight: 210)
+        .piGlassSurface(
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous),
+            interactive: false,
+            fallbackFill: AppTheme.elevated,
+            fallbackStroke: AppTheme.cardStroke,
+            fallbackShadow: AppTheme.composerShadow
+        )
+    }
+
+    private func jumpToReviewComment(_ comment: DiffReviewComment, effectiveLayout: DiffLayoutMode) {
+        isCommentQueueExpanded = false
+        if comment.filePath == normalizedPath && comment.source == source {
+            if let matchingLine = visibleLines.first(where: { Self.commentAttachesToLine(comment, line: $0, forcedSide: nil) }) {
+                scrollToLine(matchingLine.id, layout: effectiveLayout)
+            }
+        } else {
+            state.openInspectorTab(.diff(path: comment.filePath, source: comment.source), line: nil)
+        }
+    }
 
     private var commentPoolBar: some View {
         let count = controller.diffComments.count
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
-                commentPoolCountLabel(count)
+                commentPoolTogglePill(count)
                 Spacer(minLength: 8)
                 commentPoolClearButton
                 commentPoolInsertButton
             }
+            .padding(.leading, 8)
+            .padding(.trailing, 7)
+            .padding(.vertical, 6)
+            .piGlassSurface(
+                in: Capsule(),
+                interactive: true,
+                fallbackFill: AppTheme.elevated,
+                fallbackStroke: AppTheme.cardStroke,
+                fallbackShadow: AppTheme.composerShadow
+            )
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    commentPoolCountLabel(count)
+                    commentPoolTogglePill(count)
                     Spacer(minLength: 4)
                     commentPoolClearButton
                 }
@@ -986,54 +1673,70 @@ struct DiffReviewView: View {
                     commentPoolInsertButton
                 }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .piGlassSurface(
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous),
+                interactive: true,
+                fallbackFill: AppTheme.elevated,
+                fallbackStroke: AppTheme.cardStroke,
+                fallbackShadow: AppTheme.composerShadow
+            )
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 8)
-        .padding(.vertical, 7)
-        .piGlassSurface(
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous),
-            interactive: true,
-            fallbackFill: AppTheme.elevated,
-            fallbackStroke: AppTheme.cardStroke,
-            fallbackShadow: AppTheme.composerShadow
-        )
     }
 
-    private func commentPoolCountLabel(_ count: Int) -> some View {
-        Text(pendingCountLabel(count))
-            .font(.callout.weight(.medium).monospacedDigit())
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var commentPoolClearButton: some View {
-        Button("Clear") {
-            for id in controller.diffComments.map(\.id) {
-                controller.deleteDiffComment(id: id)
-            }
-            dismissInlineEditors()
-        }
-        .buttonStyle(.borderless)
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var commentPoolInsertButton: some View {
+    private func commentPoolTogglePill(_ count: Int) -> some View {
         Button {
-            insertCommentsIntoComposer()
+            isCommentQueueExpanded.toggle()
         } label: {
-            Text("Insert into Composer")
-                .font(.callout.weight(.medium))
-                .foregroundStyle(AppTheme.prominentPillText)
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(AppTheme.prominentPillFill, in: Capsule())
+            HStack(spacing: 6) {
+                Text(verbatim: "\(count)")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(AppTheme.prominentPillText)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2)
+                    .background(AppTheme.prominentPillFill, in: Capsule())
+
+                Text(pendingCountLabel(count))
+                    .font(.callout.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                HugeIcon(
+                    name: isCommentQueueExpanded ? "arrow-down-01" : "arrow-up-01",
+                    size: 11
+                )
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(isCommentQueueExpanded ? AppTheme.sidebarRowHighlight.opacity(0.85) : Color.clear)
+            )
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: true, vertical: false)
+        .help(isCommentQueueExpanded ? "Hide pending comments" : "Show pending comments")
+        .accessibilityLabel(isCommentQueueExpanded ? "Hide pending comments" : "Show pending comments")
+    }
+
+    private var commentPoolClearButton: some View {
+        DiffPoolClearPill {
+            for id in controller.diffComments.map(\.id) {
+                controller.deleteDiffComment(id: id)
+            }
+            isCommentQueueExpanded = false
+            dismissInlineEditors()
+        }
+    }
+
+    private var commentPoolInsertButton: some View {
+        DiffPoolInsertPill {
+            isCommentQueueExpanded = false
+            insertCommentsIntoComposer()
+        }
     }
 
     private func pendingCountLabel(_ count: Int) -> String {
@@ -1117,6 +1820,7 @@ struct DiffReviewView: View {
     }
 
     private func rebuildDisplayModel() {
+        rowFrameTracker.reset()
         let items = DiffContextExpander.buildDisplayItems(
             lines: parsedLines,
             hunks: hunks,
@@ -1152,48 +1856,276 @@ struct DiffReviewView: View {
         switch line.kind {
         case .addition:
             guard let newLine = line.newLine else { return nil }
-            return DiffCommentAnchor(side: .new, lineNumber: newLine, linePreview: line.text)
+            return DiffCommentAnchor(side: .new, lineNumber: newLine, linePreview: line.text, selectedLineIDs: [line.id])
         case .deletion:
             guard let oldLine = line.oldLine else { return nil }
-            return DiffCommentAnchor(side: .old, lineNumber: oldLine, linePreview: line.text)
+            return DiffCommentAnchor(side: .old, lineNumber: oldLine, linePreview: line.text, selectedLineIDs: [line.id])
         case .context:
             guard let lineNumber = line.newLine ?? line.oldLine else { return nil }
-            return DiffCommentAnchor(side: .context, lineNumber: lineNumber, linePreview: line.text)
+            return DiffCommentAnchor(side: .context, lineNumber: lineNumber, linePreview: line.text, selectedLineIDs: [line.id])
         case .metadata, .hunk:
             return nil
         }
     }
 
-    private func comments(for anchor: DiffCommentAnchor?, in anchored: [DiffReviewComment]) -> [DiffReviewComment] {
-        guard let anchor else { return [] }
-        return anchored.filter { $0.side == anchor.side && $0.lineNumber == anchor.lineNumber }
+    private static func commentAttachesToLine(
+        _ comment: DiffReviewComment,
+        line: GitDiffLine,
+        forcedSide: DiffReviewComment.Side?
+    ) -> Bool {
+        guard line.kind != .metadata && line.kind != .hunk else { return false }
+        let targetLine = comment.endLineNumber
+        if let forcedSide {
+            switch forcedSide {
+            case .old:
+                return comment.side == .old && line.oldLine == targetLine
+            case .new:
+                if comment.side == .new { return line.newLine == targetLine }
+                if comment.side == .context { return line.kind == .context && (line.newLine ?? line.oldLine) == targetLine }
+                return false
+            case .context:
+                return comment.side == .context && line.kind == .context && (line.newLine ?? line.oldLine) == targetLine
+            }
+        }
+        switch comment.side {
+        case .old:
+            return line.oldLine == targetLine
+        case .new:
+            return line.newLine == targetLine
+        case .context:
+            return line.kind == .context && (line.newLine ?? line.oldLine) == targetLine
+        }
+    }
+
+    private static func composerMatchesLine(
+        _ anchor: DiffCommentAnchor,
+        line: GitDiffLine,
+        forcedSide: DiffReviewComment.Side?
+    ) -> Bool {
+        guard line.kind != .metadata && line.kind != .hunk else { return false }
+        let targetLine = anchor.endLineNumber
+        if let forcedSide {
+            switch forcedSide {
+            case .old:
+                return anchor.side == .old && line.oldLine == targetLine
+            case .new:
+                if anchor.side == .new { return line.newLine == targetLine }
+                if anchor.side == .context { return line.kind == .context && (line.newLine ?? line.oldLine) == targetLine }
+                return false
+            case .context:
+                return anchor.side == .context && line.kind == .context && (line.newLine ?? line.oldLine) == targetLine
+            }
+        }
+        switch anchor.side {
+        case .old:
+            return line.oldLine == targetLine
+        case .new:
+            return line.newLine == targetLine
+        case .context:
+            return line.kind == .context && (line.newLine ?? line.oldLine) == targetLine
+        }
+    }
+
+    private func commentsAttachedTo(line: GitDiffLine, in anchored: [DiffReviewComment]) -> [DiffReviewComment] {
+        anchored.filter { Self.commentAttachesToLine($0, line: line, forcedSide: nil) }
     }
 
     private func splitRowComments(
-        oldAnchor: DiffCommentAnchor?,
-        newAnchor: DiffCommentAnchor?,
+        oldLine: GitDiffLine?,
+        newLine: GitDiffLine?,
         in anchored: [DiffReviewComment]
     ) -> [DiffReviewComment] {
-        if let oldAnchor, oldAnchor == newAnchor {
-            return comments(for: oldAnchor, in: anchored)
+        var result: [DiffReviewComment] = []
+        var seen: Set<UUID> = []
+        if let oldLine {
+            for comment in anchored where Self.commentAttachesToLine(comment, line: oldLine, forcedSide: .old) {
+                if seen.insert(comment.id).inserted { result.append(comment) }
+            }
         }
-        return comments(for: oldAnchor, in: anchored) + comments(for: newAnchor, in: anchored)
+        if let newLine {
+            for comment in anchored where Self.commentAttachesToLine(comment, line: newLine, forcedSide: .new) {
+                if seen.insert(comment.id).inserted { result.append(comment) }
+            }
+        }
+        return result
     }
 }
 
-// MARK: - Row subviews with localized hover state
+// MARK: - Selection state, snapshot & frame tracker
+
+private struct DiffDragSelection: Equatable {
+    let startLineID: Int
+    let currentLineID: Int
+    let startUTF16Offset: Int?
+    let currentUTF16Offset: Int?
+    let forcedSide: DiffReviewComment.Side?
+}
+
+private struct DiffResolvedSelectionSnapshot {
+    static let empty = DiffResolvedSelectionSnapshot()
+
+    var highlightedRowIDs: Set<Int> = []
+    var charRangesByLineID: [Int: DiffUTF16Range] = [:]
+
+    func isRowHighlighted(lineID: Int) -> Bool {
+        highlightedRowIDs.contains(lineID)
+    }
+
+    func charRange(for line: GitDiffLine) -> DiffUTF16Range? {
+        charRangesByLineID[line.id]
+    }
+
+    static func characterSelection(
+        slice: [GitDiffLine],
+        startOffset: Int,
+        endOffset: Int
+    ) -> DiffResolvedSelectionSnapshot {
+        guard !slice.isEmpty else { return .empty }
+        var ranges: [Int: DiffUTF16Range] = [:]
+        var rowHighlights: Set<Int> = []
+
+        if slice.count == 1, let single = slice.first {
+            let len = (single.text as NSString).length
+            let lo = min(max(0, min(startOffset, endOffset)), len)
+            let hi = min(max(0, max(startOffset, endOffset)), len)
+            if hi > lo {
+                ranges[single.id] = DiffUTF16Range(location: lo, length: hi - lo)
+            } else {
+                rowHighlights.insert(single.id)
+            }
+            return DiffResolvedSelectionSnapshot(
+                highlightedRowIDs: rowHighlights,
+                charRangesByLineID: ranges
+            )
+        }
+
+        for (index, line) in slice.enumerated() {
+            let len = (line.text as NSString).length
+            if index == 0 {
+                let lo = min(max(0, startOffset), len)
+                if len > lo {
+                    ranges[line.id] = DiffUTF16Range(location: lo, length: len - lo)
+                } else {
+                    rowHighlights.insert(line.id)
+                }
+            } else if index == slice.count - 1 {
+                let hi = min(max(0, endOffset), len)
+                if hi > 0 {
+                    ranges[line.id] = DiffUTF16Range(location: 0, length: hi)
+                } else {
+                    rowHighlights.insert(line.id)
+                }
+            } else {
+                if len > 0 {
+                    ranges[line.id] = DiffUTF16Range(location: 0, length: len)
+                } else {
+                    rowHighlights.insert(line.id)
+                }
+            }
+        }
+        return DiffResolvedSelectionSnapshot(
+            highlightedRowIDs: rowHighlights,
+            charRangesByLineID: ranges
+        )
+    }
+}
+
+@MainActor
+private final class DiffRowFrameTracker {
+    private var unifiedFrames: [Int: ClosedRange<CGFloat>] = [:]
+    private var splitOldFrames: [Int: ClosedRange<CGFloat>] = [:]
+    private var splitNewFrames: [Int: ClosedRange<CGFloat>] = [:]
+    private var unifiedTextRects: [Int: CGRect] = [:]
+    private var splitOldTextRects: [Int: CGRect] = [:]
+    private var splitNewTextRects: [Int: CGRect] = [:]
+
+    func reset() {
+        unifiedFrames.removeAll(keepingCapacity: true)
+        splitOldFrames.removeAll(keepingCapacity: true)
+        splitNewFrames.removeAll(keepingCapacity: true)
+        unifiedTextRects.removeAll(keepingCapacity: true)
+        splitOldTextRects.removeAll(keepingCapacity: true)
+        splitNewTextRects.removeAll(keepingCapacity: true)
+    }
+
+    func setUnified(lineID: Int, yRange: ClosedRange<CGFloat>) {
+        unifiedFrames[lineID] = yRange
+    }
+
+    func setSplitOld(lineID: Int, yRange: ClosedRange<CGFloat>) {
+        splitOldFrames[lineID] = yRange
+    }
+
+    func setSplitNew(lineID: Int, yRange: ClosedRange<CGFloat>) {
+        splitNewFrames[lineID] = yRange
+    }
+
+    func setUnifiedTextRect(lineID: Int, rect: CGRect) {
+        unifiedTextRects[lineID] = rect
+    }
+
+    func setSplitOldTextRect(lineID: Int, rect: CGRect) {
+        splitOldTextRects[lineID] = rect
+    }
+
+    func setSplitNewTextRect(lineID: Int, rect: CGRect) {
+        splitNewTextRects[lineID] = rect
+    }
+
+    func textRect(for lineID: Int, forcedSide: DiffReviewComment.Side?) -> CGRect? {
+        switch forcedSide {
+        case .none: return unifiedTextRects[lineID]
+        case .old: return splitOldTextRects[lineID]
+        case .new, .context: return splitNewTextRects[lineID]
+        }
+    }
+
+    func lineID(atY y: CGFloat, forcedSide: DiffReviewComment.Side?) -> Int? {
+        let map: [Int: ClosedRange<CGFloat>] = switch forcedSide {
+        case .none: unifiedFrames
+        case .old: splitOldFrames
+        case .new, .context: splitNewFrames
+        }
+        guard !map.isEmpty else { return nil }
+
+        if let exact = map.first(where: { $0.value.contains(y) }) {
+            return exact.key
+        }
+        return map.min { lhs, rhs in
+            let lhsMid = (lhs.value.lowerBound + lhs.value.upperBound) / 2
+            let rhsMid = (rhs.value.lowerBound + rhs.value.upperBound) / 2
+            return abs(lhsMid - y) < abs(rhsMid - y)
+        }?.key
+    }
+}
+
+// MARK: - Row subviews with clean T3-style gutter & direct text-selection commenting
 
 private struct UnifiedDiffRowView: View {
+    private static let gutterWidth: CGFloat = 76
+
     var line: GitDiffLine
     var language: SyntaxLanguage
     var wordRanges: [DiffUTF16Range]
     var searchMatches: [DiffSearchMatch]
     var activeSearchMatch: DiffSearchMatch?
-    var anchor: DiffCommentAnchor?
+    var selectionRange: DiffUTF16Range?
+    var isCommentable: Bool
+    var isRowSelected: Bool
+    var hasAccentSelection: Bool
     var wrapsText: Bool
-    var onAddComment: (DiffCommentAnchor) -> Void
+    var onTextRectChanged: (CGRect) -> Void
+    var onGutterDragChanged: (CGFloat) -> Void
+    var onGutterDragEnded: (CGFloat) -> Void
+    var onCodeDragChanged: (CGPoint, CGPoint) -> Void
+    var onCodeDragEnded: (CGPoint, CGPoint) -> Void
+    var onCodeDoubleTap: (CGPoint) -> Void
+    var onCodeSingleTap: () -> Void
+    var onQuickComment: () -> Void
+    var onCopyLine: () -> Void
 
-    @State private var isHovered = false
+    @State private var isGutterHovered = false
+    @State private var isCodeHovered = false
 
     var body: some View {
         let attributed = DiffCodeLineRenderer.attributedText(
@@ -1201,61 +2133,175 @@ private struct UnifiedDiffRowView: View {
             language: language,
             wordRanges: wordRanges,
             searchMatches: searchMatches,
-            activeSearchMatch: activeSearchMatch
+            activeSearchMatch: activeSearchMatch,
+            selectionRange: selectionRange
         )
 
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-            DiffCommentActionGutter(anchor: anchor, isVisible: isHovered, onAddComment: onAddComment)
-                .background(DiffLineStyle.gutterBackground(for: line.kind))
+        HStack(alignment: .top, spacing: 0) {
+            // Continuous full-height line-number gutter + diff sign (click/drag whole lines)
+            HStack(alignment: .top, spacing: 0) {
+                HStack(alignment: .center, spacing: 0) {
+                    Text(verbatim: line.oldLine.map(String.init) ?? "")
+                        .frame(width: 34, alignment: .trailing)
+                        .padding(.trailing, 4)
+                        .foregroundStyle(lineNumberColor)
 
-            Text(verbatim: line.oldLine.map(String.init) ?? "")
-                .frame(width: 38, alignment: .trailing)
-                .padding(.trailing, 6)
-                .foregroundStyle(.tertiary)
-                .background(DiffLineStyle.gutterBackground(for: line.kind))
+                    Text(verbatim: line.newLine.map(String.init) ?? "")
+                        .frame(width: 34, alignment: .trailing)
+                        .padding(.trailing, 2)
+                        .foregroundStyle(lineNumberColor)
+                }
+                .padding(.leading, 2)
+                .padding(.vertical, 3)
+                .frame(width: Self.gutterWidth, alignment: .leading)
 
-            Text(verbatim: line.newLine.map(String.init) ?? "")
-                .frame(width: 38, alignment: .trailing)
-                .padding(.trailing, 6)
-                .foregroundStyle(.tertiary)
-                .background(DiffLineStyle.gutterBackground(for: line.kind))
-
-            Text(verbatim: line.marker)
-                .frame(width: 16, alignment: .center)
-                .foregroundStyle(DiffLineStyle.markerColor(for: line.kind))
+                Text(verbatim: line.marker)
+                    .frame(width: 18, alignment: .center)
+                    .padding(.leading, 1)
+                    .padding(.vertical, 3)
+                    .foregroundStyle(DiffLineStyle.markerColor(for: line.kind))
+            }
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .named("diffCanvas"))
+                    .onChanged { value in
+                        guard isCommentable else { return }
+                        onGutterDragChanged(value.location.y)
+                    }
+                    .onEnded { value in
+                        guard isCommentable else { return }
+                        onGutterDragEnded(value.location.y)
+                    }
+            )
+            .onHover { hovering in
+                isGutterHovered = hovering
+                if isCommentable {
+                    if hovering {
+                        NSCursor.pointingHand.push()
+                    } else {
+                        NSCursor.pop()
+                    }
+                }
+            }
+            .onDisappear {
+                if isGutterHovered && isCommentable {
+                    isGutterHovered = false
+                    NSCursor.pop()
+                }
+            }
+            .help(isCommentable ? LocalizedStringKey("Drag text or click line numbers to comment") : "")
 
             Text(attributed)
                 .fixedSize(horizontal: !wrapsText, vertical: false)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .named("diffCanvas"))
+                } action: { rect in
+                    onTextRectChanged(rect)
+                }
+                .padding(.vertical, 3)
                 .padding(.trailing, 12)
-                .textSelection(.enabled)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 3, coordinateSpace: .named("diffCanvas"))
+                        .onChanged { value in
+                            guard isCommentable else { return }
+                            onCodeDragChanged(value.startLocation, value.location)
+                        }
+                        .onEnded { value in
+                            guard isCommentable else { return }
+                            onCodeDragEnded(value.startLocation, value.location)
+                        }
+                )
+                .highPriorityGesture(
+                    SpatialTapGesture(count: 2, coordinateSpace: .named("diffCanvas"))
+                        .onEnded { value in
+                            guard isCommentable else { return }
+                            onCodeDoubleTap(value.location)
+                        }
+                )
+                .simultaneousGesture(
+                    TapGesture(count: 1)
+                        .onEnded { onCodeSingleTap() }
+                )
+                .onHover { hovering in
+                    isCodeHovered = hovering
+                    if isCommentable {
+                        if hovering {
+                            NSCursor.iBeam.push()
+                        } else {
+                            NSCursor.pop()
+                        }
+                    }
+                }
+                .onDisappear {
+                    if isCodeHovered && isCommentable {
+                        isCodeHovered = false
+                        NSCursor.pop()
+                    }
+                }
         }
-        .padding(.leading, 2)
+        .fixedSize(horizontal: false, vertical: true)
         .font(Typography.codeBlockCompact)
-        .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-        .background(DiffLineStyle.rowBackground(for: line.kind))
+        .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+        .background {
+            HStack(spacing: 0) {
+                DiffLineStyle.gutterBackground(for: line.kind, isSelected: isRowSelected)
+                    .frame(width: Self.gutterWidth)
+                Rectangle()
+                    .fill(AppTheme.cardStroke.opacity(0.55))
+                    .frame(width: 1)
+                DiffLineStyle.codeBackground(for: line.kind, isSelected: isRowSelected)
+            }
+        }
         .overlay(alignment: .leading) {
             Rectangle()
-                .fill(DiffLineStyle.accentBarColor(for: line.kind))
+                .fill(DiffLineStyle.accentBarColor(for: line.kind, isSelected: hasAccentSelection))
                 .frame(width: 2)
         }
-        .onHover { isHovered = $0 }
+        .contextMenu {
+            if isCommentable {
+                Button("Add comment", action: onQuickComment)
+            }
+            Button("Copy", action: onCopyLine)
+        }
+    }
+
+    private var lineNumberColor: Color {
+        if hasAccentSelection { return AppTheme.diffSelectionAccent }
+        if isGutterHovered && isCommentable { return .primary.opacity(0.8) }
+        return .secondary.opacity(0.58)
     }
 }
 
 private struct SplitDiffCellView: View {
+    private static let gutterWidth: CGFloat = 42
+
     var line: GitDiffLine?
     var language: SyntaxLanguage
     var wordRanges: [DiffUTF16Range]
     var searchMatches: [DiffSearchMatch]
     var activeSearchMatch: DiffSearchMatch?
-    var anchor: DiffCommentAnchor?
+    var selectionRange: DiffUTF16Range?
+    var isCommentable: Bool
+    var isRowSelected: Bool
+    var hasAccentSelection: Bool
     var isNewSide: Bool
     var wrapsText: Bool
     var width: CGFloat
-    var onAddComment: (DiffCommentAnchor) -> Void
+    var onTextRectChanged: (CGRect) -> Void
+    var onGutterDragChanged: (CGFloat) -> Void
+    var onGutterDragEnded: (CGFloat) -> Void
+    var onCodeDragChanged: (CGPoint, CGPoint) -> Void
+    var onCodeDragEnded: (CGPoint, CGPoint) -> Void
+    var onCodeDoubleTap: (CGPoint) -> Void
+    var onCodeSingleTap: () -> Void
+    var onQuickComment: () -> Void
+    var onCopyLine: () -> Void
 
-    @State private var isHovered = false
+    @State private var isGutterHovered = false
+    @State private var isCodeHovered = false
 
     var body: some View {
         if let line {
@@ -1266,87 +2312,355 @@ private struct SplitDiffCellView: View {
                 language: language,
                 wordRanges: wordRanges,
                 searchMatches: searchMatches,
-                activeSearchMatch: activeSearchMatch
+                activeSearchMatch: activeSearchMatch,
+                selectionRange: selectionRange
             )
 
-            HStack(alignment: wrapsText ? .firstTextBaseline : .top, spacing: 0) {
-                DiffCommentActionGutter(anchor: anchor, isVisible: isHovered, onAddComment: onAddComment)
-                    .background(DiffLineStyle.gutterBackground(for: line.kind))
+            HStack(alignment: .top, spacing: 0) {
+                HStack(alignment: .top, spacing: 0) {
+                    Text(verbatim: lineNumber.map(String.init) ?? "")
+                        .frame(width: 34, alignment: .trailing)
+                        .padding(.leading, 2)
+                        .padding(.trailing, 6)
+                        .padding(.vertical, 3)
+                        .frame(width: Self.gutterWidth, alignment: .trailing)
+                        .foregroundStyle(lineNumberColor)
 
-                Text(verbatim: lineNumber.map(String.init) ?? "")
-                    .frame(width: 36, alignment: .trailing)
-                    .padding(.trailing, 5)
-                    .foregroundStyle(.tertiary)
-                    .background(DiffLineStyle.gutterBackground(for: line.kind))
-
-                Text(verbatim: marker)
-                    .frame(width: 14, alignment: .center)
-                    .foregroundStyle(DiffLineStyle.markerColor(for: line.kind))
-
-                if wrapsText {
-                    Text(attributed)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.trailing, 8)
-                        .textSelection(.enabled)
-                } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        Text(attributed)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.trailing, 8)
-                            .textSelection(.enabled)
+                    Text(verbatim: marker)
+                        .frame(width: 16, alignment: .center)
+                        .padding(.leading, 1)
+                        .padding(.vertical, 3)
+                        .foregroundStyle(DiffLineStyle.markerColor(for: line.kind))
+                }
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .named("diffCanvas"))
+                        .onChanged { value in
+                            guard isCommentable else { return }
+                            onGutterDragChanged(value.location.y)
+                        }
+                        .onEnded { value in
+                            guard isCommentable else { return }
+                            onGutterDragEnded(value.location.y)
+                        }
+                )
+                .onHover { hovering in
+                    isGutterHovered = hovering
+                    if isCommentable {
+                        if hovering {
+                            NSCursor.pointingHand.push()
+                        } else {
+                            NSCursor.pop()
+                        }
                     }
-                    .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
+                }
+                .onDisappear {
+                    if isGutterHovered && isCommentable {
+                        isGutterHovered = false
+                        NSCursor.pop()
+                    }
+                }
+                .help(isCommentable ? LocalizedStringKey("Drag text or click line numbers to comment") : "")
+
+                Group {
+                    if wrapsText {
+                        codeText(attributed: attributed, fixedHorizontal: false)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            codeText(attributed: attributed, fixedHorizontal: true)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                    }
                 }
             }
-            .padding(.leading, 2)
             .font(Typography.codeBlockCompact)
-            .padding(.vertical, 1)
             .frame(width: width, alignment: .leading)
-            .frame(minHeight: 20, maxHeight: .infinity, alignment: .topLeading)
-            .background(DiffLineStyle.rowBackground(for: line.kind))
+            .frame(minHeight: 22, maxHeight: .infinity, alignment: .topLeading)
+            .background {
+                HStack(spacing: 0) {
+                    DiffLineStyle.gutterBackground(for: line.kind, isSelected: isRowSelected)
+                        .frame(width: Self.gutterWidth)
+                    Rectangle()
+                        .fill(AppTheme.cardStroke.opacity(0.55))
+                        .frame(width: 1)
+                    DiffLineStyle.codeBackground(for: line.kind, isSelected: isRowSelected)
+                }
+            }
             .overlay(alignment: .leading) {
                 Rectangle()
-                    .fill(DiffLineStyle.accentBarColor(for: line.kind))
+                    .fill(DiffLineStyle.accentBarColor(for: line.kind, isSelected: hasAccentSelection))
                     .frame(width: 2)
             }
-            .onHover { isHovered = $0 }
+            .contextMenu {
+                if isCommentable {
+                    Button("Add comment", action: onQuickComment)
+                }
+                Button("Copy", action: onCopyLine)
+            }
         } else {
-            Color.primary.opacity(0.025)
-                .frame(width: width, alignment: .leading)
-                .frame(minHeight: 20, maxHeight: .infinity, alignment: .topLeading)
+            HStack(spacing: 0) {
+                AppTheme.diffContextGutterFill
+                    .frame(width: Self.gutterWidth)
+                Rectangle()
+                    .fill(AppTheme.cardStroke.opacity(0.55))
+                    .frame(width: 1)
+                Color.primary.opacity(0.018)
+            }
+            .frame(width: width, alignment: .leading)
+            .frame(minHeight: 22, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private func codeText(attributed: AttributedString, fixedHorizontal: Bool) -> some View {
+        Text(attributed)
+            .fixedSize(horizontal: fixedHorizontal, vertical: false)
+            .frame(maxWidth: fixedHorizontal ? nil : .infinity, alignment: .leading)
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named("diffCanvas"))
+            } action: { rect in
+                onTextRectChanged(rect)
+            }
+            .padding(.vertical, 3)
+            .padding(.trailing, 8)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 3, coordinateSpace: .named("diffCanvas"))
+                    .onChanged { value in
+                        guard isCommentable else { return }
+                        onCodeDragChanged(value.startLocation, value.location)
+                    }
+                    .onEnded { value in
+                        guard isCommentable else { return }
+                        onCodeDragEnded(value.startLocation, value.location)
+                    }
+            )
+            .highPriorityGesture(
+                SpatialTapGesture(count: 2, coordinateSpace: .named("diffCanvas"))
+                    .onEnded { value in
+                        guard isCommentable else { return }
+                        onCodeDoubleTap(value.location)
+                    }
+            )
+            .simultaneousGesture(
+                TapGesture(count: 1)
+                    .onEnded { onCodeSingleTap() }
+            )
+            .onHover { hovering in
+                isCodeHovered = hovering
+                if isCommentable {
+                    if hovering {
+                        NSCursor.iBeam.push()
+                    } else {
+                        NSCursor.pop()
+                    }
+                }
+            }
+            .onDisappear {
+                if isCodeHovered && isCommentable {
+                    isCodeHovered = false
+                    NSCursor.pop()
+                }
+            }
+    }
+
+    private var lineNumberColor: Color {
+        if hasAccentSelection { return AppTheme.diffSelectionAccent }
+        if isGutterHovered && isCommentable { return .primary.opacity(0.8) }
+        return .secondary.opacity(0.58)
+    }
+}
+
+private struct DiffReviewQueueRow: View {
+    var comment: DiffReviewComment
+    var absolutePath: String
+    var isCurrentFile: Bool
+    var onSelect: () -> Void
+    var onDelete: () -> Void
+
+    @State private var isHovered = false
+
+    private var fileName: String {
+        (comment.filePath as NSString).lastPathComponent
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onSelect) {
+                HStack(spacing: 7) {
+                    FileTypeIcon(path: absolutePath, size: 13)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(verbatim: fileName)
+                                .font(.caption.weight(isCurrentFile ? .semibold : .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+
+                            DiffCommentAnchorPill(
+                                side: comment.side,
+                                lineNumber: comment.lineNumber,
+                                endLineNumber: comment.endLineNumber
+                            )
+                        }
+
+                        Text(verbatim: comment.body)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            DiffCircularIconButton(
+                iconName: "delete-01",
+                iconSize: 11,
+                diameter: 22,
+                hoverTint: AppTheme.diffRemovedAccent,
+                help: "Delete",
+                accessibilityLabel: "Delete comment",
+                action: onDelete
+            )
+            .opacity(isHovered ? 1 : 0.35)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(isHovered ? AppTheme.sidebarRowHighlight.opacity(0.8) : Color.clear)
+        )
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+}
+
+private struct DiffPoolClearPill: View {
+    var action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text("Clear")
+                .font(.callout)
+                .foregroundStyle(isHovered ? Color.primary : Color.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4.5)
+                .background(
+                    Capsule()
+                        .fill(AppTheme.sidebarRowHighlight.opacity(isHovered ? 0.9 : 0.55))
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(AppTheme.cardStroke.opacity(isHovered ? 0.7 : 0.45), lineWidth: 0.5)
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+}
+
+private struct DiffPoolInsertPill: View {
+    var action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text("Insert into Composer")
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                HugeIcon(name: "arrow-up-right-01", size: 12)
+            }
+            .foregroundStyle(AppTheme.prominentPillText)
+            .padding(.leading, 12)
+            .padding(.trailing, 10)
+            .padding(.vertical, 5)
+            .background(
+                Capsule()
+                    .fill(AppTheme.prominentPillFill)
+                    .opacity(isHovered ? 0.9 : 1)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+}
+
+private struct DiffHeaderCopyButton: View {
+    var text: String
+    var help: LocalizedStringKey
+
+    @State private var didCopy = false
+
+    var body: some View {
+        DiffCircularIconButton(
+            iconName: didCopy ? "checkmark-circle-01" : "copy-01",
+            isActive: didCopy,
+            help: help
+        ) {
+            WorkspaceLauncher.copyToPasteboard(text)
+            didCopy = true
+            Task {
+                try? await Task.sleep(nanoseconds: 1_400_000_000)
+                didCopy = false
+            }
         }
     }
 }
 
-private struct DiffCommentActionGutter: View {
-    var anchor: DiffCommentAnchor?
-    var isVisible: Bool
-    var onAddComment: (DiffCommentAnchor) -> Void
+private struct DiffHeaderSettingsMenu: View {
+    @Binding var wrapsText: Bool
+    @Binding var ignoreWhitespace: Bool
+    @Binding var showRawHeaders: Bool
+    var allowsIgnoreWhitespace: Bool
+
+    @State private var isHovering = false
 
     var body: some View {
-        Group {
-            if let anchor {
-                Button {
-                    onAddComment(anchor)
-                } label: {
-                    HugeIcon(name: "add-01", size: 11)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(AppTheme.sidebarRowHighlight.opacity(isVisible ? 1 : 0))
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .opacity(isVisible ? 1 : 0)
-                .help("Add comment")
-                .accessibilityLabel("Add comment")
-            } else {
-                Color.clear.frame(width: 18, height: 18)
+        Menu {
+            Toggle(isOn: $wrapsText) {
+                Label("Text Wrap", huge: "text-align-left")
             }
+            if allowsIgnoreWhitespace {
+                Toggle(isOn: $ignoreWhitespace) {
+                    Label("Ignore Whitespace", huge: "shrink")
+                }
+            }
+            Divider()
+            Toggle(isOn: $showRawHeaders) {
+                Text("Show Raw Git Headers")
+            }
+        } label: {
+            HugeIcon(name: "settings-02", size: 13)
+                .foregroundStyle(isHovering ? Color.primary : Color.secondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle()
+                        .fill(isHovering ? AppTheme.sidebarRowHighlight.opacity(0.85) : Color.clear)
+                )
+                .contentShape(Circle())
         }
-        .frame(width: 22, alignment: .center)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .help("Viewer settings")
+        .accessibilityLabel("Viewer settings")
     }
 }
 
@@ -1359,7 +2673,8 @@ private enum DiffLineStyle {
         }
     }
 
-    static func accentBarColor(for kind: GitDiffLine.Kind) -> Color {
+    static func accentBarColor(for kind: GitDiffLine.Kind, isSelected: Bool = false) -> Color {
+        if isSelected { return AppTheme.diffSelectionAccent }
         switch kind {
         case .addition: return AppTheme.diffAddedAccent.opacity(0.85)
         case .deletion: return AppTheme.diffRemovedAccent.opacity(0.85)
@@ -1376,6 +2691,11 @@ private enum DiffLineStyle {
     }
 
     static func rowBackground(for kind: GitDiffLine.Kind) -> Color {
+        codeBackground(for: kind, isSelected: false)
+    }
+
+    static func codeBackground(for kind: GitDiffLine.Kind, isSelected: Bool = false) -> Color {
+        if isSelected { return AppTheme.diffSelectionFill }
         switch kind {
         case .addition: return AppTheme.diffAddedFill
         case .deletion: return AppTheme.diffRemovedFill
@@ -1385,12 +2705,13 @@ private enum DiffLineStyle {
         }
     }
 
-    static func gutterBackground(for kind: GitDiffLine.Kind) -> Color {
+    static func gutterBackground(for kind: GitDiffLine.Kind, isSelected: Bool = false) -> Color {
+        if isSelected { return AppTheme.diffSelectionGutterFill }
         switch kind {
-        case .addition: return AppTheme.diffAddedFill
-        case .deletion: return AppTheme.diffRemovedFill
+        case .addition: return AppTheme.diffAddedGutterFill
+        case .deletion: return AppTheme.diffRemovedGutterFill
         case .hunk: return AppTheme.elevated
-        default: return Color.primary.opacity(0.02)
+        default: return AppTheme.diffContextGutterFill
         }
     }
 }

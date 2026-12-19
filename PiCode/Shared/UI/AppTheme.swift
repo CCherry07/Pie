@@ -93,30 +93,75 @@ enum AppTheme {
             : NSColor(white: 0, alpha: 0.05)
     })
 
-    /// Low-saturation Zed-style diff fills and markers.
+    /// Low-saturation Pierre / T3 Code-inspired diff fills, continuous gutter
+    /// strips, and intra-line word highlight tokens (non-stacked).
     static let diffAddedFill = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.18, green: 0.56, blue: 0.30, alpha: 0.12)
-            : NSColor(srgbRed: 0.13, green: 0.55, blue: 0.26, alpha: 0.09)
+            ? NSColor(srgbRed: 0.16, green: 0.56, blue: 0.30, alpha: 0.13)
+            : NSColor(srgbRed: 0.12, green: 0.62, blue: 0.28, alpha: 0.085)
     })
 
     static let diffRemovedFill = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.74, green: 0.24, blue: 0.26, alpha: 0.12)
-            : NSColor(srgbRed: 0.76, green: 0.18, blue: 0.20, alpha: 0.09)
+            ? NSColor(srgbRed: 0.78, green: 0.24, blue: 0.27, alpha: 0.13)
+            : NSColor(srgbRed: 0.82, green: 0.18, blue: 0.22, alpha: 0.085)
+    })
+
+    static let diffAddedGutterFill = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.16, green: 0.56, blue: 0.30, alpha: 0.22)
+            : NSColor(srgbRed: 0.12, green: 0.62, blue: 0.28, alpha: 0.145)
+    })
+
+    static let diffRemovedGutterFill = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.78, green: 0.24, blue: 0.27, alpha: 0.22)
+            : NSColor(srgbRed: 0.82, green: 0.18, blue: 0.22, alpha: 0.145)
+    })
+
+    static let diffContextGutterFill = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.024)
+            : NSColor(white: 0, alpha: 0.022)
+    })
+
+    /// Selection band tokens when selecting a line or multi-line range for a review comment.
+    static let diffSelectionFill = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.25, green: 0.50, blue: 0.92, alpha: 0.18)
+            : NSColor(srgbRed: 0.16, green: 0.45, blue: 0.92, alpha: 0.10)
+    })
+
+    static let diffSelectionGutterFill = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.25, green: 0.50, blue: 0.92, alpha: 0.30)
+            : NSColor(srgbRed: 0.16, green: 0.45, blue: 0.92, alpha: 0.17)
+    })
+
+    static let diffSelectionAccent = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.40, green: 0.64, blue: 1.0, alpha: 0.92)
+            : NSColor(srgbRed: 0.16, green: 0.45, blue: 0.92, alpha: 0.85)
+    })
+
+    /// Native-feeling character-level selection fill inside diff code lines.
+    static let diffTextSelectionFill = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.24, green: 0.48, blue: 0.86, alpha: 0.46)
+            : NSColor(srgbRed: 0.20, green: 0.50, blue: 0.96, alpha: 0.26)
     })
 
     /// Higher-contrast intra-line word diff fills layered on top of line fills.
     static let diffAddedWordFill = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             ? NSColor(srgbRed: 0.20, green: 0.68, blue: 0.36, alpha: 0.34)
-            : NSColor(srgbRed: 0.13, green: 0.60, blue: 0.28, alpha: 0.25)
+            : NSColor(srgbRed: 0.13, green: 0.60, blue: 0.28, alpha: 0.24)
     })
 
     static let diffRemovedWordFill = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             ? NSColor(srgbRed: 0.85, green: 0.28, blue: 0.30, alpha: 0.34)
-            : NSColor(srgbRed: 0.80, green: 0.18, blue: 0.20, alpha: 0.25)
+            : NSColor(srgbRed: 0.80, green: 0.18, blue: 0.20, alpha: 0.24)
     })
 
     static let diffAddedAccent = Color(nsColor: NSColor(name: nil) { appearance in

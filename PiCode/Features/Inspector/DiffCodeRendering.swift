@@ -11,9 +11,10 @@
 //  - Compact inline Find bar
 //
 
+import AppKit
 import SwiftUI
 
-// MARK: - Syntax + Word Diff + Search AttributedString Builder
+// MARK: - Syntax + Word Diff + Search + Selection AttributedString Builder
 
 enum DiffCodeLineRenderer {
     private static let syntaxHighlightLimit = 4_000
@@ -23,7 +24,8 @@ enum DiffCodeLineRenderer {
         language: SyntaxLanguage,
         wordRanges: [DiffUTF16Range],
         searchMatches: [DiffSearchMatch],
-        activeSearchMatch: DiffSearchMatch?
+        activeSearchMatch: DiffSearchMatch?,
+        selectionRange: DiffUTF16Range? = nil
     ) -> AttributedString {
         let text = line.text
         var attributed: AttributedString
@@ -59,6 +61,10 @@ enum DiffCodeLineRenderer {
             }
         }
 
+        if let selectionRange, selectionRange.length > 0 {
+            applyBackground(AppTheme.diffTextSelectionFill, utf16Range: selectionRange, in: text, to: &attributed)
+        }
+
         return attributed
     }
 
@@ -76,6 +82,229 @@ enum DiffCodeLineRenderer {
             return
         }
         attributed[lower..<upper].backgroundColor = color
+    }
+}
+
+// MARK: - TextKit Character Hit-Testing for Native Diff Selection
+
+@MainActor
+enum DiffTextHitTester {
+    static var codeFont: NSFont {
+        NSFont.monospacedSystemFont(ofSize: Typography.baseSize - 2, weight: .regular)
+    }
+
+    /// Maps a point in a code text view's local coordinate space to a safe
+    /// UTF-16 character boundary in `text`, respecting wrapping and CJK/Emoji.
+    static func utf16Offset(
+        at localPoint: CGPoint,
+        in text: String,
+        maxWidth: CGFloat,
+        wrapsText: Bool
+    ) -> Int {
+        let nsText = text as NSString
+        let length = nsText.length
+        guard length > 0 else { return 0 }
+
+        let storage = NSTextStorage(string: text, attributes: [.font: codeFont])
+        let layoutManager = NSLayoutManager()
+        let containerWidth = wrapsText ? max(1, maxWidth) : CGFloat.greatestFiniteMagnitude
+        let container = NSTextContainer(size: NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+
+        let used = layoutManager.usedRect(for: container)
+        if localPoint.y < 0 { return 0 }
+        if localPoint.y > used.maxY { return length }
+
+        let clampedPoint = CGPoint(x: max(0, localPoint.x), y: max(0, localPoint.y))
+        var fraction: CGFloat = 0
+        let glyphIndex = layoutManager.glyphIndex(
+            for: clampedPoint,
+            in: container,
+            fractionOfDistanceThroughGlyph: &fraction
+        )
+        var charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
+        if fraction >= 0.5 && charIndex < length {
+            charIndex = nsText.rangeOfComposedCharacterSequence(at: charIndex).upperBound
+        } else if charIndex < length {
+            charIndex = nsText.rangeOfComposedCharacterSequence(at: charIndex).location
+        }
+        return min(max(0, charIndex), length)
+    }
+
+    /// Expands a UTF-16 offset to the enclosing word/identifier range for double-click selection.
+    static func wordRange(around utf16Offset: Int, in text: String) -> DiffUTF16Range? {
+        let nsText = text as NSString
+        let length = nsText.length
+        guard length > 0 else { return nil }
+        let clamped = min(max(0, utf16Offset), length - 1)
+        let composed = nsText.rangeOfComposedCharacterSequence(at: clamped)
+        guard let charRange = Range(composed, in: text), charRange.lowerBound < text.endIndex else {
+            return DiffUTF16Range(location: 0, length: length)
+        }
+        let index = charRange.lowerBound
+
+        let isWordChar: (Character) -> Bool = { ch in
+            ch.isLetter || ch.isNumber || ch == "_"
+        }
+        let targetIsWord = isWordChar(text[index])
+        if text[index].isWhitespace {
+            return DiffUTF16Range(location: 0, length: length)
+        }
+
+        var lower = index
+        while lower > text.startIndex {
+            let prev = text.index(before: lower)
+            if isWordChar(text[prev]) == targetIsWord && !text[prev].isWhitespace {
+                lower = prev
+            } else {
+                break
+            }
+        }
+        var upper = text.index(after: index)
+        while upper < text.endIndex {
+            if isWordChar(text[upper]) == targetIsWord && !text[upper].isWhitespace {
+                upper = text.index(after: upper)
+            } else {
+                break
+            }
+        }
+        let loc = lower.utf16Offset(in: text)
+        let end = upper.utf16Offset(in: text)
+        guard end > loc else { return nil }
+        return DiffUTF16Range(location: loc, length: end - loc)
+    }
+}
+
+// MARK: - macOS 27 Concentric Capsule Segmented Control
+
+struct DiffSegmentedOption<Value: Hashable>: Identifiable {
+    let value: Value
+    let title: LocalizedStringKey
+    var id: Value { value }
+}
+
+/// Restrained macOS 27 concentric capsule switcher with sliding spring thumb
+/// and monochrome styling that stays quiet alongside syntax-highlighted code.
+struct DiffSegmentedControl<Value: Hashable>: View {
+    @Binding var selection: Value
+    var options: [DiffSegmentedOption<Value>]
+    var expandsHorizontally: Bool = false
+
+    @Namespace private var selectionNamespace
+    @State private var hoveredValue: Value?
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options) { option in
+                let isSelected = selection == option.value
+                let isHovered = hoveredValue == option.value
+                Button {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                        selection = option.value
+                    }
+                } label: {
+                    Text(option.title)
+                        .font(.system(size: 11, weight: isSelected ? .medium : .regular))
+                        .foregroundStyle(
+                            isSelected
+                                ? Color.primary
+                                : (isHovered ? Color.primary.opacity(0.88) : Color.secondary)
+                        )
+                        .lineLimit(1)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
+                        .frame(maxWidth: expandsHorizontally ? .infinity : nil)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(AppTheme.settingsCard)
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(AppTheme.cardStroke.opacity(0.85), lineWidth: 0.5)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.08), radius: 1.5, y: 0.5)
+                                    .matchedGeometryEffect(id: "activeSegment", in: selectionNamespace)
+                            } else if isHovered {
+                                Capsule()
+                                    .fill(AppTheme.sidebarRowHighlight.opacity(0.5))
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .onHover { inside in
+                    if inside {
+                        hoveredValue = option.value
+                    } else if hoveredValue == option.value {
+                        hoveredValue = nil
+                    }
+                }
+            }
+        }
+        .padding(2.5)
+        .background(
+            Capsule()
+                .fill(Color.primary.opacity(0.065))
+        )
+        .overlay(
+            Capsule()
+                .stroke(AppTheme.cardStroke.opacity(0.45), lineWidth: 0.5)
+        )
+        .fixedSize(horizontal: !expandsHorizontally, vertical: true)
+    }
+}
+
+// MARK: - macOS 27 Circular Icon Button
+
+struct DiffCircularIconButton: View {
+    var iconName: String
+    var iconSize: CGFloat = 13
+    var diameter: CGFloat = 24
+    var isActive: Bool = false
+    var activeColor: Color = .accentColor
+    var hoverTint: Color? = nil
+    var isDisabled: Bool = false
+    var help: LocalizedStringKey
+    var accessibilityLabel: LocalizedStringKey? = nil
+    var action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HugeIcon(name: iconName, size: iconSize)
+                .foregroundStyle(foregroundColor)
+                .frame(width: diameter, height: diameter)
+                .background(
+                    Circle()
+                        .fill(backgroundColor)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.4 : 1)
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .help(help)
+        .accessibilityLabel(accessibilityLabel ?? help)
+    }
+
+    private var foregroundColor: Color {
+        if isActive { return activeColor }
+        if isHovering && !isDisabled { return hoverTint ?? .primary }
+        return .secondary
+    }
+
+    private var backgroundColor: Color {
+        if isActive { return activeColor.opacity(0.14) }
+        if isHovering && !isDisabled {
+            return hoverTint.map { $0.opacity(0.13) } ?? AppTheme.sidebarRowHighlight.opacity(0.85)
+        }
+        return .clear
     }
 }
 
@@ -100,9 +329,13 @@ struct DiffHunkHeaderRowView: View {
                 Text(verbatim: lineRangeLabel(for: hunk.header))
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(AppTheme.sidebarRowHighlight, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(AppTheme.sidebarRowHighlight.opacity(0.85), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(AppTheme.cardStroke.opacity(0.55), lineWidth: 0.5)
+                    )
                     .fixedSize()
 
                 if let heading = hunk.header.sectionHeading {
@@ -141,16 +374,16 @@ struct DiffHunkHeaderRowView: View {
                 hunkActionButtons(for: hunk)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
         .frame(width: contentWidth, alignment: .leading)
-        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-        .background(AppTheme.elevated)
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+        .background(AppTheme.elevated.opacity(0.82))
         .overlay(alignment: .top) {
-            Rectangle().fill(AppTheme.cardStroke.opacity(0.6)).frame(height: 1)
+            Rectangle().fill(AppTheme.cardStroke.opacity(0.5)).frame(height: 0.5)
         }
         .overlay(alignment: .bottom) {
-            Rectangle().fill(AppTheme.cardStroke.opacity(0.6)).frame(height: 1)
+            Rectangle().fill(AppTheme.cardStroke.opacity(0.5)).frame(height: 0.5)
         }
         .onHover { isHovering = $0 }
     }
@@ -170,7 +403,7 @@ struct DiffHunkHeaderRowView: View {
             HStack(spacing: 5) {
                 if source == .workingTree {
                     if let onStageHunk {
-                        hunkButton(
+                        DiffHunkActionPill(
                             title: "Stage",
                             tint: AppTheme.diffAddedAccent,
                             help: "Stage this hunk",
@@ -178,7 +411,7 @@ struct DiffHunkHeaderRowView: View {
                         )
                     }
                     if let onRevertHunk {
-                        hunkButton(
+                        DiffHunkActionPill(
                             title: "Revert",
                             tint: AppTheme.diffRemovedAccent,
                             help: "Discard changes in this hunk",
@@ -186,7 +419,7 @@ struct DiffHunkHeaderRowView: View {
                         )
                     }
                 } else if source == .staged, let onUnstageHunk {
-                    hunkButton(
+                    DiffHunkActionPill(
                         title: "Unstage",
                         tint: .secondary,
                         help: "Unstage this hunk",
@@ -194,33 +427,8 @@ struct DiffHunkHeaderRowView: View {
                     )
                 }
             }
-            .opacity(isHovering ? 1 : 0.78)
+            .opacity(isHovering ? 1 : 0.84)
         }
-    }
-
-    private func hunkButton(
-        title: LocalizedStringKey,
-        tint: Color,
-        help: LocalizedStringKey,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(tint)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(tint.opacity(0.11))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .stroke(tint.opacity(0.22), lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .help(help)
     }
 
     private func lineRangeLabel(for header: DiffHunkHeader) -> String {
@@ -237,6 +445,38 @@ struct DiffHunkHeaderRowView: View {
     }
 }
 
+private struct DiffHunkActionPill: View {
+    var title: LocalizedStringKey
+    var tint: Color
+    var help: LocalizedStringKey
+    var action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 2.5)
+                .background(
+                    Capsule()
+                        .fill(tint.opacity(isHovered ? 0.19 : 0.11))
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(tint.opacity(isHovered ? 0.36 : 0.22), lineWidth: 0.75)
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+        .help(help)
+    }
+}
+
 // MARK: - Expandable Context Separator Row
 
 struct DiffExpandGapRowView: View {
@@ -249,8 +489,11 @@ struct DiffExpandGapRowView: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            guideRule
+                .frame(width: 18)
+
             if gap.hiddenCount <= 25 {
-                expandChip(
+                DiffExpandPillButton(
                     icon: "arrow-down-01",
                     label: L10n.string("Show \(gap.hiddenCount) unchanged lines"),
                     action: onExpandAll
@@ -258,39 +501,47 @@ struct DiffExpandGapRowView: View {
             } else {
                 switch gap.position {
                 case .leading:
-                    expandChip(
+                    DiffExpandPillButton(
                         icon: "arrow-up-01",
                         label: L10n.string("Expand ↑ \(Self.step)"),
                         action: onExpandUp
                     )
                     expandAllChip
                 case .trailing:
-                    expandChip(
+                    DiffExpandPillButton(
                         icon: "arrow-down-01",
                         label: L10n.string("Expand ↓ \(Self.step)"),
                         action: onExpandDown
                     )
                     expandAllChip
                 case .between:
-                    expandChip(
+                    DiffExpandPillButton(
                         icon: "arrow-down-01",
                         label: L10n.string("Expand ↓ \(Self.step)"),
                         action: onExpandDown
                     )
                     expandAllChip
-                    expandChip(
+                    DiffExpandPillButton(
                         icon: "arrow-up-01",
                         label: L10n.string("Expand ↑ \(Self.step)"),
                         action: onExpandUp
                     )
                 }
             }
-            Spacer(minLength: 0)
+
+            guideRule
+                .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 3)
-        .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
-        .background(Color.primary.opacity(0.025))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+        .background(Color.primary.opacity(0.02))
+    }
+
+    private var guideRule: some View {
+        Rectangle()
+            .fill(AppTheme.cardStroke.opacity(0.45))
+            .frame(height: 0.5)
     }
 
     private var expandAllChip: some View {
@@ -298,35 +549,49 @@ struct DiffExpandGapRowView: View {
             Text(L10n.string("\(gap.hiddenCount) hidden lines"))
                 .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .contentShape(Rectangle())
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .help("Expand all hidden lines")
     }
+}
 
-    private func expandChip(icon: String, label: String, action: @escaping () -> Void) -> some View {
+private struct DiffExpandPillButton: View {
+    var icon: String
+    var label: String
+    var action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
                 HugeIcon(name: icon, size: 10)
                 Text(verbatim: label)
                     .font(.system(size: 10.5, weight: .medium))
             }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
+            .foregroundStyle(isHovered ? Color.primary : Color.secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 2.5)
             .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(AppTheme.sidebarRowHighlight.opacity(0.7))
+                Capsule()
+                    .fill(AppTheme.sidebarRowHighlight.opacity(isHovered ? 0.95 : 0.65))
             )
-            .contentShape(Rectangle())
+            .overlay(
+                Capsule()
+                    .stroke(AppTheme.cardStroke.opacity(isHovered ? 0.8 : 0.45), lineWidth: 0.5)
+            )
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
     }
 }
 
-// MARK: - Inline Find Bar
+// MARK: - Floating macOS 27 Liquid Glass Find Capsule
 
 struct DiffFindBarView: View {
     @Binding var query: String
@@ -352,46 +617,56 @@ struct DiffFindBarView: View {
 
             if !query.isEmpty {
                 Text(verbatim: matchCount > 0 ? "\(currentMatchIndex + 1)/\(matchCount)" : L10n.string("No matches"))
-                    .font(.system(size: 10.5).monospacedDigit())
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(matchCount > 0 ? .secondary : .tertiary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(AppTheme.sidebarRowHighlight.opacity(0.75), in: Capsule())
                     .fixedSize()
             }
 
-            Button(action: onPrevious) {
-                HugeIcon(name: "arrow-up-01", size: 11)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(matchCount == 0)
-            .help("Previous match")
-            .accessibilityLabel("Previous match")
+            Rectangle()
+                .fill(AppTheme.cardStroke.opacity(0.6))
+                .frame(width: 0.5, height: 14)
 
-            Button(action: onNext) {
-                HugeIcon(name: "arrow-down-01", size: 11)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(matchCount == 0)
-            .help("Next match")
-            .accessibilityLabel("Next match")
+            HStack(spacing: 1) {
+                DiffCircularIconButton(
+                    iconName: "arrow-up-01",
+                    iconSize: 11,
+                    diameter: 22,
+                    isDisabled: matchCount == 0,
+                    help: "Previous match",
+                    action: onPrevious
+                )
 
-            Button(action: onClose) {
-                HugeIcon(name: "cancel-circle", size: 12)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
+                DiffCircularIconButton(
+                    iconName: "arrow-down-01",
+                    iconSize: 11,
+                    diameter: 22,
+                    isDisabled: matchCount == 0,
+                    help: "Next match",
+                    action: onNext
+                )
+
+                DiffCircularIconButton(
+                    iconName: "cancel-circle",
+                    iconSize: 12,
+                    diameter: 22,
+                    help: "Close search",
+                    action: onClose
+                )
             }
-            .buttonStyle(.plain)
-            .help("Close search")
-            .accessibilityLabel("Close search")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(AppTheme.elevated)
+        .padding(.leading, 12)
+        .padding(.trailing, 5)
+        .padding(.vertical, 4)
+        .piGlassSurface(
+            in: Capsule(),
+            interactive: true,
+            fallbackFill: AppTheme.elevated,
+            fallbackStroke: AppTheme.cardStroke,
+            fallbackShadow: AppTheme.composerShadow
+        )
         .onAppear { isFieldFocused = true }
     }
 }
