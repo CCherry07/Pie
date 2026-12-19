@@ -231,6 +231,7 @@ struct SidebarView: View {
     var onOpenSettings: () -> Void
 
     @State private var isNewChatHovering = false
+    @State private var isRefreshHovering = false
     /// The projects whose chat lists are past `SidebarStyle.visibleRowLimit`: a
     /// project's list is capped until its own "Show more…" is clicked, and folding
     /// the project drops it from here again, so reopening one shows the first ten
@@ -490,9 +491,11 @@ struct SidebarView: View {
                 Task { await state.refreshIndex() }
             } label: {
                 HugeIcon(name: "refresh")
-                    .foregroundStyle(.white)
             }
             .buttonStyle(.borderless)
+            .foregroundStyle(.primary)
+            .opacity(isRefreshHovering ? 1 : SidebarStyle.actionIdleOpacity)
+            .onHover { isRefreshHovering = $0 }
             .help("Reload sessions from disk (⌘R)")
             .accessibilityLabel("Reload sessions from disk")
         }
@@ -606,6 +609,7 @@ struct ProjectRow: View {
     @State private var rowToken = UUID().uuidString
     private var isHovering: Bool { hover.rowID == rowToken }
     @State private var isNewChatHovering = false
+    @State private var isRefreshHovering = false
     @State private var isMenuHovering = false
 
     var body: some View {
