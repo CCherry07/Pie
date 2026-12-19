@@ -1,0 +1,472 @@
+//
+//  ReviewAnnotation.swift
+//  PiCode
+//
+//  Unified multi-surface annotation model supporting Diff, Code Editor,
+//  Conversation Transcript, Tool Artifacts, and Embedded Terminal selections,
+//  plus Sidecar presentation and context-summary helpers.
+//
+
+import CoreGraphics
+import Foundation
+
+/// Presentation mode of the full-capability Sidecar companion chat.
+enum SidecarPresentation: String, Equatable, Hashable, Sendable {
+    case hidden
+    case dockedFloating
+    case poppedOutWindow
+
+    var isVisible: Bool {
+        self != .hidden
+    }
+}
+
+/// Destination chat channel when routing an annotation or selection quote.
+enum AnnotationRouteTarget: String, Equatable, Hashable, Sendable {
+    case main
+    case sidecar
+}
+
+/// Role metadata for annotations anchored inside the conversation transcript.
+enum AnnotationTranscriptRole: String, Codable, Equatable, Hashable, Sendable {
+    case user
+    case assistant
+    case system
+
+    var promptLabel: String {
+        switch self {
+        case .user: return "User message"
+        case .assistant: return "Assistant reply"
+        case .system: return "System notice"
+        }
+    }
+}
+
+/// Semantic origin of a user selection or review annotation across all Pie text surfaces.
+enum AnnotationSource: Codable, Equatable, Hashable, Sendable {
+    case diff(
+        filePath: String,
+        diffSource: DiffSource,
+        side: DiffReviewComment.Side,
+        startLine: Int,
+        endLine: Int
+    )
+    case file(filePath: String, startLine: Int, endLine: Int)
+    case transcript(messageID: String, role: AnnotationTranscriptRole, label: String?)
+    case toolOutput(itemID: String, toolName: String)
+    case terminal(workingDirectory: String?)
+    case selection(surfaceLabel: String)
+
+    var filePath: String? {
+        switch self {
+        case .diff(let filePath, _, _, _, _), .file(let filePath, _, _):
+            return filePath
+        default:
+            return nil
+        }
+    }
+
+    var isDiff: Bool {
+        if case .diff = self { return true }
+        return false
+    }
+
+    var compactBadgeText: String {
+        switch self {
+        case .diff(_, _, let side, let start, let end):
+            let symbol = side == .old ? "−" : (side == .new ? "+" : "•")
+            let range = end > start ? "L\(start)–\(end)" : "L\(start)"
+            return "\(symbol) \(range)"
+        case .file(_, let start, let end):
+            return end > start ? "L\(start)–\(end)" : "L\(start)"
+        case .transcript(_, let role, _):
+            switch role {
+            case .assistant: return L10n.string("Assistant")
+            case .user: return L10n.string("You")
+            case .system: return L10n.string("System")
+            }
+        case .toolOutput(_, let toolName):
+            return toolName
+        case .terminal:
+            return L10n.string("Terminal")
+        case .selection(let label):
+            return label
+        }
+    }
+
+    var displayTitle: String {
+        switch self {
+        case .diff(let filePath, _, _, _, _), .file(let filePath, _, _):
+            return (filePath as NSString).lastPathComponent
+        case .transcript(_, let role, let label):
+            if let label, !label.isEmpty { return label }
+            return role.promptLabel
+        case .toolOutput(_, let toolName):
+            return toolName
+        case .terminal(let workingDirectory):
+            if let dir = workingDirectory, !dir.isEmpty {
+                return (dir as NSString).lastPathComponent
+            }
+            return L10n.string("Terminal")
+        case .selection(let surfaceLabel):
+            return surfaceLabel
+        }
+    }
+}
+
+/// A live text selection captured from any Pie text surface, ready for
+/// floating pill display, quick annotation, or direct routing to Main/Sidecar.
+struct TextSelectionSnapshot: Equatable, Sendable {
+    let source: AnnotationSource
+    let selectedText: String
+    /// Screen-space anchor rect (AppKit global screen coordinates) near the selection.
+    let screenRect: CGRect
+    /// Window number owning this selection.
+    let windowNumber: Int
+
+    var trimmedText: String {
+        selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isEmpty: Bool {
+        trimmedText.isEmpty
+    }
+}
+
+/// Unified review annotation attached to any supported text surface.
+struct ReviewAnnotation: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let source: AnnotationSource
+    let linePreview: String
+    let quote: String?
+    var body: String
+    let createdAt: Date
+
+    init(
+        id: UUID = UUID(),
+        source: AnnotationSource,
+        linePreview: String = "",
+        quote: String? = nil,
+        body: String,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.source = source
+        let resolvedPreviewSource = linePreview.isEmpty ? (quote ?? "") : linePreview
+        let collapsed = resolvedPreviewSource.oneLinePreview(limit: 120)
+        if collapsed.count > 120 {
+            self.linePreview = String(collapsed.prefix(119)) + "…"
+        } else {
+            self.linePreview = collapsed
+        }
+        self.quote = Self.normalizeQuote(quote)
+        self.body = body
+        self.createdAt = createdAt
+    }
+
+    init(diffComment: DiffReviewComment, createdAt: Date = Date()) {
+        self.id = diffComment.id
+        self.source = .diff(
+            filePath: diffComment.filePath,
+            diffSource: diffComment.source,
+            side: diffComment.side,
+            startLine: diffComment.lineNumber,
+            endLine: diffComment.endLineNumber
+        )
+        self.linePreview = diffComment.linePreview
+        self.quote = diffComment.codeSnippet
+        self.body = diffComment.body
+        self.createdAt = createdAt
+    }
+
+    var asDiffComment: DiffReviewComment? {
+        guard case .diff(let filePath, let diffSource, let side, let startLine, let endLine) = source else {
+            return nil
+        }
+        return DiffReviewComment(
+            id: id,
+            filePath: filePath,
+            source: diffSource,
+            side: side,
+            lineNumber: startLine,
+            endLineNumber: endLine,
+            linePreview: linePreview,
+            codeSnippet: quote,
+            body: body
+        )
+    }
+
+    static func normalizeQuote(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .newlines)
+        guard !trimmed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let maxLines = 40
+        let maxChars = 2_400
+        let lines = trimmed.split(separator: "\n", omittingEmptySubsequences: false)
+        var clipped = lines.prefix(maxLines).joined(separator: "\n")
+        if lines.count > maxLines {
+            clipped += "\n…"
+        }
+        if clipped.count > maxChars {
+            clipped = String(clipped.prefix(maxChars - 1)) + "…"
+        }
+        return clipped
+    }
+}
+
+// MARK: - Formatting for Main & Sidecar Composers
+
+enum ReviewAnnotationFormatter {
+    /// Formats a heterogeneous batch of review annotations into structured Markdown.
+    /// When every annotation is a `.diff`, preserves the exact DiffCommentFormatter format.
+    static func format(_ annotations: [ReviewAnnotation]) -> String {
+        guard !annotations.isEmpty else { return "" }
+
+        let diffComments = annotations.compactMap(\.asDiffComment)
+        if diffComments.count == annotations.count {
+            return DiffCommentFormatter.format(diffComments)
+        }
+
+        var sections: [String] = ["Review annotations:"]
+
+        if !diffComments.isEmpty {
+            let formattedDiffs = DiffCommentFormatter.format(diffComments)
+            let stripped = formattedDiffs.hasPrefix("Review comments:\n\n")
+                ? String(formattedDiffs.dropFirst("Review comments:\n\n".count))
+                : formattedDiffs
+            sections.append(stripped)
+        }
+
+        let nonDiff = annotations.filter { !$0.source.isDiff }
+        for annotation in nonDiff {
+            sections.append(formatNonDiffAnnotation(annotation))
+        }
+
+        return sections.joined(separator: "\n\n")
+    }
+
+    /// Formats a single selection (with optional user note) for direct insertion
+    /// into Main Chat or Sidecar Chat.
+    static func formatDirectQuote(
+        _ snapshot: TextSelectionSnapshot,
+        note: String? = nil
+    ) -> String {
+        let trimmedText = ReviewAnnotation.normalizeQuote(snapshot.selectedText) ?? snapshot.trimmedText
+        guard !trimmedText.isEmpty else { return note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+
+        var parts: [String] = []
+        let header = directHeader(for: snapshot.source)
+        let fence = fencedCodeDelimiter(for: trimmedText)
+        let useBlockquote: Bool
+        switch snapshot.source {
+        case .transcript:
+            useBlockquote = true
+        default:
+            useBlockquote = false
+        }
+
+        if useBlockquote {
+            var block: [String] = ["\(header):"]
+            for line in trimmedText.split(separator: "\n", omittingEmptySubsequences: false) {
+                block.append("> \(line)")
+            }
+            parts.append(block.joined(separator: "\n"))
+        } else {
+            let lang = codeFenceLanguage(for: snapshot.source)
+            parts.append("\(header):\n\(fence)\(lang)\n\(trimmedText)\n\(fence)")
+        }
+
+        if let note {
+            let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedNote.isEmpty {
+                parts.append(trimmedNote)
+            }
+        }
+        return parts.joined(separator: "\n\n")
+    }
+
+    /// Formats a Sidecar assistant response cleanly for insertion back into Main Chat.
+    static func formatSidecarConclusion(_ response: String) -> String {
+        let trimmed = response.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return "From Sidecar:\n\n\(trimmed)"
+    }
+
+    private static func formatNonDiffAnnotation(_ annotation: ReviewAnnotation) -> String {
+        let heading = sectionHeading(for: annotation.source)
+        var lines: [String] = [heading]
+
+        if let quote = annotation.quote, !quote.isEmpty {
+            switch annotation.source {
+            case .transcript:
+                for qLine in quote.split(separator: "\n", omittingEmptySubsequences: false) {
+                    lines.append("> \(qLine)")
+                }
+            default:
+                let fence = fencedCodeDelimiter(for: quote)
+                let lang = codeFenceLanguage(for: annotation.source)
+                lines.append("\(fence)\(lang)")
+                lines.append(quote)
+                lines.append(fence)
+            }
+        }
+
+        let trimmedBody = annotation.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedBody.isEmpty {
+            lines.append(trimmedBody)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func sectionHeading(for source: AnnotationSource) -> String {
+        switch source {
+        case .diff(let filePath, let diffSource, _, _, _):
+            return "### `\(filePath)` (\(diffSource.promptLabel))"
+        case .file(let filePath, let start, let end):
+            let range = end > start ? "Lines \(start)–\(end)" : "Line \(start)"
+            return "### `\(filePath)` (\(range))"
+        case .transcript(_, let role, let label):
+            if let label, !label.isEmpty {
+                return "### \(role.promptLabel) (\(label))"
+            }
+            return "### \(role.promptLabel)"
+        case .toolOutput(_, let toolName):
+            return "### Tool `\(toolName)`"
+        case .terminal(let workingDirectory):
+            if let dir = workingDirectory, !dir.isEmpty {
+                return "### Terminal (`\(dir)`)"
+            }
+            return "### Terminal"
+        case .selection(let surfaceLabel):
+            return "### \(surfaceLabel)"
+        }
+    }
+
+    private static func directHeader(for source: AnnotationSource) -> String {
+        switch source {
+        case .diff(let filePath, let diffSource, let side, let start, let end):
+            let range = end > start ? "L\(start)–\(end)" : "L\(start)"
+            return "Regarding `\(filePath)` (\(diffSource.promptLabel), \(range) \(side.rawValue))"
+        case .file(let filePath, let start, let end):
+            let range = end > start ? "L\(start)–\(end)" : "L\(start)"
+            return "Regarding `\(filePath):\(range)`"
+        case .transcript(_, let role, _):
+            return "Regarding \(role.promptLabel.lowercased())"
+        case .toolOutput(_, let toolName):
+            return "Regarding `\(toolName)` output"
+        case .terminal(let workingDirectory):
+            if let dir = workingDirectory, !dir.isEmpty {
+                return "Regarding terminal output (`\((dir as NSString).lastPathComponent)`)"
+            }
+            return "Regarding terminal output"
+        case .selection(let surfaceLabel):
+            return "Regarding \(surfaceLabel)"
+        }
+    }
+
+    private static func codeFenceLanguage(for source: AnnotationSource) -> String {
+        guard let path = source.filePath else { return "" }
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        switch ext {
+        case "swift", "rs", "ts", "tsx", "js", "jsx", "py", "go", "json", "yaml", "yml", "toml", "sh", "zsh", "bash", "sql", "html", "css", "md":
+            return ext
+        default:
+            return ""
+        }
+    }
+
+    private static func fencedCodeDelimiter(for text: String) -> String {
+        var longestRun = 0
+        var currentRun = 0
+        for character in text {
+            if character == "`" {
+                currentRun += 1
+                if currentRun > longestRun { longestRun = currentRun }
+            } else {
+                currentRun = 0
+            }
+        }
+        return String(repeating: "`", count: max(3, longestRun + 1))
+    }
+}
+
+// MARK: - Linked Main Context Summary Builder for Sidecar
+
+struct SidecarTurnDigest: Equatable, Sendable {
+    var role: AnnotationTranscriptRole
+    var text: String
+}
+
+struct SidecarContextSummaryInput: Equatable, Sendable {
+    var projectName: String
+    var gitBranch: String?
+    var activeFilePath: String?
+    var recentTurns: [SidecarTurnDigest]
+}
+
+enum SidecarContextBuilder {
+    static let maxTotalCharacters = 2_000
+    static let maxTurnSnippetCharacters = 320
+    static let maxTurns = 6
+
+    /// Builds a concise, bounded snapshot of the parent Main Chat context
+    /// to prepend on a fresh Linked Sidecar turn without mutating Main state.
+    static func buildContextPrefix(from input: SidecarContextSummaryInput) -> String? {
+        var headerLines: [String] = []
+        var workspaceMeta = "Project: \(input.projectName)"
+        if let branch = input.gitBranch?.trimmingCharacters(in: .whitespacesAndNewlines), !branch.isEmpty {
+            workspaceMeta += " (branch: \(branch))"
+        }
+        headerLines.append(workspaceMeta)
+        if let activeFile = input.activeFilePath?.trimmingCharacters(in: .whitespacesAndNewlines), !activeFile.isEmpty {
+            headerLines.append("Active inspector file: \(activeFile)")
+        }
+
+        let validTurns = input.recentTurns
+            .map { turn in
+                SidecarTurnDigest(
+                    role: turn.role,
+                    text: turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            }
+            .filter { !$0.text.isEmpty }
+            .suffix(maxTurns)
+
+        guard !validTurns.isEmpty || input.activeFilePath != nil else {
+            return nil
+        }
+
+        var lines: [String] = [
+            "[Linked main session context — read-only summary]",
+            headerLines.joined(separator: " · ")
+        ]
+
+        if !validTurns.isEmpty {
+            lines.append("Recent main conversation:")
+            for turn in validTurns {
+                let roleTag = turn.role == .user ? "User" : (turn.role == .assistant ? "Assistant" : "System")
+                let snippet = truncate(turn.text, limit: maxTurnSnippetCharacters)
+                lines.append("- \(roleTag): \(snippet)")
+            }
+        }
+
+        let joined = lines.joined(separator: "\n")
+        return truncate(joined, limit: maxTotalCharacters)
+    }
+
+    /// Combines an optional linked context prefix with the user's outgoing prompt.
+    static func decoratePrompt(_ prompt: String, contextPrefix: String?) -> String {
+        guard let contextPrefix, !contextPrefix.isEmpty else { return prompt }
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPrompt.isEmpty else { return prompt }
+        return "\(contextPrefix)\n\n---\n\n\(trimmedPrompt)"
+    }
+
+    private static func truncate(_ text: String, limit: Int) -> String {
+        let collapsed = text.oneLinePreview(limit: limit)
+        if collapsed.count > limit {
+            return String(collapsed.prefix(max(1, limit - 1))) + "…"
+        }
+        return collapsed
+    }
+}

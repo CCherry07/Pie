@@ -18,6 +18,7 @@ enum HarnessLaunch {
     /// Full argv for a Pi-family runtime process.
     static func piFamilyArguments(for descriptor: HarnessDescriptor,
                                   sessionFile: String?,
+                                  sessionDirectory: String? = nil,
                                   systemPrompt: String?,
                                   model: String?,
                                   trustArguments: [String],
@@ -26,6 +27,8 @@ enum HarnessLaunch {
 
         if let sessionFile, descriptor.id == .pi {
             arguments.append(contentsOf: ["--session", sessionFile])
+        } else if let sessionDirectory, !sessionDirectory.isEmpty, descriptor.id == .pi {
+            arguments.append(contentsOf: ["--session-dir", sessionDirectory])
         }
 
         // Trust semantics are Pi's; a harness without the capability gets none.

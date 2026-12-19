@@ -72,6 +72,7 @@ struct AgentRuntimeLaunchContext: Sendable {
     var installation: HarnessInstallation
     var projectPath: String
     var sessionFile: String?
+    var sessionDirectory: String? = nil
     var systemPrompt: String?
     var model: String?
     var trustArguments: [String]
@@ -94,6 +95,7 @@ enum AgentRuntimeFactory {
                     let arguments = HarnessLaunch.piFamilyArguments(
                         for: context.descriptor,
                         sessionFile: context.sessionFile,
+                        sessionDirectory: context.sessionDirectory,
                         systemPrompt: context.systemPrompt,
                         model: context.model,
                         trustArguments: context.trustArguments,
@@ -148,6 +150,7 @@ enum AgentRuntimeFactory {
                      installation: HarnessInstallation,
                      projectPath: String,
                      sessionFile: String?,
+                     sessionDirectory: String? = nil,
                      systemPrompt: String?,
                      model: String?,
                      trustArguments: [String],
@@ -158,6 +161,7 @@ enum AgentRuntimeFactory {
             installation: installation,
             projectPath: projectPath,
             sessionFile: sessionFile,
+            sessionDirectory: sessionDirectory,
             systemPrompt: systemPrompt,
             model: model,
             trustArguments: trustArguments,

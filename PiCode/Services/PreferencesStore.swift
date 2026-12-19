@@ -70,6 +70,12 @@ final class PreferencesStore {
     var notificationsEnabled: Bool
     /// Whether PiCode shows its native macOS 27 `MenuBarExtra` status item.
     var showMenuBarExtra: Bool
+    /// Whether selecting text on readable surfaces shows the floating Liquid Glass action pill.
+    var showSelectionActionPill: Bool
+    /// Whether newly opened Sidecar threads include a read-only summary of the active main chat.
+    var sidecarLinkMainContext: Bool
+    /// Whether the popped-out standalone Sidecar window floats above other windows.
+    var sidecarAlwaysOnTop: Bool
     var recordRPCPayloads: Bool
     var extraLaunchArguments: String
     var pinnedProjects: Set<String>
@@ -136,6 +142,9 @@ final class PreferencesStore {
         confirmBeforeDeletingSessions = defaults.object(forKey: Keys.confirmDelete) as? Bool ?? true
         notificationsEnabled = defaults.object(forKey: Keys.notifications) as? Bool ?? false
         showMenuBarExtra = defaults.object(forKey: Keys.showMenuBarExtra) as? Bool ?? true
+        showSelectionActionPill = defaults.object(forKey: Keys.showSelectionActionPill) as? Bool ?? true
+        sidecarLinkMainContext = defaults.object(forKey: Keys.sidecarLinkMainContext) as? Bool ?? true
+        sidecarAlwaysOnTop = defaults.object(forKey: Keys.sidecarAlwaysOnTop) as? Bool ?? false
         recordRPCPayloads = defaults.bool(forKey: Keys.recordPayloads)
         extraLaunchArguments = defaults.string(forKey: Keys.extraArguments) ?? ""
         pinnedProjects = Set(defaults.stringArray(forKey: Keys.pinnedProjects) ?? [])
@@ -179,6 +188,9 @@ final class PreferencesStore {
         defaults.set(confirmBeforeDeletingSessions, forKey: Keys.confirmDelete)
         defaults.set(notificationsEnabled, forKey: Keys.notifications)
         defaults.set(showMenuBarExtra, forKey: Keys.showMenuBarExtra)
+        defaults.set(showSelectionActionPill, forKey: Keys.showSelectionActionPill)
+        defaults.set(sidecarLinkMainContext, forKey: Keys.sidecarLinkMainContext)
+        defaults.set(sidecarAlwaysOnTop, forKey: Keys.sidecarAlwaysOnTop)
         defaults.set(recordRPCPayloads, forKey: Keys.recordPayloads)
         defaults.set(extraLaunchArguments, forKey: Keys.extraArguments)
         defaults.set(Array(pinnedProjects), forKey: Keys.pinnedProjects)
@@ -256,6 +268,9 @@ final class PreferencesStore {
         static let confirmDelete = "confirmBeforeDeletingSessions"
         static let notifications = "notificationsEnabled"
         static let showMenuBarExtra = "showMenuBarExtra"
+        static let showSelectionActionPill = "showSelectionActionPill"
+        static let sidecarLinkMainContext = "sidecarLinkMainContext"
+        static let sidecarAlwaysOnTop = "sidecarAlwaysOnTop"
         static let recordPayloads = "recordRPCPayloads"
         static let extraArguments = "extraLaunchArguments"
         static let pinnedProjects = "pinnedProjects"

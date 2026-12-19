@@ -19,6 +19,10 @@ enum SettingsWindowScene {
     static let id = "settings"
 }
 
+enum SidecarWindowScene {
+    static let id = "sidecar"
+}
+
 @MainActor
 final class AppSceneRouter {
     private var openWindowHandler: ((String) -> Void)?
@@ -98,6 +102,33 @@ final class AppSceneRouter {
         openWindowHandler?(SettingsWindowScene.id)
     }
 
+    var isSidecarWindowVisible: Bool {
+        guard let window = findSidecarWindow() else { return false }
+        return window.isVisible && !window.isMiniaturized
+    }
+
+    /// Brings the standalone popped-out Sidecar window to front, or opens it via `openWindow`.
+    func openSidecarWindow() {
+        if isHiddenProvider() {
+            unhideHandler()
+        }
+        NSApp.activate()
+        if let window = findSidecarWindow() {
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        openWindowHandler?(SidecarWindowScene.id)
+    }
+
+    /// Closes the standalone Sidecar companion window (without stopping the underlying session).
+    func closeSidecarWindow() {
+        guard let window = findSidecarWindow() else { return }
+        window.close()
+    }
+
     /// Matches only live (visible or miniaturized) windows so a closed `NSWindow`
     /// retained by AppKit never short-circuits SwiftUI's `openWindow(id:)` reopen path.
     func findMainWindow() -> NSWindow? {
@@ -108,6 +139,7 @@ final class AppSceneRouter {
         return liveWindows.first(where: { window in
             !(window is NSPanel)
                 && window.identifier?.rawValue != SettingsWindowScene.id
+                && window.identifier?.rawValue != SidecarWindowScene.id
                 && window.canBecomeMain
         })
     }
@@ -115,5 +147,10 @@ final class AppSceneRouter {
     func findSettingsWindow() -> NSWindow? {
         let liveWindows = windowsProvider().filter { $0.isVisible || $0.isMiniaturized }
         return liveWindows.first(where: { $0.identifier?.rawValue == SettingsWindowScene.id })
+    }
+
+    func findSidecarWindow() -> NSWindow? {
+        let liveWindows = windowsProvider().filter { $0.isVisible || $0.isMiniaturized }
+        return liveWindows.first(where: { $0.identifier?.rawValue == SidecarWindowScene.id })
     }
 }

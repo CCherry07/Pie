@@ -41,6 +41,34 @@ enum PiPaths {
         return agentDirectory.appendingPathComponent("sessions")
     }
 
+    /// Isolated storage directory for Sidecar sessions (sibling of `sessions/` so
+    /// `SessionIndex` never mixes Sidecar chats into the main sidebar session list).
+    static var sidecarSessionsDirectory: URL {
+        agentDirectory.appendingPathComponent("sidecar-sessions")
+    }
+
+    /// Encodes a canonical project path into Pi's `--<sanitized-path>--` bucket name.
+    static func workspaceBucketName(for projectPath: String) -> String {
+        let canonical = CanonicalPath.of(projectPath)
+        let stripped = canonical.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let sanitized = stripped.map { ch -> Character in
+            switch ch {
+            case "/", "\\", ":": return "-"
+            default: return ch
+            }
+        }
+        let body = String(sanitized)
+        return "--\(body.isEmpty ? "root" : body)--"
+    }
+
+    /// Per-project directory passed to `pi --session-dir` for isolated Sidecar sessions.
+    static func sidecarSessionDirectory(for projectPath: String) -> URL {
+        sidecarSessionsDirectory.appendingPathComponent(
+            workspaceBucketName(for: projectPath),
+            isDirectory: true
+        )
+    }
+
     static var settingsFile: URL { agentDirectory.appendingPathComponent("settings.json") }
     static var trustFile: URL { agentDirectory.appendingPathComponent("trust.json") }
     static var authFile: URL { agentDirectory.appendingPathComponent("auth.json") }
