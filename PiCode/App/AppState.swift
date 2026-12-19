@@ -200,6 +200,9 @@ final class AppState {
     var inspectorPreferredWidth: CGFloat = 420
     /// Monotonic tick incremented when Split Diff requests widening an open inspector.
     private(set) var splitDiffExpandRevision = 0
+    /// Short window during which Split Diff expansion owns `inspectorPreferredWidth`
+    /// so intermediate resize animation frames do not overwrite the requested target.
+    private var splitDiffExpandLockUntil: Date = .distantPast
     /// Set when an external trigger (menu bar or global hotkey) wants composer focus
     /// once the main window mounts or finishes opening a new chat.
     var pendingComposerFocus = false
@@ -232,9 +235,20 @@ final class AppState {
     }
 
     func updateWindowWidth(_ width: CGFloat) {
-        guard width > 0, abs(width - windowWidth) > 0.5 else { return }
+        guard width.isFinite, width > 0, abs(width - windowWidth) > 0.5 else { return }
         windowWidth = width
         clampInspectorWidth()
+    }
+
+    /// Records the live measured width of the right `.inspector` column and keeps
+    /// `inspectorPreferredWidth` synced to user drags so toggling the left sidebar
+    /// or re-presenting the inspector never snaps the right column back to an old width.
+    func recordMeasuredInspectorWidth(_ newWidth: CGFloat) {
+        guard newWidth.isFinite, newWidth > 0, abs(newWidth - inspectorWidth) > 0.5 else { return }
+        inspectorWidth = newWidth
+        if Date() >= splitDiffExpandLockUntil || newWidth >= Self.minSplitDiffInspectorWidth - 1 {
+            inspectorPreferredWidth = min(max(newWidth, Self.minInspectorWidth), Self.maxInspectorWidthCap)
+        }
     }
 
     func clampInspectorWidth() {
@@ -269,6 +283,7 @@ final class AppState {
         )
         if currentMax >= Self.minSplitDiffInspectorWidth {
             inspectorPreferredWidth = max(inspectorPreferredWidth, Self.minSplitDiffInspectorWidth)
+            splitDiffExpandLockUntil = Date().addingTimeInterval(0.6)
             splitDiffExpandRevision += 1
             return true
         }
@@ -281,6 +296,7 @@ final class AppState {
             if expandedMax >= Self.minSplitDiffInspectorWidth {
                 isSidebarVisible = false
                 inspectorPreferredWidth = max(inspectorPreferredWidth, Self.minSplitDiffInspectorWidth)
+                splitDiffExpandLockUntil = Date().addingTimeInterval(0.6)
                 splitDiffExpandRevision += 1
                 return true
             }

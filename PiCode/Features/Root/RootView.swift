@@ -46,27 +46,6 @@ struct RootView: View {
                 .toolbar {
                     rootToolbarContent
                 }
-                .inspector(isPresented: inspectorPresentedBinding) {
-                    InspectorView(state: state)
-                        .onGeometryChange(for: CGFloat.self) { proxy in
-                            proxy.size.width
-                        } action: { newWidth in
-                            if newWidth > 0, abs(newWidth - state.inspectorWidth) > 0.5 {
-                                state.inspectorWidth = newWidth
-                            }
-                        }
-                        .background(
-                            InspectorSplitWidthSync(
-                                expandRevision: state.splitDiffExpandRevision,
-                                targetWidth: AppState.minSplitDiffInspectorWidth
-                            )
-                        )
-                        .inspectorColumnWidth(
-                            min: AppState.minInspectorWidth,
-                            ideal: state.inspectorPreferredWidth,
-                            max: AppState.maxInspectorWidthCap
-                        )
-                }
                 .overlay {
                     if state.phase == .ready,
                        !state.isPackagesVisible,
@@ -102,6 +81,25 @@ struct RootView: View {
                 .animation(.spring(response: 0.24, dampingFraction: 0.88), value: state.activeQuickAnnotation != nil)
                 .overlay(alignment: .bottom) { toast }
                 .overlay(alignment: .top) { errorBanner }
+        }
+        .inspector(isPresented: inspectorPresentedBinding) {
+            InspectorView(state: state)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.width
+                } action: { newWidth in
+                    state.recordMeasuredInspectorWidth(newWidth)
+                }
+                .background(
+                    InspectorSplitWidthSync(
+                        expandRevision: state.splitDiffExpandRevision,
+                        targetWidth: AppState.minSplitDiffInspectorWidth
+                    )
+                )
+                .inspectorColumnWidth(
+                    min: AppState.minInspectorWidth,
+                    ideal: state.inspectorPreferredWidth,
+                    max: AppState.maxInspectorWidthCap
+                )
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
@@ -698,6 +696,7 @@ private struct InspectorSplitWidthSync: NSViewRepresentable {
 
     final class Coordinator {
         var lastHandledRevision = 0
+        var didConfigureHoldingPriority = false
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -709,6 +708,14 @@ private struct InspectorSplitWidthSync: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        if !context.coordinator.didConfigureHoldingPriority {
+            DispatchQueue.main.async { [weak nsView] in
+                guard let nsView else { return }
+                if Self.ensureInspectorHoldingPriority(from: nsView) {
+                    context.coordinator.didConfigureHoldingPriority = true
+                }
+            }
+        }
         guard expandRevision != context.coordinator.lastHandledRevision else { return }
         context.coordinator.lastHandledRevision = expandRevision
         DispatchQueue.main.async { [weak nsView] in
@@ -720,6 +727,28 @@ private struct InspectorSplitWidthSync: NSViewRepresentable {
             guard let nsView else { return }
             Self.expandInspectorIfNeeded(from: nsView, targetWidth: targetWidth)
         }
+    }
+
+    /// Raises the inspector `NSSplitViewItem`'s holding priority above the center
+    /// detail column so toggling the left sidebar expands/contracts only the center
+    /// workspace while keeping the right inspector width steady.
+    @MainActor
+    @discardableResult
+    private static func ensureInspectorHoldingPriority(from view: NSView) -> Bool {
+        var responder: NSResponder? = view
+        while let current = responder {
+            if let splitVC = current as? NSSplitViewController,
+               let inspectorItem = splitVC.splitViewItems.last,
+               view.isDescendant(of: inspectorItem.viewController.view) {
+                let targetPriority = NSLayoutConstraint.Priority(260)
+                if inspectorItem.holdingPriority < targetPriority {
+                    inspectorItem.holdingPriority = targetPriority
+                }
+                return true
+            }
+            responder = current.nextResponder
+        }
+        return false
     }
 
     @MainActor

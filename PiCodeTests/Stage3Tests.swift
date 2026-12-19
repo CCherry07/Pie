@@ -274,6 +274,29 @@ final class Stage3Tests: XCTestCase {
         XCTAssertGreaterThan(state.splitDiffExpandRevision, rev1)
     }
 
+    func testRecordMeasuredInspectorWidthSyncsPreferredWidthWithoutClobberingSplitDiffExpand() {
+        let (state, cleanup) = makeIsolatedAppState()
+        defer { cleanup() }
+
+        // User manually drags inspector to 480pt -> preferred width follows so sidebar toggles don't snap back
+        state.recordMeasuredInspectorWidth(480)
+        XCTAssertEqual(state.inspectorWidth, 480)
+        XCTAssertEqual(state.inspectorPreferredWidth, 480)
+
+        // Requesting Split Diff bumps preferred width to 560pt and guards against intermediate resize frames
+        state.windowWidth = 1280
+        XCTAssertTrue(state.requestSplitDiffRoom())
+        XCTAssertEqual(state.inspectorPreferredWidth, AppState.minSplitDiffInspectorWidth)
+
+        state.recordMeasuredInspectorWidth(495)
+        XCTAssertEqual(state.inspectorWidth, 495)
+        XCTAssertEqual(
+            state.inspectorPreferredWidth,
+            AppState.minSplitDiffInspectorWidth,
+            "Intermediate resize frames during Split Diff expansion must not clobber requested 560pt target"
+        )
+    }
+
     func testAppSceneRouterUnhidesHiddenAppBeforeWindowLookup() {
         var isHidden = true
         var events: [String] = []
