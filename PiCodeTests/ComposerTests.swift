@@ -246,6 +246,15 @@ final class ComposerTests: XCTestCase {
         XCTAssertNil(ComposerTriggerScanner.activeTrigger(in: "/rev next", caretUTF16Offset: 9))
         XCTAssertNil(ComposerTriggerScanner.activeTrigger(in: "contact foo@bar.com", caretUTF16Offset: 19))
 
+        // Trailing whitespace/newline at caret and caret immediately before `@` must return nil (never crash).
+        XCTAssertNil(ComposerTriggerScanner.activeTrigger(in: "hello ", caretUTF16Offset: 6))
+        XCTAssertNil(ComposerTriggerScanner.activeTrigger(in: "hello\n", caretUTF16Offset: 6))
+        XCTAssertNil(ComposerTriggerScanner.activeTrigger(in: " ", caretUTF16Offset: 1))
+        XCTAssertNil(ComposerTriggerScanner.activeTrigger(in: "\n", caretUTF16Offset: 1))
+        XCTAssertNil(ComposerTriggerScanner.activeTrigger(in: "@README.md ", caretUTF16Offset: 11))
+        XCTAssertNil(ComposerTriggerScanner.activeTrigger(in: "hello @world", caretUTF16Offset: 6))
+        XCTAssertNil(ComposerTriggerScanner.activeTrigger(in: "first\n ", caretUTF16Offset: 7))
+
         // highlightTokens exact matching and exclusions.
         let tokenSample = "/review @README.md contact foo@bar.com /notcmd @\n@Sources/App.swift"
         let matches = ComposerTriggerScanner.highlightTokens(in: tokenSample)

@@ -445,7 +445,11 @@ struct ComposerTextView: NSViewRepresentable {
                 textView.textSelection = NSRange(location: min(previousLocation, limit), length: 0)
                 textView.updatePlaceholderVisibility()
                 context.coordinator.isProgrammaticChange = false
-                context.coordinator.emitCaretContext(for: textView)
+                let coordinator = context.coordinator
+                DispatchQueue.main.async { [weak coordinator, weak textView] in
+                    guard let coordinator, let textView else { return }
+                    coordinator.emitCaretContext(for: textView)
+                }
             } else {
                 textView.updatePlaceholderVisibility()
             }

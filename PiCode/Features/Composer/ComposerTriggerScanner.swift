@@ -53,7 +53,7 @@ enum ComposerTriggerScanner {
             tokenStart -= 1
         }
 
-        guard units[tokenStart] == atSign else { return nil }
+        guard tokenStart < caret, units[tokenStart] == atSign else { return nil }
         let query = String(decoding: units[(tokenStart + 1)..<caret], as: UTF16.self)
         return .file(query: query, replaceRange: NSRange(location: tokenStart, length: caret - tokenStart))
     }
