@@ -16,9 +16,11 @@ import SwiftUI
 struct InspectorView: View {
     @Bindable var state: AppState
     @AppStorage("inspectorTextWrap") private var wrapsText = true
+    @Environment(\.locale) private var locale
 
     var body: some View {
-        Group {
+        let _ = locale
+        return Group {
             if state.isNotificationsVisible {
                 NotificationsPanel(state: state)
             } else if let controller = state.activeController, let artifact = state.inspectorArtifact {
@@ -289,7 +291,7 @@ struct FileArtifactView: View {
         Group {
             if let preview {
                 if let error = preview.error {
-                    BannerView(level: .error, title: "Cannot preview this file", message: error, onDismiss: nil)
+                    BannerView(level: .error, title: "Cannot preview this file", verbatimMessage: error, onDismiss: nil)
                         .padding(12)
                     Spacer(minLength: 0)
                 } else {
@@ -403,7 +405,7 @@ struct ChangesPane: View {
 
             HStack(spacing: 8) {
                 if let branch = controller.git.branch {
-                    Label(branch, huge: "git-branch")
+                    Label(verbatim: branch, huge: "git-branch")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

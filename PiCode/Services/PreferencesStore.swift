@@ -50,7 +50,9 @@ final class PreferencesStore {
     }
 
     var appearance: Appearance
-    var language: AppLanguage
+    var language: AppLanguage {
+        didSet { AppLocalization.setLanguage(language) }
+    }
     var sendKey: SendKey
     var showInspector: Bool
     var showSidebar: Bool

@@ -120,32 +120,32 @@ struct BannerView: View {
         self.onDismiss = onDismiss
     }
 
-    init<M: StringProtocol>(
+    init(
         level: Level,
         title: LocalizedStringKey,
-        message: M?,
+        verbatimMessage message: String?,
         actionTitle: LocalizedStringKey? = nil,
         action: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.level = level
         self.title = .localized(title)
-        self.message = message.map { .verbatim(String($0)) }
+        self.message = message.map(DisplayText.verbatim)
         self.actionTitle = actionTitle.map(DisplayText.localized)
         self.action = action
         self.onDismiss = onDismiss
     }
 
-    init<T: StringProtocol>(
+    init(
         level: Level,
-        title: T,
-        message: String? = nil,
+        verbatimTitle title: String,
+        verbatimMessage message: String? = nil,
         actionTitle: LocalizedStringKey? = nil,
         action: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.level = level
-        self.title = .verbatim(String(title))
+        self.title = .verbatim(title)
         self.message = message.map(DisplayText.verbatim)
         self.actionTitle = actionTitle.map(DisplayText.localized)
         self.action = action
@@ -225,13 +225,13 @@ struct StatusPill: View {
         self.isProminent = isProminent
     }
 
-    init<S: StringProtocol>(
-        text: S,
+    init(
+        verbatim text: String,
         systemImage: String? = nil,
         tint: Color = .secondary,
         isProminent: Bool = false
     ) {
-        self.content = .verbatim(String(text))
+        self.content = .verbatim(text)
         self.systemImage = systemImage
         self.tint = tint
         self.isProminent = isProminent
@@ -309,14 +309,14 @@ struct InspectorSection<Content: View>: View {
         self.content = content
     }
 
-    init<S: StringProtocol>(
+    init(
         title: LocalizedStringKey,
-        subtitle: S?,
+        verbatimSubtitle subtitle: String?,
         systemImage: String? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = .localized(title)
-        self.subtitle = subtitle.map { .verbatim(String($0)) }
+        self.subtitle = subtitle.map(DisplayText.verbatim)
         self.systemImage = systemImage
         self.content = content
     }
@@ -366,16 +366,16 @@ struct EmptyStateView: View {
         self.action = action
     }
 
-    init<M: StringProtocol>(
+    init(
         systemImage: String,
         title: LocalizedStringKey,
-        message: M?,
+        verbatimMessage message: String?,
         actionTitle: LocalizedStringKey? = nil,
         action: (() -> Void)? = nil
     ) {
         self.systemImage = systemImage
         self.title = .localized(title)
-        self.message = message.map { .verbatim(String($0)) }
+        self.message = message.map(DisplayText.verbatim)
         self.actionTitle = actionTitle.map(DisplayText.localized)
         self.action = action
     }

@@ -34,7 +34,7 @@ struct SidebarHeader: View {
                     state.preferences.persist()
                 } label: {
                     if harness.id == currentHarness.id {
-                        Label(harness.displayName, huge: "checkmark-circle-01")
+                        Label(verbatim: harness.displayName, huge: "checkmark-circle-01")
                     } else {
                         Text(harness.displayName)
                     }

@@ -101,9 +101,11 @@ struct TrustBadge: View {
 struct ComposerAccessControl: View {
     @Bindable var controller: PiSessionController
     @State private var isShowingPopover = false
+    @Environment(\.locale) private var locale
 
     var body: some View {
-        Button {
+        let _ = locale
+        return Button {
             isShowingPopover = true
         } label: {
             HStack(spacing: 5) {
@@ -123,7 +125,7 @@ struct ComposerAccessControl: View {
 
     private var popover: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(title, huge: symbol)
+            Label(verbatim: title, huge: symbol)
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(tint)
 

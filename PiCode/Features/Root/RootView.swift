@@ -37,9 +37,11 @@ struct RootView: View {
     @State private var inspectorWidth: CGFloat = 360
     @State private var inspectorWidthAtDragStart: CGFloat?
     @State private var isFullScreen = false
+    @Environment(\.locale) private var locale
 
     var body: some View {
-        HStack(spacing: 0) {
+        let _ = locale
+        return HStack(spacing: 0) {
             AppRail(
                 state: state,
                 onOpenPalette: openPalette,
@@ -447,7 +449,7 @@ struct RootView: View {
             BannerView(
                 level: .error,
                 title: "Something went wrong",
-                message: message,
+                verbatimMessage: message,
                 onDismiss: { state.errorBanner = nil }
             )
             .padding(.top, 8)

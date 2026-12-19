@@ -22,9 +22,11 @@ struct AppRail: View {
     @Bindable var state: AppState
     var onOpenPalette: () -> Void
     var onOpenSettings: () -> Void
+    @Environment(\.locale) private var locale
 
     var body: some View {
-        VStack(spacing: 8) {
+        let _ = locale
+        return VStack(spacing: 8) {
             RailButton(systemImage: "home-07", help: "Home", isSelected: !state.isPackagesVisible && !state.isSettingsPresented) {
                 state.hidePackages()
             }

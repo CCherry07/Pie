@@ -59,9 +59,11 @@ struct SessionView: View {
     /// The transcript's own backdrop, so the fade under the composer hides
     /// scrolled-away rows in the colour they were already drawn on.
     private var backdrop: Color { AppTheme.background }
+    @Environment(\.locale) private var locale
 
     var body: some View {
-        VStack(spacing: 0) {
+        let _ = locale
+        return VStack(spacing: 0) {
             if showsConnectionBanner {
                 connectionBanner
                     .padding(.horizontal, 14)
@@ -215,7 +217,7 @@ struct SessionView: View {
                 BannerView(
                     level: .info,
                     title: "Pi offered a surface PiCode cannot render: \(notice.surface)",
-                    message: notice.detail
+                    verbatimMessage: notice.detail
                 )
             }
 
@@ -383,8 +385,8 @@ struct SessionView: View {
     private var connectionBanner: some View {
         BannerView(
             level: .warning,
-            title: connectionTitle,
-            message: connectionMessage,
+            verbatimTitle: connectionTitle,
+            verbatimMessage: connectionMessage,
             actionTitle: "Restart \(controller.harness.displayName)",
             action: { Task { await controller.restart() } }
         )

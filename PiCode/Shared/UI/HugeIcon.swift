@@ -40,8 +40,8 @@ extension Label where Title == Text, Icon == Image {
         self.init { Text(titleKey) } icon: { hugeIconImage(name) }
     }
 
-    init<S: StringProtocol>(_ title: S, huge name: String) {
-        self.init { Text(title) } icon: { hugeIconImage(name) }
+    init(verbatim title: String, huge name: String) {
+        self.init { Text(verbatim: title) } icon: { hugeIconImage(name) }
     }
 }
 

@@ -42,21 +42,9 @@ struct SettingsSection<Content: View>: View {
         self.content = content()
     }
 
-    init<T: StringProtocol>(_ title: T, caption: LocalizedStringKey? = nil, @ViewBuilder content: () -> Content) {
-        self.title = .verbatim(String(title))
+    init(verbatim title: String, caption: LocalizedStringKey? = nil, @ViewBuilder content: () -> Content) {
+        self.title = .verbatim(title)
         self.caption = caption.map(DisplayText.localized)
-        self.content = content()
-    }
-
-    init<C: StringProtocol>(_ title: LocalizedStringKey? = nil, caption: C, @ViewBuilder content: () -> Content) {
-        self.title = title.map(DisplayText.localized)
-        self.caption = .verbatim(String(caption))
-        self.content = content()
-    }
-
-    init<T: StringProtocol, C: StringProtocol>(_ title: T, caption: C, @ViewBuilder content: () -> Content) {
-        self.title = .verbatim(String(title))
-        self.caption = .verbatim(String(caption))
         self.content = content()
     }
 
@@ -116,19 +104,9 @@ struct SettingsLabel: View {
         self.detail = detail.map(DisplayText.localized)
     }
 
-    init<D: StringProtocol>(_ title: LocalizedStringKey, detail: D?) {
+    init(_ title: LocalizedStringKey, verbatimDetail detail: String?) {
         self.title = .localized(title)
-        self.detail = detail.map { .verbatim(String($0)) }
-    }
-
-    init<T: StringProtocol>(_ title: T, detail: LocalizedStringKey? = nil) {
-        self.title = .verbatim(String(title))
-        self.detail = detail.map(DisplayText.localized)
-    }
-
-    init<T: StringProtocol, D: StringProtocol>(_ title: T, detail: D?) {
-        self.title = .verbatim(String(title))
-        self.detail = detail.map { .verbatim(String($0)) }
+        self.detail = detail.map(DisplayText.verbatim)
     }
 
     var body: some View {
@@ -156,21 +134,15 @@ struct SettingsRow<Trailing: View>: View {
         self.trailing = trailing()
     }
 
-    init<D: StringProtocol>(_ title: LocalizedStringKey, detail: D?, @ViewBuilder trailing: () -> Trailing) {
+    init(_ title: LocalizedStringKey, verbatimDetail detail: String?, @ViewBuilder trailing: () -> Trailing) {
         self.title = .localized(title)
-        self.detail = detail.map { .verbatim(String($0)) }
+        self.detail = detail.map(DisplayText.verbatim)
         self.trailing = trailing()
     }
 
-    init<T: StringProtocol>(_ title: T, detail: LocalizedStringKey? = nil, @ViewBuilder trailing: () -> Trailing) {
-        self.title = .verbatim(String(title))
-        self.detail = detail.map(DisplayText.localized)
-        self.trailing = trailing()
-    }
-
-    init<T: StringProtocol, D: StringProtocol>(_ title: T, detail: D?, @ViewBuilder trailing: () -> Trailing) {
-        self.title = .verbatim(String(title))
-        self.detail = detail.map { .verbatim(String($0)) }
+    init(verbatim title: String, verbatimDetail detail: String? = nil, @ViewBuilder trailing: () -> Trailing) {
+        self.title = .verbatim(title)
+        self.detail = detail.map(DisplayText.verbatim)
         self.trailing = trailing()
     }
 
@@ -191,16 +163,12 @@ extension SettingsRow where Trailing == EmptyView {
         self.init(title, detail: detail) { EmptyView() }
     }
 
-    init<D: StringProtocol>(_ title: LocalizedStringKey, detail: D?) {
-        self.init(title, detail: detail) { EmptyView() }
+    init(_ title: LocalizedStringKey, verbatimDetail detail: String?) {
+        self.init(title, verbatimDetail: detail) { EmptyView() }
     }
 
-    init<T: StringProtocol>(_ title: T, detail: LocalizedStringKey? = nil) {
-        self.init(title, detail: detail) { EmptyView() }
-    }
-
-    init<T: StringProtocol, D: StringProtocol>(_ title: T, detail: D?) {
-        self.init(title, detail: detail) { EmptyView() }
+    init(verbatim title: String, verbatimDetail detail: String? = nil) {
+        self.init(verbatim: title, verbatimDetail: detail) { EmptyView() }
     }
 }
 

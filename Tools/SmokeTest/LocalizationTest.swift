@@ -54,18 +54,21 @@ private func run() async -> Int32 {
     check("default language is .system", store.language == .system)
 
     store.language = .simplifiedChinese
+    check("AppLocalization updates immediately on language mutation (before persist)",
+          AppLocalization.currentLanguage == .simplifiedChinese)
     store.persist()
-    check("AppLocalization updates to simplifiedChinese", AppLocalization.currentLanguage == .simplifiedChinese)
     check("effectiveLocale is zh-Hans", store.effectiveLocale.identifier == "zh-Hans", store.effectiveLocale.identifier)
     check("UserDefaults persists picode.language", defaults.string(forKey: "picode.language") == "zh-Hans")
-    check("AppleLanguages synced to [zh-Hans]", defaults.stringArray(forKey: "AppleLanguages") == ["zh-Hans"])
+    check("AppleLanguages synced to [zh-Hans]",
+          defaults.persistentDomain(forName: suiteName)?["AppleLanguages"] as? [String] == ["zh-Hans"])
 
     let reloaded = PreferencesStore(defaults: defaults)
     check("reloaded PreferencesStore restores simplifiedChinese", reloaded.language == .simplifiedChinese)
 
     reloaded.language = .english
     reloaded.persist()
-    check("AppleLanguages synced to [en]", defaults.stringArray(forKey: "AppleLanguages") == ["en"])
+    check("AppleLanguages synced to [en]",
+          defaults.persistentDomain(forName: suiteName)?["AppleLanguages"] as? [String] == ["en"])
     check("effectiveLocale is en", reloaded.effectiveLocale.identifier == "en", reloaded.effectiveLocale.identifier)
 
     reloaded.language = .system
@@ -134,6 +137,84 @@ private func run() async -> Int32 {
           AgentRuntimeError.notRunning.errorDescription == "The agent process is not running.")
     check("PiRPCError.notRunning localized description",
           PiRPCError.notRunning.errorDescription == "The Pi process is not running.")
+
+    print("\n== Compiled bundle lookup ==")
+    if let bundleArgIndex = CommandLine.arguments.firstIndex(of: "--bundle"),
+       bundleArgIndex + 1 < CommandLine.arguments.count {
+        let bundlePath = CommandLine.arguments[bundleArgIndex + 1]
+        let appBundle = Bundle(path: bundlePath)
+        check("loaded Pie.app bundle at \(bundlePath)", appBundle != nil)
+        if let appBundle {
+            let en = Locale(identifier: "en")
+            let zh = Locale(identifier: "zh-Hans")
+
+            check("en General", L10n.string("General", locale: en, bundle: appBundle) == "General",
+                  L10n.string("General", locale: en, bundle: appBundle))
+            check("zh-Hans General", L10n.string("General", locale: zh, bundle: appBundle) == "常规",
+                  L10n.string("General", locale: zh, bundle: appBundle))
+
+            check("en New Session", L10n.string("New Session", locale: en, bundle: appBundle) == "New Session",
+                  L10n.string("New Session", locale: en, bundle: appBundle))
+            check("zh-Hans New Session", L10n.string("New Session", locale: zh, bundle: appBundle) == "新建会话",
+                  L10n.string("New Session", locale: zh, bundle: appBundle))
+
+            check("en Compact Context", L10n.string("Compact Context", locale: en, bundle: appBundle) == "Compact Context",
+                  L10n.string("Compact Context", locale: en, bundle: appBundle))
+            check("zh-Hans Compact Context", L10n.string("Compact Context", locale: zh, bundle: appBundle) == "压缩上下文",
+                  L10n.string("Compact Context", locale: zh, bundle: appBundle))
+
+            check("en Manage Harnesses…", L10n.string("Manage Harnesses…", locale: en, bundle: appBundle) == "Manage Harnesses…",
+                  L10n.string("Manage Harnesses…", locale: en, bundle: appBundle))
+            check("zh-Hans Manage Harnesses…", L10n.string("Manage Harnesses…", locale: zh, bundle: appBundle) == "管理 Harness…",
+                  L10n.string("Manage Harnesses…", locale: zh, bundle: appBundle))
+
+            check("en Appearance", L10n.string("Appearance", locale: en, bundle: appBundle) == "Appearance",
+                  L10n.string("Appearance", locale: en, bundle: appBundle))
+            check("zh-Hans Appearance", L10n.string("Appearance", locale: zh, bundle: appBundle) == "外观",
+                  L10n.string("Appearance", locale: zh, bundle: appBundle))
+
+            check("en Language", L10n.string("Language", locale: en, bundle: appBundle) == "Language",
+                  L10n.string("Language", locale: en, bundle: appBundle))
+            check("zh-Hans Language", L10n.string("Language", locale: zh, bundle: appBundle) == "语言",
+                  L10n.string("Language", locale: zh, bundle: appBundle))
+
+            check("en Rename", L10n.string("Rename", locale: en, bundle: appBundle) == "Rename",
+                  L10n.string("Rename", locale: en, bundle: appBundle))
+            check("zh-Hans Rename", L10n.string("Rename", locale: zh, bundle: appBundle) == "重命名",
+                  L10n.string("Rename", locale: zh, bundle: appBundle))
+
+            let count = 3
+            check("zh-Hans interpolated Update all",
+                  L10n.string("Update all (\(count))", locale: zh, bundle: appBundle) == "全部更新 (3)",
+                  L10n.string("Update all (\(count))", locale: zh, bundle: appBundle))
+
+            let delay = "5s"
+            check("zh-Hans reordered positional specifiers",
+                  L10n.string("Attempt \(1) of \(3) in \(delay)", locale: zh, bundle: appBundle) == "将在 5s 后进行第 1/3 次重试",
+                  L10n.string("Attempt \(1) of \(3) in \(delay)", locale: zh, bundle: appBundle))
+
+            check("en reordered positional specifiers",
+                  L10n.string("Attempt \(1) of \(3) in \(delay)", locale: en, bundle: appBundle) == "Attempt 1 of 3 in 5s",
+                  L10n.string("Attempt \(1) of \(3) in \(delay)", locale: en, bundle: appBundle))
+
+            check("live toggle en -> zh-Hans -> en against compiled bundle",
+                  L10n.string("Settings", locale: en, bundle: appBundle) == "Settings"
+                    && L10n.string("Settings", locale: zh, bundle: appBundle) == "设置"
+                    && L10n.string("Settings", locale: en, bundle: appBundle) == "Settings")
+
+            let zhCompact = L10n.string(
+                String.LocalizationValue(PaletteCommand.compactContext.englishTitle),
+                locale: zh,
+                bundle: appBundle
+            )
+            check("PaletteCommand Chinese lookup matches 压缩上下文 and bilingual search",
+                  zhCompact == "压缩上下文" && zhCompact.contains("压缩")
+                    && PaletteCommand.compactContext.matches(query: "compact"),
+                  zhCompact)
+        }
+    } else {
+        print("  skip --bundle not provided (pass --bundle /path/to/Pie.app to verify compiled catalog)")
+    }
 
     print("\n== Concurrent reads and writes under Swift 6 ==")
     let iterations = 400

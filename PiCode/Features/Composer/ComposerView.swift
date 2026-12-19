@@ -94,7 +94,7 @@ struct ComposerView: View {
             }
 
             if let attachmentError {
-                BannerView(level: .warning, title: "Attachment not added", message: attachmentError, onDismiss: { self.attachmentError = nil })
+                BannerView(level: .warning, title: "Attachment not added", verbatimMessage: attachmentError, onDismiss: { self.attachmentError = nil })
             }
 
             VStack(spacing: 0) {

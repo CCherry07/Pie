@@ -23,9 +23,11 @@ struct PackagesView: View {
     @State private var isInstallingCustom = false
 
     private var backdrop: Color { AppTheme.background }
+    @Environment(\.locale) private var locale
 
     var body: some View {
-        VStack(spacing: 0) {
+        let _ = locale
+        return VStack(spacing: 0) {
             header
             content
         }
@@ -280,13 +282,13 @@ struct PackagesView: View {
     @ViewBuilder
     private var statusArea: some View {
         if let status = model.statusMessage {
-            Label(status, huge: "checkmark-circle-01")
+            Label(verbatim: status, huge: "checkmark-circle-01")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         if let error = model.lastError {
-            Label(error, huge: "alert-01")
+            Label(verbatim: error, huge: "alert-01")
                 .font(.caption)
                 .foregroundStyle(.orange)
                 .textSelection(.enabled)
@@ -396,7 +398,7 @@ private struct GalleryPackageCard: View {
 
             HStack(spacing: 12) {
                 if let publisher = package.publisher {
-                    Label(publisher, huge: "user")
+                    Label(verbatim: publisher, huge: "user")
                 }
                 if let downloads = package.monthlyDownloads {
                     Label("\(Format.tokens(downloads))/mo", huge: "arrow-down-01")
@@ -509,7 +511,7 @@ private struct InstallPackageSheet: View {
             securityNote
 
             if let error = model.lastError {
-                Label(error, huge: "alert-01")
+                Label(verbatim: error, huge: "alert-01")
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .textSelection(.enabled)

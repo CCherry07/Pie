@@ -19,13 +19,13 @@ struct LocalHarnessAccountSettingsView: View {
             HStack {
                 SettingsLabel(
                     "Subscription & local account",
-                    detail: status?.detail ?? L10n.string("Checking the account owned by \(descriptor.displayName)…")
+                    verbatimDetail: status?.detail ?? L10n.string("Checking the account owned by \(descriptor.displayName)…")
                 )
                 .textSelection(.enabled)
                 Spacer(minLength: 12)
                 if isLoading { ProgressView().controlSize(.mini) }
                 if let status {
-                    Label(status.title, huge: statusIcon(status.kind))
+                    Label(verbatim: status.title, huge: statusIcon(status.kind))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(statusColor(status.kind))
                 }

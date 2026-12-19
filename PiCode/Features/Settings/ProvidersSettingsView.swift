@@ -156,12 +156,12 @@ struct ProvidersSettingsView: View {
         if model.statusMessage != nil || model.lastError != nil {
           VStack(alignment: .leading, spacing: 6) {
             if let status = model.statusMessage {
-                Label(status, huge: "checkmark-circle-01")
+                Label(verbatim: status, huge: "checkmark-circle-01")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             if let error = model.lastError {
-                Label(error, huge: "alert-01")
+                Label(verbatim: error, huge: "alert-01")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }

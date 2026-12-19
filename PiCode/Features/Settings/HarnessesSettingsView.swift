@@ -32,7 +32,7 @@ struct HarnessesSettingsView: View {
                 .padding(.bottom, -14)
 
             ForEach(installedDescriptors) { descriptor in
-                SettingsSection(descriptor.displayName) {
+                SettingsSection(verbatim: descriptor.displayName) {
                     row(descriptor)
                 }
             }
@@ -69,7 +69,7 @@ struct HarnessesSettingsView: View {
         let isDefault = state.preferences.defaultHarnessID == descriptor.id
         let note = descriptor.localizedSupportNote.flatMap { descriptor.isBuiltIn ? nil : $0 }
 
-        SettingsRow(descriptor.displayName, detail: [descriptor.localizedTagline, note].compactMap { $0 }.joined(separator: "\n")) {
+        SettingsRow(verbatim: descriptor.displayName, verbatimDetail: [descriptor.localizedTagline, note].compactMap { $0 }.joined(separator: "\n")) {
             HStack(spacing: 6) {
                 if descriptor.isBuiltIn { badge("Built-in") }
                 if isDefault && descriptor.hasAdapter { badge("Default") }
@@ -79,7 +79,7 @@ struct HarnessesSettingsView: View {
         }
 
         if let installation {
-            SettingsRow("Version", detail: installation.displayPath) {
+            SettingsRow("Version", verbatimDetail: installation.displayPath) {
                 HStack(spacing: 10) {
                     updateStatus(for: descriptor.id)
                     Text(installation.version).foregroundStyle(.secondary)

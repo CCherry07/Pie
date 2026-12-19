@@ -10,9 +10,11 @@ import SwiftUI
 
 struct SettingsView: View {
     @Bindable var state: AppState
+    @Environment(\.locale) private var locale
 
     var body: some View {
-        HStack(spacing: 0) {
+        let _ = locale
+        return HStack(spacing: 0) {
             menu
             Rectangle().fill(AppTheme.cardStroke).frame(width: 1)
             content
@@ -256,7 +258,7 @@ struct GeneralSettings: View {
                 }
                 SettingsRow(
                     "Project folder",
-                    detail: state.selectedProjectPath?.abbreviatingHomeDirectory ?? L10n.string("No project is selected.")
+                    verbatimDetail: state.selectedProjectPath?.abbreviatingHomeDirectory ?? L10n.string("No project is selected.")
                 ) {
                     HStack(spacing: 8) {
                         if let path = state.selectedProjectPath {
@@ -410,9 +412,9 @@ struct PiSettingsTab: View {
                     SettingsRow("Version") {
                         Text(installation.version).foregroundStyle(.secondary)
                     }
-                    SettingsRow("Path", detail: installation.displayPath)
+                    SettingsRow("Path", verbatimDetail: installation.displayPath)
                 } else {
-                    SettingsRow("Not found", detail: state.discoveryDetail ?? L10n.string("No harness was found yet.")) {
+                    SettingsRow("Not found", verbatimDetail: state.discoveryDetail ?? L10n.string("No harness was found yet.")) {
                         Button("Search Again") { Task { await state.retryDiscovery() } }
                             .buttonStyle(.settingsPill)
                     }
@@ -445,7 +447,7 @@ struct PiSettingsTab: View {
 
             SettingsSection("Pi configuration") {
                 ForEach(configFiles, id: \.path) { file in
-                    SettingsRow(file.lastPathComponent, detail: file.path.abbreviatingHomeDirectory) {
+                    SettingsRow(verbatim: file.lastPathComponent, verbatimDetail: file.path.abbreviatingHomeDirectory) {
                         if FileManager.default.fileExists(atPath: file.path) {
                             Button("Reveal") { WorkspaceLauncher.reveal(file.path) }
                                 .buttonStyle(.settingsPill)

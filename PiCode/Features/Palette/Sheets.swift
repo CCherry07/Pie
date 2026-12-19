@@ -180,7 +180,7 @@ struct DeleteSessionSheet: View {
     var body: some View {
         SheetScaffold(
             title: "Delete Session?",
-            message: message,
+            verbatimMessage: message,
             primaryTitle: "Delete",
             primaryRole: .destructive,
             isPrimaryDisabled: session.filePath == nil,
@@ -408,9 +408,9 @@ struct SheetScaffold<Content: View>: View {
         self.content = content
     }
 
-    init<M: StringProtocol>(
+    init(
         title: LocalizedStringKey,
-        message: M,
+        verbatimMessage message: String,
         primaryTitle: LocalizedStringKey,
         primaryRole: ButtonRole? = nil,
         isPrimaryDisabled: Bool = false,
@@ -419,7 +419,7 @@ struct SheetScaffold<Content: View>: View {
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = .localized(title)
-        self.message = .verbatim(String(message))
+        self.message = .verbatim(message)
         self.primaryTitle = .localized(primaryTitle)
         self.primaryRole = primaryRole
         self.isPrimaryDisabled = isPrimaryDisabled

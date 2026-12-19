@@ -90,7 +90,7 @@ struct FilesPane: View {
                 header(path: selection, preview: preview)
                 Divider()
                 if let error = preview.error {
-                    BannerView(level: .error, title: "Cannot preview this file", message: error, onDismiss: nil)
+                    BannerView(level: .error, title: "Cannot preview this file", verbatimMessage: error, onDismiss: nil)
                         .padding(10)
                     Spacer(minLength: 0)
                 } else {
@@ -112,7 +112,7 @@ struct FilesPane: View {
                 Text((path as NSString).lastPathComponent)
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
-                StatusPill(text: preview.language.label, tint: .secondary)
+                StatusPill(verbatim: preview.language.label, tint: .secondary)
                 if preview.truncated {
                     StatusPill(text: "preview truncated", tint: .orange)
                 }
@@ -861,7 +861,7 @@ struct ContextPane: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(controller.extensionStatuses.keys.sorted(), id: \.self) { key in
-                KeyValueRow(key: key, value: controller.extensionStatuses[key] ?? "")
+                KeyValueRow(verbatimKey: key, value: controller.extensionStatuses[key] ?? "")
             }
             ForEach(WidgetPlacement.allCases, id: \.self) { placement in
                 let widgets = controller.extensionWidgets[placement] ?? [:]
@@ -870,7 +870,7 @@ struct ContextPane: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     ForEach(widgets.keys.sorted(), id: \.self) { key in
-                        KeyValueRow(key: key, value: (widgets[key] ?? []).joined(separator: " · "))
+                        KeyValueRow(verbatimKey: key, value: (widgets[key] ?? []).joined(separator: " · "))
                     }
                 }
             }
@@ -905,8 +905,8 @@ struct KeyValueRow: View {
         self.isMonospaced = isMonospaced
     }
 
-    init<S: StringProtocol>(key: S, value: String, isMonospaced: Bool = false) {
-        self.key = .verbatim(String(key))
+    init(verbatimKey key: String, value: String, isMonospaced: Bool = false) {
+        self.key = .verbatim(key)
         self.value = value
         self.isMonospaced = isMonospaced
     }
@@ -953,7 +953,7 @@ struct ContextUsageBar: View {
     private var label: String {
         var parts: [String] = []
         if let tokens = usage.tokens { parts.append(Format.tokens(tokens)) }
-        if let window = usage.contextWindow { parts.append("of " + Format.tokens(window)) }
+        if let window = usage.contextWindow { parts.append(L10n.string("of \(Format.tokens(window))")) }
         if let percent = usage.percent { parts.append("(\(Int(percent.rounded()))%)") }
         return parts.joined(separator: " ")
     }

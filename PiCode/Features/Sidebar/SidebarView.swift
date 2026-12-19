@@ -243,9 +243,11 @@ struct SidebarView: View {
     /// Whether each group is folded to just its heading. Remembered across launches.
     @AppStorage("sidebar.pinnedCollapsed") private var isPinnedCollapsed = false
     @AppStorage("sidebar.projectsCollapsed") private var isProjectsCollapsed = false
+    @Environment(\.locale) private var locale
 
     var body: some View {
-        VStack(spacing: 0) {
+        let _ = locale
+        return VStack(spacing: 0) {
             SidebarHeader(state: state, onOpenPalette: onOpenPalette)
             if state.phase.isReady {
                 list

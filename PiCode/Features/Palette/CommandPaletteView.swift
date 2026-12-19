@@ -17,11 +17,13 @@ struct CommandPaletteView: View {
     var onRun: (PaletteCommand) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @FocusState private var isFieldFocused: Bool
     @State private var selectedIndex = 0
 
     var body: some View {
-        VStack(spacing: 0) {
+        let _ = locale
+        return VStack(spacing: 0) {
             searchField
             Divider()
             results
