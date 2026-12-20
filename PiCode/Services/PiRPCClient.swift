@@ -50,7 +50,6 @@ final class PiRPCClient: AgentRuntime, @unchecked Sendable {
     private var timeouts: [String: DispatchWorkItem] = [:]
     private var isStopped = false
     private var requestCounter = 0
-    private let frameDecoder = RPCFrameDecoder()
 
     /// Raw RPC records, for the diagnostics log. Never enabled by default.
     var recordsPayloads = false
@@ -173,18 +172,9 @@ final class PiRPCClient: AgentRuntime, @unchecked Sendable {
     }
 
     private func handleRecord(_ data: Data) {
-        guard let physicalFrame = try? JSONCoding.decode(data) else {
+        guard let json = try? JSONCoding.decode(data) else {
             let preview = String(data: data.prefix(200), encoding: .utf8) ?? "<binary>"
             onProtocolError?("Could not decode an RPC record: \(preview)")
-            return
-        }
-
-        let json: JSONValue
-        do {
-            guard let logicalFrame = try frameDecoder.push(physicalFrame) else { return }
-            json = logicalFrame
-        } catch {
-            onProtocolError?(error.localizedDescription)
             return
         }
 

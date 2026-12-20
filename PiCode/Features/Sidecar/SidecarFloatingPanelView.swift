@@ -13,6 +13,7 @@ import SwiftUI
 
 struct SidecarFloatingPanelView: View {
     @Bindable var state: AppState
+    var host: SidecarOverlayHost = .mainPane
 
     private static let minWidth: CGFloat = 360
     private static let maxWidth: CGFloat = 640
@@ -29,6 +30,52 @@ struct SidecarFloatingPanelView: View {
     @State private var resizeStartSize: CGSize?
     @State private var isLeadingEdgeHovered = false
     @State private var isTopEdgeHovered = false
+
+    private var presentation: SidecarPresentation {
+        state.sidecarOverlayPresentation(for: host)
+    }
+
+    private var hostPanelSize: CGSize {
+        switch host {
+        case .mainPane: return state.sidecarPanelSize
+        case .inspectorTab: return state.inspectorSidecarPanelSize
+        }
+    }
+
+    private func setHostPanelSize(_ size: CGSize) {
+        switch host {
+        case .mainPane: state.sidecarPanelSize = size
+        case .inspectorTab: state.inspectorSidecarPanelSize = size
+        }
+    }
+
+    private var hostPanelOffset: CGSize {
+        switch host {
+        case .mainPane: return state.sidecarPanelOffset
+        case .inspectorTab: return state.inspectorSidecarPanelOffset
+        }
+    }
+
+    private func setHostPanelOffset(_ offset: CGSize) {
+        switch host {
+        case .mainPane: state.sidecarPanelOffset = offset
+        case .inspectorTab: state.inspectorSidecarPanelOffset = offset
+        }
+    }
+
+    private var hostPillOffset: CGSize {
+        switch host {
+        case .mainPane: return state.sidecarPillOffset
+        case .inspectorTab: return state.inspectorSidecarPillOffset
+        }
+    }
+
+    private func setHostPillOffset(_ offset: CGSize) {
+        switch host {
+        case .mainPane: state.sidecarPillOffset = offset
+        case .inspectorTab: state.inspectorSidecarPillOffset = offset
+        }
+    }
 
     /// Pure clamping helper shared by both the expanded floating panel and the
     /// minimized capsule so neither can be dragged outside the main window.
@@ -72,18 +119,22 @@ struct SidecarFloatingPanelView: View {
             let containerSize = geometry.size
             let clampedPanelSize = resolvedSize(in: containerSize)
             let clampedPanelOffset = Self.clampedOffset(
-                baseOffset: state.sidecarPanelOffset,
+                baseOffset: hostPanelOffset,
                 extraTranslation: liveDragTranslation,
                 itemSize: clampedPanelSize,
                 in: containerSize,
                 edgeInset: Self.edgeInset
             )
             let clampedPillOffset = Self.clampedOffset(
-                baseOffset: state.sidecarPillOffset,
+                baseOffset: hostPillOffset,
                 extraTranslation: livePillDragTranslation,
                 itemSize: measuredPillSize,
                 in: containerSize,
                 edgeInset: Self.edgeInset
+            )
+            let availablePillMaxWidth = min(
+                Self.maxPillWidth,
+                max(160, containerSize.width - Self.edgeInset * 2)
             )
 
             // Position via real layout margins (trailing/bottom padding >= edgeInset)
@@ -94,27 +145,29 @@ struct SidecarFloatingPanelView: View {
                     .allowsHitTesting(false)
 
                 PiGlassMorphContainer(spacing: 0) {
-                    if state.sidecarPresentation == .dockedFloating {
+                    if presentation == .dockedFloating {
                         panelChrome(size: clampedPanelSize, containerSize: containerSize)
                             .frame(width: clampedPanelSize.width, height: clampedPanelSize.height)
                             .piGlassMorphID("sidecar-shell", in: morphNamespace)
                             .padding(.trailing, Self.edgeInset - clampedPanelOffset.width)
                             .padding(.bottom, Self.edgeInset - clampedPanelOffset.height)
                             .transition(.scale(scale: 0.92, anchor: .bottomTrailing).combined(with: .opacity))
-                    } else if state.sidecarPresentation == .minimizedPill {
+                    } else if presentation == .minimizedPill {
                         SidecarMinimizedPillView(
                             state: state,
+                            host: host,
+                            maxWidth: availablePillMaxWidth,
                             onDragChanged: { translation in
                                 livePillDragTranslation = translation
                             },
                             onDragEnded: { translation in
-                                state.sidecarPillOffset = Self.clampedOffset(
-                                    baseOffset: state.sidecarPillOffset,
+                                setHostPillOffset(Self.clampedOffset(
+                                    baseOffset: hostPillOffset,
                                     extraTranslation: translation,
                                     itemSize: measuredPillSize,
                                     in: containerSize,
                                     edgeInset: Self.edgeInset
-                                )
+                                ))
                                 livePillDragTranslation = .zero
                             },
                             onRestingSizeChanged: { newSize in
@@ -138,18 +191,19 @@ struct SidecarFloatingPanelView: View {
         return SidecarChatView(
             state: state,
             mode: .dockedFloating,
+            overlayHost: host,
             onHeaderDragChanged: { translation in
                 liveDragTranslation = translation
             },
             onHeaderDragEnded: { translation in
                 let committed = Self.clampedOffset(
-                    baseOffset: state.sidecarPanelOffset,
+                    baseOffset: hostPanelOffset,
                     extraTranslation: translation,
                     itemSize: size,
                     in: containerSize,
                     edgeInset: Self.edgeInset
                 )
-                state.sidecarPanelOffset = committed
+                setHostPanelOffset(committed)
                 liveDragTranslation = .zero
             }
         )
@@ -184,9 +238,11 @@ struct SidecarFloatingPanelView: View {
                         .onChanged { value in
                             let base = resizeStartSize ?? size
                             if resizeStartSize == nil { resizeStartSize = base }
-                            let maxW = max(Self.minWidth, min(Self.maxWidth, containerSize.width - Self.edgeInset * 2))
+                            let bounds = sizeBounds(in: containerSize)
                             let proposed = base.width - value.translation.width
-                            state.sidecarPanelSize.width = min(max(proposed, Self.minWidth), maxW)
+                            var updated = hostPanelSize
+                            updated.width = min(max(proposed, bounds.minW), bounds.maxW)
+                            setHostPanelSize(updated)
                         }
                         .onEnded { _ in
                             resizeStartSize = nil
@@ -215,9 +271,11 @@ struct SidecarFloatingPanelView: View {
                         .onChanged { value in
                             let base = resizeStartSize ?? size
                             if resizeStartSize == nil { resizeStartSize = base }
-                            let maxH = max(Self.minHeight, containerSize.height - Self.edgeInset * 2 - 20)
+                            let bounds = sizeBounds(in: containerSize)
                             let proposed = base.height - value.translation.height
-                            state.sidecarPanelSize.height = min(max(proposed, Self.minHeight), maxH)
+                            var updated = hostPanelSize
+                            updated.height = min(max(proposed, bounds.minH), bounds.maxH)
+                            setHostPanelSize(updated)
                         }
                         .onEnded { _ in
                             resizeStartSize = nil
@@ -234,11 +292,10 @@ struct SidecarFloatingPanelView: View {
                         .onChanged { value in
                             let base = resizeStartSize ?? size
                             if resizeStartSize == nil { resizeStartSize = base }
-                            let maxW = max(Self.minWidth, min(Self.maxWidth, containerSize.width - Self.edgeInset * 2))
-                            let maxH = max(Self.minHeight, containerSize.height - Self.edgeInset * 2 - 20)
-                            let nextW = min(max(base.width - value.translation.width, Self.minWidth), maxW)
-                            let nextH = min(max(base.height - value.translation.height, Self.minHeight), maxH)
-                            state.sidecarPanelSize = CGSize(width: nextW, height: nextH)
+                            let bounds = sizeBounds(in: containerSize)
+                            let nextW = min(max(base.width - value.translation.width, bounds.minW), bounds.maxW)
+                            let nextH = min(max(base.height - value.translation.height, bounds.minH), bounds.maxH)
+                            setHostPanelSize(CGSize(width: nextW, height: nextH))
                         }
                         .onEnded { _ in
                             resizeStartSize = nil
@@ -247,12 +304,22 @@ struct SidecarFloatingPanelView: View {
         }
     }
 
+    private func sizeBounds(in container: CGSize) -> (minW: CGFloat, maxW: CGFloat, minH: CGFloat, maxH: CGFloat) {
+        let availableW = max(240, container.width - Self.edgeInset * 2)
+        let availableH = max(240, container.height - Self.edgeInset * 2 - 20)
+        let minW = min(Self.minWidth, availableW)
+        let maxW = max(minW, min(Self.maxWidth, availableW))
+        let minH = min(Self.minHeight, availableH)
+        let maxH = max(minH, availableH)
+        return (minW, maxW, minH, maxH)
+    }
+
     private func resolvedSize(in container: CGSize) -> CGSize {
-        let maxW = max(Self.minWidth, min(Self.maxWidth, container.width - Self.edgeInset * 2))
-        let maxH = max(Self.minHeight, container.height - Self.edgeInset * 2 - 20)
+        let bounds = sizeBounds(in: container)
+        let preferred = hostPanelSize
         return CGSize(
-            width: min(max(state.sidecarPanelSize.width, Self.minWidth), maxW),
-            height: min(max(state.sidecarPanelSize.height, Self.minHeight), maxH)
+            width: min(max(preferred.width, bounds.minW), bounds.maxW),
+            height: min(max(preferred.height, bounds.minH), bounds.maxH)
         )
     }
 }
@@ -261,6 +328,8 @@ struct SidecarFloatingPanelView: View {
 
 private struct SidecarMinimizedPillView: View {
     @Bindable var state: AppState
+    var host: SidecarOverlayHost
+    var maxWidth: CGFloat
     var onDragChanged: (CGSize) -> Void
     var onDragEnded: (CGSize) -> Void
     var onRestingSizeChanged: (CGSize) -> Void
@@ -268,12 +337,16 @@ private struct SidecarMinimizedPillView: View {
     @State private var isHovered = false
     @State private var isDragging = false
 
+    private var threadID: UUID? {
+        state.sidecarOverlayThreadID(for: host)
+    }
+
     private var snapshot: SidecarPillSnapshot {
-        state.activeSidecarPillSnapshot
+        state.sidecarPillSnapshot(for: host)
     }
 
     var body: some View {
-        MaxWidthHuggingLayout(maxWidth: SidecarFloatingPanelView.maxPillWidth) {
+        MaxWidthHuggingLayout(maxWidth: maxWidth) {
             HStack(spacing: 6) {
                 // Main clickable & draggable body — expands cleanly on click, moves freely on drag.
                 HStack(spacing: 7) {
@@ -315,7 +388,7 @@ private struct SidecarMinimizedPillView: View {
                                 onDragEnded(value.translation)
                                 isDragging = false
                             } else {
-                                state.openSidecar(focusComposer: true)
+                                state.expandSidecarOverlay(in: host, focusComposer: true)
                             }
                         }
                 )
@@ -333,7 +406,7 @@ private struct SidecarMinimizedPillView: View {
                                 help: "Stop Sidecar",
                                 accessibilityLabel: "Stop Sidecar"
                             ) {
-                                Task { await state.interruptActiveSidecar() }
+                                Task { await state.interruptActiveSidecar(threadID: threadID) }
                             }
                         } else if snapshot.canSendConclusionToMain {
                             DiffCircularIconButton(
@@ -344,23 +417,64 @@ private struct SidecarMinimizedPillView: View {
                                 help: "Send latest reply to main composer",
                                 accessibilityLabel: "Send latest reply to main composer"
                             ) {
-                                state.sendSidecarConclusionToMain()
+                                state.sendSidecarConclusionToMain(from: threadID)
                             }
                         }
 
-                        if state.lastExpandedSidecarPresentation == .inspectorTab {
-                            Button {
-                                state.dockSidecar()
-                            } label: {
-                                Image(systemName: "rectangle.inset.bottomright.filled")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 22, height: 22)
-                                    .contentShape(Circle())
+                        if host.inspectorTabID != nil {
+                            DiffCircularIconButton(
+                                iconName: "sidebar-right",
+                                iconSize: 11.5,
+                                diameter: 22,
+                                help: "Dock in right tab"
+                            ) {
+                                state.dockSidecarInInspector(threadID: threadID)
                             }
-                            .buttonStyle(.plain)
-                            .help("Float as panel")
-                            .accessibilityLabel("Float as panel")
+
+                            DiffCircularIconButton(
+                                iconName: "arrow-up-right-01",
+                                iconSize: 11.5,
+                                diameter: 22,
+                                help: "Pop out Sidecar window"
+                            ) {
+                                state.popOutSidecar(threadID: threadID)
+                            }
+                        } else if state.lastExpandedSidecarPresentation == .inspectorTab {
+                            DiffCircularIconButton(
+                                systemImage: "rectangle.inset.bottomright.filled",
+                                iconSize: 11,
+                                diameter: 22,
+                                help: "Float as panel"
+                            ) {
+                                state.dockSidecar(threadID: threadID)
+                            }
+
+                            DiffCircularIconButton(
+                                iconName: "arrow-up-right-01",
+                                iconSize: 11.5,
+                                diameter: 22,
+                                help: "Pop out Sidecar window"
+                            ) {
+                                state.popOutSidecar(threadID: threadID)
+                            }
+                        } else if state.lastExpandedSidecarPresentation == .poppedOutWindow {
+                            DiffCircularIconButton(
+                                systemImage: "rectangle.inset.bottomright.filled",
+                                iconSize: 11,
+                                diameter: 22,
+                                help: "Float as panel"
+                            ) {
+                                state.dockSidecar(threadID: threadID)
+                            }
+
+                            DiffCircularIconButton(
+                                iconName: "sidebar-right",
+                                iconSize: 11.5,
+                                diameter: 22,
+                                help: "Dock in right tab"
+                            ) {
+                                state.dockSidecarInInspector(threadID: threadID)
+                            }
                         } else {
                             DiffCircularIconButton(
                                 iconName: "sidebar-right",
@@ -368,17 +482,17 @@ private struct SidecarMinimizedPillView: View {
                                 diameter: 22,
                                 help: "Dock in right tab"
                             ) {
-                                state.dockSidecarInInspector()
+                                state.dockSidecarInInspector(threadID: threadID)
                             }
-                        }
 
-                        DiffCircularIconButton(
-                            iconName: "arrow-up-right-01",
-                            iconSize: 11.5,
-                            diameter: 22,
-                            help: "Pop out Sidecar window"
-                        ) {
-                            state.popOutSidecar()
+                            DiffCircularIconButton(
+                                iconName: "arrow-up-right-01",
+                                iconSize: 11.5,
+                                diameter: 22,
+                                help: "Pop out Sidecar window"
+                            ) {
+                                state.popOutSidecar(threadID: threadID)
+                            }
                         }
 
                         DiffCircularIconButton(
@@ -387,7 +501,7 @@ private struct SidecarMinimizedPillView: View {
                             diameter: 22,
                             help: "Close Sidecar"
                         ) {
-                            state.closeSidecar()
+                            state.closeSidecar(in: host)
                         }
                     }
                     .padding(.trailing, 7)

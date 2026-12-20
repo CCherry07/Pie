@@ -166,10 +166,6 @@ final class ComposerCompletionPanelController {
         let backdrop = Self.backdropKind(
             reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         )
-        let panel = ensurePanel(backdrop: backdrop)
-        panel.appearance = parentWindow.effectiveAppearance
-        attachObserversIfNeeded(to: parentWindow)
-
         let targetWidth = min(Self.preferredWidth, max(180, parentWindow.frame.width))
         let naturalHeight = measureNaturalHeight(
             suggestions: suggestions,
@@ -192,12 +188,17 @@ final class ComposerCompletionPanelController {
             onHover: onHover
         )
 
+        let panel = ensurePanel(backdrop: backdrop, initialContent: content, initialSize: panelSize)
+        panel.appearance = parentWindow.effectiveAppearance
+        attachObserversIfNeeded(to: parentWindow)
+
         if let hostingView {
             hostingView.rootView = content
-            hostingView.frame = NSRect(origin: .zero, size: panelSize)
+            hostingView.layoutSubtreeIfNeeded()
         }
         if let glassView {
             glassView.frame = NSRect(origin: .zero, size: panelSize)
+            glassView.layoutSubtreeIfNeeded()
         }
 
         lastSuggestions = suggestions
@@ -211,6 +212,10 @@ final class ComposerCompletionPanelController {
 
         let targetFrame = Self.position(relativeTo: caretScreenRect, in: parentWindow, panelSize: panelSize)
         panel.setFrame(targetFrame, display: true)
+        if panel.frame.size != targetFrame.size {
+            panel.setContentSize(targetFrame.size)
+            panel.setFrame(targetFrame, display: true)
+        }
 
         if panel.parent !== parentWindow {
             panel.parent?.removeChildWindow(panel)
@@ -290,16 +295,20 @@ final class ComposerCompletionPanelController {
         appliedBackdropKind = nil
     }
 
-    private func ensurePanel(backdrop: BackdropKind) -> NonKeyCompletionPanel {
+    private func ensurePanel(
+        backdrop: BackdropKind,
+        initialContent: ComposerCompletionPanelContent,
+        initialSize: CGSize
+    ) -> NonKeyCompletionPanel {
         let panel: NonKeyCompletionPanel
         if let existing = self.panel {
             panel = existing
         } else {
             let created = NonKeyCompletionPanel(
-                contentRect: .zero,
+                contentRect: NSRect(origin: .zero, size: initialSize),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
-                defer: true
+                defer: false
             )
             created.isFloatingPanel = true
             created.hidesOnDeactivate = true
@@ -316,17 +325,9 @@ final class ComposerCompletionPanelController {
         }
 
         if hostingView == nil || appliedBackdropKind != backdrop {
-            let emptyContent = ComposerCompletionPanelContent(
-                suggestions: [],
-                selectedIndex: 0,
-                width: Self.preferredWidth,
-                height: 1,
-                shouldScroll: false,
-                drawsBackground: backdrop == .solidFallback,
-                onSelect: { _ in },
-                onHover: { _ in }
-            )
-            let hosting = hostingView ?? NSHostingView(rootView: emptyContent)
+            let hosting = hostingView ?? NSHostingView(rootView: initialContent)
+            hosting.rootView = initialContent
+            hosting.frame = NSRect(origin: .zero, size: initialSize)
             hosting.wantsLayer = true
             hosting.layer?.backgroundColor = NSColor.clear.cgColor
 
@@ -334,7 +335,7 @@ final class ComposerCompletionPanelController {
             case .glass:
                 hosting.layer?.cornerRadius = 0
                 hosting.layer?.masksToBounds = false
-                let glass = NSGlassEffectView()
+                let glass = NSGlassEffectView(frame: NSRect(origin: .zero, size: initialSize))
                 glass.style = .regular
                 glass.cornerRadius = Self.cornerRadius
                 glass.effectIsInteractive = true
@@ -350,6 +351,7 @@ final class ComposerCompletionPanelController {
             }
             self.hostingView = hosting
             self.appliedBackdropKind = backdrop
+            panel.layoutIfNeeded()
             panel.invalidateShadow()
         }
         return panel

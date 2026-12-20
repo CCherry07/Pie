@@ -13,6 +13,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case newSession
     case createProject
     case addProject
+    case deleteProject
     case refreshSessions
     case renameSession
     case cloneSession
@@ -50,6 +51,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case pluginsSettings
     case gitSettings
     case providersSettings
+    case usageBudgetSettings
     case packages
     case showPiSetup
     case checkForPiUpdates
@@ -61,6 +63,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .newSession: return "New Session"
         case .createProject: return "New Project…"
         case .addProject: return "Open Project Folder…"
+        case .deleteProject: return "Delete Project…"
         case .refreshSessions: return "Reload Sessions"
         case .renameSession: return "Rename Session…"
         case .cloneSession: return "Clone Current Branch"
@@ -94,6 +97,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .pluginsSettings: return "Plugins & Packages…"
         case .gitSettings: return "Git Settings…"
         case .providersSettings: return "Providers and Credentials…"
+        case .usageBudgetSettings: return "Usage & Budget…"
         case .packages: return "Packages"
         case .showPiSetup: return "Pi Setup Help"
         case .checkForPiUpdates: return "Check Pi Version"
@@ -105,6 +109,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .newSession: return L10n.string("New Session")
         case .createProject: return L10n.string("New Project…")
         case .addProject: return L10n.string("Open Project Folder…")
+        case .deleteProject: return L10n.string("Delete Project…")
         case .refreshSessions: return L10n.string("Reload Sessions")
         case .renameSession: return L10n.string("Rename Session…")
         case .cloneSession: return L10n.string("Clone Current Branch")
@@ -138,6 +143,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .pluginsSettings: return L10n.string("Plugins & Packages…")
         case .gitSettings: return L10n.string("Git Settings…")
         case .providersSettings: return L10n.string("Providers and Credentials…")
+        case .usageBudgetSettings: return L10n.string("Usage & Budget…")
         case .packages: return L10n.string("Packages")
         case .showPiSetup: return L10n.string("Pi Setup Help")
         case .checkForPiUpdates: return L10n.string("Check Pi Version")
@@ -160,6 +166,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .newSession: return "message-add-01"
         case .createProject: return "folder-add"
         case .addProject: return "folder-02"
+        case .deleteProject: return "delete-01"
         case .refreshSessions: return "refresh"
         case .renameSession: return "edit-02"
         case .cloneSession: return "copy-01"
@@ -191,6 +198,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .pluginsSettings: return "puzzle"
         case .gitSettings: return "git-branch"
         case .providersSettings: return "key-01"
+        case .usageBudgetSettings: return "chart-01"
         case .packages: return "package"
         case .showPiSetup: return "message-question"
         case .checkForPiUpdates: return "refresh-circle"
@@ -200,9 +208,9 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     /// Actions that only make sense with a live session.
     var requiresSession: Bool {
         switch self {
-        case .newSession, .createProject, .addProject, .refreshSessions, .toggleInspector, .toggleSidebar,
+        case .newSession, .createProject, .addProject, .deleteProject, .refreshSessions, .toggleInspector, .toggleSidebar,
              .toggleTerminal, .openSettings, .appearanceSettings, .mcpSettings, .skillsSettings,
-             .pluginsSettings, .gitSettings, .providersSettings, .packages, .showPiSetup,
+             .pluginsSettings, .gitSettings, .providersSettings, .usageBudgetSettings, .packages, .showPiSetup,
              .checkForPiUpdates, .revealPiDirectory:
             return false
         default:
@@ -247,7 +255,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
 
     var group: Group {
         switch self {
-        case .newSession, .createProject, .addProject, .refreshSessions, .renameSession, .cloneSession,
+        case .newSession, .createProject, .addProject, .deleteProject, .refreshSessions, .renameSession, .cloneSession,
              .forkLatest, .compactContext, .compactWithInstructions, .exportSession, .deleteSession:
             return .session
         case .focusComposer, .interrupt, .abortRun, .cycleModel, .cycleThinkingLevel:
@@ -258,7 +266,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
              .revealPiDirectory:
             return .share
         case .openSettings, .appearanceSettings, .mcpSettings, .skillsSettings, .pluginsSettings,
-             .gitSettings, .providersSettings, .showPiSetup, .checkForPiUpdates:
+             .gitSettings, .providersSettings, .usageBudgetSettings, .showPiSetup, .checkForPiUpdates:
             return .app
         }
     }

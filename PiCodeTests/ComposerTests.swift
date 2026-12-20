@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Pie
 
@@ -15,6 +16,163 @@ import XCTest
 final class ComposerTests: XCTestCase {
 
     // MARK: - 1. Key arbitration matrix
+
+    func testSlashAndAtTriggerEmitAndPanelSizing() throws {
+        let scrollView = ComposerSTTextView.scrollableTextView()
+        let textView = scrollView.documentView as! ComposerSTTextView
+        textView.allowsUndo = true
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.font = .systemFont(ofSize: ComposerTextView.fontSize)
+
+        var textBinding = ""
+        var emittedContexts: [ComposerCaretContext] = []
+        let representable = ComposerTextView(
+            text: Binding(get: { textBinding }, set: { textBinding = $0 }),
+            placeholder: "Do anything",
+            focusTick: 0,
+            sendKey: .returnKey,
+            suggestionsActive: false,
+            isEnabled: true,
+            onSend: {},
+            onFollowUp: {},
+            onEscape: {},
+            onMoveSuggestion: { _ in },
+            onAcceptSuggestion: {},
+            onCaretContextChange: { emittedContexts.append($0) }
+        )
+        let coordinator = representable.makeCoordinator()
+        coordinator.textView = textView
+        textView.textDelegate = coordinator
+
+        let window = KeyTestWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 480, height: 180),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = scrollView
+        scrollView.frame = NSRect(x: 0, y: 0, width: 480, height: 180)
+        scrollView.layoutSubtreeIfNeeded()
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(textView)
+
+        textView.text = ""
+        textView.textSelection = NSRange(location: 0, length: 0)
+        emittedContexts.removeAll()
+        textView.insertText("/", replacementRange: .notFound)
+        let slashContext = try XCTUnwrap(emittedContexts.last)
+        XCTAssertEqual(slashContext.text, "/")
+        XCTAssertEqual(slashContext.utf16Offset, 1)
+        XCTAssertEqual(
+            ComposerTriggerScanner.activeTrigger(in: slashContext.text, caretUTF16Offset: slashContext.utf16Offset),
+            .command(query: "", replaceRange: NSRange(location: 0, length: 1))
+        )
+        XCTAssertNotEqual(slashContext.caretScreenRect, .zero)
+
+        textView.text = ""
+        textView.textSelection = NSRange(location: 0, length: 0)
+        emittedContexts.removeAll()
+        textView.insertText("@", replacementRange: .notFound)
+        let atContext = try XCTUnwrap(emittedContexts.last)
+        XCTAssertEqual(atContext.text, "@")
+        XCTAssertEqual(atContext.utf16Offset, 1)
+        XCTAssertEqual(
+            ComposerTriggerScanner.activeTrigger(in: atContext.text, caretUTF16Offset: atContext.utf16Offset),
+            .file(query: "", replaceRange: NSRange(location: 0, length: 1))
+        )
+        XCTAssertNotEqual(atContext.caretScreenRect, .zero)
+
+        // Completion panel must have a non-zero frame on first show, resize, and re-show.
+        let panelCtrl = ComposerCompletionPanelController()
+        let singleSuggestion = [
+            ComposerSuggestion(command: PiCommand(json: .object([
+                "name": .string("features"),
+                "description": .string("Choose optional capabilities"),
+                "source": .string("extension"),
+            ])))
+        ]
+        let manySuggestions = (0..<100).map { index in
+            ComposerSuggestion(command: PiCommand(json: .object([
+                "name": .string(index < 15 ? "cmd-\(index)" : "skill:s-\(index)"),
+                "description": .string("Item \(index)"),
+                "source": .string(index < 15 ? "extension" : "skill"),
+            ])))
+        }
+
+        panelCtrl.update(
+            suggestions: singleSuggestion,
+            selectedIndex: 0,
+            caretScreenRect: slashContext.caretScreenRect,
+            parentWindow: window,
+            onSelect: { _ in },
+            onHover: { _ in }
+        )
+        let child = try XCTUnwrap(window.childWindows?.first)
+        XCTAssertTrue(panelCtrl.isVisible)
+        XCTAssertEqual(child.frame.width, ComposerCompletionPanelController.preferredWidth, accuracy: 0.5)
+        XCTAssertGreaterThan(child.frame.height, 20)
+        XCTAssertLessThan(child.frame.height, ComposerCompletionPanelController.maxHeight)
+
+        let singleHeight = child.frame.height
+        panelCtrl.update(
+            suggestions: manySuggestions,
+            selectedIndex: 0,
+            caretScreenRect: slashContext.caretScreenRect,
+            parentWindow: window,
+            onSelect: { _ in },
+            onHover: { _ in }
+        )
+        XCTAssertEqual(child.frame.width, ComposerCompletionPanelController.preferredWidth, accuracy: 0.5)
+        XCTAssertEqual(child.frame.height, ComposerCompletionPanelController.maxHeight, accuracy: 0.5)
+        XCTAssertGreaterThan(child.frame.height, singleHeight)
+
+        panelCtrl.hide()
+        XCTAssertFalse(panelCtrl.isVisible)
+
+        panelCtrl.update(
+            suggestions: singleSuggestion,
+            selectedIndex: 0,
+            caretScreenRect: atContext.caretScreenRect,
+            parentWindow: window,
+            onSelect: { _ in },
+            onHover: { _ in }
+        )
+        let reshownChild = try XCTUnwrap(window.childWindows?.first)
+        XCTAssertEqual(reshownChild.frame.width, ComposerCompletionPanelController.preferredWidth, accuracy: 0.5)
+        XCTAssertEqual(reshownChild.frame.height, singleHeight, accuracy: 0.5)
+        panelCtrl.hide()
+    }
+
+    func testProjectFileTreeSearchEmptyQueryAndRelativeMatching() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("picode-search-root-marker-\(UUID().uuidString)")
+        let nestedDir = tmpDir.appendingPathComponent("Sources/Sub")
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let readme = tmpDir.appendingPathComponent("README.md")
+        let nested = nestedDir.appendingPathComponent("App.swift")
+        try "hello".write(to: readme, atomically: true, encoding: .utf8)
+        try "struct App {}".write(to: nested, atomically: true, encoding: .utf8)
+
+        // Empty query (bare `@`) must return files, with top-level entries first (BFS).
+        let emptyMatches = ProjectFileTree.search(root: tmpDir.path, query: "", limit: 10)
+        XCTAssertEqual(emptyMatches.map(\.name), ["README.md", "App.swift"])
+
+        // Limit is respected.
+        XCTAssertEqual(ProjectFileTree.search(root: tmpDir.path, query: "", limit: 1).map(\.name), ["README.md"])
+
+        // Query matching parent root directory name must NOT match every file.
+        XCTAssertTrue(ProjectFileTree.search(root: tmpDir.path, query: "root-marker", limit: 10).isEmpty)
+
+        // Relative path and filename queries work case-insensitively.
+        XCTAssertEqual(ProjectFileTree.search(root: tmpDir.path, query: "sources/sub", limit: 10).map(\.name), ["App.swift"])
+        XCTAssertEqual(ProjectFileTree.search(root: tmpDir.path, query: "read", limit: 10).map(\.name), ["README.md"])
+        XCTAssertTrue(ProjectFileTree.search(root: "", query: "a", limit: 10).isEmpty)
+    }
 
     func testKeyArbitrationMatrix() {
         let modes: [PreferencesStore.SendKey] = [.returnKey, .commandReturn]
@@ -655,6 +813,39 @@ final class ComposerTests: XCTestCase {
     private final class KeyTestWindow: NSWindow {
         override var canBecomeKey: Bool { true }
         override var isKeyWindow: Bool { true }
+    }
+
+    func testClickingBlankAreaInComposerScrollViewFocusesEditorAtEnd() throws {
+        let (scrollView, textView, window) = makeHostedTextView()
+        XCTAssertTrue(scrollView is ComposerScrollView)
+
+        textView.text = "Hello"
+        textView.textSelection = NSRange(location: 0, length: 0)
+        window.makeFirstResponder(nil)
+        XCTAssertFalse(window.firstResponder === textView)
+
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 420, y: 10),
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1.0
+        ))
+
+        // Clicking empty clipView space below the 1-line document routes through ComposerScrollView.
+        scrollView.contentView.mouseDown(with: event)
+        XCTAssertTrue(window.firstResponder === textView)
+        XCTAssertEqual(textView.selectedRange(), NSRange(location: 5, length: 0))
+
+        // Disabled composer does not steal focus on blank-area click.
+        textView.isEditable = false
+        window.makeFirstResponder(nil)
+        scrollView.mouseDown(with: event)
+        XCTAssertFalse(window.firstResponder === textView)
     }
 
     private func makeHostedTextView() -> (NSScrollView, ComposerSTTextView, NSWindow) {

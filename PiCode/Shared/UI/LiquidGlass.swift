@@ -105,9 +105,10 @@ private struct PiGlassMorphIDModifier<ID: Hashable & Sendable>: ViewModifier {
     var id: ID
     var namespace: Namespace.ID
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.piReduceTransparencyOverride) private var reduceTransparencyOverride
 
     func body(content: Content) -> some View {
-        if reduceTransparency {
+        if reduceTransparency || reduceTransparencyOverride {
             content
         } else {
             content.glassEffectID(id, in: namespace)
@@ -121,9 +122,10 @@ struct PiGlassMorphContainer<Content: View>: View {
     var spacing: CGFloat = 24
     @ViewBuilder var content: () -> Content
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.piReduceTransparencyOverride) private var reduceTransparencyOverride
 
     var body: some View {
-        if reduceTransparency {
+        if reduceTransparency || reduceTransparencyOverride {
             content()
         } else {
             GlassEffectContainer(spacing: spacing) {

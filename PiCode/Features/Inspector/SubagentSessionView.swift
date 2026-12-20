@@ -13,9 +13,6 @@ struct SubagentSessionView: View {
     @Bindable var state: AppState
     let agentID: String
 
-    @State private var isSendToMainHovered = false
-    @State private var isRefreshHovered = false
-
     private var summary: SubagentSessionSummary? {
         state.subagentSummary(for: agentID)
     }
@@ -95,42 +92,24 @@ struct SubagentSessionView: View {
             Spacer(minLength: 4)
 
             if hasReportToSend {
-                Button {
+                DiffCircularIconButton(
+                    iconName: "arrow-left-02",
+                    iconSize: 13,
+                    diameter: 24,
+                    help: "Send subagent findings to main composer"
+                ) {
                     state.sendSubagentReportToMain(from: agentID)
-                } label: {
-                    HugeIcon(name: "arrow-left-02", size: 13)
-                        .foregroundStyle(isSendToMainHovered ? Color.primary : Color.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(
-                            Circle()
-                                .fill(isSendToMainHovered ? AppTheme.sidebarRowHighlight.opacity(0.85) : Color.clear)
-                        )
-                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .onHover { isSendToMainHovered = $0 }
-                .animation(.easeOut(duration: 0.12), value: isSendToMainHovered)
-                .help("Send subagent findings to main composer")
-                .accessibilityLabel("Send subagent findings to main composer")
             }
 
-            Button {
+            DiffCircularIconButton(
+                iconName: "refresh",
+                iconSize: 12.5,
+                diameter: 24,
+                help: "Refresh subagent transcript"
+            ) {
                 state.refreshSubagentSession(agentID)
-            } label: {
-                HugeIcon(name: "refresh", size: 12.5)
-                    .foregroundStyle(isRefreshHovered ? Color.primary : Color.secondary)
-                    .frame(width: 24, height: 24)
-                    .background(
-                        Circle()
-                            .fill(isRefreshHovered ? AppTheme.sidebarRowHighlight.opacity(0.85) : Color.clear)
-                    )
-                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
-            .onHover { isRefreshHovered = $0 }
-            .animation(.easeOut(duration: 0.12), value: isRefreshHovered)
-            .help("Refresh subagent transcript")
-            .accessibilityLabel("Refresh subagent transcript")
         }
         .padding(.horizontal, 12)
         .frame(height: 36)

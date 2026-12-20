@@ -54,13 +54,12 @@ struct ProjectRowMenu: View {
                 Label("Settings…", huge: "settings-02")
             }
 
-            if project.sessions.isEmpty && state.preferences.addedProjectDates[project.path] != nil {
-                Divider()
-                Button {
-                    Task { await state.removeEmptyProjectFromSidebar(project) }
-                } label: {
-                    Label("Remove from Sidebar", huge: "view-off")
-                }
+            Divider()
+
+            Button(role: .destructive) {
+                state.presentDeleteProject(project)
+            } label: {
+                Label("Delete Project…", huge: "delete-01")
             }
         }
     }

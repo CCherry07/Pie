@@ -153,99 +153,6 @@ enum PiProviderService {
         return problems
     }
 
-    /// Providers Pi can currently use, as Pi itself reports them.
-    enum Readiness: Equatable {
-        case ready(authType: String)
-        case unavailable(status: String, reason: String?)
-        case unknown(String)
-
-        var isReady: Bool { if case .ready = self { return true }; return false }
-
-        var summary: String {
-            switch self {
-            case .ready(let authType):
-                return authType == "oauth" ? "Ready · subscription" : "Ready"
-            case .unavailable(_, let reason):
-                // Pi answers with machine codes; say what they mean, because
-                // "invalid_state" is what a *file* problem looks like.
-                switch reason {
-                case "invalid_state":
-                    return "Pi could not load its credential or model configuration"
-                case "credentials_not_configured":
-                    return "No credentials configured"
-                case "provider_not_found":
-                    return "This Pi does not offer that provider"
-                case .some(let other):
-                    return other.replacingOccurrences(of: "_", with: " ")
-                case nil:
-                    return "Not ready"
-                }
-            case .unknown(let status):
-                return status
-            }
-        }
-
-        /// `invalid_state` is a file problem, not a provider problem. PiCode
-        /// shows the offending entries next to this message instead of asking
-        /// the user to guess.
-        var isConfigurationFailure: Bool {
-            if case .unavailable(_, let reason) = self { return reason == "invalid_state" }
-            return false
-        }
-    }
-
-    /// Asks Pi about each provider. `--no-refresh` keeps this a pure query.
-    static func readiness(for providers: [String],
-                          executable: URL,
-                          shellPath: String?,
-                          limit: Int = 8) async -> [String: Readiness] {
-        let unique = Array(Set(providers)).sorted()
-        guard !unique.isEmpty else { return [:] }
-        let environment = PiDiscoveryService.launchEnvironment(executable: executable, shellPath: shellPath)
-        let discovery = PiDiscoveryService()
-        var results: [String: Readiness] = [:]
-        // Pi spawns a Node process per check (~0.1 s each), so a small window
-        // keeps the pane responsive without stampeding the machine.
-        await withTaskGroup(of: (String, Readiness).self) { group in
-            var index = 0
-            func addNext() {
-                guard index < unique.count else { return }
-                let provider = unique[index]
-                index += 1
-                group.addTask {
-                    let result = await discovery.run(
-                        executable: executable,
-                        arguments: ["auth", "check", "--provider", provider, "--json", "--no-refresh"],
-                        directory: URL(fileURLWithPath: NSHomeDirectory()),
-                        environment: environment
-                    )
-                    return (provider, parseReadiness(stdout: result.stdout, exitCode: result.exitCode))
-                }
-            }
-            for _ in 0..<min(limit, unique.count) { addNext() }
-            for await (provider, readiness) in group {
-                results[provider] = readiness
-                addNext()
-            }
-        }
-        return results
-    }
-
-    static func parseReadiness(stdout: String, exitCode: Int32) -> Readiness {
-        let trimmed = stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let line = trimmed.split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix("{") }),
-              let value = try? JSONCoding.decode(Data(line.utf8)),
-              let status = value["status"]?.stringValue
-        else {
-            return .unknown(exitCode == 0 ? "no answer" : "check failed (exit \(exitCode))")
-        }
-        if status == "ready" {
-            return .ready(authType: value["authType"]?.stringValue ?? "credentials")
-        }
-        return .unavailable(status: status, reason: value["reason"]?.stringValue)
-    }
-
     // MARK: Writing credentials
 
     /// Stores an API key the way `/login` does. OAuth entries and unknown fields
@@ -294,33 +201,17 @@ enum PiProviderService {
     }
 
     private static func readObject(at url: URL) throws -> [String: JSONValue] {
-        let data = try Data(contentsOf: url)
-        guard let object = try JSONCoding.decode(data).objectValue else {
-            throw CredentialError.unreadableFile("expected a JSON object")
+        do {
+            return try ProviderConfigurationStore.readObject(at: url)
+        } catch {
+            throw CredentialError.unreadableFile(error.localizedDescription)
         }
-        return object
     }
 
     /// Writes `0600` like Pi does, via a sibling temporary file so an interrupted
     /// write cannot truncate credentials.
     static func write(_ value: JSONValue, to url: URL) throws {
-        let directory = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).picode-\(UUID().uuidString)")
-        let data = Data(JSONScanner.serialize(value, pretty: true).utf8)
-        try data.write(to: temporary, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
-        do {
-            if FileManager.default.fileExists(atPath: url.path) {
-                _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
-            } else {
-                try FileManager.default.moveItem(at: temporary, to: url)
-            }
-        } catch {
-            try? FileManager.default.removeItem(at: temporary)
-            throw error
-        }
+        try ProviderConfigurationStore.write(value, to: url)
     }
 
     static func fingerprint(of key: String) -> String {
@@ -387,14 +278,5 @@ enum PiProviderService {
             }
         }
         return problems
-    }
-
-    /// True when Pi is configured with the community wizard extension, in which
-    /// case PiCode points at it instead of reimplementing model discovery.
-    static func hasCustomProviderWizard(settingsURL: URL = PiPaths.settingsFile) -> Bool {
-        guard let root = try? readObject(at: settingsURL),
-              let packages = root["packages"]?.arrayValue
-        else { return false }
-        return packages.contains { ($0.stringValue ?? "").contains("pi-setup-custom-providers") }
     }
 }

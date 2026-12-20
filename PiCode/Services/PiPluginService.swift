@@ -182,11 +182,11 @@ enum PiPluginService {
         }
         fullArgs += arguments
 
-        let environment = PiDiscoveryService.launchEnvironment(
+        let environment = HarnessDiscoveryService.launchEnvironment(
             executable: installation.executableURL,
             shellPath: installation.shellPath
         )
-        let result = await PiDiscoveryService().run(
+        let result = await HarnessDiscoveryService.runProcess(
             executable: installation.executableURL,
             arguments: fullArgs,
             directory: directory,

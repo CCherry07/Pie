@@ -198,24 +198,13 @@ struct QuickAnnotationOverlayView: View {
         .shadow(color: AppTheme.composerShadow.opacity(0.6), radius: 18, y: 8)
     }
 
-    @ViewBuilder
     private var sourceIcon: some View {
-        if let filePath = snapshot.source.filePath, let projectPath = state.activeController?.projectPath {
-            FileTypeIcon(
-                path: InspectorPathHelper.absolutePath(for: filePath, projectPath: projectPath),
-                size: 14
-            )
-        } else {
-            let iconName: String = switch snapshot.source {
-            case .transcript: "message-01"
-            case .toolOutput: "wrench-01"
-            case .terminal: "terminal"
-            case .browser: "globe"
-            default: "edit-02"
-            }
-            HugeIcon(name: iconName, size: 13)
-                .foregroundStyle(.secondary)
-        }
+        AnnotationSourceIconView(
+            source: snapshot.source,
+            projectPath: state.activeController?.projectPath,
+            fileIconSize: 14,
+            fallbackIconSize: 13
+        )
     }
 
     private var quotePreview: some View {

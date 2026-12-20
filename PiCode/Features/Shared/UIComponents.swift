@@ -393,7 +393,7 @@ struct EmptyStateView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(6)
                     .frame(maxWidth: 380)
             }
             if let actionTitle, let action {
@@ -403,7 +403,7 @@ struct EmptyStateView: View {
             }
         }
         .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
     }
 }
 

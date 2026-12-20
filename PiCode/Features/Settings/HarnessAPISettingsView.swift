@@ -57,13 +57,8 @@ struct HarnessAPISettingsView: View {
     @Bindable var state: AppState
     var descriptor: HarnessDescriptor
 
-    @ViewBuilder
     var body: some View {
-        if descriptor.id == .pi {
-            PiHarnessAPISettingsView()
-        } else {
-            LocalHarnessAccountSettingsView(state: state, descriptor: descriptor)
-        }
+        PiHarnessAPISettingsView()
     }
 }
 

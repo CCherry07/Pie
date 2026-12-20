@@ -146,10 +146,6 @@ final class PiProcess: @unchecked Sendable {
         }
     }
 
-    func writeLine(_ value: JSONValue) throws {
-        write(try JSONCoding.line(value))
-    }
-
     /// Closes stdin, which asks Pi to exit cleanly.
     func closeStdin() {
         stateLock.lock()

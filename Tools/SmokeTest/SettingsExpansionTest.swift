@@ -413,6 +413,81 @@ private func runGitTests() async throws {
     check("local overrides cleared", afterClear?.localUserName == nil && afterClear?.localUserEmail == nil)
 }
 
+@MainActor
+private func runAgentModesTests() throws {
+    print("\n== PiAgentModesService load/save roundtrip ==")
+    let agentDir = try makeTempDir("picode-agent-modes")
+    defer { try? FileManager.default.removeItem(at: agentDir) }
+
+    let defaults = PiAgentModesService.load(agentDirectory: agentDir)
+    check("missing settings.json returns default modes",
+          defaults.steeringMode == "one-at-a-time"
+              && defaults.followUpMode == "one-at-a-time"
+              && defaults.autoCompactionEnabled
+              && defaults.autoRetryEnabled)
+
+    let seed = """
+    {
+      "theme": "dark",
+      "compaction": { "reserveTokens": 4096, "enabled": true },
+      "retry": { "maxRetries": 5, "enabled": true }
+    }
+    """
+    try Data(seed.utf8).write(to: agentDir.appendingPathComponent("settings.json"))
+
+    let updated = PiAgentModesService.Modes(
+        steeringMode: "all",
+        followUpMode: "all",
+        autoCompactionEnabled: false,
+        autoRetryEnabled: false
+    )
+    try PiAgentModesService.save(updated, agentDirectory: agentDir)
+
+    let reloaded = PiAgentModesService.load(agentDirectory: agentDir)
+    check("reloaded modes match saved values", reloaded == updated)
+
+    let rawData = try Data(contentsOf: agentDir.appendingPathComponent("settings.json"))
+    let rawObj = try JSONSerialization.jsonObject(with: rawData) as! [String: Any]
+    check("save preserves unrelated top-level key", (rawObj["theme"] as? String) == "dark")
+    let compactionObj = rawObj["compaction"] as? [String: Any]
+    let retryObj = rawObj["retry"] as? [String: Any]
+    check("save preserves nested compaction.reserveTokens", (compactionObj?["reserveTokens"] as? Int) == 4096)
+    check("save preserves nested retry.maxRetries", (retryObj?["maxRetries"] as? Int) == 5)
+}
+
+@MainActor
+private func runProjectDeletionPolicyTests() throws {
+    print("\n== ProjectDeletionPolicy & hiddenProjects persistence ==")
+    let sandbox = try makeTempDir("picode-projdel-smoke")
+    defer { try? FileManager.default.removeItem(at: sandbox) }
+    let fakeHome = sandbox.appendingPathComponent("home", isDirectory: true)
+    let docs = fakeHome.appendingPathComponent("Documents", isDirectory: true)
+    let repo = docs.appendingPathComponent("demo-repo", isDirectory: true)
+    try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+
+    check("root / is protected from Trash",
+          ProjectDeletionPolicy.trashEligibility(for: "/", homeDirectory: fakeHome.path) == .protectedPath)
+    check("$HOME is protected from Trash",
+          ProjectDeletionPolicy.trashEligibility(for: fakeHome.path, homeDirectory: fakeHome.path) == .protectedPath)
+    check("$HOME/Documents is protected from Trash",
+          ProjectDeletionPolicy.trashEligibility(for: docs.path, homeDirectory: fakeHome.path) == .protectedPath)
+    check("project folder under Documents is allowed",
+          ProjectDeletionPolicy.trashEligibility(for: repo.path, homeDirectory: fakeHome.path) == .allowed)
+
+    let suiteName = "picode-hidden-proj-smoke-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let prefs = PreferencesStore(defaults: defaults)
+    let canonicalRepo = CanonicalPath.of(repo.path)
+    prefs.hiddenProjects.insert(canonicalRepo)
+    prefs.persist()
+    let reloaded = PreferencesStore(defaults: defaults)
+    check("hiddenProjects persists across reload", reloaded.hiddenProjects.contains(canonicalRepo))
+    reloaded.rememberAddedProject(canonicalRepo)
+    check("rememberAddedProject automatically unhides project", !reloaded.hiddenProjects.contains(canonicalRepo))
+}
+
 @main
 @MainActor
 enum SettingsExpansionTestRunner {
@@ -423,6 +498,8 @@ enum SettingsExpansionTestRunner {
             try runSkillsTests()
             runPluginTests()
             try await runGitTests()
+            try runAgentModesTests()
+            try runProjectDeletionPolicyTests()
         } catch {
             print("  FAIL uncaught error: \(error)")
             failures += 1

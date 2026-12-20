@@ -3,7 +3,7 @@
 //  PiCode
 //
 //  Compact sidebar bottom bar hosting app-level destinations:
-//  Packages toggle, app-level More menu, self-updater indicator, and Settings.
+//  Settings and the self-updater indicator.
 //
 
 import SwiftUI
@@ -13,8 +13,6 @@ struct SidebarFooterBar: View {
     var onOpenSettings: () -> Void
 
     @Environment(\.locale) private var locale
-    @State private var isPackagesHovering = false
-    @State private var isMoreHovering = false
     @State private var isSettingsHovering = false
 
     private static let buttonSize: CGFloat = 28
@@ -24,32 +22,16 @@ struct SidebarFooterBar: View {
         let _ = locale
         HStack(spacing: 4) {
             footerButton(
-                systemImage: "package",
-                help: state.isPackagesVisible ? "Back to chat" : "Packages",
-                isSelected: state.isPackagesVisible,
-                isHovering: $isPackagesHovering
-            ) {
-                if state.isPackagesVisible {
-                    state.hidePackages()
-                } else {
-                    state.showPackages()
-                }
-            }
-
-            moreMenu
-
-            Spacer(minLength: 0)
-
-            UpdateButton(updater: state.updater)
-
-            footerButton(
                 systemImage: "settings-02",
                 help: state.isUpdatingAnything ? "Settings — updating…" : "Settings (⌘,)",
-                isSelected: false,
                 isLoading: state.isUpdatingAnything,
                 isHovering: $isSettingsHovering,
                 action: onOpenSettings
             )
+
+            UpdateButton(updater: state.updater)
+
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, SidebarStyle.sidebarMargin)
         .padding(.vertical, 6)
@@ -59,7 +41,6 @@ struct SidebarFooterBar: View {
     private func footerButton(
         systemImage: String,
         help: LocalizedStringKey,
-        isSelected: Bool,
         isLoading: Bool = false,
         isHovering: Binding<Bool>,
         action: @escaping () -> Void
@@ -72,12 +53,11 @@ struct SidebarFooterBar: View {
                     HugeIcon(name: systemImage, size: Self.iconSize)
                 }
             }
-            .foregroundStyle(isSelected || isHovering.wrappedValue ? Color.primary : Color.secondary)
+            .foregroundStyle(isHovering.wrappedValue ? Color.primary : Color.secondary)
             .frame(width: Self.buttonSize, height: Self.buttonSize)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isSelected ? AppTheme.railSelection
-                          : (isHovering.wrappedValue ? AppTheme.sidebarRowHighlight : .clear))
+                    .fill(isHovering.wrappedValue ? AppTheme.sidebarRowHighlight : .clear)
             )
             .contentShape(Rectangle())
         }
@@ -85,36 +65,6 @@ struct SidebarFooterBar: View {
         .onHover { isHovering.wrappedValue = $0 }
         .help(help)
         .accessibilityLabel(help)
-    }
-
-    private var moreMenu: some View {
-        let _ = state.preferences.language
-        return Menu {
-            Button(PaletteCommand.createProject.title) { state.run(.createProject) }
-            Button(PaletteCommand.addProject.title) { state.run(.addProject) }
-            Button(PaletteCommand.refreshSessions.title) { state.run(.refreshSessions) }
-            Divider()
-            Button(PaletteCommand.revealPiDirectory.title) { state.run(.revealPiDirectory) }
-            Button(PaletteCommand.checkForPiUpdates.title) { state.run(.checkForPiUpdates) }
-            Divider()
-            Button("Settings…", action: onOpenSettings)
-        } label: {
-            Text(hugeIconImage("more-horizontal"))
-                .font(.system(size: Self.iconSize, weight: .regular))
-                .foregroundStyle(isMoreHovering ? Color.primary : Color.secondary)
-                .frame(width: Self.buttonSize, height: Self.buttonSize)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(isMoreHovering ? AppTheme.sidebarRowHighlight : .clear)
-                )
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .onHover { isMoreHovering = $0 }
-        .help("More")
-        .accessibilityLabel("More")
     }
 }
 

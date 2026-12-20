@@ -50,7 +50,6 @@ struct GitSettingsView: View {
             }
         }
         .task {
-            syncDefaultsFromStorage()
             await refreshGitEnvironment()
             await refreshRepositoryIdentity()
         }
@@ -199,21 +198,25 @@ struct GitSettingsView: View {
                             }
                         }
 
-                        Button("Browse…") {
-                            chooseGitExecutable()
-                        }
-                        .buttonStyle(.settingsPill)
+                        PiGlassMorphContainer(spacing: 8) {
+                            HStack(spacing: 8) {
+                                Button("Browse…") {
+                                    chooseGitExecutable()
+                                }
+                                .buttonStyle(.settingsPill)
 
-                        if !state.preferences.gitExecutablePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Button("Auto") {
-                                state.preferences.gitExecutablePath = ""
-                                state.preferences.persist()
-                                Task {
-                                    await refreshGitEnvironment()
-                                    await refreshRepositoryIdentity()
+                                if !state.preferences.gitExecutablePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Button("Auto") {
+                                        state.preferences.gitExecutablePath = ""
+                                        state.preferences.persist()
+                                        Task {
+                                            await refreshGitEnvironment()
+                                            await refreshRepositoryIdentity()
+                                        }
+                                    }
+                                    .buttonStyle(.settingsPill)
                                 }
                             }
-                            .buttonStyle(.settingsPill)
                         }
                     }
 
@@ -259,10 +262,12 @@ struct GitSettingsView: View {
                 }
             } else if let identity = repoIdentity {
                 SettingsRow("Repository root", verbatimDetail: identity.root.abbreviatingHomeDirectory) {
-                    HStack(spacing: 8) {
-                        CopyButton(text: identity.root, help: "Copy repository path")
-                        Button("Reveal") { WorkspaceLauncher.reveal(identity.root) }
-                            .buttonStyle(.settingsPill)
+                    PiGlassMorphContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            CopyButton(text: identity.root, help: "Copy repository path")
+                            Button("Reveal") { WorkspaceLauncher.reveal(identity.root) }
+                                .buttonStyle(.settingsPill)
+                        }
                     }
                 }
 
@@ -291,22 +296,6 @@ struct GitSettingsView: View {
     }
 
     // MARK: - Helpers
-
-    private func syncDefaultsFromStorage() {
-        let defaults = UserDefaults.standard
-        if let layout = defaults.string(forKey: "inspectorDiffLayoutMode") {
-            state.preferences.diffLayoutMode = layout
-        }
-        if let ignore = defaults.object(forKey: "inspectorDiffIgnoreWhitespace") as? Bool {
-            state.preferences.diffIgnoreWhitespace = ignore
-        }
-        if let rawHeaders = defaults.object(forKey: "inspectorDiffShowRawHeaders") as? Bool {
-            state.preferences.diffShowRawHeaders = rawHeaders
-        }
-        if let wrap = defaults.object(forKey: "inspectorTextWrap") as? Bool {
-            state.preferences.inspectorTextWrap = wrap
-        }
-    }
 
     private func refreshGitEnvironment() async {
         isCheckingGit = true

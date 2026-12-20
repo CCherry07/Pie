@@ -109,12 +109,6 @@ enum PiMCPService {
         }
     }
 
-    struct KeyValueEntry: Equatable, Identifiable, Sendable {
-        var id = UUID()
-        var key: String
-        var value: String
-    }
-
     struct ServerDraft: Equatable, Sendable {
         var name: String = ""
         var scope: Scope = .global
@@ -752,7 +746,7 @@ enum PiMCPService {
         projectPath: String?,
         installation: PiInstallation,
         pinTrust: Bool
-    ) async throws -> PiDiscoveryService.CommandResult {
+    ) async throws -> HarnessDiscoveryService.CommandResult {
         let directory: URL
         switch scope {
         case .global:
@@ -769,11 +763,11 @@ enum PiMCPService {
         }
         fullArgs += arguments
 
-        let environment = PiDiscoveryService.launchEnvironment(
+        let environment = HarnessDiscoveryService.launchEnvironment(
             executable: installation.executableURL,
             shellPath: installation.shellPath
         )
-        return await PiDiscoveryService().run(
+        return await HarnessDiscoveryService.runProcess(
             executable: installation.executableURL,
             arguments: fullArgs,
             directory: directory,
@@ -781,7 +775,7 @@ enum PiMCPService {
         )
     }
 
-    private static func combinedOutput(_ result: PiDiscoveryService.CommandResult) -> String {
+    private static func combinedOutput(_ result: HarnessDiscoveryService.CommandResult) -> String {
         let raw = result.stderr.isEmpty
             ? result.stdout
             : result.stdout + (result.stdout.isEmpty ? "" : "\n") + result.stderr

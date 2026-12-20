@@ -217,52 +217,23 @@ struct SkillsSettingsView: View {
     // MARK: - Sections
 
     private var reloadNoticeBanner: some View {
-        HStack(spacing: 10) {
-            HugeIcon(name: "information-circle")
-                .foregroundStyle(.secondary)
-            Text("Skill changes apply to new sessions. Restart running sessions to reload the skill catalog.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            Button("Restart Sessions") {
-                state.restartSessionsForConfigurationChange()
-                model.needsSessionReload = false
-            }
-            .buttonStyle(.settingsPill)
+        SettingsReloadBanner(
+            message: "Skill changes apply to new sessions. Restart running sessions to reload the skill catalog."
+        ) {
+            state.restartSessionsForConfigurationChange()
+            model.needsSessionReload = false
         }
-        .padding(12)
-        .background(AppTheme.settingsCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(AppTheme.cardStroke, lineWidth: 1)
-        )
     }
 
     private var untrustedBanner: some View {
-        HStack(spacing: 10) {
-            HugeIcon(name: "shield-01")
-                .foregroundStyle(.orange)
-            Text("\(model.untrustedProjectSkillsCount) project skill(s) are ignored until this project is trusted.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            if let path = state.selectedProjectPath {
-                Button("Trust Project") {
-                    _ = try? ProjectTrustService().setDecision(cwd: path, decision: true)
-                    model.reload(projectPath: path)
-                    model.needsSessionReload = true
-                }
-                .buttonStyle(.settingsPill)
-            }
+        SettingsUntrustedProjectBanner(
+            message: L10n.string("\(model.untrustedProjectSkillsCount) project skill(s) are ignored until this project is trusted."),
+            projectPath: state.selectedProjectPath
+        ) { path in
+            _ = try? ProjectTrustService().setDecision(cwd: path, decision: true)
+            model.reload(projectPath: path)
+            model.needsSessionReload = true
         }
-        .padding(12)
-        .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(.orange.opacity(0.28), lineWidth: 1)
-        )
     }
 
     private var commandsBehaviorSection: some View {
@@ -313,45 +284,57 @@ struct SkillsSettingsView: View {
                                 .stroke(AppTheme.cardStroke, lineWidth: 1)
                         )
 
-                        Button("Refresh") {
-                            model.reload(projectPath: state.selectedProjectPath)
-                        }
-                        .buttonStyle(.settingsPill)
+                        PiGlassMorphContainer(spacing: 8) {
+                            HStack(spacing: 8) {
+                                Button("Refresh") {
+                                    model.reload(projectPath: state.selectedProjectPath)
+                                }
+                                .buttonStyle(.settingsPill)
 
-                        Menu {
-                            Button("Import to Global (~/.pi/agent/skills)…") {
-                                runImportPanel(scope: .user)
-                            }
-                            Button("Import to This Project (.pi/skills)…") {
-                                runImportPanel(scope: .project)
-                            }
-                            .disabled(state.selectedProjectPath == nil)
-                        } label: {
-                            Text("Import…")
-                        }
-                        .menuStyle(.borderlessButton)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(AppTheme.railSelection.opacity(0.7))
-                        )
-                        .font(.system(size: 13, weight: .medium))
+                                Menu {
+                                    Button("Import to Global (~/.pi/agent/skills)…") {
+                                        runImportPanel(scope: .user)
+                                    }
+                                    Button("Import to This Project (.pi/skills)…") {
+                                        runImportPanel(scope: .project)
+                                    }
+                                    .disabled(state.selectedProjectPath == nil)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Text("Import…")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(.primary)
+                                        HugeIcon(name: "arrow-down-01", size: 11)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 6.5)
+                                    .piGlassSurface(
+                                        in: Capsule(),
+                                        interactive: true,
+                                        fallbackFill: AppTheme.railSelection.opacity(0.75),
+                                        fallbackStroke: AppTheme.cardStroke.opacity(0.85)
+                                    )
+                                    .contentShape(Capsule())
+                                }
+                                .menuStyle(.button)
+                                .buttonStyle(.plain)
+                                .menuIndicator(.hidden)
+                                .fixedSize()
 
-                        Button("New Skill…") {
-                            isCreatingSkill = true
+                                Button("New Skill…") {
+                                    isCreatingSkill = true
+                                }
+                                .buttonStyle(.settingsPillProminent)
+                            }
                         }
-                        .buttonStyle(.settingsPillProminent)
                     }
 
-                    Picker("Scope", selection: $model.scopeFilter) {
-                        ForEach(SkillsSettingsModel.ScopeFilter.allCases) { option in
-                            Text(option.label).tag(option)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(maxWidth: 260)
+                    SettingsGlassSegmentedControl(
+                        selection: $model.scopeFilter,
+                        options: SkillsSettingsModel.ScopeFilter.allCases,
+                        label: { $0.label }
+                    )
                 }
             }
 
@@ -426,21 +409,25 @@ struct SkillsSettingsView: View {
 
                     Spacer(minLength: 8)
 
-                    Button("Edit") {
-                        openSkillInEditor(skill.filePath)
-                    }
-                    .buttonStyle(.settingsPill)
+                    PiGlassMorphContainer(spacing: 6) {
+                        HStack(spacing: 8) {
+                            Button("Edit") {
+                                openSkillInEditor(skill.filePath)
+                            }
+                            .buttonStyle(.settingsPill)
 
-                    Button("Reveal") {
-                        WorkspaceLauncher.reveal(skill.filePath)
-                    }
-                    .buttonStyle(.settingsPill)
+                            Button("Reveal") {
+                                WorkspaceLauncher.reveal(skill.filePath)
+                            }
+                            .buttonStyle(.settingsPill)
 
-                    if skill.writable && !skill.isSymlink {
-                        Button("Trash") {
-                            pendingTrash = skill
+                            if skill.writable && !skill.isSymlink {
+                                Button("Trash") {
+                                    pendingTrash = skill
+                                }
+                                .buttonStyle(.settingsPill)
+                            }
                         }
-                        .buttonStyle(.settingsPill)
                     }
                 }
             }

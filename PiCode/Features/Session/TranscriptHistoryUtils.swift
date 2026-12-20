@@ -5,6 +5,10 @@ enum TranscriptHistory {
     /// only the compacted model context. Merge the not-yet-persisted tail into it.
     static func messages(entries: [PiSessionEntry], leafId: String?, context: [PiMessage]) -> [PiMessage] {
         let branch = TranscriptBuilder.activeBranchEntries(entries: entries, leafId: leafId)
+        return messages(activeBranch: branch, context: context)
+    }
+
+    static func messages(activeBranch branch: [PiSessionEntry], context: [PiMessage]) -> [PiMessage] {
         guard !branch.isEmpty else { return context }
         var history = branch.compactMap { entry -> PiMessage? in
             if let message = entry.message { return message }

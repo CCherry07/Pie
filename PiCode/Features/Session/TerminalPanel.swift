@@ -2,19 +2,14 @@
 //  TerminalPanel.swift
 //  PiCode
 //
-//  The resizable dual-mode terminal panel under the conversation:
-//    - `Shell` (default): an interactive login-shell PTY hosted by SwiftTerm
-//      via `TerminalSessionManager`, lazily started per session and kept alive
-//      across panel toggles, mode switches, session switches, controller
-//      pruning, and Pi restarts.
-//    - `Pi bash`: Pi's integrated `bash` tool surface (`TerminalPane`), whose
-//      commands land directly in the conversation transcript.
+//  Shared dual-mode terminal surface (`Shell` PTY + `Pi bash`) and the resizable
+//  bottom `TerminalPanel` hosted beneath the conversation.
 //
 
 import AppKit
 import SwiftUI
 
-/// Active surface inside the bottom `TerminalPanel`.
+/// Active surface inside a dual-mode terminal (`TerminalPanel` or `InspectorTerminalTabView`).
 enum TerminalPanelMode: String, CaseIterable, Identifiable {
     case shell
     case piBash
@@ -22,32 +17,195 @@ enum TerminalPanelMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+// MARK: - Shared Dual-Mode Terminal Building Blocks
+
+/// Shared dev-server URL preview pill (single button for 1 URL, dropdown menu for 2+).
+struct DetectedDevServerPreviewChip: View {
+    var urls: [URL]
+    var onOpen: (URL) -> Void
+
+    var body: some View {
+        if urls.count == 1, let onlyURL = urls.first {
+            Button {
+                onOpen(onlyURL)
+            } label: {
+                chipLabel(LocalDevURLDetector.compactLabel(for: onlyURL))
+            }
+            .buttonStyle(.plain)
+            .help("Preview \(onlyURL.absoluteString) in Browser panel")
+        } else if urls.count > 1, let latest = urls.first {
+            Menu {
+                ForEach(urls, id: \.absoluteString) { url in
+                    Button {
+                        onOpen(url)
+                    } label: {
+                        Label(verbatim: url.absoluteString, huge: "globe")
+                    }
+                }
+            } label: {
+                chipLabel("\(LocalDevURLDetector.compactLabel(for: latest)) +\(urls.count - 1)")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Preview detected local dev servers in Browser panel")
+        }
+    }
+
+    private func chipLabel(_ text: String) -> some View {
+        HStack(spacing: 4) {
+            HugeIcon(name: "globe", size: 11)
+            Text(verbatim: text)
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+        }
+        .foregroundStyle(Color.accentColor)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(Color.accentColor.opacity(0.12), in: Capsule())
+        .overlay(
+            Capsule()
+                .stroke(Color.accentColor.opacity(0.28), lineWidth: 0.5)
+        )
+    }
+}
+
+/// Shared body rendering either the interactive login-shell PTY (with exit banner)
+/// or Pi's integrated `bash` tool history (`TerminalPane`).
+struct DualModeTerminalBody: View {
+    @Bindable var state: AppState
+    var controller: PiSessionController
+    var mode: TerminalPanelMode
+    var sessionKey: String
+    var autoFocusOnMount: Bool
+    var focusToken: Int
+    var triggerOrigin: SidecarTriggerOrigin = .mainSession
+    var showsLoadingSpinnerWhenStarting: Bool = false
+    var usesPillRestartButton: Bool = false
+    var onRestartShell: () -> Void
+    var onToggleTerminal: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    static func activeWorkingDirectory(
+        mode: TerminalPanelMode,
+        ptySession: ManagedPTYSession?,
+        projectPath: String
+    ) -> String {
+        if mode == .shell,
+           let reported = ptySession?.currentDirectory,
+           !reported.isEmpty {
+            return reported
+        }
+        return projectPath
+    }
+
+    static func shellSubtitle(
+        ptySession: ManagedPTYSession?,
+        workingDirectory: String
+    ) -> String {
+        if let title = ptySession?.title.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty {
+            return title
+        }
+        return workingDirectory.abbreviatingHomeDirectory
+    }
+
+    static func isPiBashRunning(in controller: PiSessionController) -> Bool {
+        controller.items.contains { $0.toolName == "bash" && !$0.toolStatus.isTerminal }
+    }
+
+    var body: some View {
+        switch mode {
+        case .shell:
+            if let session = state.terminalSessions.existingSession(for: sessionKey) {
+                VStack(spacing: 0) {
+                    PTYTerminalView(
+                        session: session,
+                        colorScheme: colorScheme,
+                        autoFocusOnMount: autoFocusOnMount,
+                        focusToken: focusToken,
+                        annotationRegistry: state.annotationSurfaces,
+                        triggerOrigin: triggerOrigin,
+                        onSelectionAction: { target, snapshot in
+                            if let target {
+                                Task { await state.sendSelection(snapshot, note: nil, to: target) }
+                            } else {
+                                state.presentQuickAnnotation(for: snapshot)
+                            }
+                        },
+                        onToggleTerminal: onToggleTerminal
+                    )
+                    .id(session.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if session.hasExited {
+                        exitedBanner(session: session)
+                    }
+                }
+            } else if showsLoadingSpinnerWhenStarting {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                AppTheme.background
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+        case .piBash:
+            TerminalPane(controller: controller)
+        }
+    }
+
+    private func exitedBanner(session: ManagedPTYSession) -> some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(AppTheme.cardStroke)
+                .frame(height: 1)
+            HStack(spacing: 8) {
+                HugeIcon(name: "alert-01", size: 12)
+                    .foregroundStyle(session.exitCode == 0 ? Color.secondary : Color.orange)
+                if let code = session.exitCode {
+                    Text("Shell exited (code \(Int(code)))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Shell exited")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                if usesPillRestartButton {
+                    Button("Restart", action: onRestartShell)
+                        .buttonStyle(.settingsPill)
+                } else {
+                    Button("Restart", action: onRestartShell)
+                        .buttonStyle(.borderless)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(AppTheme.elevated)
+        }
+    }
+}
+
+// MARK: - Bottom Resizable Terminal Panel
+
 /// The resizable terminal panel under the conversation.
 struct TerminalPanel: View {
     @Bindable var state: AppState
     var controller: PiSessionController
 
-    /// Clamped so the panel can never swallow the conversation. The floor keeps
-    /// a usable terminal or bash input visible; the ceiling leaves the
-    /// transcript enough room to read at the window's minimum height.
     private static let minHeight: CGFloat = 120
     private static let maxHeight: CGFloat = 420
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
 
-    /// Set while a drag is in flight so the resize is measured from where the
-    /// drag began, not from the height the previous `onChanged` already wrote.
     @State private var heightAtDragStart: CGFloat?
-    /// Tracked so the resize cursor is pushed and popped once per entry and exit
-    /// rather than on every hover event.
     @State private var isHoveringHandle = false
-    /// Incremented when the user explicitly enters `Shell` mode or restarts the
-    /// shell so `PTYTerminalView` focuses the terminal without hijacking focus
-    /// during unrelated session switches.
     @State private var ptyFocusToken = 0
-    /// Focus the PTY automatically on initial panel open, explicit mode switch
-    /// to `Shell`, or Restart — not on background session switches in the sidebar.
     @State private var shouldAutoFocusPTY = true
 
     private var sessionKey: String {
@@ -60,29 +218,19 @@ struct TerminalPanel: View {
         state.terminalSessions.existingSession(for: sessionKey)
     }
 
-    private var shellActivationKey: String {
-        "\(state.terminalPanelMode.rawValue)::\(sessionKey)"
-    }
-
-    private var isPiBashRunning: Bool {
-        controller.items.contains { $0.toolName == "bash" && !$0.toolStatus.isTerminal }
-    }
-
     private var activeWorkingDirectory: String {
-        if state.terminalPanelMode == .shell,
-           let reported = activePTYSession?.currentDirectory,
-           !reported.isEmpty {
-            return reported
-        }
-        return controller.projectPath
+        DualModeTerminalBody.activeWorkingDirectory(
+            mode: state.terminalPanelMode,
+            ptySession: activePTYSession,
+            projectPath: controller.projectPath
+        )
     }
 
     private var shellSubtitle: String {
-        if let title = activePTYSession?.title.trimmingCharacters(in: .whitespacesAndNewlines),
-           !title.isEmpty {
-            return title
-        }
-        return activeWorkingDirectory.abbreviatingHomeDirectory
+        DualModeTerminalBody.shellSubtitle(
+            ptySession: activePTYSession,
+            workingDirectory: activeWorkingDirectory
+        )
     }
 
     var body: some View {
@@ -93,11 +241,21 @@ struct TerminalPanel: View {
             Rectangle()
                 .fill(AppTheme.cardStroke)
                 .frame(height: 1)
-            panelContent
+            DualModeTerminalBody(
+                state: state,
+                controller: controller,
+                mode: state.terminalPanelMode,
+                sessionKey: sessionKey,
+                autoFocusOnMount: shouldAutoFocusPTY,
+                focusToken: ptyFocusToken,
+                triggerOrigin: .mainSession,
+                onRestartShell: restartShell,
+                onToggleTerminal: { state.isTerminalVisible = false }
+            )
         }
         .frame(height: state.terminalHeight)
         .background(AppTheme.background)
-        .task(id: shellActivationKey) {
+        .task(id: "\(state.terminalPanelMode.rawValue)::\(sessionKey)") {
             guard state.terminalPanelMode == .shell else { return }
             _ = state.terminalSessions.session(
                 for: sessionKey,
@@ -121,65 +279,6 @@ struct TerminalPanel: View {
         }
     }
 
-    private var detectedDevURLs: [URL] {
-        state.browserSessions.detectedDevURLs(forSessionKey: sessionKey)
-    }
-
-    @ViewBuilder
-    private var detectedServerPreviewChip: some View {
-        if detectedDevURLs.count == 1, let onlyURL = detectedDevURLs.first {
-            Button {
-                state.openWebURL(onlyURL, forceBuiltIn: true)
-            } label: {
-                HStack(spacing: 4) {
-                    HugeIcon(name: "globe", size: 11)
-                    Text(verbatim: LocalDevURLDetector.compactLabel(for: onlyURL))
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                }
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(Color.accentColor.opacity(0.12), in: Capsule())
-                .overlay(
-                    Capsule()
-                        .stroke(Color.accentColor.opacity(0.28), lineWidth: 0.5)
-                )
-            }
-            .buttonStyle(.plain)
-            .help("Preview \(onlyURL.absoluteString) in Browser panel")
-        } else if detectedDevURLs.count > 1, let latest = detectedDevURLs.first {
-            Menu {
-                ForEach(detectedDevURLs, id: \.absoluteString) { url in
-                    Button {
-                        state.openWebURL(url, forceBuiltIn: true)
-                    } label: {
-                        Label(verbatim: url.absoluteString, huge: "globe")
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    HugeIcon(name: "globe", size: 11)
-                    Text(verbatim: "\(LocalDevURLDetector.compactLabel(for: latest)) +\(detectedDevURLs.count - 1)")
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                }
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(Color.accentColor.opacity(0.12), in: Capsule())
-                .overlay(
-                    Capsule()
-                        .stroke(Color.accentColor.opacity(0.28), lineWidth: 0.5)
-                )
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Preview detected local dev servers in Browser panel")
-        }
-    }
-
-    // MARK: - Top bar
-
     private var topBar: some View {
         HStack(spacing: 8) {
             Picker("Terminal mode", selection: $state.terminalPanelMode) {
@@ -199,7 +298,7 @@ struct TerminalPanel: View {
                     .truncationMode(.middle)
                     .help(activeWorkingDirectory.abbreviatingHomeDirectory)
             } else {
-                if isPiBashRunning {
+                if DualModeTerminalBody.isPiBashRunning(in: controller) {
                     StatusPill(text: "running", tint: .accentColor, isProminent: true)
                 }
                 Text("Commands run through Pi's bash tool, in the project directory, and are appended to this session.")
@@ -213,7 +312,10 @@ struct TerminalPanel: View {
             Spacer(minLength: 4)
 
             if state.preferences.detectTerminalDevServerURLs {
-                detectedServerPreviewChip
+                DetectedDevServerPreviewChip(
+                    urls: state.browserSessions.detectedDevURLs(forSessionKey: sessionKey),
+                    onOpen: { state.openWebURL($0, forceBuiltIn: true) }
+                )
             }
 
             if state.terminalPanelMode == .shell {
@@ -255,90 +357,15 @@ struct TerminalPanel: View {
         .background(AppTheme.background)
     }
 
-    // MARK: - Panel body
-
-    @ViewBuilder
-    private var panelContent: some View {
-        switch state.terminalPanelMode {
-        case .shell:
-            if let session = activePTYSession {
-                VStack(spacing: 0) {
-                    PTYTerminalView(
-                        session: session,
-                        colorScheme: colorScheme,
-                        autoFocusOnMount: shouldAutoFocusPTY,
-                        focusToken: ptyFocusToken,
-                        annotationRegistry: state.annotationSurfaces,
-                        onSelectionAction: { target, snapshot in
-                            if let target {
-                                Task { await state.sendSelection(snapshot, note: nil, to: target) }
-                            } else {
-                                state.presentQuickAnnotation(for: snapshot)
-                            }
-                        },
-                        onToggleTerminal: { state.isTerminalVisible = false }
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if session.hasExited {
-                        exitedBar(session: session)
-                    }
-                }
-            } else {
-                AppTheme.background
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-
-        case .piBash:
-            TerminalPane(controller: controller, showsHeader: false)
-        }
-    }
-
-    private func exitedBar(session: ManagedPTYSession) -> some View {
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(AppTheme.cardStroke)
-                .frame(height: 1)
-            HStack(spacing: 8) {
-                HugeIcon(name: "alert-01", size: 12)
-                    .foregroundStyle(session.exitCode == 0 ? Color.secondary : Color.orange)
-                if let code = session.exitCode {
-                    Text("Shell exited (code \(Int(code)))")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("Shell exited")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Button("Restart") {
-                    restartShell()
-                }
-                .buttonStyle(.borderless)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(Color.accentColor)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(AppTheme.elevated)
-        }
-    }
-
     private func restartShell() {
         shouldAutoFocusPTY = true
         _ = state.terminalSessions.restart(
             key: sessionKey,
-            workingDirectory: controller.projectPath
+            workingDirectory: activeWorkingDirectory
         )
         ptyFocusToken += 1
     }
 
-    // MARK: - Resize handle
-
-    /// The panel's top edge doubles as its resize grip. The hairline separates
-    /// the terminal from the conversation; the taller transparent band is the
-    /// target, so the user does not have to hit a one-point line.
     private var resizeHandle: some View {
         ZStack(alignment: .top) {
             Color.clear
@@ -358,8 +385,6 @@ struct TerminalPanel: View {
                 .onChanged { value in
                     let start = heightAtDragStart ?? state.terminalHeight
                     if heightAtDragStart == nil { heightAtDragStart = start }
-                    // Dragging the edge up grows the panel, so the translation's
-                    // sign is inverted.
                     state.terminalHeight = Self.clamp(start - value.translation.height)
                 }
                 .onEnded { _ in heightAtDragStart = nil }

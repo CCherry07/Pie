@@ -232,6 +232,16 @@ enum PiSessionJSONLDecoder {
 
     // MARK: - Full history projection
 
+    /// Reads Pi's append-only session file off the main actor without modifying it.
+    static func readEntries(at path: String) async -> [JSONValue] {
+        await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else {
+                return [JSONValue]()
+            }
+            return decodeEntries(from: data).entries
+        }.value
+    }
+
     /// Decodes a session JSONL buffer into entries compatible with `PiSessionEntry.init(json:)`.
     /// For v4 files, header, lane, record, fact, and non-main-lane lines are filtered out
     /// and timestamps are normalized so both `PiSessionEntry` and `PiMessage` consume them.

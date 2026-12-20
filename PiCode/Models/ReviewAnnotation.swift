@@ -36,28 +36,104 @@ enum SidecarPresentation: String, Equatable, Hashable, Sendable {
     }
 }
 
+/// User-configurable default presentation mode when opening a Sidecar chat.
+/// - `inspectorTab`: Fixed/docked tab in the right Inspector panel.
+/// - `capsule`: In-window floating Liquid Glass panel that collapses into a draggable
+///   capsule without obscuring right Inspector tabs.
+/// - `floatingWindow`: Standalone popped-out Sidecar window supporting Always-on-Top
+///   and multi-display placement.
+enum SidecarDefaultPresentation: String, CaseIterable, Identifiable, Codable, Equatable, Hashable, Sendable {
+    case inspectorTab
+    case capsule
+    case floatingWindow
+
+    var id: String { rawValue }
+
+    var presentation: SidecarPresentation {
+        switch self {
+        case .inspectorTab: return .inspectorTab
+        case .capsule: return .dockedFloating
+        case .floatingWindow: return .poppedOutWindow
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .inspectorTab: return L10n.string("Fixed Tab")
+        case .capsule: return L10n.string("Capsule")
+        case .floatingWindow: return L10n.string("Floating Window")
+        }
+    }
+}
+
+/// Workspace region where a Sidecar trigger originated, used to resolve the
+/// user's configured default presentation (`mainSession` vs `inspectorTab`).
+enum SidecarTriggerOrigin: String, Equatable, Hashable, Sendable {
+    /// Initiated from the main conversation, toolbar, shortcuts, main pending annotations tray,
+    /// or the bottom terminal panel.
+    case mainSession
+    /// Initiated from inside a right Inspector tab (Diff, Code Editor, Tool Artifact,
+    /// Inspector Terminal, Browser tab, Subagent tab, or a Sidecar tab).
+    case inspectorTab
+}
+
+/// Surface hosting an in-window floating/minimized Sidecar overlay.
+/// - `mainPane`: Overlaid inside the main conversation workspace (`RootView`'s detail pane).
+/// - `inspectorTab(tabID:)`: Overlaid directly on top of the originating right-Inspector tab
+///   (or popped-out Browser tab window), following that tab's visibility instead of appearing
+///   in the main session panel.
+enum SidecarOverlayHost: Equatable, Hashable, Sendable {
+    case mainPane
+    case inspectorTab(tabID: String)
+
+    var inspectorTabID: String? {
+        guard case .inspectorTab(let tabID) = self else { return nil }
+        return tabID
+    }
+
+    var key: String {
+        switch self {
+        case .mainPane: return "mainPane"
+        case .inspectorTab(let tabID): return "inspectorTab:\(tabID)"
+        }
+    }
+}
+
+/// Live overlay presentation state anchored to a specific right-Inspector tab.
+struct TabSidecarOverlayState: Equatable, Sendable {
+    var presentation: SidecarPresentation
+    var activeThreadID: UUID
+}
+
 /// Metadata for a single live Sidecar thread belonging to a main session.
 /// Multiple Sidecar threads can run in parallel per main session (each with its
-/// own `PiSessionController`, isolated draft key, and optional right-inspector tab).
+/// own `PiSessionController`, isolated draft key, and optional right-inspector tab
+/// or anchored tab overlay).
 struct SidecarThread: Identifiable, Equatable, Sendable {
     let id: UUID
     var title: String
     var createdAt: Date
     var includeMainContextSummary: Bool
     var sessionFile: String?
+    /// When initiated as an in-tab overlay from a specific right-Inspector tab (e.g.
+    /// Diff, Code Editor, Browser, Tool Output, Inspector Terminal), tracks that tab's
+    /// `InspectorTab.id` so the floating panel/capsule renders on that tab.
+    var anchoredInspectorTabID: String?
 
     init(
         id: UUID = UUID(),
         title: String,
         createdAt: Date = Date(),
         includeMainContextSummary: Bool = true,
-        sessionFile: String? = nil
+        sessionFile: String? = nil,
+        anchoredInspectorTabID: String? = nil
     ) {
         self.id = id
         self.title = title
         self.createdAt = createdAt
         self.includeMainContextSummary = includeMainContextSummary
         self.sessionFile = sessionFile
+        self.anchoredInspectorTabID = anchoredInspectorTabID
     }
 
     /// Generates a concise, recognizable tab/header label from a selection snapshot
@@ -268,6 +344,17 @@ enum AnnotationSource: Codable, Equatable, Hashable, Sendable {
         return false
     }
 
+    /// Natural workspace origin of this annotation source when no explicit container
+    /// override (such as an Inspector Terminal tab or Subagent tab) is provided.
+    var defaultSidecarTriggerOrigin: SidecarTriggerOrigin {
+        switch self {
+        case .diff, .file, .toolOutput, .browser:
+            return .inspectorTab
+        case .transcript, .terminal, .selection:
+            return .mainSession
+        }
+    }
+
     var compactBadgeText: String {
         switch self {
         case .diff(_, _, let side, let start, let end):
@@ -333,6 +420,23 @@ struct TextSelectionSnapshot: Equatable, Sendable {
     let screenRect: CGRect
     /// Window number owning this selection.
     let windowNumber: Int
+    /// Workspace region owning this selection (defaults from `source` unless overridden
+    /// by an explicit container such as an Inspector Terminal tab or Subagent tab).
+    let origin: SidecarTriggerOrigin
+
+    init(
+        source: AnnotationSource,
+        selectedText: String,
+        screenRect: CGRect,
+        windowNumber: Int,
+        origin: SidecarTriggerOrigin? = nil
+    ) {
+        self.source = source
+        self.selectedText = selectedText
+        self.screenRect = screenRect
+        self.windowNumber = windowNumber
+        self.origin = origin ?? source.defaultSidecarTriggerOrigin
+    }
 
     var trimmedText: String {
         selectedText.trimmingCharacters(in: .whitespacesAndNewlines)

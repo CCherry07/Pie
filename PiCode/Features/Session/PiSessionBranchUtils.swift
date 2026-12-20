@@ -1,8 +1,13 @@
 import Foundation
 
 extension PiSessionController {
-    static func visibleUserEntryIDs(messages: [PiMessage], entries: [PiSessionEntry], leafId: String?, forkPoints: [PiForkPoint]) -> [String] {
-        let branchUsers = TranscriptBuilder.activeBranchEntries(entries: entries, leafId: leafId)
+    nonisolated static func visibleUserEntryIDs(messages: [PiMessage], entries: [PiSessionEntry], leafId: String?, forkPoints: [PiForkPoint]) -> [String] {
+        let activeBranch = TranscriptBuilder.activeBranchEntries(entries: entries, leafId: leafId)
+        return visibleUserEntryIDs(messages: messages, activeBranch: activeBranch, forkPoints: forkPoints)
+    }
+
+    nonisolated static func visibleUserEntryIDs(messages: [PiMessage], activeBranch: [PiSessionEntry], forkPoints: [PiForkPoint]) -> [String] {
+        let branchUsers = activeBranch
             .filter { $0.message?.isUser == true }
         var entryIDs: [TranscriptMessageIdentity: [String]] = [:]
         for entry in branchUsers {

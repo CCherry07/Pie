@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import os
 
 enum ToolStatus: Equatable {
     case pending
@@ -104,6 +105,101 @@ struct FileChange: Identifiable, Equatable, Hashable {
     var kind: Kind
     var additions: Int?
     var deletions: Int?
+
+    /// Shared file-change extractor for top-level tool calls and nested codemode calls.
+    static func fromToolCall(
+        toolName: String,
+        path: String?,
+        arguments: JSONValue?,
+        diffText: String?,
+        zeroCountsAsNil: Bool = false
+    ) -> FileChange? {
+        guard let path else { return nil }
+        switch toolName.lowercased() {
+        case "write":
+            let diffCounts = diffText.flatMap(CodemodeNestedParser.diffLineCounts)
+            let content = arguments?.string("content") ?? ""
+            let additions = diffCounts?.additions ?? (content.isEmpty ? nil : TranscriptItem.lineCount(content))
+            return FileChange(path: path, kind: .created, additions: additions, deletions: diffCounts?.deletions)
+        case "edit", "hashline_edit", "multiedit", "patch", "apply_patch":
+            if let diffCounts = diffText.flatMap(CodemodeNestedParser.diffLineCounts) {
+                return FileChange(
+                    path: path,
+                    kind: .modified,
+                    additions: diffCounts.additions,
+                    deletions: diffCounts.deletions
+                )
+            }
+            var additions = 0
+            var deletions = 0
+            let blocks = arguments?.array("edits") ?? []
+            if blocks.isEmpty {
+                if let new = arguments?.string("new_string") ?? arguments?.string("newText") {
+                    additions += TranscriptItem.lineCount(new)
+                }
+                if let old = arguments?.string("old_string") ?? arguments?.string("oldText") {
+                    deletions += TranscriptItem.lineCount(old)
+                }
+            } else {
+                for block in blocks {
+                    if let new = block.string("new_string") ?? block.string("newText") {
+                        additions += TranscriptItem.lineCount(new)
+                    }
+                    if let old = block.string("old_string") ?? block.string("oldText") {
+                        deletions += TranscriptItem.lineCount(old)
+                    }
+                }
+            }
+            return FileChange(
+                path: path,
+                kind: .modified,
+                additions: zeroCountsAsNil ? (additions > 0 ? additions : nil) : additions,
+                deletions: zeroCountsAsNil ? (deletions > 0 ? deletions : nil) : deletions
+            )
+        case "read":
+            return FileChange(path: path, kind: .read, additions: nil, deletions: nil)
+        default:
+            return nil
+        }
+    }
+}
+
+/// Thread-safe, value-copy-invalidated cache slot for expensive derived tool
+/// fields (`nestedRun`, `fileChanges`). Excluded from `Equatable` so compiler-
+/// synthesized `TranscriptItem` equality stays exact across all real fields.
+struct TranscriptItemDerivedCacheSlot: Equatable, @unchecked Sendable {
+    private struct State {
+        var nestedRunLoaded = false
+        var nestedRun: CodemodeNestedRun?
+        var fileChanges: [FileChange]?
+    }
+
+    private let lock = OSAllocatedUnfairLock(initialState: State())
+
+    static func == (lhs: Self, rhs: Self) -> Bool { true }
+
+    func nestedRun(compute: () -> CodemodeNestedRun?) -> CodemodeNestedRun? {
+        if let cached = lock.withLock({ state -> CodemodeNestedRun?? in
+            state.nestedRunLoaded ? .some(state.nestedRun) : nil
+        }) {
+            return cached
+        }
+        let value = compute()
+        lock.withLock { state in
+            state.nestedRunLoaded = true
+            state.nestedRun = value
+        }
+        return value
+    }
+
+    func fileChanges(compute: () -> [FileChange]) -> [FileChange] {
+        if let cached = lock.withLock({ $0.fileChanges }) {
+            return cached
+        }
+        let value = compute()
+        lock.withLock { $0.fileChanges = value }
+        return value
+    }
 }
 
 struct TranscriptItem: Identifiable, Equatable {
@@ -129,7 +225,9 @@ struct TranscriptItem: Identifiable, Equatable {
     }
 
     var id: String
-    var kind: Kind
+    var kind: Kind {
+        didSet { if oldValue != kind { _derivedCache = TranscriptItemDerivedCacheSlot() } }
+    }
     var text: String = ""
     var isStreaming: Bool = false
     var timestamp: Date?
@@ -143,16 +241,24 @@ struct TranscriptItem: Identifiable, Equatable {
     var stopReason: String?
     var errorMessage: String?
 
-    // Tool metadata
+    // Media & tool metadata
+    var images: [PiContentBlock] = []
     var toolCallId: String?
-    var toolName: String?
-    var toolArguments: JSONValue?
+    var toolName: String? {
+        didSet { if oldValue != toolName { _derivedCache = TranscriptItemDerivedCacheSlot() } }
+    }
+    var toolArguments: JSONValue? {
+        didSet { if oldValue != toolArguments { _derivedCache = TranscriptItemDerivedCacheSlot() } }
+    }
     var toolOutput: String?
     var toolResultContent: [PiContentBlock] = []
     var toolStatus: ToolStatus = .pending
     var toolStartedAt: Date?
     var toolEndedAt: Date?
-    var toolDetails: JSONValue?
+    var toolDurationMs: Double?
+    var toolDetails: JSONValue? {
+        didSet { if oldValue != toolDetails { _derivedCache = TranscriptItemDerivedCacheSlot() } }
+    }
     var fullOutputPath: String?
 
     // System & subagent row metadata
@@ -163,16 +269,83 @@ struct TranscriptItem: Identifiable, Equatable {
     var subagentOutcome: String?
     /// Set on `.compaction` items: which of Pi's two summaries this row is.
     var summaryKind: SummaryKind?
+    /// Set on `.compaction` items when Pi reported how many tokens were compacted.
+    var summaryTokensBefore: Int?
     /// Set on user items so the transcript can offer fork-from-here.
     var forkEntryId: String?
+    /// Internal cache for expensive derived tool fields; invalidated on mutation.
+    var _derivedCache = TranscriptItemDerivedCacheSlot()
 
     var isError: Bool {
         kind == .error || (kind == .toolCall && toolStatus == .failure)
     }
 
     var duration: TimeInterval? {
+        if let toolDurationMs, toolDurationMs.isFinite, toolDurationMs >= 0 {
+            return toolDurationMs / 1000.0
+        }
         guard let toolStartedAt else { return nil }
         return (toolEndedAt ?? Date()).timeIntervalSince(toolStartedAt)
+    }
+
+    /// Parsed nested calls for program tools such as `codemode` / `fabric_exec`
+    /// (cached per item state so streaming flushes parse once instead of 6–7×).
+    var nestedRun: CodemodeNestedRun? {
+        guard kind == .toolCall, CodemodeNestedParser.isProgramTool(toolName) else { return nil }
+        return _derivedCache.nestedRun {
+            CodemodeNestedParser.parse(details: toolDetails)
+        }
+    }
+
+    var nestedCalls: [CodemodeNestedCall] {
+        nestedRun?.calls ?? []
+    }
+
+    /// JS/program source passed to `codemode` / `fabric_exec`, if any.
+    var scriptCode: String? {
+        guard let code = toolArguments?.string("code"), !code.isEmpty else { return nil }
+        return code
+    }
+
+    /// Parsed skill invocation envelope on a user message (`/skill:name …` or
+    /// `<skill name="…" …>…</skill>`), separating the skill badge from the user's
+    /// own prompt text.
+    struct SkillInvocation: Equatable {
+        var name: String
+        var skillBody: String?
+        var userText: String
+    }
+
+    var skillInvocation: SkillInvocation? {
+        guard kind == .user else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("<skill ") || trimmed.hasPrefix("<skill>"),
+           let closeTagRange = trimmed.range(of: "</skill>") {
+            let headerEnd = trimmed.firstIndex(of: ">") ?? trimmed.startIndex
+            let header = String(trimmed[trimmed.startIndex..<headerEnd])
+            var name = "skill"
+            if let nameRange = header.range(of: "name=\""),
+               let quoteEnd = header[nameRange.upperBound...].firstIndex(of: "\"") {
+                let parsed = String(header[nameRange.upperBound..<quoteEnd])
+                if !parsed.isEmpty { name = parsed }
+            }
+            let bodyStart = headerEnd < trimmed.endIndex ? trimmed.index(after: headerEnd) : headerEnd
+            let body = String(trimmed[bodyStart..<closeTagRange.lowerBound])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let trailing = String(trimmed[closeTagRange.upperBound...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return SkillInvocation(name: name, skillBody: body.isEmpty ? nil : body, userText: trailing)
+        }
+        if trimmed.hasPrefix("/skill:") {
+            let afterPrefix = trimmed.dropFirst("/skill:".count)
+            let nameEnd = afterPrefix.firstIndex(where: { $0.isWhitespace }) ?? afterPrefix.endIndex
+            let name = String(afterPrefix[..<nameEnd])
+            if !name.isEmpty {
+                let rest = String(afterPrefix[nameEnd...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                return SkillInvocation(name: name, skillBody: nil, userText: rest)
+            }
+        }
+        return nil
     }
 
     /// One-line summary of a tool invocation, e.g. `bash(command: ls -la)`.
@@ -192,49 +365,70 @@ struct TranscriptItem: Identifiable, Equatable {
         return toolArguments.compactDescription.oneLinePreview(limit: 160)
     }
 
-    /// File changes implied by this item, when it is a write/edit/read tool call.
+    /// File changes implied by this item, when it is a write/edit/read tool call
+    /// or a `codemode` script that invoked file tools internally (cached per item state).
     var fileChanges: [FileChange] {
-        guard kind == .toolCall, let toolName, let toolArguments else { return [] }
-        let lower = toolName.lowercased()
-        let path = toolArguments.string("file_path")
-            ?? toolArguments.string("path")
-            ?? toolArguments.string("filePath")
+        guard kind == .toolCall, let toolName else { return [] }
+        return _derivedCache.fileChanges {
+            let lower = toolName.lowercased()
 
-        switch lower {
-        case "write":
-            guard let path else { return [] }
-            let content = toolArguments.string("content") ?? ""
-            let lines = content.isEmpty ? nil : Self.lineCount(content)
-            return [FileChange(path: path, kind: .created, additions: lines, deletions: nil)]
-        case "edit", "multiedit", "patch", "apply_patch":
-            guard let path else { return [] }
-            var additions = 0
-            var deletions = 0
-            let blocks = toolArguments.array("edits") ?? []
-            if blocks.isEmpty {
-                if let new = toolArguments.string("new_string") ?? toolArguments.string("newText") {
-                    additions += Self.lineCount(new)
-                }
-                if let old = toolArguments.string("old_string") ?? toolArguments.string("oldText") {
-                    deletions += Self.lineCount(old)
-                }
-            } else {
-                for block in blocks {
-                    if let new = block.string("new_string") ?? block.string("newText") {
-                        additions += Self.lineCount(new)
+            if CodemodeNestedParser.isProgramTool(lower) {
+                let script = scriptCode
+                let changes: [FileChange] = nestedCalls.compactMap { call in
+                    guard var change = call.fileChange else { return nil }
+                    if change.kind == .created,
+                       let script,
+                       let written = CodemodeScriptSummary.extractWrittenContent(forPath: change.path, from: script),
+                       !written.isEmpty {
+                        change.additions = max(change.additions ?? 0, Self.lineCount(written))
                     }
-                    if let old = block.string("old_string") ?? block.string("oldText") {
-                        deletions += Self.lineCount(old)
-                    }
+                    return change
                 }
+                return Self.deduplicatedFileChanges(changes)
             }
-            return [FileChange(path: path, kind: .modified, additions: additions, deletions: deletions)]
-        case "read":
-            guard let path else { return [] }
-            return [FileChange(path: path, kind: .read, additions: nil, deletions: nil)]
-        default:
-            return []
+
+            guard let toolArguments else { return [] }
+            let path = toolArguments.string("file_path")
+                ?? toolArguments.string("path")
+                ?? toolArguments.string("filePath")
+            let diffText = toolDetails?.string("diff") ?? toolDetails?.string("patch")
+            guard let change = FileChange.fromToolCall(
+                toolName: lower,
+                path: path,
+                arguments: toolArguments,
+                diffText: diffText,
+                zeroCountsAsNil: false
+            ) else {
+                return []
+            }
+            return [change]
         }
+    }
+
+    /// Merges file changes by path, keeping mutations ahead of reads and summing
+    /// line counts when the same path was edited multiple times.
+    static func deduplicatedFileChanges(_ changes: [FileChange]) -> [FileChange] {
+        var order: [String: Int] = [:]
+        var result: [FileChange] = []
+        for change in changes {
+            if let index = order[change.path] {
+                var existing = result[index]
+                if existing.kind == .read && change.kind != .read {
+                    existing.kind = change.kind
+                }
+                if let add = change.additions {
+                    existing.additions = (existing.additions ?? 0) + add
+                }
+                if let del = change.deletions {
+                    existing.deletions = (existing.deletions ?? 0) + del
+                }
+                result[index] = existing
+            } else {
+                order[change.path] = result.count
+                result.append(change)
+            }
+        }
+        return result
     }
 
     /// Lines in `text`, counted the way `split(separator: "\n",
@@ -324,9 +518,5 @@ struct QueueSnapshot: Equatable {
             }
         }
         return result
-    }
-
-    var restoredDraftText: String {
-        (steering + followUp).map(\.text).joined(separator: "\n\n")
     }
 }

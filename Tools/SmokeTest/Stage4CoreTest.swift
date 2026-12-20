@@ -293,16 +293,22 @@ struct Stage4CoreTest {
         let prefs = PreferencesStore(defaults: defaults)
         expectEqual(prefs.showSelectionActionPill, true, "showSelectionActionPill defaults to true")
         expectEqual(prefs.sidecarLinkMainContext, true, "sidecarLinkMainContext defaults to true")
+        expectEqual(prefs.sidecarMainDefaultPresentation, .inspectorTab, "sidecarMainDefaultPresentation defaults to .inspectorTab")
+        expectEqual(prefs.sidecarTabDefaultPresentation, .capsule, "sidecarTabDefaultPresentation defaults to .capsule")
         expectEqual(prefs.sidecarAlwaysOnTop, false, "sidecarAlwaysOnTop defaults to false")
 
         prefs.showSelectionActionPill = false
         prefs.sidecarLinkMainContext = false
+        prefs.sidecarMainDefaultPresentation = .floatingWindow
+        prefs.sidecarTabDefaultPresentation = .inspectorTab
         prefs.sidecarAlwaysOnTop = true
         prefs.persist()
 
         let reloaded = PreferencesStore(defaults: defaults)
         expectEqual(reloaded.showSelectionActionPill, false, "showSelectionActionPill persists false")
         expectEqual(reloaded.sidecarLinkMainContext, false, "sidecarLinkMainContext persists false")
+        expectEqual(reloaded.sidecarMainDefaultPresentation, .floatingWindow, "sidecarMainDefaultPresentation persists .floatingWindow")
+        expectEqual(reloaded.sidecarTabDefaultPresentation, .inspectorTab, "sidecarTabDefaultPresentation persists .inspectorTab")
         expectEqual(reloaded.sidecarAlwaysOnTop, true, "sidecarAlwaysOnTop persists true")
     }
 
@@ -323,11 +329,39 @@ struct Stage4CoreTest {
         expectEqual(SidecarPresentation.inspectorTab.isVisible, true, "inspectorTab is visible")
         expectEqual(SidecarPresentation.inspectorTab.isExpanded, true, "inspectorTab is expanded")
         expectEqual(SidecarPresentation.inspectorTab.isInMainWindowOverlay, false, "inspectorTab renders in right Inspector, not overlay")
+
+        // User-facing SidecarDefaultPresentation mapping & overlay host identity
+        expectEqual(SidecarDefaultPresentation.inspectorTab.presentation, .inspectorTab, "Fixed Tab maps to .inspectorTab")
+        expectEqual(SidecarDefaultPresentation.capsule.presentation, .dockedFloating, "Capsule maps to .dockedFloating")
+        expectEqual(SidecarDefaultPresentation.floatingWindow.presentation, .poppedOutWindow, "Floating Window maps to .poppedOutWindow")
+        expectEqual(SidecarOverlayHost.mainPane.inspectorTabID, nil, "Main pane overlay host has nil inspectorTabID")
+        let diffHost = SidecarOverlayHost.inspectorTab(tabID: InspectorTab.diff(path: "A.swift", source: .workingTree).id)
+        expectEqual(diffHost.inspectorTabID, "diff:workingTree:A.swift", "Inspector tab overlay host preserves exact tab ID")
+        let anchoredThread = SidecarThread(title: "A.swift:10", anchoredInspectorTabID: diffHost.inspectorTabID)
+        expectEqual(anchoredThread.anchoredInspectorTabID, "diff:workingTree:A.swift", "SidecarThread records anchored inspector tab ID")
+
+        // AnnotationSource trigger origin classification and snapshot override
+        expectEqual(AnnotationSource.transcript(messageID: "m1", role: .assistant, label: nil).defaultSidecarTriggerOrigin, .mainSession, "Transcript defaults to .mainSession")
+        expectEqual(AnnotationSource.terminal(workingDirectory: nil).defaultSidecarTriggerOrigin, .mainSession, "Bottom terminal defaults to .mainSession")
+        expectEqual(AnnotationSource.diff(filePath: "A.swift", diffSource: .workingTree, side: .new, startLine: 1, endLine: 1).defaultSidecarTriggerOrigin, .inspectorTab, "Diff defaults to .inspectorTab")
+        expectEqual(AnnotationSource.file(filePath: "A.swift", startLine: 1, endLine: 1).defaultSidecarTriggerOrigin, .inspectorTab, "Code file defaults to .inspectorTab")
+        expectEqual(AnnotationSource.toolOutput(itemID: "t1", toolName: "bash").defaultSidecarTriggerOrigin, .inspectorTab, "Tool output defaults to .inspectorTab")
+        expectEqual(AnnotationSource.browser(tabID: UUID(), url: "http://localhost:3000", title: nil, selector: nil).defaultSidecarTriggerOrigin, .inspectorTab, "Browser defaults to .inspectorTab")
+        let inspectorTerminalSnap = TextSelectionSnapshot(
+            source: .terminal(workingDirectory: "/tmp"),
+            selectedText: "npm test",
+            screenRect: .zero,
+            windowNumber: 0,
+            origin: .inspectorTab
+        )
+        expectEqual(inspectorTerminalSnap.origin, .inspectorTab, "Explicit origin overrides default source origin for Inspector terminal tabs")
         let sidecarA = InspectorTab.sidecar(id: UUID())
         let sidecarB = InspectorTab.sidecar(id: UUID())
         expectEqual(sidecarA.isPinned, false, "InspectorTab.sidecar is an on-demand dynamic tab")
         expect(sidecarA != sidecarB && sidecarA.id != sidecarB.id, "Distinct Sidecar threads have distinct InspectorTab identities")
-        expectEqual(InspectorTab.pinnedTabs, [.changes, .context], "Pinned tabs stay compact as [.changes, .context]")
+        expectEqual(InspectorTab.pinnedTabs, [], "Inspector has no permanently pinned tabs")
+        expectEqual(InspectorTab.changes.isPinned, false, "Review (.changes) is an on-demand closable tab")
+        expectEqual(InspectorTab.terminal(id: UUID()).isPinned, false, "Terminal tab is an on-demand closable tab")
 
         // SidecarThread title generation from selection snapshots and fallback indices
         let fileSnap = TextSelectionSnapshot(

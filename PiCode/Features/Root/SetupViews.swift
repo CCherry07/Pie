@@ -117,17 +117,6 @@ struct PiSetupView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Login shell: `command -v pi` in your shell, with your shell's PATH.")
                             .font(.callout)
-                        if !state.searchedPaths.isEmpty {
-                            Text("Searched:")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            ForEach(state.searchedPaths, id: \.self) { path in
-                                Text(path.abbreviatingHomeDirectory)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                            }
-                        }
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }

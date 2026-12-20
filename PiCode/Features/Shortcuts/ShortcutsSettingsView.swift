@@ -43,11 +43,13 @@ struct ShortcutsSettingsView: View {
                             Text(verbatim: hint)
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                                 .foregroundStyle(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(AppTheme.sidebarRowHighlight)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3.5)
+                                .piGlassSurface(
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous),
+                                    interactive: false,
+                                    fallbackFill: AppTheme.sidebarRowHighlight,
+                                    fallbackStroke: AppTheme.cardStroke.opacity(0.65)
                                 )
                         }
                     }

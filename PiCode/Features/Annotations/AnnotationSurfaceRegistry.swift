@@ -48,16 +48,65 @@ final class AnnotationSurfaceRegistry {
         let id: UUID
         weak var view: NSView?
         var tag: AnnotationSurfaceTag
+        var origin: SidecarTriggerOrigin?
     }
 
     private var structuredProviders: [UUID: StructuredProvider] = [:]
     private var taggedSurfaces: [UUID: TaggedSurface] = [:]
+    private weak var inspectorContainerView: NSView?
 
     /// Optional live selection published directly by DiffReviewView while a diff
     /// selection or inline composer anchor is active.
     var activeDiffSelection: TextSelectionSnapshot?
 
     // MARK: - Registration
+
+    func registerInspectorContainer(_ view: NSView) {
+        inspectorContainerView = view
+    }
+
+    func unregisterInspectorContainer(_ view: NSView) {
+        if inspectorContainerView === view {
+            inspectorContainerView = nil
+        }
+    }
+
+    func isPointInInspector(_ screenPoint: CGPoint, in window: NSWindow) -> Bool {
+        if window.identifier?.rawValue == BrowserWindowScene.id {
+            return true
+        }
+        guard let container = inspectorContainerView,
+              let containerWindow = container.window,
+              containerWindow.windowNumber == window.windowNumber,
+              !container.isHiddenOrHasHiddenAncestor else {
+            return false
+        }
+        let rectInWindow = container.convert(container.bounds, to: nil)
+        let screenRect = containerWindow.convertToScreen(rectInWindow)
+        return !screenRect.isEmpty && screenRect.contains(screenPoint)
+    }
+
+    func isResponderInInspector(_ responder: NSResponder?, in window: NSWindow) -> Bool {
+        if window.identifier?.rawValue == BrowserWindowScene.id {
+            return true
+        }
+        guard let container = inspectorContainerView,
+              let containerWindow = container.window,
+              containerWindow.windowNumber == window.windowNumber,
+              !container.isHiddenOrHasHiddenAncestor else {
+            return false
+        }
+        guard let view = responder as? NSView, view.window === containerWindow else {
+            return false
+        }
+        if view.isDescendant(of: container) {
+            return true
+        }
+        let containerScreenRect = containerWindow.convertToScreen(container.convert(container.bounds, to: nil))
+        let responderScreenRect = containerWindow.convertToScreen(view.convert(view.bounds, to: nil))
+        guard !containerScreenRect.isEmpty, !responderScreenRect.isEmpty else { return false }
+        return containerScreenRect.contains(CGPoint(x: responderScreenRect.midX, y: responderScreenRect.midY))
+    }
 
     func registerStructuredProvider(_ provider: StructuredProvider) {
         structuredProviders[provider.id] = provider
@@ -67,8 +116,13 @@ final class AnnotationSurfaceRegistry {
         structuredProviders.removeValue(forKey: id)
     }
 
-    func registerTaggedSurface(id: UUID, view: NSView, tag: AnnotationSurfaceTag) {
-        taggedSurfaces[id] = TaggedSurface(id: id, view: view, tag: tag)
+    func registerTaggedSurface(
+        id: UUID,
+        view: NSView,
+        tag: AnnotationSurfaceTag,
+        origin: SidecarTriggerOrigin? = nil
+    ) {
+        taggedSurfaces[id] = TaggedSurface(id: id, view: view, tag: tag, origin: origin)
     }
 
     func unregisterTaggedSurface(id: UUID) {
@@ -137,14 +191,24 @@ final class AnnotationSurfaceRegistry {
             width: 32,
             height: 20
         )
-        let source = resolveTaggedSource(in: window, screenPoint: resolvedPoint)
-            ?? .selection(surfaceLabel: L10n.string("Selection"))
+        let resolvedTag = resolveTaggedSurface(in: window, screenPoint: resolvedPoint)
+        let source = resolvedTag?.source ?? .selection(surfaceLabel: L10n.string("Selection"))
+        let origin: SidecarTriggerOrigin = {
+            if let explicitOrigin = resolvedTag?.origin {
+                return explicitOrigin
+            }
+            if isPointInInspector(resolvedPoint, in: window) {
+                return .inspectorTab
+            }
+            return source.defaultSidecarTriggerOrigin
+        }()
 
         return TextSelectionSnapshot(
             source: source,
             selectedText: rawText,
             screenRect: anchorRect,
-            windowNumber: windowNumber
+            windowNumber: windowNumber,
+            origin: origin
         )
     }
 
@@ -184,8 +248,11 @@ final class AnnotationSurfaceRegistry {
         return nil
     }
 
-    private func resolveTaggedSource(in window: NSWindow, screenPoint: CGPoint) -> AnnotationSource? {
-        var bestMatch: (area: CGFloat, tag: AnnotationSurfaceTag)?
+    private func resolveTaggedSurface(
+        in window: NSWindow,
+        screenPoint: CGPoint
+    ) -> (source: AnnotationSource, origin: SidecarTriggerOrigin?)? {
+        var bestMatch: (area: CGFloat, tag: AnnotationSurfaceTag, origin: SidecarTriggerOrigin?)?
         var staleIDs: [UUID] = []
 
         for (id, entry) in taggedSurfaces {
@@ -202,14 +269,15 @@ final class AnnotationSurfaceRegistry {
             guard !screenRect.isEmpty, screenRect.contains(screenPoint) else { continue }
             let area = screenRect.width * screenRect.height
             if bestMatch == nil || area < bestMatch!.area {
-                bestMatch = (area: area, tag: entry.tag)
+                bestMatch = (area: area, tag: entry.tag, origin: entry.origin)
             }
         }
 
         for id in staleIDs {
             taggedSurfaces.removeValue(forKey: id)
         }
-        return bestMatch?.tag.makeSource()
+        guard let bestMatch else { return nil }
+        return (bestMatch.tag.makeSource(), bestMatch.origin)
     }
 
     private func responderAnchorPoint(in window: NSWindow) -> CGPoint {
@@ -309,10 +377,11 @@ enum ClipboardPreservingSelectionProbe {
 struct AnnotationSurfaceTagModifier: ViewModifier {
     var tag: AnnotationSurfaceTag
     var registry: AnnotationSurfaceRegistry
+    var origin: SidecarTriggerOrigin?
 
     func body(content: Content) -> some View {
         content.background(
-            AnnotationSurfaceAnchorView(tag: tag, registry: registry)
+            AnnotationSurfaceAnchorView(tag: tag, registry: registry, origin: origin)
                 .allowsHitTesting(false)
         )
     }
@@ -321,14 +390,21 @@ struct AnnotationSurfaceTagModifier: ViewModifier {
 extension View {
     func annotationSurface(
         _ tag: AnnotationSurfaceTag,
-        in registry: AnnotationSurfaceRegistry
+        in registry: AnnotationSurfaceRegistry,
+        origin: SidecarTriggerOrigin? = nil
     ) -> some View {
-        modifier(AnnotationSurfaceTagModifier(tag: tag, registry: registry))
+        modifier(AnnotationSurfaceTagModifier(tag: tag, registry: registry, origin: origin))
+    }
+
+    func inspectorOriginContainer(in registry: AnnotationSurfaceRegistry) -> some View {
+        background(
+            InspectorContainerAnchorView(registry: registry)
+                .allowsHitTesting(false)
+        )
     }
 }
 
-private struct AnnotationSurfaceAnchorView: NSViewRepresentable {
-    var tag: AnnotationSurfaceTag
+private struct InspectorContainerAnchorView: NSViewRepresentable {
     var registry: AnnotationSurfaceRegistry
 
     func makeCoordinator() -> Coordinator {
@@ -338,12 +414,54 @@ private struct AnnotationSurfaceAnchorView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         view.translatesAutoresizingMaskIntoConstraints = false
-        context.coordinator.register(view: view, tag: tag)
+        context.coordinator.attach(view)
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.register(view: nsView, tag: tag)
+        context.coordinator.attach(nsView)
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.detach(nsView)
+    }
+
+    @MainActor
+    final class Coordinator {
+        weak var registry: AnnotationSurfaceRegistry?
+
+        init(registry: AnnotationSurfaceRegistry) {
+            self.registry = registry
+        }
+
+        func attach(_ view: NSView) {
+            registry?.registerInspectorContainer(view)
+        }
+
+        func detach(_ view: NSView) {
+            registry?.unregisterInspectorContainer(view)
+        }
+    }
+}
+
+private struct AnnotationSurfaceAnchorView: NSViewRepresentable {
+    var tag: AnnotationSurfaceTag
+    var registry: AnnotationSurfaceRegistry
+    var origin: SidecarTriggerOrigin?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(registry: registry)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        context.coordinator.register(view: view, tag: tag, origin: origin)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.register(view: nsView, tag: tag, origin: origin)
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -359,8 +477,8 @@ private struct AnnotationSurfaceAnchorView: NSViewRepresentable {
             self.registry = registry
         }
 
-        func register(view: NSView, tag: AnnotationSurfaceTag) {
-            registry?.registerTaggedSurface(id: id, view: view, tag: tag)
+        func register(view: NSView, tag: AnnotationSurfaceTag, origin: SidecarTriggerOrigin?) {
+            registry?.registerTaggedSurface(id: id, view: view, tag: tag, origin: origin)
         }
 
         func unregister() {

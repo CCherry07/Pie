@@ -269,11 +269,11 @@ enum PiPackageService {
             arguments += ProjectTrustService().launchArguments(cwd: projectPath)
         }
 
-        let environment = PiDiscoveryService.launchEnvironment(
+        let environment = HarnessDiscoveryService.launchEnvironment(
             executable: installation.executableURL,
             shellPath: installation.shellPath
         )
-        let result = await PiDiscoveryService().run(
+        let result = await HarnessDiscoveryService.runProcess(
             executable: installation.executableURL,
             arguments: arguments,
             directory: directory,

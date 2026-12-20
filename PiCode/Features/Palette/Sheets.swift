@@ -216,6 +216,189 @@ struct DeleteSessionSheet: View {
     }
 }
 
+// MARK: - Delete project
+
+struct DeleteProjectSheet: View {
+    @Bindable var state: AppState
+    var project: ProjectGroup
+    var onFinish: () -> Void
+
+    @State private var deleteSessions = false
+    @State private var moveFolderToTrash = false
+    @State private var isDeleting = false
+
+    private var trashEligibility: ProjectTrashEligibility {
+        ProjectDeletionPolicy.trashEligibility(for: project.path)
+    }
+
+    private var fileBackedSessionCount: Int {
+        project.sessions.filter { $0.filePath != nil }.count
+    }
+
+    private var hasAnySessions: Bool {
+        !project.sessions.isEmpty
+    }
+
+    private var isDestructiveAction: Bool {
+        deleteSessions || moveFolderToTrash
+    }
+
+    private var primaryTitle: LocalizedStringKey {
+        if isDeleting { return "Deleting…" }
+        if moveFolderToTrash { return "Move to Trash" }
+        if deleteSessions { return "Delete" }
+        return "Remove"
+    }
+
+    var body: some View {
+        SheetScaffold(
+            title: "Delete Project?",
+            verbatimMessage: L10n.string("Remove “\(project.name)” from the sidebar. Your local files stay on disk unless you opt in below."),
+            primaryTitle: primaryTitle,
+            primaryRole: isDestructiveAction ? .destructive : nil,
+            isPrimaryDisabled: isDeleting,
+            onCancel: onFinish
+        ) {
+            Task {
+                isDeleting = true
+                let options = ProjectDeletionOptions(
+                    deleteSessions: deleteSessions && hasAnySessions,
+                    moveFolderToTrash: moveFolderToTrash && trashEligibility == .allowed
+                )
+                let didProceed = await state.delete(project: project, options: options)
+                isDeleting = false
+                if didProceed {
+                    onFinish()
+                }
+            }
+        } content: {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    HugeIcon(name: "folder-02", size: 18)
+                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: project.name)
+                            .font(.callout.weight(.semibold))
+                            .lineLimit(1)
+                        Text(verbatim: project.path.abbreviatingHomeDirectory)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 4)
+                    Text(sessionCountLabel)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(AppTheme.sidebarRowHighlight, in: Capsule())
+                        .fixedSize()
+                }
+                .padding(10)
+                .background(AppTheme.settingsCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(AppTheme.cardStroke, lineWidth: 1)
+                )
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(isOn: $deleteSessions) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Also delete session history")
+                                .font(.callout.weight(.medium))
+                            Text(verbatim: sessionOptionDetail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    .disabled(!hasAnySessions || isDeleting)
+
+                    Toggle(isOn: $moveFolderToTrash) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Move local project folder to Trash")
+                                .font(.callout.weight(.medium))
+                            Text(verbatim: trashOptionDetail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    .disabled(trashEligibility != .allowed || isDeleting)
+                }
+
+                if isDestructiveAction {
+                    HStack(alignment: .top, spacing: 8) {
+                        HugeIcon(name: "alert-01", size: 14)
+                            .foregroundStyle(.orange)
+                            .padding(.top, 1)
+                        Text(verbatim: warningText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .piGlassSurface(
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous),
+                        interactive: false,
+                        tint: Color.orange.opacity(0.14),
+                        fallbackFill: AppTheme.elevated,
+                        fallbackStroke: Color.orange.opacity(0.4)
+                    )
+                }
+            }
+        }
+    }
+
+    private var sessionCountLabel: String {
+        if project.sessions.isEmpty {
+            return L10n.string("No sessions")
+        }
+        return project.sessions.count == 1
+            ? L10n.string("1 session")
+            : L10n.string("\(project.sessions.count) sessions")
+    }
+
+    private var sessionOptionDetail: String {
+        if !hasAnySessions {
+            return L10n.string("This project has no saved sessions.")
+        }
+        if fileBackedSessionCount > 0 {
+            return L10n.string("Permanently removes \(fileBackedSessionCount) session file(s) from Pi's session folder and cannot be undone.")
+        }
+        return L10n.string("Hides \(project.sessions.count) session(s) from this project.")
+    }
+
+    private var trashOptionDetail: String {
+        switch trashEligibility {
+        case .allowed:
+            return L10n.string("Moves the folder on disk to Finder Trash. You can restore it from Trash later.")
+        case .protectedPath:
+            return L10n.string("Protected system or home folders cannot be moved to Trash.")
+        case .missing, .notDirectory:
+            return L10n.string("This folder no longer exists on disk.")
+        }
+    }
+
+    private var warningText: String {
+        switch (deleteSessions, moveFolderToTrash) {
+        case (true, true):
+            return L10n.string("Session files will be permanently deleted, and the local project folder will be moved to Finder Trash.")
+        case (true, false):
+            return L10n.string("Deleting session files removes their `.jsonl` history from disk and cannot be undone.")
+        case (false, true):
+            return L10n.string("Running terminals and sessions in this folder will be stopped before moving it to Finder Trash.")
+        case (false, false):
+            return ""
+        }
+    }
+}
+
 // MARK: - Project settings
 
 /// Edits PiCode's own per-project choices: the name the sidebar shows, the folder
@@ -478,10 +661,17 @@ struct SheetScaffold<Content: View>: View {
                 Button("Cancel", role: .cancel, action: onCancel)
                     .buttonStyle(.settingsPill)
                     .keyboardShortcut(.cancelAction)
-                Button(role: primaryRole, action: onPrimary) { primaryTitle.text }
-                    .buttonStyle(.settingsPillProminent)
-                    .disabled(isPrimaryDisabled)
-                    .keyboardShortcut(.defaultAction)
+                if primaryRole == .destructive {
+                    Button(role: .destructive, action: onPrimary) { primaryTitle.text }
+                        .buttonStyle(.settingsPillDestructive)
+                        .disabled(isPrimaryDisabled)
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    Button(role: primaryRole, action: onPrimary) { primaryTitle.text }
+                        .buttonStyle(.settingsPillProminent)
+                        .disabled(isPrimaryDisabled)
+                        .keyboardShortcut(.defaultAction)
+                }
             }
         }
         .padding(20)

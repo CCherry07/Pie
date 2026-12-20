@@ -164,8 +164,6 @@ extension JSONValue {
 // MARK: - Encoding helpers
 
 enum JSONCoding {
-    static let decoder = JSONDecoder()
-
     /// Parses one RPC message or JSONL record.
     ///
     /// Uses the iterative scanner rather than `JSONDecoder`: Pi's payloads can be

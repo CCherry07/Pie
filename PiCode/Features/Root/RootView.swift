@@ -48,16 +48,14 @@ struct RootView: View {
                 }
                 .overlay {
                     if state.phase == .ready,
-                       !state.isPackagesVisible,
                        state.activeController != nil,
-                       state.sidecarPresentation.isInMainWindowOverlay {
-                        SidecarFloatingPanelView(state: state)
+                       state.showsMainPaneSidecarOverlay {
+                        SidecarFloatingPanelView(state: state, host: .mainPane)
                     }
                 }
                 .background(
                     SelectionInteractionMonitor(
                         isEnabled: state.phase == .ready
-                            && !state.isPackagesVisible
                             && state.activeController != nil
                             && state.preferences.showSelectionActionPill,
                         registry: state.annotationSurfaces,
@@ -94,7 +92,7 @@ struct RootView: View {
                         expandRevision: state.splitDiffExpandRevision,
                         targetWidth: state.isBrowserTabActiveInInspector
                             ? AppState.idealBrowserInspectorWidth
-                            : AppState.minSplitDiffInspectorWidth
+                            : AppState.minSplitDiffInspectorWidth + 4
                     )
                 )
                 .inspectorColumnWidth(
@@ -200,10 +198,10 @@ struct RootView: View {
                 DeleteSessionSheet(state: state, session: session) { self.sheet = nil }
             case .projectSettings(let project):
                 ProjectSettingsSheet(state: state, project: project) { self.sheet = nil }
+            case .deleteProject(let project):
+                DeleteProjectSheet(state: state, project: project) { self.sheet = nil }
             case .createProject:
                 CreateProjectSheet(state: state) { self.sheet = nil }
-            case .newProject(let path):
-                NewProjectSheet(state: state, path: path) { self.sheet = nil }
             }
         }
         .onChange(of: state.pendingProjectSettings) { _, project in
@@ -211,17 +209,15 @@ struct RootView: View {
             state.pendingProjectSettings = nil
             sheet = .projectSettings(project)
         }
+        .onChange(of: state.pendingProjectDeletion) { _, project in
+            guard let project else { return }
+            state.pendingProjectDeletion = nil
+            sheet = .deleteProject(project)
+        }
         .onChange(of: state.pendingSessionRename) { _, session in
             guard let session else { return }
             state.pendingSessionRename = nil
             sheet = .renameChat(session)
-        }
-        .onChange(of: state.pendingNewProjectPath) { _, path in
-            guard let path else { return }
-            state.pendingNewProjectPath = nil
-            if state.harnesses.usableHarnesses.count > 1 {
-                sheet = .newProject(path)
-            }
         }
         .overlay { ExtensionDialogHost(state: state) }
         .alert(
@@ -268,6 +264,15 @@ struct RootView: View {
     }
 
     private var sidecarToolbarHelp: LocalizedStringKey {
+        if state.sidecarPresentation == .hidden,
+           state.isInspectorPresentedInDetail,
+           !state.isNotificationsVisible,
+           let activeTabID = state.activeInspectorWorkspace.activeTab?.id,
+           let tabOverlay = state.sidecarTabOverlay(for: activeTabID) {
+            return tabOverlay.presentation == .dockedFloating
+                ? "Minimize Sidecar (⌥⌘L)"
+                : "Expand Sidecar (⌥⌘L)"
+        }
         switch state.sidecarPresentation {
         case .hidden:
             return "Show Sidecar (⌥⌘L)"
@@ -293,7 +298,7 @@ struct RootView: View {
         Binding(
             get: { state.isInspectorPresentedInDetail },
             set: { newValue in
-                guard state.phase == .ready, !state.isPackagesVisible else { return }
+                guard state.phase == .ready else { return }
                 state.isInspectorVisible = newValue
                 if !newValue {
                     state.isNotificationsVisible = false
@@ -307,9 +312,6 @@ struct RootView: View {
     // MARK: - Navigation title & native toolbar
 
     private var detailNavigationTitle: String {
-        if state.phase == .ready && state.isPackagesVisible {
-            return L10n.string("Packages")
-        }
         if state.phase == .ready, let controller = state.activeController {
             return headerTitle(for: controller)
         }
@@ -317,7 +319,7 @@ struct RootView: View {
     }
 
     private var detailNavigationSubtitle: String {
-        guard state.phase == .ready, !state.isPackagesVisible, let controller = state.activeController else {
+        guard state.phase == .ready, let controller = state.activeController else {
             return ""
         }
         let title = headerTitle(for: controller)
@@ -372,21 +374,7 @@ struct RootView: View {
             .accessibilityLabel("Forward")
         }
 
-        if state.phase == .ready && state.isPackagesVisible {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    state.requestPackagesRefresh()
-                } label: {
-                    HugeIcon(name: "refresh", size: 15)
-                }
-                .help("Reload installed packages and refresh the gallery")
-                .accessibilityLabel("Reload packages")
-
-                Button("Done") {
-                    state.hidePackages()
-                }
-            }
-        } else if state.phase == .ready && state.activeController != nil {
+        if state.phase == .ready && state.activeController != nil {
             ToolbarItemGroup(placement: .primaryAction) {
                 SessionHeaderMenu(
                     isPinned: fallbackDeletionCandidate?.isPinned ?? false,
@@ -464,11 +452,7 @@ struct RootView: View {
 
     @ViewBuilder
     private var detailPane: some View {
-        if state.phase == .ready && state.isPackagesVisible {
-            PackagesView(state: state)
-        } else {
-            detail
-        }
+        detail
     }
 
     @ViewBuilder
@@ -559,6 +543,10 @@ struct RootView: View {
         case .addProject:
             Task { await state.addProject() }
 
+        case .deleteProject:
+            guard let project = state.selectedProject else { return }
+            sheet = .deleteProject(project)
+
         case .refreshSessions:
             Task { await state.refreshIndex() }
 
@@ -631,8 +619,16 @@ struct RootView: View {
         case .askSidecar:
             if let snapshot = state.captureActiveSelection() {
                 Task { await state.sendSelection(snapshot, note: nil, to: .sidecar) }
+            } else if NSApp.keyWindow?.identifier?.rawValue == SidecarWindowScene.id {
+                Task {
+                    _ = await state.startNewSidecarThread(
+                        preferredPresentation: .poppedOutWindow,
+                        focusComposer: true
+                    )
+                }
             } else {
-                Task { _ = await state.startNewSidecarThread(focusComposer: true) }
+                let origin = state.inferredSidecarTriggerOrigin()
+                Task { _ = await state.startNewSidecarThread(origin: origin, focusComposer: true) }
             }
 
         case .copyTranscript:
@@ -685,8 +681,11 @@ struct RootView: View {
         case .providersSettings:
             state.openSettings(tab: .providers)
 
+        case .usageBudgetSettings:
+            state.openSettings(tab: .usageBudget)
+
         case .packages:
-            state.showPackages()
+            state.openSettings(tab: .plugins)
 
         case .showPiSetup:
             state.isOnboardingPresented = true
@@ -796,7 +795,7 @@ private struct InspectorSplitWidthSync: NSViewRepresentable {
                splitView.arrangedSubviews.count >= 2,
                let trailing = splitView.arrangedSubviews.last,
                view.isDescendant(of: trailing) {
-                if trailing.frame.width < targetWidth - 1 {
+                if trailing.frame.width < targetWidth - 0.5 {
                     let dividerIndex = splitView.arrangedSubviews.count - 2
                     let desiredDividerPos = max(0, splitView.bounds.width - targetWidth - splitView.dividerThickness)
                     splitView.setPosition(desiredDividerPos, ofDividerAt: dividerIndex)
@@ -817,8 +816,8 @@ enum RootSheet: Identifiable {
     case fork
     case delete(SessionRef)
     case projectSettings(ProjectGroup)
+    case deleteProject(ProjectGroup)
     case createProject
-    case newProject(String)
 
     var id: String {
         switch self {
@@ -829,8 +828,8 @@ enum RootSheet: Identifiable {
         case .fork: return "fork"
         case .delete(let session): return "delete-\(session.id)"
         case .projectSettings(let project): return "project-settings-\(project.id)"
+        case .deleteProject(let project): return "delete-project-\(project.id)"
         case .createProject: return "create-project"
-        case .newProject(let path): return "new-project-\(path)"
         }
     }
 }

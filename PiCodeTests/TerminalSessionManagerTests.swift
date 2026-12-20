@@ -9,6 +9,8 @@
 
 import AppKit
 import Darwin
+import SwiftTerm
+import SwiftUI
 import XCTest
 @testable import Pie
 
@@ -318,5 +320,119 @@ final class TerminalSessionManagerTests: XCTestCase {
         XCTAssertNotEqual(Darwin.kill(deletedPID, 0), 0, "Deleted session PTY must terminate")
         XCTAssertNotEqual(Darwin.kill(closedPID, 0), 0, "Closed session PTY must terminate")
         XCTAssertEqual(Darwin.kill(keptPID, 0), 0, "Unrelated session PTY must stay alive")
+    }
+
+    // MARK: - 5. OSC 12 / OSC 112 dynamic cursor color & theme appearance isolation
+
+    private static func srgbHex(_ color: NSColor?) -> UInt32? {
+        guard let srgb = color?.usingColorSpace(.sRGB) else { return nil }
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        srgb.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let r8 = UInt32((max(0, min(1, r)) * 255.0).rounded())
+        let g8 = UInt32((max(0, min(1, g)) * 255.0).rounded())
+        let b8 = UInt32((max(0, min(1, b)) * 255.0).rounded())
+        return (r8 << 16) | (g8 << 8) | b8
+    }
+
+    func testOSC12UpdatesCaretColorAndContrastingTextColorAndOSC112RestoresTheme() {
+        let view = PiTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        view.applyTheme(colorScheme: .light, force: true)
+        XCTAssertEqual(Self.srgbHex(view.caretColor), 0x1A1A1A)
+        XCTAssertEqual(Self.srgbHex(view.caretTextColor), 0xFFFFFF)
+
+        // Simulate a dark TUI theme (e.g. pi `vesper`) running inside a light Pie window.
+        view.feed(text: "\u{1b}]12;#eaeaea\u{1b}\\")
+        XCTAssertEqual(Self.srgbHex(view.caretColor), 0xEAEAEA)
+        XCTAssertEqual(Self.srgbHex(view.caretTextColor), 0x171717)
+
+        // Switching Pie's appearance while an OSC 12 override is active preserves the TUI cursor.
+        view.applyTheme(colorScheme: .dark)
+        XCTAssertEqual(Self.srgbHex(view.caretColor), 0xEAEAEA)
+        XCTAssertEqual(Self.srgbHex(view.caretTextColor), 0x171717)
+
+        // BEL-terminated rgb: spec (e.g. a light TUI theme requesting a dark cursor in dark Pie).
+        view.feed(text: "\u{1b}]12;rgb:28/2c/34\u{07}")
+        XCTAssertEqual(Self.srgbHex(view.caretColor), 0x282C34)
+        XCTAssertEqual(Self.srgbHex(view.caretTextColor), 0xFFFFFF)
+
+        // OSC 112 resets cursor color back to Pie's active theme (.dark -> #E5E5E5 / #171717).
+        view.feed(text: "\u{1b}]112\u{1b}\\")
+        XCTAssertEqual(Self.srgbHex(view.caretColor), 0xE5E5E5)
+        XCTAssertEqual(Self.srgbHex(view.caretTextColor), 0x171717)
+
+        // Switching back to light after reset tracks Pie's light theme again.
+        view.applyTheme(colorScheme: .light)
+        XCTAssertEqual(Self.srgbHex(view.caretColor), 0x1A1A1A)
+        XCTAssertEqual(Self.srgbHex(view.caretTextColor), 0xFFFFFF)
+    }
+
+    func testOSC12QueryReportsCurrentCursorColor() {
+        final class RecordingDelegate: NSObject, TerminalViewDelegate {
+            var sent: [String] = []
+            func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+            func setTerminalTitle(source: TerminalView, title: String) {}
+            func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+            func send(source: TerminalView, data: ArraySlice<UInt8>) {
+                sent.append(String(decoding: data, as: UTF8.self))
+            }
+            func scrolled(source: TerminalView, position: Double) {}
+            func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+        }
+
+        let view = PiTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        let delegate = RecordingDelegate()
+        view.terminalDelegate = delegate
+        view.applyTheme(colorScheme: .light, force: true)
+
+        view.feed(text: "\u{1b}]12;?\u{07}")
+        XCTAssertEqual(delegate.sent.last, "\u{1b}]12;rgb:1a1a/1a1a/1a1a\u{1b}\\")
+
+        view.feed(text: "\u{1b}]12;#eaeaea\u{1b}\\")
+        view.feed(text: "\u{1b}]12;?\u{07}")
+        XCTAssertEqual(delegate.sent.last, "\u{1b}]12;rgb:eaea/eaea/eaea\u{1b}\\")
+
+        view.feed(text: "\u{1b}]112\u{1b}\\")
+        view.feed(text: "\u{1b}]12;?\u{07}")
+        XCTAssertEqual(delegate.sent.last, "\u{1b}]12;rgb:1a1a/1a1a/1a1a\u{1b}\\")
+    }
+
+    func testContainerPinsAppearanceToMatchSwiftUIColorScheme() {
+        let manager = TerminalSessionManager { cwd in
+            TerminalLaunchConfiguration(
+                executable: "/bin/sh",
+                arguments: ["-c", "sleep 2"],
+                environment: TerminalLaunchConfiguration.buildEnvironment(shellExecutable: "/bin/sh"),
+                workingDirectory: cwd
+            )
+        }
+        defer { manager.stopAll() }
+
+        let session = manager.session(for: "appearance-test", workingDirectory: NSTemporaryDirectory())
+        let container = PTYTerminalContainerView(frame: NSRect(x: 0, y: 0, width: 640, height: 220))
+        let coordinator = PTYTerminalView.Coordinator()
+        defer { PTYTerminalView.dismantleNSView(container, coordinator: coordinator) }
+
+        container.attach(
+            session: session,
+            coordinator: coordinator,
+            colorScheme: .dark,
+            onToggleTerminal: {},
+            requestFocus: false
+        )
+        XCTAssertEqual(container.appearance?.name, .darkAqua)
+        XCTAssertEqual(Self.srgbHex(session.terminalView.caretColor), 0xE5E5E5)
+
+        container.attach(
+            session: session,
+            coordinator: coordinator,
+            colorScheme: .light,
+            onToggleTerminal: {},
+            requestFocus: false
+        )
+        XCTAssertEqual(container.appearance?.name, .aqua)
+        XCTAssertEqual(Self.srgbHex(session.terminalView.caretColor), 0x1A1A1A)
     }
 }

@@ -209,4 +209,120 @@ final class SettingsExpansionTests: XCTestCase {
         XCTAssertEqual(plugins[0].pluginID, "mem-wiki")
         XCTAssertEqual(plugins[0].version, "1.0.0")
     }
+
+    func testAgentModesServiceRoundtripPreservesOtherSettings() throws {
+        let agentDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("picode-modes-xctest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: agentDir) }
+        try FileManager.default.createDirectory(at: agentDir, withIntermediateDirectories: true)
+
+        let seed = #"{"packages":["demo"],"compaction":{"reserveTokens":2048},"retry":{"maxRetries":4}}"#
+        try Data(seed.utf8).write(to: agentDir.appendingPathComponent("settings.json"))
+
+        let custom = PiAgentModesService.Modes(
+            steeringMode: "all",
+            followUpMode: "one-at-a-time",
+            autoCompactionEnabled: false,
+            autoRetryEnabled: false
+        )
+        try PiAgentModesService.save(custom, agentDirectory: agentDir)
+
+        let loaded = PiAgentModesService.load(agentDirectory: agentDir)
+        XCTAssertEqual(loaded, custom)
+
+        let data = try Data(contentsOf: agentDir.appendingPathComponent("settings.json"))
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(obj["packages"] as? [String], ["demo"])
+        let compaction = try XCTUnwrap(obj["compaction"] as? [String: Any])
+        let retry = try XCTUnwrap(obj["retry"] as? [String: Any])
+        XCTAssertEqual(compaction["reserveTokens"] as? Int, 2048)
+        XCTAssertEqual(compaction["enabled"] as? Bool, false)
+        XCTAssertEqual(retry["maxRetries"] as? Int, 4)
+        XCTAssertEqual(retry["enabled"] as? Bool, false)
+    }
+
+    func testInspectorUnpinnedReviewAndManualTerminalTabs() {
+        let (state, cleanup) = makeIsolatedAppState()
+        defer {
+            state.terminalSessions.stopAll()
+            cleanup()
+        }
+
+        let tempProject = FileManager.default.temporaryDirectory
+            .appendingPathComponent("picode-inspector-proj-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempProject, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempProject) }
+        let projectPath = CanonicalPath.of(tempProject.path)
+
+        let installation = HarnessInstallation(
+            harnessID: .pi,
+            executableURL: URL(fileURLWithPath: "/usr/local/bin/pi"),
+            version: "1.0.3",
+            origin: "test"
+        )
+        state.harnesses.installPreviewInstallations([.pi: installation])
+
+        let sessionRef = SessionRef(
+            id: "inspector-test-1",
+            sessionId: "inspector-test-1",
+            filePath: nil,
+            name: "Inspector Test",
+            cwd: projectPath,
+            createdAt: Date(),
+            updatedAt: Date(),
+            messageCount: 0,
+            firstUserMessage: nil,
+            isPinned: false,
+            harnessID: .pi
+        )
+        let project = ProjectGroup(
+            id: projectPath,
+            path: projectPath,
+            name: "proj",
+            sessions: [sessionRef],
+            isPinned: false,
+            trustState: .trusted,
+            workingDirectory: projectPath,
+            addedAt: Date()
+        )
+        let controller = PiSessionController(
+            projectPath: projectPath,
+            sessionFile: nil,
+            isSidecar: false,
+            installation: installation,
+            preferences: state.preferences,
+            drafts: state.drafts,
+            harness: .descriptor(for: .pi)
+        )
+        controller.configureForPreview(sessionName: "Inspector Test", sessionId: "inspector-test-1", connection: .connected)
+        let key = sessionRef.controllerKey
+        state.configureForPreview(
+            phase: .ready,
+            projects: [project],
+            expandedProjects: [projectPath],
+            selectedProjectPath: projectPath,
+            selectedSessionKey: key,
+            controllers: [key: controller]
+        )
+
+        XCTAssertEqual(InspectorTab.pinnedTabs, [])
+        XCTAssertNil(state.activeInspectorWorkspace.activeTab)
+        XCTAssertTrue(state.activeInspectorWorkspace.openTabs.isEmpty)
+
+        state.openReviewTab()
+        XCTAssertTrue(state.isInspectorVisible)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .changes)
+
+        let terminalTabID = state.openTerminalTab()
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .terminal(id: terminalTabID))
+        XCTAssertEqual(state.activeInspectorWorkspace.openTabs, [.changes, .terminal(id: terminalTabID)])
+
+        state.closeInspectorTab(.terminal(id: terminalTabID))
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .changes)
+        XCTAssertNil(state.terminalSessions.existingSession(for: AppState.inspectorTerminalSessionKey(for: terminalTabID)))
+
+        state.closeInspectorTab(.changes)
+        XCTAssertNil(state.activeInspectorWorkspace.activeTab)
+        XCTAssertTrue(state.activeInspectorWorkspace.openTabs.isEmpty)
+    }
 }

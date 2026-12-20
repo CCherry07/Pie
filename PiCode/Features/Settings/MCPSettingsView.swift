@@ -378,54 +378,22 @@ struct MCPSettingsView: View {
     // MARK: - Sections
 
     private var reloadNoticeBanner: some View {
-        HStack(spacing: 10) {
-            HugeIcon(name: "information-circle")
-                .foregroundStyle(.secondary)
-            Text("MCP changes apply to new sessions. Restart running sessions to pick them up immediately.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            Button("Restart Sessions") {
-                state.restartSessionsForConfigurationChange()
-                model.needsSessionReload = false
-            }
-            .buttonStyle(.settingsPill)
+        SettingsReloadBanner(
+            message: "MCP changes apply to new sessions. Restart running sessions to pick them up immediately."
+        ) {
+            state.restartSessionsForConfigurationChange()
+            model.needsSessionReload = false
         }
-        .padding(12)
-        .background(AppTheme.settingsCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(AppTheme.cardStroke, lineWidth: 1)
-        )
     }
 
     private func trustNoticeBanner(_ note: String) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            HugeIcon(name: "shield-01")
-                .foregroundStyle(.orange)
-            Text(verbatim: note)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            if let path = state.selectedProjectPath {
-                Button("Trust Project") {
-                    _ = try? ProjectTrustService().setDecision(cwd: path, decision: true)
-                    model.reloadFromDisk(projectPath: path)
-                    Task {
-                        await model.probeLive(projectPath: path, installation: state.installation)
-                    }
-                }
-                .buttonStyle(.settingsPill)
+        SettingsUntrustedProjectBanner(message: note, projectPath: state.selectedProjectPath) { path in
+            _ = try? ProjectTrustService().setDecision(cwd: path, decision: true)
+            model.reloadFromDisk(projectPath: path)
+            Task {
+                await model.probeLive(projectPath: path, installation: state.installation)
             }
         }
-        .padding(12)
-        .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(.orange.opacity(0.28), lineWidth: 1)
-        )
     }
 
     private var serversSection: some View {
@@ -435,40 +403,41 @@ struct MCPSettingsView: View {
         ) {
             SettingsBlock {
                 HStack(spacing: 10) {
-                    Picker("Scope", selection: $model.scopeFilter) {
-                        ForEach(MCPSettingsModel.ScopeFilter.allCases) { option in
-                            Text(option.label).tag(option)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(maxWidth: 260)
+                    SettingsGlassSegmentedControl(
+                        selection: $model.scopeFilter,
+                        options: MCPSettingsModel.ScopeFilter.allCases,
+                        label: { $0.label }
+                    )
 
                     Spacer(minLength: 8)
 
-                    if model.isProbing {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.mini)
-                            Text("Probing…")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Button("Check Status") {
-                            Task {
-                                await model.probeLive(
-                                    projectPath: state.selectedProjectPath,
-                                    installation: state.installation
-                                )
+                    PiGlassMorphContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            if model.isProbing {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("Probing…")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Button("Check Status") {
+                                    Task {
+                                        await model.probeLive(
+                                            projectPath: state.selectedProjectPath,
+                                            installation: state.installation
+                                        )
+                                    }
+                                }
+                                .buttonStyle(.settingsPill)
                             }
-                        }
-                        .buttonStyle(.settingsPill)
-                    }
 
-                    Button("Add Server…") {
-                        isAddingServer = true
+                            Button("Add Server…") {
+                                isAddingServer = true
+                            }
+                            .buttonStyle(.settingsPillProminent)
+                        }
                     }
-                    .buttonStyle(.settingsPillProminent)
                 }
             }
 
@@ -582,47 +551,51 @@ struct MCPSettingsView: View {
 
                     Spacer(minLength: 8)
 
-                    if server.state == .needsAuth || server.isHTTP {
-                        Button("Sign In") {
-                            Task {
-                                await model.login(
-                                    server,
-                                    projectPath: state.selectedProjectPath,
-                                    installation: state.installation
-                                )
-                            }
-                        }
-                        .buttonStyle(.settingsPill)
-                        .disabled(isBusy)
-
-                        if server.authProvider != nil || server.state == .connected {
-                            Button("Sign Out") {
-                                Task {
-                                    await model.logout(
-                                        server,
-                                        projectPath: state.selectedProjectPath,
-                                        installation: state.installation
-                                    )
+                    PiGlassMorphContainer(spacing: 6) {
+                        HStack(spacing: 8) {
+                            if server.state == .needsAuth || server.isHTTP {
+                                Button("Sign In") {
+                                    Task {
+                                        await model.login(
+                                            server,
+                                            projectPath: state.selectedProjectPath,
+                                            installation: state.installation
+                                        )
+                                    }
                                 }
+                                .buttonStyle(.settingsPill)
+                                .disabled(isBusy)
+
+                                if server.authProvider != nil || server.state == .connected {
+                                    Button("Sign Out") {
+                                        Task {
+                                            await model.logout(
+                                                server,
+                                                projectPath: state.selectedProjectPath,
+                                                installation: state.installation
+                                            )
+                                        }
+                                    }
+                                    .buttonStyle(.settingsPill)
+                                    .disabled(isBusy)
+                                }
+                            }
+
+                            if let draft = server.draft {
+                                Button("Edit") {
+                                    editingDraft = draft
+                                }
+                                .buttonStyle(.settingsPill)
+                                .disabled(isBusy)
+                            }
+
+                            Button("Remove") {
+                                pendingRemoval = server
                             }
                             .buttonStyle(.settingsPill)
                             .disabled(isBusy)
                         }
                     }
-
-                    if let draft = server.draft {
-                        Button("Edit") {
-                            editingDraft = draft
-                        }
-                        .buttonStyle(.settingsPill)
-                        .disabled(isBusy)
-                    }
-
-                    Button("Remove") {
-                        pendingRemoval = server
-                    }
-                    .buttonStyle(.settingsPill)
-                    .disabled(isBusy)
                 }
 
                 if isExpanded && !server.tools.isEmpty {

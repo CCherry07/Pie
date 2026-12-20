@@ -2,55 +2,32 @@
 //  TranscriptRows.swift
 //  PiCode
 //
-//  How the transcript is *laid out*: a turn's work folds into one line, and the
-//  words the user is actually reading — their own message, and Pi's answer — stay
-//  as rows.
+//  How the transcript is *laid out*: a turn's process (reasoning, tool calls,
+//  codemode scripts, subagent activity) folds into a structured process group
+//  with human-readable summaries, while the user's messages and Pi's replies
+//  remain top-level prose rows.
 //
-//  Pi's own output is noisy. A turn that thinks, reads three files and runs two
-//  commands arrives as a dozen rows, and a card per call — each with its own name,
-//  status pill, duration and output box — buries the conversation the user is
-//  reading. A finished turn is shown instead as one dimmed line, collapsed by
-//  default: “Worked for 1m 12s”, opening onto the calls Pi made; each call opens
-//  its own content in the inspector. A note Pi wrote between calls is prose, not
-//  process, so it stays a normal message and breaks the fold where it was written.
-//
-//  Reasoning is not drawn at all. It is folded with the run — it is why the run took
-//  the time it did, and it keeps the line live while it streams — but it is not one
-//  of the steps the run opens onto, and a run that is only reasoning is not a row.
-//  The user asked for the work and the answer, not Pi's first draft.
-//
-//  What folds is a *shape*, not a tool: reasoning, calls and notes belong together
-//  because in Pi's output they are literally interleaved — thinking, call, note,
-//  thinking, call. The same runs form while the turn is still arriving; only the
-//  headline changes, because a line that is still going cannot claim a duration
-//  the turn has not earned. It becomes one “Worked for” row once the turn is over.
-//
-//  A run that failed keeps no “Failed” pill on the finished line: the failure is
-//  the task's own, the step inside the run still says so, and a line that reports
-//  the run should not repeat it. A run still going does keep the pill, so the one
-//  line the user is watching never hides a failure it just saw.
-//
-//  The grouping is a pure function of the item list on purpose — it is the part of
-//  this presentation that can be proved without a window, and
-//  `Tools/SmokeTest/run-replay.sh` checks it against every real session on disk.
+//  Foundation-only on purpose: `Tools/SmokeTest/run-replay.sh` compiles this
+//  file directly against every real session on disk without SwiftUI or AppKit.
 //
 
 import Foundation
 
-/// The rows that fold, and the words they are described with. `thinking` is not a
-/// tool, which is why this is not called a tool family: it is one of the things a
-/// turn does that the transcript counts and folds together.
+/// The process families that fold into a turn's work group, and the words/icons
+/// used to describe them.
 enum QuietFamily: String, CaseIterable {
     case command
     case edit
     case read
+    case search
+    case script
+    case web
+    case todo
+    case mcp
     case subagent
     case thinking
 
-    /// The family an item belongs to, or `nil` for the rows that stand alone. The
-    /// tool names are the ones Pi actually sends (checked across the real sessions
-    /// on this machine: `bash`, `read`, `edit`, `write`, plus `pi-rs` subagent
-    /// orchestration tools and callbacks).
+    /// The family an item belongs to, or `nil` for rows that stand alone.
     static func of(_ item: TranscriptItem) -> QuietFamily? {
         switch item.kind {
         case .thinking:
@@ -67,12 +44,35 @@ enum QuietFamily: String, CaseIterable {
     }
 
     static func of(toolName: String?) -> QuietFamily? {
-        switch (toolName ?? "").lowercased() {
-        case "bash": return .command
-        case "edit", "multiedit", "write", "patch", "apply_patch": return .edit
-        case "read": return .read
-        case let name where SubagentSessionParser.isSubagentToolName(name): return .subagent
-        default: return nil
+        let lower = (toolName ?? "").lowercased()
+        if lower.isEmpty { return nil }
+        if lower.hasPrefix("mcp__") || lower.hasPrefix("mcp:") {
+            return .mcp
+        }
+        if SubagentSessionParser.isSubagentToolName(lower) {
+            return .subagent
+        }
+        if CodemodeNestedParser.isProgramTool(lower) {
+            return .script
+        }
+        switch lower {
+        case "bash", "powershell", "shell", "terminal":
+            return .command
+        case "edit", "hashline_edit", "multiedit", "write", "patch", "apply_patch":
+            return .edit
+        case "read":
+            return .read
+        case "grep", "glob", "find", "ls", "search", "ripgrep", "tool_search":
+            return .search
+        case "web_search", "websearch", "web_extract", "webfetch", "fetch":
+            return .web
+        case "todo", "todoread", "todowrite", "todo_write", "task_list":
+            return .todo
+        default:
+            if lower.hasPrefix("browser_") {
+                return .web
+            }
+            return nil
         }
     }
 
@@ -81,78 +81,143 @@ enum QuietFamily: String, CaseIterable {
         case .command: return "terminal"
         case .edit: return "edit-02"
         case .read: return "note-01"
+        case .search: return "search-01"
+        case .script: return "code"
+        case .web: return "globe"
+        case .todo: return "list-checks"
+        case .mcp: return "puzzle"
         case .subagent: return "user-multiple"
         case .thinking: return "bulb"
         }
     }
 
-    /// The whole line when this family is on its own: one call, one line. Singular,
-    /// because a family on its own is one call — the count decides between this and
-    /// `pluralLabel`.
+    /// Fine-grained Hugeicons glyph name for an individual tool name.
+    static func stepIcon(forToolName rawName: String?) -> String {
+        let lower = (rawName ?? "").lowercased()
+        switch lower {
+        case "ls", "find", "glob": return "folder-open"
+        case "write": return "file-01"
+        default:
+            return of(toolName: rawName)?.systemImage ?? "wrench-01"
+        }
+    }
+
+    static func stepIcon(for item: TranscriptItem) -> String {
+        if item.kind == .thinking { return QuietFamily.thinking.systemImage }
+        if item.kind == .subagentEvent { return QuietFamily.subagent.systemImage }
+        return stepIcon(forToolName: item.toolName)
+    }
+
+    /// Fine-grained human-readable verb/name for an individual tool call.
+    static func stepLabel(forToolName rawName: String?) -> String {
+        guard let rawName, !rawName.isEmpty else { return L10n.string("Action") }
+        let lower = rawName.lowercased()
+        if lower.hasPrefix("mcp__") || lower.hasPrefix("mcp:") {
+            return CodemodeNestedParser.formattedMCPToolName(rawName)
+        }
+        switch lower {
+        case "bash", "powershell", "shell", "terminal":
+            return L10n.string("Ran command")
+        case "write":
+            return L10n.string("Created file")
+        case "edit", "hashline_edit", "multiedit", "patch", "apply_patch":
+            return L10n.string("Edited file")
+        case "read":
+            return L10n.string("Read file")
+        case "grep", "search", "ripgrep", "tool_search":
+            return L10n.string("Searched")
+        case "find", "glob":
+            return L10n.string("Found files")
+        case "ls":
+            return L10n.string("Listed directory")
+        case "codemode", "fabric_exec", "eval", "run_js":
+            return L10n.string("Ran script")
+        case "web_search", "websearch":
+            return L10n.string("Web search")
+        case "web_extract", "webfetch", "fetch":
+            return L10n.string("Fetched page")
+        case "todo", "todoread", "todowrite", "todo_write", "task_list":
+            return L10n.string("Updated tasks")
+        default:
+            if SubagentSessionParser.isSubagentToolName(lower) {
+                return L10n.string("Subagent")
+            }
+            if lower.hasPrefix("browser_") {
+                return L10n.string("Browser")
+            }
+            return rawName
+        }
+    }
+
+    static func stepLabel(for item: TranscriptItem) -> String {
+        switch item.kind {
+        case .thinking: return L10n.string("Thinking")
+        case .subagentEvent: return L10n.string("Subagent")
+        default: return stepLabel(forToolName: item.toolName)
+        }
+    }
+
+    /// Singular title when a single call of this family is on its own.
     var label: String {
         switch self {
         case .command: return L10n.string("Ran command")
         case .edit: return L10n.string("Edited file")
         case .read: return L10n.string("Read file")
+        case .search: return L10n.string("Searched")
+        case .script: return L10n.string("Ran script")
+        case .web: return L10n.string("Web lookup")
+        case .todo: return L10n.string("Updated tasks")
+        case .mcp: return L10n.string("MCP tool")
         case .subagent: return L10n.string("Subagent")
-        case .thinking: return L10n.string("Thinking")
+        case .thinking: return L10n.string("Thought")
         }
     }
 
-    /// The label for one step *inside* an opened run. Singular, because the row is
-    /// one call and not the run; the group line uses `label`/`pluralLabel`, and this
-    /// is what each action under it says. The specific command or path is not the
-    /// label — it is the summary beside it, the way the run's own line pairs a
-    /// family with what it touched.
-    var stepLabel: String {
-        switch self {
-        case .command: return L10n.string("Ran command")
-        case .edit: return L10n.string("Edited file")
-        case .read: return L10n.string("Read file")
-        case .subagent: return L10n.string("Subagent")
-        case .thinking: return L10n.string("Thinking")
-        }
-    }
-
-    /// …and when the run holds several of the same family. Only a command has a
-    /// singular, and reasoning or subagent activity reads the same however many
-    /// steps belong to it.
+    /// Plural title when several calls of the same family are grouped.
     var pluralLabel: String {
         switch self {
         case .command: return L10n.string("Ran commands")
         case .edit: return L10n.string("Edited files")
         case .read: return L10n.string("Read files")
+        case .search: return L10n.string("Searched")
+        case .script: return L10n.string("Ran scripts")
+        case .web: return L10n.string("Web lookups")
+        case .todo: return L10n.string("Updated tasks")
+        case .mcp: return L10n.string("MCP tools")
         case .subagent: return L10n.string("Subagent")
-        case .thinking: return L10n.string("Thinking")
+        case .thinking: return L10n.string("Thought")
         }
     }
 
-    /// The same family inside a list of families, where it is one item among others
-    /// and the first letter is capitalised by position: "run commands". The count
-    /// decides the noun, so a group holding one command says so.
-    func listed(count: Int) -> String {
+    /// Compact counted facet used on a finished turn's summary bar
+    /// (e.g. `"3 reads"`, `"1 edit"`, `"2 commands"`).
+    func countedBadge(count: Int) -> String {
         switch self {
-        case .command: return count == 1 ? L10n.string("ran command") : L10n.string("ran commands")
-        case .edit: return count == 1 ? L10n.string("edited file") : L10n.string("edited files")
-        case .read: return count == 1 ? L10n.string("read file") : L10n.string("read files")
-        case .subagent: return L10n.string("subagent")
-        case .thinking: return L10n.string("thinking")
+        case .thinking:
+            return L10n.string("Thought")
+        case .read:
+            return count == 1 ? L10n.string("1 read") : L10n.string("\(count) reads")
+        case .edit:
+            return count == 1 ? L10n.string("1 edit") : L10n.string("\(count) edits")
+        case .command:
+            return count == 1 ? L10n.string("1 command") : L10n.string("\(count) commands")
+        case .search:
+            return count == 1 ? L10n.string("1 search") : L10n.string("\(count) searches")
+        case .script:
+            return count == 1 ? L10n.string("1 script") : L10n.string("\(count) scripts")
+        case .web:
+            return count == 1 ? L10n.string("1 web lookup") : L10n.string("\(count) web lookups")
+        case .todo:
+            return L10n.string("tasks")
+        case .mcp:
+            return count == 1 ? L10n.string("1 MCP call") : L10n.string("\(count) MCP calls")
+        case .subagent:
+            return count == 1 ? L10n.string("1 subagent") : L10n.string("\(count) subagents")
         }
     }
 }
 
-/// One row of the transcript. Everything is `.item` except the folded runs.
-///
-/// `isLiveTurn` says whether the turn this row belongs to is still running. It is
-/// carried on the row rather than derived from the run's own items because a run
-/// of calls can all be finished while the turn is not: Pi may be thinking, or
-/// writing the answer, and a finished sub-run must not claim “Worked for 2s” in
-/// the middle of the work. Only a completed turn earns the duration line (§11).
-///
-/// `workedFor` is that line: the whole turn's duration, set on the *last* visible
-/// run of a completed turn and on no other. The other runs of a finished turn are
-/// tasks, not the response, so they keep the family list — "Ran commands, edited
-/// files" — rather than each claiming a slice of the turn's time.
+/// One row of the transcript. Everything is `.item` except the folded process runs.
 enum TranscriptRow: Identifiable, Equatable {
     case item(TranscriptItem)
     case group([TranscriptItem], isLiveTurn: Bool = false, workedFor: TimeInterval? = nil)
@@ -161,9 +226,8 @@ enum TranscriptRow: Identifiable, Equatable {
         switch self {
         case .item(let item):
             return item.id
-        // Keyed by the group's *first* item, not its contents: appending another
-        // call to a run must not change the row's identity, or a turn that is still
-        // streaming would fold the row back up while the user is reading it.
+        // Keyed by the group's *first* item so appending another call to a live
+        // run keeps row identity stable and preserves disclosure state.
         case .group(let items, _, _):
             return "group-\(items.first?.id ?? "empty")"
         }
@@ -176,7 +240,6 @@ enum TranscriptRow: Identifiable, Equatable {
         }
     }
 
-    /// Whether this row is part of a turn that is still running.
     var isLiveTurn: Bool {
         switch self {
         case .item: return false
@@ -184,7 +247,6 @@ enum TranscriptRow: Identifiable, Equatable {
         }
     }
 
-    /// The completed turn's duration, when this run is the one that reports it.
     var workedFor: TimeInterval? {
         switch self {
         case .item: return nil
@@ -192,78 +254,181 @@ enum TranscriptRow: Identifiable, Equatable {
         }
     }
 
-    /// "Run command" for a single call, "Thinking, edited files, run commands" for a
-    /// run.
-    ///
-    /// The steps a folded run actually draws. Reasoning is part of the run — it is
-    /// why the run took the time it did, and it keeps the run live while it streams
-    /// — but it is not shown: the fold is for the work and the answer, not Pi's
-    /// first draft. Everything else in the run is a step.
+    /// True when every item in this row is a `.thinking` block (no tool calls).
+    var isThinkingOnly: Bool {
+        guard case .group(let items, _, _) = self else { return false }
+        return !items.isEmpty && items.allSatisfy { $0.kind == .thinking }
+    }
+
+    /// Non-empty thinking items in this row, in chronological order.
+    var thinkingItems: [TranscriptItem] {
+        items.filter { $0.kind == .thinking && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// Non-thinking tool/subagent steps in this row (kept for compatibility with
+    /// callers inspecting tool-only steps).
     var visibleSteps: [TranscriptItem] {
         items.filter { $0.kind != .thinking }
     }
 
-    /// "Run command" for a single call, "Thinking, edited files, run commands" for a
-    /// run.
-    ///
-    /// The families are named in the order they first appear, which is the order the
-    /// agent did them in, so the line reads as a summary of the work rather than as
-    /// an inventory of it — and each family is named once however many times it
-    /// recurs, because "thinking, thinking, thinking" is the noise this exists to
-    /// remove. Reasoning is not named: it is hidden from the transcript, and a title
-    /// cannot announce a step that has no row.
-    var groupTitle: String {
+    /// Steps rendered inside the group, optionally including non-empty thinking blocks
+    /// in their true chronological order.
+    func steps(includingThinking: Bool) -> [TranscriptItem] {
+        if includingThinking {
+            return items.filter {
+                $0.kind != .thinking || !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+        return visibleSteps
+    }
+
+    /// Walks the steps in this group and unpacks `codemode` nested calls so the
+    /// headline reflects what the script *actually* did (reads, edits, searches)
+    /// rather than opaque `"Actions"` or `"Ran scripts"`.
+    private func effectiveFamilyCounts(includingThinking: Bool) -> (order: [QuietFamily], counts: [QuietFamily: Int]) {
         var order: [QuietFamily] = []
         var counts: [QuietFamily: Int] = [:]
-        for item in visibleSteps {
-            guard let family = QuietFamily.of(item) else { continue }
+
+        func record(_ family: QuietFamily) {
             if counts[family] == nil { order.append(family) }
             counts[family, default: 0] += 1
         }
-        guard let first = order.first else { return L10n.string("Actions") }
-        if order.count == 1 { return counts[first] == 1 ? first.label : first.pluralLabel }
-        let separator = L10n.string(", ")
-        return order.enumerated()
-            .map { index, family in
-                let words = family.listed(count: counts[family] ?? 1)
-                return index == 0 ? words.capitalizedFirst : words
+
+        for item in steps(includingThinking: includingThinking) {
+            if item.kind == .thinking {
+                record(.thinking)
+                continue
             }
-            .joined(separator: separator)
+            let nested = item.nestedCalls
+            if !nested.isEmpty {
+                var recordedNested = false
+                for call in nested {
+                    if let nestedFamily = QuietFamily.of(toolName: call.name) {
+                        record(nestedFamily)
+                        recordedNested = true
+                    }
+                }
+                if !recordedNested {
+                    record(.script)
+                }
+                continue
+            }
+            if let family = QuietFamily.of(item) {
+                record(family)
+            }
+        }
+        return (order, counts)
     }
 
-    /// The icon on the folded line: the first family that appears, because the
-    /// first thing that happened is what the run is about. A group with no family
-    /// at all is impossible — `foldableRows` only groups items `QuietFamily.of`
-    /// knows — so the wrench is a defensive default, not a case.
+    var groupTitle: String {
+        groupTitle(includingThinking: false)
+    }
+
+    func groupTitle(includingThinking: Bool) -> String {
+        let (order, counts) = effectiveFamilyCounts(includingThinking: includingThinking)
+        guard let first = order.first else {
+            // Fall back to the actual tool name when a single unknown custom tool ran.
+            if visibleSteps.count == 1, let rawName = visibleSteps.first?.toolName, !rawName.isEmpty {
+                return rawName
+            }
+            return L10n.string("Actions")
+        }
+        if order.count == 1 {
+            return counts[first] == 1 ? first.label : first.pluralLabel
+        }
+        // Keep summaries compact (at most 3 facets) instead of dumping a long
+        // comma-separated list of every tool category in the run.
+        let nonThinking = order.filter { $0 != .thinking }
+        let displayOrder = nonThinking.isEmpty ? order : nonThinking
+        var parts = displayOrder.prefix(3).map { family in
+            family.countedBadge(count: counts[family] ?? 1)
+        }
+        let overflowCount = displayOrder.dropFirst(3).reduce(0) { $0 + (counts[$1] ?? 1) }
+        if overflowCount > 0 {
+            parts.append(L10n.string("+\(overflowCount) more"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Compact summary shown beside `"Worked for X"` on a finished turn's folded
+    /// header (e.g. `"Thought · 3 reads · 1 edit"`).
+    func activitySubtitle(includingThinking: Bool) -> String? {
+        let (order, counts) = effectiveFamilyCounts(includingThinking: includingThinking)
+        guard !order.isEmpty else { return nil }
+        // A pure thinking run already says `"Thought"` / `"Thought for Xs"`.
+        if order == [.thinking] { return nil }
+        let parts = order.prefix(4).map { family in
+            family.countedBadge(count: counts[family] ?? 1)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Leading icon on the folded line: the first effective family in the run.
     var groupSystemImage: String {
-        visibleSteps.compactMap { QuietFamily.of($0) }.first?.systemImage
-            ?? "wrench-01"
+        groupSystemImage(includingThinking: false)
     }
 
-    /// Whether the run is currently producing reasoning, which the folded line says
-    /// in place of the reasoning itself.
+    func groupSystemImage(includingThinking: Bool) -> String {
+        let (order, _) = effectiveFamilyCounts(includingThinking: includingThinking)
+        if let firstNonThinking = order.first(where: { $0 != .thinking }) {
+            return firstNonThinking.systemImage
+        }
+        if let first = order.first {
+            return first.systemImage
+        }
+        if let firstStep = visibleSteps.first {
+            return QuietFamily.stepIcon(for: firstStep)
+        }
+        return "wrench-01"
+    }
+
+    /// Whether the run is currently producing reasoning.
     var streamingThinkingItem: TranscriptItem? {
-        items.last { QuietFamily.of($0) == .thinking && $0.isStreaming }
+        items.last { $0.kind == .thinking && $0.isStreaming }
+    }
+
+    /// Currently active (pending/running/streaming) non-thinking step, if any.
+    var activeToolStep: TranscriptItem? {
+        visibleSteps.last { !$0.toolStatus.isTerminal || $0.isStreaming }
+    }
+
+    /// Total additions and deletions across all file edits in this group
+    /// (including edits performed inside `codemode` scripts).
+    var aggregatedDiffStats: (additions: Int, deletions: Int)? {
+        let allChanges = visibleSteps.flatMap(\.fileChanges).filter { $0.kind != .read }
+        let merged = TranscriptItem.deduplicatedFileChanges(allChanges)
+        let additions = merged.reduce(0) { $0 + ($1.additions ?? 0) }
+        let deletions = merged.reduce(0) { $0 + ($1.deletions ?? 0) }
+        guard additions > 0 || deletions > 0 else { return nil }
+        return (additions, deletions)
+    }
+
+    /// Number of failed steps in this group (checking top-level tool calls and
+    /// nested `codemode` failures).
+    var failedStepCount: Int {
+        var count = 0
+        for item in visibleSteps {
+            if item.toolStatus == .failure {
+                count += 1
+            } else {
+                count += item.nestedCalls.filter { $0.status == .error }.count
+            }
+        }
+        return count
     }
 
     /// How long the folded work took, from the first step that started to the last
-    /// that ended.
-    ///
-    /// Derived from the items rather than from the controller's live clock, so a
-    /// session read back from disk gets the same line as the one that just ran:
-    /// replayed steps carry `timestamp` and `toolEndedAt`, and only a step the app
-    /// itself ran carries `toolStartedAt`. `nil` when the span is zero — a single
-    /// call whose start and end are the same instant has no duration to claim.
+    /// that ended (falling back to summed authoritative `toolDurationMs`).
     var workedDuration: TimeInterval? {
         let start = items.compactMap { $0.toolStartedAt ?? $0.timestamp }.min()
         let end = items.compactMap { $0.toolEndedAt ?? $0.timestamp ?? $0.toolStartedAt }.max()
-        guard let start, let end, end > start else { return nil }
-        return end.timeIntervalSince(start)
+        if let start, let end, end > start {
+            return end.timeIntervalSince(start)
+        }
+        let summedMs = items.compactMap(\.toolDurationMs).reduce(0, +)
+        return summedMs > 0 ? summedMs / 1000.0 : nil
     }
 
-    /// Whether any of the run's steps is still moving. Reasoning and notes count
-    /// only while they are streaming; a call counts until it reaches a terminal
-    /// status.
     var isLive: Bool {
         items.contains { item in
             switch item.kind {
@@ -274,41 +439,32 @@ enum TranscriptRow: Identifiable, Equatable {
         }
     }
 
-    /// The line the transcript draws for this run: what the turn cost once the
-    /// response is complete — “Worked for 1m 12s”, on the turn's last run only —
-    /// and the family list otherwise: while the turn is still going, because a
-    /// duration that is still growing is a clock rather than a result, and on a
-    /// finished turn's earlier runs, which are tasks rather than the response.
     var headline: String {
-        if !isLiveTurn, let duration = workedFor {
-            return L10n.string("Worked for \(Format.duration(duration))")
+        headline(includingThinking: false)
+    }
+
+    func headline(includingThinking: Bool) -> String {
+        if isThinkingOnly {
+            if isLiveTurn {
+                if let streaming = streamingThinkingItem,
+                   let focus = ThinkingHeadlineExtractor.latestFocus(in: streaming.text) {
+                    return focus
+                }
+                return L10n.string("Thinking…")
+            }
+            if let focus = ThinkingHeadlineExtractor.settledFocus(in: thinkingItems) {
+                return focus
+            }
+            if let duration = workedFor {
+                return L10n.string("Thought for \(Format.duration(duration))")
+            }
+            return L10n.string("Thought")
         }
-        return groupTitle
+        return ProcessFocusNarrator.summarize(row: self, includingThinking: includingThinking).title
     }
 }
 
 enum TranscriptRows {
-    /// Lay out the transcript: fold each finished turn's work into one line, and
-    /// leave everything the user actually reads — their own message, and Pi's
-    /// answer — as rows.
-    ///
-    /// A turn is the span between user messages. Only the **last** span can still
-    /// be running: a turn the user has already sent a new message after is over by
-    /// definition, however Pi left it. While that last span is live its runs are
-    /// folded the same way, but the line names the families instead of a duration —
-    /// the work is still arriving, so there is nothing to time yet. Once the turn is
-    /// over the whole turn becomes one row: “Worked for 1m 12s”, openable to the
-    /// same steps. A note Pi wrote between calls is left in the open as an ordinary
-    /// message. Nothing is invented — the fold is a rearrangement of Pi's own rows.
-    ///
-    /// `isWorking` is the controller's own “Pi is working” state, and it is the
-    /// authority on the last turn's liveness. The item list alone cannot say the
-    /// turn is over: between two steps — after a call has reached a terminal
-    /// status and before the next item arrives — every item can look finished
-    /// while Pi is still thinking, and folding then would show “Worked for …”
-    /// behind a spinner that is still turning. When `isWorking` is false the item
-    /// list decides, which is what a session read back from disk needs (it has no
-    /// controller and no live turn).
     static func group(_ items: [TranscriptItem], isWorking: Bool = false) -> [TranscriptRow] {
         var rows: [TranscriptRow] = []
         var segment: [TranscriptItem] = []
@@ -331,16 +487,12 @@ enum TranscriptRows {
         return rows
     }
 
-    /// The rows for one turn's worth of non-user items.
     private static func turnRows(_ turn: [TranscriptItem], canBeLive: Bool, isWorking: Bool) -> [TranscriptRow] {
         guard !turn.isEmpty else { return [] }
         if canBeLive, isWorking || isLive(turn) { return foldableRows(turn, isLiveTurn: true) }
         return completedRows(turn)
     }
 
-    /// Whether the turn is still producing something the user should watch. A
-    /// running call counts, and so does a message that is still streaming — an
-    /// unfinished answer has to stay on screen rather than fold away.
     private static func isLive(_ turn: [TranscriptItem]) -> Bool {
         turn.contains { item in
             switch item.kind {
@@ -351,29 +503,23 @@ enum TranscriptRows {
         }
     }
 
-    /// The rows of a finished turn: the process folded into as few rows as its
-    /// interruptions allow, and Pi's own words left in the open as ordinary rows.
-    /// A note between two calls is prose, not process, so it breaks the fold where
-    /// it was actually written; the last word is not lifted out and re-appended.
-    ///
-    /// Only the last run with a visible step says “Worked for”, timed over the
-    /// whole turn: that line reports the response, and the runs before it are
-    /// tasks, so they keep their family titles. A run that is only reasoning is
-    /// not drawn, so it cannot carry the line.
     private static func completedRows(_ turn: [TranscriptItem]) -> [TranscriptRow] {
         var rows = foldableRows(turn)
-        guard let index = rows.lastIndex(where: { row in
+        let targetIndex = rows.lastIndex(where: { row in
             guard case .group(let items, _, _) = row else { return false }
             return items.contains { $0.kind != .thinking }
-        }), case .group(let items, let isLiveTurn, _) = rows[index],
+        }) ?? rows.lastIndex(where: { row in
+            if case .group = row { return true }
+            return false
+        })
+        guard let index = targetIndex,
+              case .group(let items, let isLiveTurn, _) = rows[index],
               let duration = TranscriptRow.group(turn).workedDuration
         else { return rows }
         rows[index] = .group(items, isLiveTurn: isLiveTurn, workedFor: duration)
         return rows
     }
 
-    /// Fold every run of foldable items into one row, leaving the rest as rows.
-    /// Defaults to everything a finished turn considers process.
     private static func foldableRows(
         _ items: [TranscriptItem],
         isLiveTurn: Bool = false,
@@ -382,9 +528,14 @@ enum TranscriptRows {
         var rows: [TranscriptRow] = []
         var run: [TranscriptItem] = []
 
-        func flush() {
+        func flush(isTrailing: Bool) {
             guard !run.isEmpty else { return }
-            rows.append(.group(run, isLiveTurn: isLiveTurn))
+            // Only a group that still has an active/streaming step of its own OR
+            // sits at the very end of an in-progress turn should render as live.
+            // Earlier groups already followed by assistant prose or another row
+            // are settled once their own steps reach terminal status.
+            let groupIsLive = isLive(run) || (isLiveTurn && isTrailing)
+            rows.append(.group(run, isLiveTurn: groupIsLive))
             run = []
         }
 
@@ -392,20 +543,16 @@ enum TranscriptRows {
             if isFoldable(item) {
                 run.append(item)
             } else {
-                flush()
+                flush(isTrailing: false)
                 rows.append(.item(item))
             }
         }
-        flush()
+        flush(isTrailing: true)
         return rows
     }
 
-    /// What a finished turn folds away: the reasoning, the calls, any orphaned
-    /// tool result, and background subagent callbacks in the parent session. A note
-    /// Pi wrote between calls is the agent's answer, not the work that produced it,
-    /// so it stays an ordinary row even when it interrupts a run. A compaction,
-    /// parent steer message inside a child subagent tab, or other system row is not
-    /// process — it stays visible.
+    /// What a turn folds into a process group: reasoning, tool calls, orphaned tool
+    /// results, and background subagent callbacks in the parent session.
     static func isProcess(_ item: TranscriptItem) -> Bool {
         switch item.kind {
         case .thinking, .toolCall, .toolResult: return true
@@ -416,21 +563,84 @@ enum TranscriptRows {
 }
 
 extension TranscriptItem {
-    /// The one line that identifies this call on a folded row: the command it ran,
-    /// the file it touched, or the subagent step summary. Falls back to the generic
-    /// input summary for shapes that carry none of those — including reasoning,
-    /// which is identified by its family rather than by a preview of what the model
-    /// was thinking.
-    ///
-    /// The path is not abbreviated here — this is the only place the file is named
-    /// on a folded row, and the transcript's own change chips show the full path
-    /// too, so the two agree.
+    /// Clean single-line teaser of a `.thinking` block, stripping common markdown
+    /// decorators so collapsed rows read smoothly.
+    func thinkingPreview(limit: Int = 110, tail: Bool = false) -> String {
+        let stripped = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .split(whereSeparator: \.isNewline)
+            .map { line -> String in
+                var s = line.trimmingCharacters(in: .whitespaces)
+                while s.hasPrefix("#") || s.hasPrefix(">") || s.hasPrefix("-") || s.hasPrefix("*") {
+                    s.removeFirst()
+                    s = s.trimmingCharacters(in: .whitespaces)
+                }
+                return s
+                    .replacingOccurrences(of: "**", with: "")
+                    .replacingOccurrences(of: "__", with: "")
+                    .replacingOccurrences(of: "`", with: "")
+            }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !stripped.isEmpty else { return "" }
+        if stripped.count <= limit { return stripped }
+        if tail {
+            return "…" + String(stripped.suffix(max(1, limit - 1)))
+        }
+        return String(stripped.prefix(max(1, limit - 1))) + "…"
+    }
+
+    /// The one line that identifies this call on a folded row.
     var foldedSummary: String {
+        if kind == .thinking {
+            return thinkingPreview(limit: 100)
+        }
         if QuietFamily.of(self) == .subagent {
             return SubagentSessionParser.foldedStepSummary(for: self)
         }
+        let lower = (toolName ?? "").lowercased()
+        if CodemodeNestedParser.isProgramTool(lower) {
+            return codemodeFoldedSummary
+        }
         if let command = toolArguments?.string("command"), !command.isEmpty {
             return command.oneLinePreview(limit: 120)
+        }
+        if lower == "grep" || lower == "search" || lower == "ripgrep" || lower == "tool_search" {
+            let pattern = toolArguments?.string("pattern") ?? toolArguments?.string("query") ?? ""
+            let path = toolFileDisplayName
+            if !pattern.isEmpty, let path, path != "." {
+                return "\"\(pattern.oneLinePreview(limit: 60))\" in \(path)"
+            }
+            if !pattern.isEmpty { return "\"\(pattern.oneLinePreview(limit: 80))\"" }
+        }
+        if lower == "find" || lower == "glob" {
+            let pattern = toolArguments?.string("pattern") ?? toolArguments?.string("glob") ?? ""
+            let path = toolFileDisplayName
+            if !pattern.isEmpty, let path, path != "." {
+                return "\(pattern.oneLinePreview(limit: 60)) in \(path)"
+            }
+            if !pattern.isEmpty { return pattern.oneLinePreview(limit: 80) }
+        }
+        if lower == "ls" {
+            if let path = toolFilePath, !path.isEmpty { return path.oneLinePreview(limit: 100) }
+            return "."
+        }
+        if lower == "web_search" || lower == "websearch" {
+            if let query = toolArguments?.string("query"), !query.isEmpty {
+                return query.oneLinePreview(limit: 100)
+            }
+        }
+        if lower == "web_extract" || lower == "webfetch" || lower == "fetch" {
+            if let url = toolArguments?.string("url"), !url.isEmpty {
+                return url.oneLinePreview(limit: 100)
+            }
+        }
+        if lower.hasPrefix("mcp__") || lower.hasPrefix("mcp:") {
+            for key in ["url", "path", "file_path", "query", "pattern", "command", "prompt", "selector"] {
+                if let val = toolArguments?.string(key), !val.isEmpty {
+                    return val.oneLinePreview(limit: 100)
+                }
+            }
         }
         for key in ["file_path", "path", "filePath"] {
             if let path = toolArguments?.string(key), !path.isEmpty {
@@ -438,6 +648,38 @@ extension TranscriptItem {
             }
         }
         return toolInputSummary
+    }
+
+    private var codemodeFoldedSummary: String {
+        if let run = nestedRun, !run.isEmpty {
+            let countLabel = run.totalCount == 1
+                ? L10n.string("1 call")
+                : L10n.string("\(run.totalCount) calls")
+            var targets: [String] = []
+            var seen = Set<String>()
+            for call in run.calls {
+                let piece: String
+                if let file = call.fileDisplayName {
+                    piece = file
+                } else {
+                    let target = call.targetSummary
+                    piece = target.isEmpty ? call.name : target.oneLinePreview(limit: 42)
+                }
+                if !piece.isEmpty, seen.insert(piece).inserted {
+                    targets.append(piece)
+                    if targets.count == 3 { break }
+                }
+            }
+            if !targets.isEmpty {
+                return "\(countLabel) · \(targets.joined(separator: ", "))"
+            }
+            return countLabel
+        }
+        if let code = scriptCode {
+            let inferred = CodemodeScriptSummary.infer(from: code)
+            if !inferred.isEmpty { return inferred }
+        }
+        return L10n.string("Script")
     }
 }
 

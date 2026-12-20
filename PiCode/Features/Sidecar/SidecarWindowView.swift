@@ -14,7 +14,11 @@ struct SidecarWindowView: View {
     @Bindable var state: AppState
 
     var body: some View {
-        SidecarChatView(state: state, mode: .poppedOutWindow)
+        SidecarChatView(
+            state: state,
+            mode: .poppedOutWindow,
+            threadID: state.sidecarOverlayThreadID(for: .mainPane)
+        )
             .background(
                 SidecarWindowConfigurator(
                     isAlwaysOnTop: state.isSidecarAlwaysOnTop,
@@ -25,7 +29,9 @@ struct SidecarWindowView: View {
                 if state.sidecarPresentation != .poppedOutWindow {
                     state.sidecarPresentation = .poppedOutWindow
                 }
-                state.activeSidecarController?.markAttentionRead()
+                if let id = state.sidecarOverlayThreadID(for: .mainPane) {
+                    state.sidecarController(for: id)?.markAttentionRead()
+                }
             }
     }
 }

@@ -58,6 +58,7 @@ struct Stage2CoreTest {
         testDraftStorePreservingAttachments()
         testContextBudgetSnapshot()
         testFileIconResolver()
+        testChangesFileTreePolicyAndBuilder()
         testDiffEnhancements()
         testMultiLineDiffCommentRanges()
         await testGitHunkApplyEndToEnd()
@@ -423,19 +424,22 @@ struct Stage2CoreTest {
     // 6. InspectorWorkspace state machine
     @MainActor private static func testInspectorWorkspace() {
         var workspace = InspectorWorkspace()
-        expectEqual(workspace.activeTab, .changes, "Default active tab is .changes")
-        expectEqual(InspectorTab.pinnedTabs, [.changes, .context], "Pinned tabs should be [.changes, .context]")
-        expectEqual(workspace.openTabs.filter(\.isPinned).count, 2, "Should start with 2 pinned tabs")
+        expectEqual(workspace.activeTab, nil, "Default active tab is nil when no tabs are open")
+        expectEqual(InspectorTab.pinnedTabs, [], "Pinned tabs should be empty (Review is unpinned and Context was removed)")
+        expectEqual(workspace.openTabs.count, 0, "Workspace starts with zero open tabs")
 
-        // Closing pinned tabs is a no-op
+        // Review (.changes) and Terminal (.terminal) are closable, reorderable tabs
+        let terminalID = UUID()
+        let terminalTab = InspectorTab.terminal(id: terminalID)
+        expectEqual(InspectorTab.changes.isPinned, false, "Review (.changes) is not pinned")
+        expectEqual(terminalTab.isPinned, false, "Terminal tab is not pinned")
+        expectEqual(terminalTab.terminalTabID, terminalID, "terminalTabID extracts tab UUID")
+
+        workspace.open(.changes)
+        expectEqual(workspace.activeTab, .changes, "Opening Review activates .changes")
         workspace.close(.changes)
-        workspace.close(.context)
-        expect(workspace.openTabs.contains(.changes), ".changes stays open")
-        expect(workspace.openTabs.contains(.context), ".context stays open")
-
-        // Remember most recent pinned tab
-        workspace.revealPinned(.context)
-        expectEqual(workspace.activeTab, .context, "revealPinned should activate .context")
+        expectEqual(workspace.activeTab, nil, "Closing Review leaves activeTab nil")
+        expect(workspace.openTabs.isEmpty, "Closing Review removes it from openTabs")
 
         let fileA = InspectorTab.file(path: "/repo/A.swift")
         let diffA = InspectorTab.diff(path: "A.swift", source: .workingTree)
@@ -459,42 +463,41 @@ struct Stage2CoreTest {
         expectEqual(workspace.openTabs.count, countBeforeDup, "Re-opening diffA should not duplicate tab")
         expectEqual(workspace.pendingHighlightLine, 5, "Re-opening diffA should update pendingHighlightLine")
 
-        // Close active dynamic tab -> adjacent dynamic tab (right neighbor: fileB)
+        // Close active tab -> adjacent tab (right neighbor: fileB)
         workspace.close(diffA)
-        expectEqual(workspace.activeTab, fileB, "Closing diffA should fall back to adjacent dynamic tab fileB")
+        expectEqual(workspace.activeTab, fileB, "Closing diffA should fall back to adjacent tab fileB")
 
         // Close fileB -> left neighbor fileA
         workspace.close(fileB)
-        expectEqual(workspace.activeTab, fileA, "Closing last dynamic tab on right should fall back to fileA")
+        expectEqual(workspace.activeTab, fileA, "Closing last tab on right should fall back to fileA")
 
-        // Close remaining dynamic tab -> fall back to most recent pinned tab (.context)
+        // Close remaining tab -> empty workspace (nil)
         workspace.close(fileA)
-        expectEqual(workspace.activeTab, .context, "When dynamic tabs are empty, fall back to most recent pinned tab")
+        expectEqual(workspace.activeTab, nil, "When all tabs are closed, activeTab becomes nil")
 
-        // closeOthers keeps pinned tabs + target
+        // closeOthers keeps only target tab
+        workspace.open(.changes)
         workspace.open(fileA)
         workspace.open(fileB)
+        workspace.open(terminalTab)
         workspace.closeOthers(except: fileA)
-        expect(workspace.openTabs.contains(.changes), "closeOthers retains .changes")
-        expect(workspace.openTabs.contains(.context), "closeOthers retains .context")
-        expect(workspace.openTabs.contains(fileA), "closeOthers retains target fileA")
-        expect(!workspace.openTabs.contains(fileB), "closeOthers removes fileB")
+        expectEqual(workspace.openTabs, [fileA], "closeOthers retains only target tab")
         expectEqual(workspace.activeTab, fileA, "closeOthers activates target fileA")
 
-        // Drag-to-reorder dynamic tabs preserves pinned tabs and activeTab
+        // Drag-to-reorder tabs preserves activeTab (including Review & Terminal)
         let sidecarTab = InspectorTab.sidecar(id: UUID())
-        workspace.open(fileB)
+        workspace.open(.changes)
+        workspace.open(terminalTab)
         workspace.open(sidecarTab)
-        // dynamicTabs: [fileA, fileB, sidecar]
+        // dynamicTabs: [fileA, .changes, terminalTab, sidecarTab]
         workspace.moveDynamicTab(fileA, to: sidecarTab)
-        expectEqual(workspace.dynamicTabs, [fileB, sidecarTab, fileA], "moveDynamicTab rightward places source at target index")
-        expectEqual(workspace.openTabs.prefix(2).map { $0 }, [.changes, .context], "Pinned tabs stay anchored on left")
-        workspace.moveDynamicTab(fileA, to: fileB)
-        expectEqual(workspace.dynamicTabs, [fileA, fileB, sidecarTab], "moveDynamicTab leftward places source before target")
-        expectEqual(workspace.dynamicTabsToRight(of: fileA), [fileB, sidecarTab], "dynamicTabsToRight returns tabs after anchor")
+        expectEqual(workspace.dynamicTabs, [.changes, terminalTab, sidecarTab, fileA], "moveDynamicTab rightward places source at target index")
+        workspace.moveDynamicTab(.changes, to: terminalTab)
+        expectEqual(workspace.dynamicTabs, [terminalTab, .changes, sidecarTab, fileA], "Review (.changes) can be reordered freely")
+        workspace.moveDynamicTab(fileA, to: terminalTab)
+        expectEqual(workspace.dynamicTabs, [fileA, terminalTab, .changes, sidecarTab], "moveDynamicTab leftward places source before target")
+        expectEqual(workspace.dynamicTabsToRight(of: fileA), [terminalTab, .changes, sidecarTab], "dynamicTabsToRight returns tabs after anchor")
         expectEqual(workspace.dynamicTabsToRight(of: sidecarTab), [], "dynamicTabsToRight is empty for rightmost tab")
-        workspace.moveDynamicTab(.changes, to: fileB)
-        expectEqual(workspace.openTabs.prefix(2).map { $0 }, [.changes, .context], "Pinned tabs cannot be reordered into dynamic slots")
         workspace.closeOthers(except: fileA)
 
         // switchDiffTabSource replaces in place preserving tab index
@@ -1554,5 +1557,86 @@ struct Stage2CoreTest {
             endUTF16Offset: 13
         )
         expectEqual(partialMulti?.codeSnippet, "React Compiler is enabled.\nNote: impacts", "Multi-line partial selection trims unselected prefix/suffix")
+    }
+
+    @MainActor private static func testChangesFileTreePolicyAndBuilder() {
+        guard let sandbox = try? makeTempDir() else {
+            expect(false, "Failed to create sandbox dir for ChangesFileTree tests")
+            return
+        }
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+
+        let repo = sandbox.appendingPathComponent("Repo", isDirectory: true)
+        let outside = sandbox.appendingPathComponent("Repo-ext", isDirectory: true)
+        let deep = repo.appendingPathComponent("PiCode/Features/Inspector", isDirectory: true)
+        try? FileManager.default.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        let realFile = deep.appendingPathComponent("Template.swift")
+        let tmpFile = deep.appendingPathComponent("draft.tmp")
+        let outsideFile = outside.appendingPathComponent("outside.swift")
+        try? Data("ok".utf8).write(to: realFile)
+        try? Data("tmp".utf8).write(to: tmpFile)
+        try? Data("ext".utf8).write(to: outsideFile)
+        try? FileManager.default.createSymbolicLink(
+            at: deep.appendingPathComponent("escape.swift"),
+            withDestinationURL: outsideFile
+        )
+
+        // Default temp roots must reject temp sandbox as a repository root
+        expectEqual(
+            RepoFileTreePolicy.eligibleRepositoryRoot(
+                projectPath: repo.path,
+                gitState: GitRepositoryState(isRepository: true, root: repo.path)
+            ),
+            nil,
+            "Temporary directory is rejected as repository root under default temp roots"
+        )
+
+        let canonicalRepo = CanonicalPath.of(repo.path)
+        expectEqual(
+            RepoFileTreePolicy.eligibleRepositoryRoot(
+                projectPath: deep.path,
+                gitState: GitRepositoryState(isRepository: false),
+                temporaryRoots: []
+            ),
+            canonicalRepo,
+            "Nested folder discovers ancestor .git root"
+        )
+
+        let built = ChangesFileTreeBuilder.build(
+            changes: [
+                GitFileChange(path: "PiCode/Features/Inspector/Template.swift", status: .modified, additions: 4, deletions: 1),
+                GitFileChange(path: "PiCode/Features/Inspector/draft.tmp", status: .untracked, additions: 1, deletions: 0),
+                GitFileChange(path: "PiCode/Features/Inspector/escape.swift", status: .modified, additions: 1, deletions: 0),
+                GitFileChange(path: outsideFile.path, status: .modified, additions: 2, deletions: 0),
+                GitFileChange(path: "PiCode/Features/Inspector/Missing.swift", status: .modified, additions: 1, deletions: 0)
+            ],
+            source: .sessionWrite,
+            repoRoot: canonicalRepo,
+            projectPath: canonicalRepo,
+            temporaryRoots: []
+        )
+        expectEqual(built.eligibleCount, 1, "Only the real non-temp repo file is included in tree")
+        expectEqual(built.excludedChanges.count, 4, "Temp, symlink escape, external, and missing files are excluded")
+        if case .directory(let rel, let display, let children, let count, let add, let del) = built.roots.first?.kind {
+            expectEqual(rel, "PiCode/Features/Inspector", "Compacted folder retains full relative path")
+            expectEqual(display, "PiCode/Features/Inspector", "Single-child folders compact into one row")
+            expectEqual(count, 1, "Compacted folder counts eligible files")
+            expectEqual(add, 4, "Compacted folder sums additions")
+            expectEqual(del, 1, "Compacted folder sums deletions")
+            expectEqual(children.count, 1, "Compacted folder has 1 file child")
+        } else {
+            expect(false, "Expected compacted directory node")
+        }
+
+        let listed = RepoFileTreePolicy.eligibleDirectoryChildren(
+            of: deep.path,
+            repoRoot: canonicalRepo,
+            includeHidden: true,
+            temporaryRoots: []
+        )
+        expectEqual(listed.map(\.name), ["Template.swift"], "Directory listing excludes .tmp and escaping symlinks")
     }
 }

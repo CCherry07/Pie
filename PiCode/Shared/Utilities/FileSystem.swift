@@ -40,10 +40,10 @@ enum FileClassification {
 
     /// Extensions read as text and inlined into the prompt.
     static let textExtensions: Set<String> = [
-        "txt", "md", "markdown", "json", "jsonl", "yaml", "yml", "toml", "xml", "csv", "tsv",
+        "txt", "md", "markdown", "json", "jsonl", "ndjson", "geojson", "yaml", "yml", "toml", "xml", "svg", "csv", "tsv",
         "swift", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rb", "go", "rs", "java", "kt",
         "c", "h", "cc", "cpp", "hpp", "cs", "php", "sh", "bash", "zsh", "fish", "sql", "graphql",
-        "html", "htm", "css", "scss", "sass", "less", "vue", "svelte", "env", "ini", "cfg", "conf",
+        "html", "htm", "xhtml", "css", "scss", "sass", "less", "vue", "svelte", "env", "ini", "cfg", "conf",
         "diff", "patch", "log", "plist", "pbxproj", "gradle", "dockerfile", "makefile", "gitignore"
     ]
 
@@ -205,15 +205,26 @@ enum ProjectFileTree {
 
     /// A flat, filtered view used when the user searches the tree.
     static func search(root: String, query: String, limit: Int = 400) -> [FileNode] {
-        let needle = query.lowercased()
+        guard !root.isEmpty, limit > 0 else { return [] }
+        let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
         var results: [FileNode] = []
-        var stack = [root]
-        while let directory = stack.popLast(), results.count < limit {
+        var queue = [root]
+        var cursor = 0
+        while cursor < queue.count, results.count < limit {
+            let directory = queue[cursor]
+            cursor += 1
             for node in children(of: directory) {
                 if node.isDirectory {
-                    stack.append(node.path)
-                } else if node.name.lowercased().contains(needle) || node.path.lowercased().contains(needle) {
+                    queue.append(node.path)
+                } else if needle.isEmpty {
                     results.append(node)
+                    if results.count >= limit { break }
+                } else {
+                    let relative = relativePath(of: node.path, from: root).lowercased()
+                    if node.name.lowercased().contains(needle) || relative.contains(needle) {
+                        results.append(node)
+                        if results.count >= limit { break }
+                    }
                 }
             }
         }
@@ -222,9 +233,25 @@ enum ProjectFileTree {
 
     /// Relative path used for compact display and prompt references.
     static func relativePath(of path: String, from root: String) -> String {
-        guard path.hasPrefix(root) else { return path }
-        var relative = String(path.dropFirst(root.count))
-        if relative.hasPrefix("/") { relative.removeFirst() }
-        return relative
+        if path.hasPrefix(root) {
+            return stripLeadingSlash(String(path.dropFirst(root.count)))
+        }
+        let normalizedPath = stripPrivatePrefix(path)
+        let normalizedRoot = stripPrivatePrefix(root)
+        guard normalizedPath.hasPrefix(normalizedRoot) else { return path }
+        return stripLeadingSlash(String(normalizedPath.dropFirst(normalizedRoot.count)))
+    }
+
+    private static func stripPrivatePrefix(_ path: String) -> String {
+        for prefix in ["/private/var/", "/private/tmp/", "/private/etc/"] {
+            if path.hasPrefix(prefix) {
+                return String(path.dropFirst("/private".count))
+            }
+        }
+        return path
+    }
+
+    private static func stripLeadingSlash(_ path: String) -> String {
+        path.hasPrefix("/") ? String(path.dropFirst()) : path
     }
 }

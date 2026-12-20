@@ -234,8 +234,8 @@ struct Attachment: Identifiable, Equatable {
 
 // MARK: - Git
 
-struct GitFileChange: Identifiable, Equatable, Hashable {
-    enum Status: String {
+struct GitFileChange: Identifiable, Equatable, Hashable, Sendable {
+    enum Status: String, Sendable {
         case modified = "M"
         case added = "A"
         case deleted = "D"

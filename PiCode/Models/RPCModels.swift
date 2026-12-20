@@ -11,20 +11,6 @@ import Foundation
 
 // MARK: - Model catalog
 
-struct PiModelCost: Equatable, Hashable {
-    var input: Double = 0
-    var output: Double = 0
-    var cacheRead: Double = 0
-    var cacheWrite: Double = 0
-
-    init(json: JSONValue?) {
-        input = json?.double("input") ?? 0
-        output = json?.double("output") ?? 0
-        cacheRead = json?.double("cacheRead") ?? 0
-        cacheWrite = json?.double("cacheWrite") ?? 0
-    }
-}
-
 struct PiModel: Identifiable, Equatable, Hashable {
     var id: String
     var name: String
@@ -36,7 +22,6 @@ struct PiModel: Identifiable, Equatable, Hashable {
     var input: [String]
     var contextWindow: Int?
     var maxTokens: Int?
-    var cost: PiModelCost
 
     init?(json: JSONValue) {
         guard let id = json.string("id"), let provider = json.string("provider") else { return nil }
@@ -50,7 +35,6 @@ struct PiModel: Identifiable, Equatable, Hashable {
         self.input = json.array("input")?.compactMap(\.stringValue) ?? ["text"]
         self.contextWindow = json.int("contextWindow")
         self.maxTokens = json.int("maxTokens")
-        self.cost = PiModelCost(json: json.object("cost"))
     }
 
     var qualifiedID: String { "\(provider)/\(id)" }
@@ -686,33 +670,6 @@ struct PiSessionEntry: Identifiable, Equatable {
         tokensBefore = json.int("tokensBefore")
     }
 
-    /// Short human label summarizing this session entry.
-    var displayLabel: String {
-        switch type {
-        case "message":
-            guard let message else { return L10n.string("message") }
-            switch message.role {
-            case "user": return L10n.string("User: \(message.textContent.oneLinePreview(limit: 80))")
-            case "assistant": return L10n.string("Assistant: \(message.textContent.oneLinePreview(limit: 80))")
-            case "toolResult": return L10n.string("Tool result: \(message.toolName ?? L10n.string("tool"))")
-            case "bashExecution": return L10n.string("Bash: \((message.command ?? "").oneLinePreview(limit: 60))")
-            case "branchSummary": return L10n.string("Branch summary")
-            case "compactionSummary": return L10n.string("Compaction summary")
-            case "custom": return L10n.string("Extension: \(message.customType ?? L10n.string("custom"))")
-            default: return message.role
-            }
-        case "model_change": return L10n.string("Model: \(provider ?? "?")/\(modelId ?? "?")")
-        case "thinking_level_change": return L10n.string("Thinking: \(thinkingLevel ?? "?")")
-        case "compaction": return L10n.string("Compaction (\(tokensBefore ?? 0) tokens before)")
-        case "branch_summary": return L10n.string("Branch summary")
-        case "custom": return L10n.string("Extension state: \(customType ?? L10n.string("custom"))")
-        case "custom_message": return L10n.string("Extension message: \(customType ?? L10n.string("custom"))")
-        case "label": return L10n.string("Label: \(label ?? L10n.string("(cleared)"))")
-        case "session_info": return L10n.string("Session name: \(name ?? "")")
-        default: return type
-        }
-    }
-
     var systemImage: String {
         switch type {
         case "message":
@@ -731,61 +688,6 @@ struct PiSessionEntry: Identifiable, Equatable {
         case "session_info": return "tag"
         default: return "circle"
         }
-    }
-}
-
-struct PiTreeNode: Identifiable, Equatable {
-    var entry: PiSessionEntry
-    var children: [PiTreeNode]
-    var label: String?
-    var labelTimestamp: Date?
-
-    var id: String { entry.id }
-
-    init(entry: PiSessionEntry,
-         children: [PiTreeNode] = [],
-         label: String? = nil,
-         labelTimestamp: Date? = nil) {
-        self.entry = entry
-        self.children = children
-        self.label = label
-        self.labelTimestamp = labelTimestamp
-    }
-
-    init(json: JSONValue) {
-        entry = PiSessionEntry(json: json.object("entry") ?? .null)
-        children = json.array("children")?.map(PiTreeNode.init(json:)) ?? []
-        label = json.string("label")
-        if let iso = json.string("labelTimestamp") {
-            labelTimestamp = PiCodeISO8601.date(from: iso)
-        }
-    }
-
-    /// Builds the tree Pi's `get_tree` would return, from entries PiCode has
-    /// already fetched.
-    ///
-    /// The tree is pure `parentId` structure, so deriving it locally is exact and
-    /// instant — whereas `get_tree` walks the whole session inside Pi and took
-    /// ~32s for a 787-entry session, blocking Pi's request queue (including the
-    /// user's next prompt). Entries are in append order, which is the order both
-    /// Pi and this function use for siblings. Entries whose parent is missing are
-    /// roots, matching Pi's handling of orphaned chains.
-    static func buildTree(from entries: [PiSessionEntry], leafId: String?) -> [PiTreeNode] {
-        _ = leafId
-        return SessionTreeBuilder.build(from: entries)
-    }
-
-    /// Depth-first flattening with depth, used for the outline list.
-    func flattened(depth: Int = 0) -> [(node: PiTreeNode, depth: Int)] {
-        var result: [(PiTreeNode, Int)] = []
-        var stack: [(node: PiTreeNode, depth: Int)] = [(self, depth)]
-        while let current = stack.popLast() {
-            result.append(current)
-            for child in current.node.children.reversed() {
-                stack.append((child, current.depth + 1))
-            }
-        }
-        return result
     }
 }
 

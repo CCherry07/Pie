@@ -118,6 +118,26 @@ final class PreferencesStore {
         }
     }
 
+    enum ThinkingDisplayMode: String, CaseIterable, Identifiable, Sendable {
+        /// Streams reasoning live in a compact preview and folds to a single-line
+        /// teaser once the thought finishes.
+        case summary
+        /// Keeps reasoning blocks expanded in the transcript (collapsible on click).
+        case expanded
+        /// Hides reasoning blocks from the transcript completely.
+        case hidden
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .summary: return L10n.string("Collapsible preview")
+            case .expanded: return L10n.string("Always expanded")
+            case .hidden: return L10n.string("Hidden")
+            }
+        }
+    }
+
     enum SendKey: String, CaseIterable, Identifiable {
         case returnKey
         case commandReturn
@@ -138,6 +158,8 @@ final class PreferencesStore {
     var editorTabWidth: Int
     var reduceTransparencyOverride: Bool
     var transcriptDensity: TranscriptDensity
+    var thinkingDisplayMode: ThinkingDisplayMode
+    var showTurnMetadata: Bool
     /// Incremented whenever visual typography or syntax palette settings change
     /// so open SwiftUI surfaces refresh immediately.
     private(set) var appearanceRevision: Int = 0
@@ -200,6 +222,11 @@ final class PreferencesStore {
     var showSelectionActionPill: Bool
     /// Whether newly opened Sidecar threads include a read-only summary of the active main chat.
     var sidecarLinkMainContext: Bool
+    /// Default Sidecar presentation when triggered from the main session (transcript, toolbar, shortcuts).
+    var sidecarMainDefaultPresentation: SidecarDefaultPresentation
+    /// Default Sidecar presentation when triggered from inside a right Inspector tab
+    /// (Diff, Code Editor, Tool Output, Inspector Terminal, Browser, Subagent).
+    var sidecarTabDefaultPresentation: SidecarDefaultPresentation
     /// Whether the popped-out standalone Sidecar window floats above other windows.
     var sidecarAlwaysOnTop: Bool
     /// Which clicked http(s) links open inside Pie's built-in browser panel.
@@ -216,6 +243,9 @@ final class PreferencesStore {
     var pinnedSessions: Set<String>
     /// Session ids whose sidebar entry was dismissed. Never deletes the file.
     var hiddenSessions: Set<String>
+    /// Canonical paths of projects removed from the sidebar without deleting all
+    /// underlying sessions. Re-adding the folder or restoring hidden projects clears it.
+    var hiddenProjects: Set<String>
     /// Projects whose chats the sidebar shows. The sidebar starts as a list of
     /// projects — one is folded until the user opens it — so this stores the
     /// *expanded* set: an absent path means folded, and the empty default is every
@@ -263,6 +293,8 @@ final class PreferencesStore {
         editorTabWidth = Self.editorTabWidthChoices.contains(storedTabWidth) ? storedTabWidth : 4
         reduceTransparencyOverride = defaults.object(forKey: Keys.reduceTransparencyOverride) as? Bool ?? false
         transcriptDensity = TranscriptDensity(rawValue: defaults.string(forKey: Keys.transcriptDensity) ?? "") ?? .comfortable
+        thinkingDisplayMode = ThinkingDisplayMode(rawValue: defaults.string(forKey: Keys.thinkingDisplayMode) ?? "") ?? .summary
+        showTurnMetadata = defaults.object(forKey: Keys.showTurnMetadata) as? Bool ?? true
         diffLayoutMode = defaults.string(forKey: Keys.diffLayoutMode) ?? "unified"
         diffIgnoreWhitespace = defaults.object(forKey: Keys.diffIgnoreWhitespace) as? Bool ?? false
         diffShowRawHeaders = defaults.object(forKey: Keys.diffShowRawHeaders) as? Bool ?? false
@@ -294,6 +326,12 @@ final class PreferencesStore {
         showMenuBarExtra = defaults.object(forKey: Keys.showMenuBarExtra) as? Bool ?? true
         showSelectionActionPill = defaults.object(forKey: Keys.showSelectionActionPill) as? Bool ?? true
         sidecarLinkMainContext = defaults.object(forKey: Keys.sidecarLinkMainContext) as? Bool ?? true
+        sidecarMainDefaultPresentation = SidecarDefaultPresentation(
+            rawValue: defaults.string(forKey: Keys.sidecarMainDefaultPresentation) ?? ""
+        ) ?? .inspectorTab
+        sidecarTabDefaultPresentation = SidecarDefaultPresentation(
+            rawValue: defaults.string(forKey: Keys.sidecarTabDefaultPresentation) ?? ""
+        ) ?? .capsule
         sidecarAlwaysOnTop = defaults.object(forKey: Keys.sidecarAlwaysOnTop) as? Bool ?? false
         browserLinkRoutingPolicy = BrowserLinkRoutingPolicy(
             rawValue: defaults.string(forKey: Keys.browserLinkRoutingPolicy) ?? ""
@@ -308,6 +346,7 @@ final class PreferencesStore {
         pinnedProjects = Set(defaults.stringArray(forKey: Keys.pinnedProjects) ?? [])
         pinnedSessions = Set(defaults.stringArray(forKey: Keys.pinnedSessions) ?? [])
         hiddenSessions = Set(defaults.stringArray(forKey: Keys.hiddenSessions) ?? [])
+        hiddenProjects = Set((defaults.stringArray(forKey: Keys.hiddenProjects) ?? []).map(CanonicalPath.of))
         expandedProjects = Set(defaults.stringArray(forKey: Keys.expandedProjects) ?? [])
         lastProjectPath = defaults.string(forKey: Keys.lastProject)
         if let rawAdded = defaults.dictionary(forKey: Keys.addedProjectDates) as? [String: Double] {
@@ -355,6 +394,8 @@ final class PreferencesStore {
         defaults.set(editorTabWidth, forKey: Keys.editorTabWidth)
         defaults.set(reduceTransparencyOverride, forKey: Keys.reduceTransparencyOverride)
         defaults.set(transcriptDensity.rawValue, forKey: Keys.transcriptDensity)
+        defaults.set(thinkingDisplayMode.rawValue, forKey: Keys.thinkingDisplayMode)
+        defaults.set(showTurnMetadata, forKey: Keys.showTurnMetadata)
         defaults.set(diffLayoutMode, forKey: Keys.diffLayoutMode)
         defaults.set(diffIgnoreWhitespace, forKey: Keys.diffIgnoreWhitespace)
         defaults.set(diffShowRawHeaders, forKey: Keys.diffShowRawHeaders)
@@ -376,6 +417,8 @@ final class PreferencesStore {
         defaults.set(showMenuBarExtra, forKey: Keys.showMenuBarExtra)
         defaults.set(showSelectionActionPill, forKey: Keys.showSelectionActionPill)
         defaults.set(sidecarLinkMainContext, forKey: Keys.sidecarLinkMainContext)
+        defaults.set(sidecarMainDefaultPresentation.rawValue, forKey: Keys.sidecarMainDefaultPresentation)
+        defaults.set(sidecarTabDefaultPresentation.rawValue, forKey: Keys.sidecarTabDefaultPresentation)
         defaults.set(sidecarAlwaysOnTop, forKey: Keys.sidecarAlwaysOnTop)
         defaults.set(browserLinkRoutingPolicy.rawValue, forKey: Keys.browserLinkRoutingPolicy)
         defaults.set(browserDefaultProfileMode.rawValue, forKey: Keys.browserDefaultProfileMode)
@@ -386,6 +429,11 @@ final class PreferencesStore {
         defaults.set(Array(pinnedProjects), forKey: Keys.pinnedProjects)
         defaults.set(Array(pinnedSessions), forKey: Keys.pinnedSessions)
         defaults.set(Array(hiddenSessions), forKey: Keys.hiddenSessions)
+        if hiddenProjects.isEmpty {
+            defaults.removeObject(forKey: Keys.hiddenProjects)
+        } else {
+            defaults.set(Array(hiddenProjects), forKey: Keys.hiddenProjects)
+        }
         defaults.set(Array(expandedProjects), forKey: Keys.expandedProjects)
         defaults.set(lastProjectPath, forKey: Keys.lastProject)
         if addedProjectDates.isEmpty {
@@ -431,7 +479,9 @@ final class PreferencesStore {
     }
 
     func rememberAddedProject(_ path: String, at date: Date = Date()) {
-        addedProjectDates[CanonicalPath.of(path)] = date
+        let canonical = CanonicalPath.of(path)
+        hiddenProjects.remove(canonical)
+        addedProjectDates[canonical] = date
         persist()
     }
 
@@ -439,10 +489,6 @@ final class PreferencesStore {
         let canonical = CanonicalPath.of(path)
         guard addedProjectDates.removeValue(forKey: canonical) != nil else { return }
         persist()
-    }
-
-    func persistAppearance() {
-        defaults.set(appearance.rawValue, forKey: Keys.appearance)
     }
 
     func persistAppearanceSettings() {
@@ -459,6 +505,8 @@ final class PreferencesStore {
         reduceTransparencyOverride = false
         reducedMotionOverride = nil
         transcriptDensity = .comfortable
+        thinkingDisplayMode = .summary
+        showTurnMetadata = true
         persistAppearanceSettings()
     }
 
@@ -470,6 +518,8 @@ final class PreferencesStore {
         static let editorTabWidth = "editorTabWidth"
         static let reduceTransparencyOverride = "reduceTransparencyOverride"
         static let transcriptDensity = "transcriptDensity"
+        static let thinkingDisplayMode = "thinkingDisplayMode"
+        static let showTurnMetadata = "showTurnMetadata"
         static let diffLayoutMode = "inspectorDiffLayoutMode"
         static let diffIgnoreWhitespace = "inspectorDiffIgnoreWhitespace"
         static let diffShowRawHeaders = "inspectorDiffShowRawHeaders"
@@ -490,6 +540,8 @@ final class PreferencesStore {
         static let showMenuBarExtra = "showMenuBarExtra"
         static let showSelectionActionPill = "showSelectionActionPill"
         static let sidecarLinkMainContext = "sidecarLinkMainContext"
+        static let sidecarMainDefaultPresentation = "sidecarMainDefaultPresentation"
+        static let sidecarTabDefaultPresentation = "sidecarTabDefaultPresentation"
         static let sidecarAlwaysOnTop = "sidecarAlwaysOnTop"
         static let browserLinkRoutingPolicy = "browserLinkRoutingPolicy"
         static let browserDefaultProfileMode = "browserDefaultProfileMode"
@@ -500,6 +552,7 @@ final class PreferencesStore {
         static let pinnedProjects = "pinnedProjects"
         static let pinnedSessions = "pinnedSessions"
         static let hiddenSessions = "hiddenSessions"
+        static let hiddenProjects = "hiddenProjects"
         static let expandedProjects = "expandedProjects"
         static let lastProject = "lastProjectPath"
         static let addedProjectDates = "addedProjectDates"

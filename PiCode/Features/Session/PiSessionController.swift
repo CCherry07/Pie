@@ -57,7 +57,6 @@ final class PiSessionController {
             maxDiffBytes: preferences.gitMaxDiffBytes
         )
     }
-    private let sessionHistoryReader = PiSessionHistoryReader()
 
     private(set) var sessionFile: String?
     private(set) var sessionId: String?
@@ -129,37 +128,30 @@ final class PiSessionController {
 
     // MARK: - Transcript
 
+    let transcript = TranscriptStore()
     private var baseMessages: [PiMessage] = []
-    private var baseItems: [TranscriptItem] = []
-    private var allBaseItems: [TranscriptItem] = []
-    private var visibleTranscriptItemLimit = 80
-    private let transcriptPageItemCount = 80
-    /// How much earlier history one scroll-up page adds. Smaller than the first
-    /// page on purpose: a page is laid out in one go on the main thread while the
-    /// user is scrolling, so a small page is a frame or two rather than a stall.
-    private let transcriptEarlierPageItemCount = 24
     private var localHistoryTask: Task<Void, Never>?
     /// The session file whose entries the local reader last filled `entries`
     /// from, so a resume reads it once — at init — instead of again once Pi
     /// has finished booting. A failed read clears it so the next start retries.
     private var localHistoryFile: String?
     private var optimisticUserItems: [TranscriptItem] = []
-    private(set) var items: [TranscriptItem] = []
-    /// The transcript's rows, already folded. `TranscriptRows.group` is pure but
-    /// O(items), and the view used to call it inside its body — so every streaming
-    /// tick re-walked the whole session. It is computed here, once per change.
-    private(set) var rows: [TranscriptRow] = []
-    private(set) var responseMetadata: [String: TranscriptResponseMetadata] = [:]
-    private(set) var hasEarlierTranscript = false
-    private(set) var isLoadingTranscriptHistory = false
+
+    var items: [TranscriptItem] { transcript.items }
+    var turns: [ConversationTurn] { transcript.turns }
+    var renderEntries: [TranscriptRenderEntry] { transcript.renderEntries }
+    var hasEarlierTranscript: Bool { transcript.hasEarlierTranscript }
+    var isLoadingTranscriptHistory: Bool {
+        get { transcript.isLoadingTranscriptHistory }
+        set { transcript.isLoadingTranscriptHistory = newValue }
+    }
+
     private(set) var isStreaming = false {
         // Liveness is half of the fold's input: the same items lay out as a live
-        // run (one line per step) or as a finished turn (one “Worked for” line),
-        // so a transition that does not otherwise touch `items` still has to
-        // relayout. Only the transition is expensive; every delta inside a turn
-        // keeps the same value.
+        // run (one line per step) or as a finished turn, so a transition that does
+        // not otherwise touch `items` still updates the active turn projection.
         didSet {
-            if oldValue != isStreaming { recomputeRows() }
+            if oldValue != isStreaming { transcript.updateStreaming(isStreaming) }
         }
     }
     private(set) var isCompacting = false
@@ -184,6 +176,7 @@ final class PiSessionController {
     }
 
     private var liveTurn: LiveTurn?
+    @ObservationIgnored private var decodedToolArgCache: [String: (utf8Count: Int, value: JSONValue?)] = [:]
 
     /// Streaming text, bash output and partial tool results arrive many times a
     /// second. Each recompose walks the transcript and re-folds it, so doing one
@@ -200,9 +193,11 @@ final class PiSessionController {
         var output: String?
         var startedAt: Date?
         var endedAt: Date?
+        var durationMs: Double?
         var details: JSONValue?
         var fullOutputPath: String?
         var arguments: JSONValue?
+        var images: [PiContentBlock] = []
     }
 
     private struct BashRuntime {
@@ -298,10 +293,6 @@ final class PiSessionController {
         pendingInjectedAttachments.removeAll()
         pendingRemovedAttachmentIDs.removeAll()
         return (added, removed)
-    }
-
-    var canUndoLastConsumedDiffComments: Bool {
-        lastConsumedAnnotationsSnapshot != nil
     }
 
     var canUndoLastConsumedAnnotations: Bool {
@@ -497,10 +488,7 @@ final class PiSessionController {
         self.git = git
         self.recentFileChanges = recentFileChanges
         self.isStreaming = isStreaming
-        self.allBaseItems = items
-        self.baseItems = items
-        self.items = items
-        recomputeRows()
+        transcript.setDirectItems(items, isStreaming: isStreaming)
         recomputeSubagents()
     }
     #endif
@@ -522,7 +510,7 @@ final class PiSessionController {
 
         var loadedItems: [TranscriptItem] = []
         if let path = summary.childPath, FileManager.default.fileExists(atPath: path) {
-            let rawValues = await sessionHistoryReader.entries(at: path)
+            let rawValues = await PiSessionJSONLDecoder.readEntries(at: path)
             let loadedEntries = await Task.detached(priority: .userInitiated) {
                 rawValues.map(PiSessionEntry.init(json:))
             }.value
@@ -546,10 +534,7 @@ final class PiSessionController {
             )
         }
 
-        allBaseItems = loadedItems
-        baseItems = loadedItems
-        items = loadedItems
-        recomputeRows()
+        transcript.setDirectItems(loadedItems, isStreaming: isStreaming)
         if let lastAssistant = loadedItems.last(where: { $0.kind == .assistant && !$0.text.isEmpty }) {
             lastAssistantText = lastAssistant.text
         } else if let report = summary.lastReportSummary, !report.isEmpty {
@@ -824,7 +809,7 @@ final class PiSessionController {
         // row, so pressing Return looks immediate.
         let queuesForLater = busy || delivery != .automatic
         if !queuesForLater {
-            addOptimisticUserItem(text: body)
+            addOptimisticUserItem(text: body, images: images)
         }
 
         do {
@@ -856,6 +841,29 @@ final class PiSessionController {
         }
     }
 
+    /// Runs a slash command directly over RPC without adding an optimistic user
+    /// bubble to the transcript (used for `/budget sync` from Settings).
+    func executeSilentSlashCommand(_ text: String, timeout: TimeInterval = 20) async throws -> String {
+        guard let client, connection.isConnected else { throw AgentRuntimeError.notRunning }
+        let startCount = notifications.count
+        let response = try await client.send(
+            .prompt(message: text, images: [], behavior: nil),
+            timeout: timeout
+        )
+        // Let any queued extensionUIRequest notify delivery land on the main actor.
+        try? await Task.sleep(for: .milliseconds(80))
+
+        let emitted = notifications.dropFirst(min(startCount, notifications.count))
+        let lastNotice = emitted.last
+        if !response.success {
+            throw UsageBudgetServiceError.syncFailed(response.error ?? lastNotice?.message ?? L10n.string("Command failed."))
+        }
+        if let lastNotice, lastNotice.level == .error {
+            throw UsageBudgetServiceError.syncFailed(lastNotice.message)
+        }
+        return lastNotice?.message ?? L10n.string("Command completed.")
+    }
+
     /// Pi answers `prompt` only once the text has been handled, and an extension
     /// command is handled *by its own handler* — which may legitimately sit there
     /// waiting for a dialog the user has not answered yet. A normal prompt keeps
@@ -873,14 +881,15 @@ final class PiSessionController {
         return 3600
     }
 
-    private func addOptimisticUserItem(text: String) {
+    private func addOptimisticUserItem(text: String, images: [PiImagePayload] = []) {
         optimisticCounter += 1
         optimisticUserItems.append(TranscriptItem(
             id: "optimistic-user-\(optimisticCounter)",
             kind: .user,
             text: text,
             isStreaming: true,
-            timestamp: Date()
+            timestamp: Date(),
+            images: images.map { PiContentBlock(json: $0.json) }
         ))
         recomposeItems()
     }
@@ -1457,9 +1466,15 @@ final class PiSessionController {
     /// cleared only when Pi reports nothing in flight, so a refresh mid-stream
     /// cannot erase an in-progress row.
     private func applyAuthoritativeMessages(_ messages: [PiMessage]) {
+        let messagesUnchanged = messages == baseMessages
         baseMessages = messages
         if !isStreaming { liveTurn = nil }
+        let hadOptimistic = !optimisticUserItems.isEmpty
         dropSatisfiedOptimisticItems()
+        let optimisticChanged = hadOptimistic && optimisticUserItems.isEmpty
+        if messagesUnchanged && !optimisticChanged && !transcript.allBaseItems.isEmpty {
+            return
+        }
         rebuildBaseItems()
     }
 
@@ -1563,12 +1578,16 @@ final class PiSessionController {
                let data = response.data {
                 guard entriesRefreshGeneration == generation, !Task.isCancelled else { return }
                 let newEntries = data.array("entries")?.map(PiSessionEntry.init(json:)) ?? []
+                let nextLeafId = data.string("leafId") ?? leafId
+                let leafChanged = nextLeafId != leafId
                 if !newEntries.isEmpty {
                     entries.append(contentsOf: newEntries)
                     lastEntryId = newEntries.last?.id
                 }
-                leafId = data.string("leafId") ?? leafId
-                rebuildBaseItems()
+                leafId = nextLeafId
+                if !newEntries.isEmpty || leafChanged || transcript.allBaseItems.isEmpty {
+                    rebuildBaseItems()
+                }
                 return
             }
             // The cursor failed (for example Pi restarted with a different
@@ -1590,7 +1609,9 @@ final class PiSessionController {
 
     func refreshForkPoints() async {
         guard let response = try? await request(.getForkMessages) else { return }
-        forkPoints = response.data?.array("messages")?.map(PiForkPoint.init(json:)) ?? []
+        let next = response.data?.array("messages")?.map(PiForkPoint.init(json:)) ?? []
+        guard next != forkPoints || transcript.allBaseItems.isEmpty else { return }
+        forkPoints = next
         rebuildBaseItems()
     }
 
@@ -1631,7 +1652,7 @@ final class PiSessionController {
     }
 
     private static let fileModifyingToolNames: Set<String> = [
-        "write", "edit", "multiedit", "patch", "apply_patch"
+        "write", "edit", "hashline_edit", "multiedit", "patch", "apply_patch"
     ]
 
     /// Re-checks open `SharedDocumentStore` buffers belonging to this project
@@ -1663,7 +1684,7 @@ final class PiSessionController {
         let args = toolRuntime[toolCallId]?.arguments
             ?? liveTurn?.toolCallsByIndex.values
                 .first(where: { $0.id == toolCallId })
-                .flatMap { decodeArguments($0.argumentJSON) }
+                .flatMap { decodeArguments(id: $0.id, text: $0.argumentJSON) }
         for key in ["file_path", "path", "filePath"] {
             if let path = args?.string(key), !path.isEmpty {
                 return path
@@ -1684,7 +1705,7 @@ final class PiSessionController {
     ) async -> String {
         switch source {
         case .sessionWrite:
-            return SessionWriteDiffBuilder.combinedDiff(for: change.path, in: allBaseItems)
+            return SessionWriteDiffBuilder.combinedDiff(for: change.path, in: transcript.allBaseItems)
         case .workingTree, .staged:
             return await gitService.diff(
                 directory: projectPath,
@@ -1917,11 +1938,6 @@ final class PiSessionController {
         return consumed.count
     }
 
-    @discardableResult
-    func consumeDiffCommentsToComposer() -> Int {
-        consumeAnnotations(to: self)
-    }
-
     func undoLastConsumedAnnotations() {
         guard let snapshot = lastConsumedAnnotationsSnapshot else { return }
         lastConsumedAnnotationsSnapshot = nil
@@ -1937,10 +1953,6 @@ final class PiSessionController {
             destination.composerPrefill = snapshot.previousPrefill
             destination.composerSyncTick += 1
         }
-    }
-
-    func undoLastConsumedDiffComments() {
-        undoLastConsumedAnnotations()
     }
 
     // MARK: - Request plumbing
@@ -2126,7 +2138,16 @@ final class PiSessionController {
             var runtime = toolRuntime[toolCallId] ?? ToolRuntime()
             runtime.status = .running
             runtime.startedAt = runtime.startedAt ?? Date()
-            runtime.output = partialResult.text
+            if !partialResult.text.isEmpty {
+                runtime.output = partialResult.text
+            }
+            if let details = partialResult.details, !details.isNull {
+                runtime.details = details
+            }
+            let partialImages = partialResult.content.filter { $0.kind == .image }
+            if !partialImages.isEmpty {
+                runtime.images = partialImages
+            }
             if let truncation = partialResult.truncation, truncation.truncated {
                 runtime.fullOutputPath = truncation.fullOutputPath
             }
@@ -2140,14 +2161,23 @@ final class PiSessionController {
             }
             scheduleRecompose()
 
-        case .toolExecutionEnd(let toolCallId, let toolName, let result, let isError):
+        case .toolExecutionEnd(let toolCallId, let toolName, let result, let isError, let durationMs):
             var runtime = toolRuntime[toolCallId] ?? ToolRuntime()
             runtime.status = (isError || (result?.isError ?? false)) ? .failure : .success
             runtime.endedAt = Date()
             runtime.startedAt = runtime.startedAt ?? runtime.endedAt
+            if let durationMs, durationMs.isFinite, durationMs >= 0 {
+                runtime.durationMs = durationMs
+            }
             if let result {
                 runtime.output = result.text.isEmpty ? runtime.output : result.text
-                runtime.details = result.details
+                if let details = result.details, !details.isNull {
+                    runtime.details = details
+                }
+                let resultImages = result.content.filter { $0.kind == .image }
+                if !resultImages.isEmpty {
+                    runtime.images = resultImages
+                }
                 if let truncation = result.truncation, truncation.truncated {
                     runtime.fullOutputPath = truncation.fullOutputPath
                 }
@@ -2163,6 +2193,18 @@ final class PiSessionController {
             recomposeItems()
             if Self.fileModifyingToolNames.contains(toolName.lowercased()) {
                 checkExternalChangesForProjectBuffers(touchedPath: toolFilePath(for: toolCallId))
+            } else if CodemodeNestedParser.isProgramTool(toolName),
+                      let nested = CodemodeNestedParser.parse(details: runtime.details) {
+                let mutatedPaths = nested.calls.compactMap { call -> String? in
+                    guard Self.fileModifyingToolNames.contains(call.name.lowercased()) else { return nil }
+                    return call.filePath
+                }
+                for path in mutatedPaths {
+                    checkExternalChangesForProjectBuffers(touchedPath: path)
+                }
+                if nested.calls.contains(where: { SubagentSessionParser.isSubagentToolName($0.name) }) {
+                    recomputeSubagents()
+                }
             }
             if SubagentSessionParser.isSubagentToolName(toolName) {
                 recomputeSubagents()
@@ -2452,13 +2494,18 @@ final class PiSessionController {
     private var transcriptMessageOffset = 0
 
     private func rebuildBaseItems() {
-        let history = TranscriptHistory.messages(entries: entries, leafId: leafId, context: baseMessages)
+        let activeBranch = TranscriptBuilder.activeBranchEntries(entries: entries, leafId: leafId)
+        let history = TranscriptHistory.messages(activeBranch: activeBranch, context: baseMessages)
         transcriptMessageOffset = history.count - baseMessages.count
-        let userIds = Self.visibleUserEntryIDs(messages: history, entries: entries,
-                                              leafId: leafId, forkPoints: forkPoints)
-        allBaseItems = TranscriptBuilder.items(messages: history, userEntryIds: userIds)
-        applyToolRuntime(to: &allBaseItems)
-        rebuildVisibleTranscript()
+        let userIds = Self.visibleUserEntryIDs(messages: history, activeBranch: activeBranch, forkPoints: forkPoints)
+        var built = TranscriptBuilder.items(messages: history, userEntryIds: userIds)
+        applyToolRuntime(to: &built)
+        transcript.updateBaseItems(
+            built,
+            optimisticUserItems: optimisticUserItems,
+            liveItems: composedLiveItems(),
+            isStreaming: isStreaming
+        )
         // File changes are derived from the durable items' arguments, so they
         // change exactly when `baseItems` does — not on every live delta. Kept out
         // of `recomposeItems` so the streaming hot path does not re-aggregate the
@@ -2469,7 +2516,7 @@ final class PiSessionController {
 
     private func recomputeSubagents() {
         guard !isReadOnlySubagent else { return }
-        let sourceItems = allBaseItems.isEmpty ? items : allBaseItems
+        let sourceItems = transcript.allBaseItems.isEmpty ? items : transcript.allBaseItems
         let next = SubagentSessionParser.extractSessions(
             from: entries,
             parentSessionFile: sessionFile,
@@ -2481,34 +2528,12 @@ final class PiSessionController {
         }
     }
 
-    private func rebuildVisibleTranscript() {
-        var start = max(0, allBaseItems.count - visibleTranscriptItemLimit)
-        if start > 0 {
-            // Start the window on a row boundary so the first loaded run is not
-            // cut in half: the turn's own prompt when it is near, otherwise the
-            // nearest note Pi wrote between calls. The search is bounded by a
-            // page — an agent turn can be thousands of steps, and snapping back
-            // to its prompt used to lay the whole of it out on open and again
-            // on every streaming flush.
-            let floor = max(0, start - transcriptPageItemCount)
-            let candidates = allBaseItems[floor...start]
-            if let userStart = candidates.lastIndex(where: { $0.kind == .user }) {
-                start = userStart
-            } else if let noteStart = candidates.lastIndex(where: { !TranscriptRows.isProcess($0) }) {
-                start = noteStart
-            }
-        }
-        baseItems = Array(allBaseItems[start...])
-        hasEarlierTranscript = start > 0
-        recomposeItems()
-    }
-
     func loadEarlierTranscript() {
-        guard hasEarlierTranscript else { return }
-        // The previous page may have expanded backwards to include a long turn.
-        // Advance past the actual loaded range so every request adds history.
-        visibleTranscriptItemLimit = max(visibleTranscriptItemLimit, baseItems.count) + transcriptEarlierPageItemCount
-        rebuildVisibleTranscript()
+        transcript.loadEarlierTranscript(
+            optimisticUserItems: optimisticUserItems,
+            liveItems: composedLiveItems(),
+            isStreaming: isStreaming
+        )
     }
 
     private func beginLocalHistoryLoad() {
@@ -2517,69 +2542,98 @@ final class PiSessionController {
         localHistoryTask?.cancel()
         localHistoryFile = path
         isLoadingTranscriptHistory = true
+        let snapshotBaseMessages = baseMessages
+        let snapshotForkPoints = forkPoints
+        let isSubagent = isReadOnlySubagent
         localHistoryTask = Task { [weak self] in
             guard let self else { return }
             defer { self.isLoadingTranscriptHistory = false }
-            let values = await self.sessionHistoryReader.entries(at: path)
-            // Decoding a long session's entries (dates included) is tens of
-            // milliseconds; it runs off the main actor so opening a chat does not
-            // freeze the window while it happens.
-            let loaded = await Task.detached(priority: .userInitiated) {
-                values.map(PiSessionEntry.init(json:))
+            let values = await PiSessionJSONLDecoder.readEntries(at: path)
+            // Decode entries, reconstruct active branch messages, build transcript
+            // items, aggregate file changes, and scan subagents completely off the
+            // main actor so opening huge sessions never blocks UI responsiveness.
+            let prepared = await Task.detached(priority: .userInitiated) {
+                let loaded = values.map(PiSessionEntry.init(json:))
+                guard !loaded.isEmpty else {
+                    return (
+                        entries: [PiSessionEntry](),
+                        leafId: String?.none,
+                        messageOffset: 0,
+                        items: [TranscriptItem](),
+                        fileChanges: [FileChange](),
+                        subagents: [String: SubagentSessionSummary]()
+                    )
+                }
+                let leaf = loaded.last?.id
+                let activeBranch = TranscriptBuilder.activeBranchEntries(entries: loaded, leafId: leaf)
+                let history = TranscriptHistory.messages(activeBranch: activeBranch, context: snapshotBaseMessages)
+                let offset = history.count - snapshotBaseMessages.count
+                let userIds = PiSessionController.visibleUserEntryIDs(
+                    messages: history,
+                    activeBranch: activeBranch,
+                    forkPoints: snapshotForkPoints
+                )
+                let built = TranscriptBuilder.items(messages: history, userEntryIds: userIds)
+                let fileChanges = PiSessionController.aggregateFileChanges(from: built)
+                let subagents = isSubagent
+                    ? [:]
+                    : SubagentSessionParser.extractSessions(
+                        from: loaded,
+                        parentSessionFile: path,
+                        fallbackItems: built
+                    )
+                return (
+                    entries: loaded,
+                    leafId: leaf,
+                    messageOffset: offset,
+                    items: built,
+                    fileChanges: fileChanges,
+                    subagents: subagents
+                )
             }.value
-            guard !Task.isCancelled, !loaded.isEmpty, self.sessionFile == path else {
+            guard !Task.isCancelled, !prepared.entries.isEmpty, self.sessionFile == path else {
                 self.localHistoryFile = nil
                 return
             }
-            self.entries = loaded
-            self.leafId = loaded.last?.id
-            self.lastEntryId = loaded.last?.id
-            self.rebuildBaseItems()
+            self.entries = prepared.entries
+            self.leafId = prepared.leafId
+            self.lastEntryId = prepared.leafId
+            self.transcriptMessageOffset = prepared.messageOffset
+            var built = prepared.items
+            self.applyToolRuntime(to: &built)
+            self.transcript.updateBaseItems(
+                built,
+                optimisticUserItems: self.optimisticUserItems,
+                liveItems: self.composedLiveItems(),
+                isStreaming: self.isStreaming
+            )
+            self.recentFileChanges = prepared.fileChanges
+            if !isSubagent, prepared.subagents != self.subagentsByID {
+                self.subagentsByID = prepared.subagents
+                self.onSubagentRegistryUpdated?()
+            }
         }
+    }
+
+    private func composedLiveItems() -> [TranscriptItem] {
+        var live = liveItems()
+        applyToolRuntime(to: &live)
+        return live
     }
 
     private func recomposeItems() {
         // An immediate recompose satisfies any coalesced flush that is waiting.
         pendingRecompose = false
-        // One row per id. A streamed row and its durable row can be in hand at the
-        // same time — `liveTurn` keeps its tool call until the turn ends, while the
-        // assistant message that carries that same call is already in
-        // `baseMessages` — and their ids are deliberately predicted to match so
-        // SwiftUI keeps row identity across the handoff. Appending both would give
-        // the transcript two rows with one id, which a `ForEach` cannot key (it
-        // warns and drops rows, and a live row drawn per task turns the duplicate
-        // into two lines). First writer wins, and the durable row is first: it is
-        // the copy Pi finished writing, and `applyToolRuntime` has already given it
-        // the live call's status.
-        var result: [TranscriptItem] = []
-        var seen = Set<String>()
-        func appendUnique(_ candidates: [TranscriptItem]) {
-            for item in candidates where seen.insert(item.id).inserted {
-                result.append(item)
-            }
-        }
-
-        appendUnique(baseItems)
-        // A sent prompt that the harness has not echoed back yet is older than
-        // the response streaming for it, so it goes before the live rows.
-        appendUnique(optimisticUserItems)
-        var live = liveItems()
-        applyToolRuntime(to: &live)
-        appendUnique(live)
-        items = result
-        recomputeRows()
+        transcript.recompose(
+            optimisticUserItems: optimisticUserItems,
+            liveItems: composedLiveItems(),
+            isStreaming: isStreaming
+        )
     }
 
-    /// Folds the item list into the rows the transcript draws. Pure, and the only
-    /// place grouping happens, so the view's body is a read rather than a walk.
+    /// Re-projects the active turn without rebuilding durable items.
     private func recomputeRows() {
-        rows = TranscriptRows.group(items, isWorking: isStreaming).filter { row in
-            guard case .group(let items, _, _) = row else { return true }
-            // Reasoning is hidden, so a one-step run that is only reasoning would
-            // be a line that opens onto nothing.
-            return items.contains { $0.kind != .thinking }
-        }
-        responseMetadata = TranscriptResponseUtils.metadata(for: rows)
+        transcript.updateStreaming(isStreaming)
     }
 
     /// Marks the transcript dirty and arranges one recompose on the next frame.
@@ -2589,9 +2643,10 @@ final class PiSessionController {
         pendingRecompose = true
         guard recomposeTask == nil else { return }
         recomposeTask = Task { [weak self] in
-            // One frame at 60 Hz. Delaying only the flush — never the state —
-            // keeps output visibly instant while the work behind it is bounded.
-            try? await Task.sleep(nanoseconds: 16_000_000)
+            // Coalesce high-frequency streaming deltas to ~30 Hz (33ms). With
+            // 240ms per-glyph reveal fade this stays visually fluid while
+            // halving main-thread Textual Markdown re-parsing & layout work.
+            try? await Task.sleep(nanoseconds: 33_000_000)
             guard let self else { return }
             self.recomposeTask = nil
             guard self.pendingRecompose else { return }
@@ -2608,7 +2663,9 @@ final class PiSessionController {
             if let output = runtime.output, !output.isEmpty { items[index].toolOutput = output }
             items[index].toolStartedAt = runtime.startedAt
             items[index].toolEndedAt = runtime.endedAt
+            if let durationMs = runtime.durationMs { items[index].toolDurationMs = durationMs }
             if let details = runtime.details { items[index].toolDetails = details }
+            if !runtime.images.isEmpty { items[index].images = runtime.images }
             if let path = runtime.fullOutputPath { items[index].fullOutputPath = path }
             if items[index].toolArguments == nil, let arguments = runtime.arguments {
                 items[index].toolArguments = arguments
@@ -2655,12 +2712,14 @@ final class PiSessionController {
                 item.text = call.name
                 item.toolCallId = call.id
                 item.toolName = call.name
-                item.toolArguments = decodeArguments(call.argumentJSON)
+                item.toolArguments = toolRuntime[call.id]?.arguments ?? decodeArguments(id: call.id, text: call.argumentJSON)
                 item.toolStatus = toolRuntime[call.id]?.status ?? .pending
                 item.toolStartedAt = toolRuntime[call.id]?.startedAt
                 item.isStreaming = !(item.toolStatus.isTerminal)
                 result.append(item)
             }
+        } else if !decodedToolArgCache.isEmpty {
+            decodedToolArgCache.removeAll(keepingCapacity: true)
         }
 
         for runtime in bashRuntime.values.sorted(by: { $0.id < $1.id }) {
@@ -2678,15 +2737,30 @@ final class PiSessionController {
         return result
     }
 
-    private func decodeArguments(_ text: String) -> JSONValue? {
-        guard !text.isEmpty else { return nil }
-        return try? JSONCoding.decode(Data(text.utf8))
+    private func decodeArguments(id: String, text: String) -> JSONValue? {
+        let count = text.utf8.count
+        guard count > 0 else { return nil }
+        if let cached = decodedToolArgCache[id], cached.utf8Count == count {
+            return cached.value
+        }
+        // Skip doomed JSONDecoder attempts while streaming incomplete JSON chunks.
+        guard let last = text.last(where: { !$0.isWhitespace }),
+              last == "}" || last == "]" else {
+            return decodedToolArgCache[id]?.value
+        }
+        let decoded: JSONValue? = try? JSONCoding.decode(Data(text.utf8))
+        decodedToolArgCache[id] = (utf8Count: count, value: decoded)
+        return decoded
     }
 
     private func aggregateFileChanges() -> [FileChange] {
+        Self.aggregateFileChanges(from: transcript.allBaseItems)
+    }
+
+    nonisolated static func aggregateFileChanges(from items: [TranscriptItem]) -> [FileChange] {
         var order: [String: Int] = [:]
         var result: [FileChange] = []
-        for item in allBaseItems {
+        for item in items {
             for change in item.fileChanges {
                 if let index = order[change.path] {
                     result[index] = change
@@ -2721,11 +2795,7 @@ final class PiSessionController {
     private func resetSessionState() {
         transcriptMessageOffset = 0
         baseMessages = []
-        baseItems = []
-        allBaseItems = []
-        visibleTranscriptItemLimit = transcriptPageItemCount
-        hasEarlierTranscript = false
-        isLoadingTranscriptHistory = false
+        transcript.reset()
         localHistoryTask?.cancel()
         localHistoryTask = nil
         localHistoryFile = nil
@@ -2763,7 +2833,6 @@ final class PiSessionController {
         dialogTimeouts = [:]
         dialogs = []
         runtime = .idle
-        items = []
         recentFileChanges = []
         reviewAnnotations = []
         lastConsumedAnnotationsSnapshot = nil
@@ -2778,10 +2847,6 @@ final class PiSessionController {
     /// Only true while Pi says a request is in flight; used by the composer to
     /// decide between Send and Queue.
     var canSendImmediately: Bool { runtime.canAcceptPrompt }
-
-    var contextUsagePercent: Double? {
-        stats?.contextUsage?.percent
-    }
 
     var resolvedContextWindow: Int? {
         if let window = model?.contextWindow, window > 0 { return window }
@@ -2808,9 +2873,12 @@ extension PiSessionController {
     /// Grows the last reply as a stream would, through the same recompose path a
     /// live delta takes. Used by the streaming benchmark only.
     func debugGrowLastAssistant(by chunk: String) {
-        guard let index = allBaseItems.lastIndex(where: { $0.kind == .assistant }) else { return }
-        allBaseItems[index].text += chunk
-        rebuildVisibleTranscript()
+        transcript.debugGrowLastAssistant(
+            by: chunk,
+            optimisticUserItems: optimisticUserItems,
+            liveItems: composedLiveItems(),
+            isStreaming: isStreaming
+        )
     }
 
     /// Times the model half of a transcript update — what a message boundary
@@ -2825,8 +2893,8 @@ extension PiSessionController {
         let rebuild = time { rebuildBaseItems() }
         let recompose = time { recomposeItems() }
         let rows = time { recomputeRows() }
-        return String(format: "messages %d items %d visible %d rows %d  rebuildBaseItems %.2fms  recomposeItems %.2fms  recomputeRows %.2fms",
-                      baseMessages.count, allBaseItems.count, items.count, self.rows.count, rebuild, recompose, rows)
+        return String(format: "messages %d items %d visible %d turns %d entries %d  rebuildBaseItems %.2fms  recomposeItems %.2fms  recomputeRows %.2fms",
+                      baseMessages.count, transcript.allBaseItems.count, items.count, turns.count, renderEntries.count, rebuild, recompose, rows)
     }
 }
 #endif

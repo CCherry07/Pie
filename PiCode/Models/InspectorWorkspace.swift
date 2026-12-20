@@ -3,46 +3,56 @@
 //  PiCode
 //
 //  Session-scoped multi-tab state machine for the right inspector panel.
-//  Pinned tabs stay open and cannot be closed; dynamic tabs deduplicate by
-//  identity and fall back cleanly to neighbors or the most recent pinned tab.
+//  All tabs are on-demand and closable; tabs deduplicate by identity and
+//  fall back cleanly to neighbors or empty (`nil`) when closed.
 //
 
 import Foundation
 
 enum InspectorTab: Hashable, Identifiable, Sendable {
     case changes
-    case context
+    case files
+    case terminal(id: UUID)
     case sidecar(id: UUID)
     case subagent(id: String)
     case file(path: String)
     case diff(path: String, source: DiffSource)
+    case turnReview(paths: [String], prompt: String? = nil)
     case tool(itemId: String)
+    case toolDiff(itemId: String, nestedCallId: String? = nil)
     case browser(id: UUID)
 
-    static let pinnedTabs: [InspectorTab] = [.changes, .context]
+    static let pinnedTabs: [InspectorTab] = []
 
     var id: String {
         switch self {
         case .changes: return "changes"
-        case .context: return "context"
+        case .files: return "files"
+        case .terminal(let tabID): return "terminal:\(tabID.uuidString)"
         case .sidecar(let threadID): return "sidecar:\(threadID.uuidString)"
         case .subagent(let agentID): return "subagent:\(agentID)"
         case .file(let path): return "file:\(path)"
         case .diff(let path, let source): return "diff:\(source.rawValue):\(path)"
+        case .turnReview(let paths, _): return "turnReview:\(paths.joined(separator: "|"))"
         case .tool(let itemId): return "tool:\(itemId)"
+        case .toolDiff(let itemId, let nestedCallId):
+            if let nestedCallId {
+                return "toolDiff:\(itemId):\(nestedCallId)"
+            }
+            return "toolDiff:\(itemId)"
         case .browser(let id): return "browser:\(id.uuidString)"
         }
     }
 
-    var isPinned: Bool {
-        switch self {
-        case .changes, .context: return true
-        case .sidecar, .subagent, .file, .diff, .tool, .browser: return false
-        }
-    }
+    var isPinned: Bool { false }
 
     var sidecarThreadID: UUID? {
         guard case .sidecar(let id) = self else { return nil }
+        return id
+    }
+
+    var terminalTabID: UUID? {
+        guard case .terminal(let id) = self else { return nil }
         return id
     }
 
@@ -54,31 +64,32 @@ enum InspectorTab: Hashable, Identifiable, Sendable {
 
 struct InspectorWorkspace: Equatable, Sendable {
     private(set) var openTabs: [InspectorTab]
-    private(set) var activeTab: InspectorTab
+    private(set) var activeTab: InspectorTab?
     var pendingHighlightLine: Int?
-    private var lastPinnedTab: InspectorTab
 
     init(
-        openTabs: [InspectorTab] = InspectorTab.pinnedTabs,
-        activeTab: InspectorTab = .changes,
+        openTabs: [InspectorTab] = [],
+        activeTab: InspectorTab? = nil,
         pendingHighlightLine: Int? = nil
     ) {
-        var normalizedTabs = InspectorTab.pinnedTabs
+        var normalizedTabs: [InspectorTab] = []
         for tab in openTabs where !normalizedTabs.contains(tab) {
             normalizedTabs.append(tab)
         }
         self.openTabs = normalizedTabs
-        self.activeTab = normalizedTabs.contains(activeTab) ? activeTab : .changes
+        if let activeTab, normalizedTabs.contains(activeTab) {
+            self.activeTab = activeTab
+        } else {
+            self.activeTab = normalizedTabs.first
+        }
         self.pendingHighlightLine = pendingHighlightLine
-        self.lastPinnedTab = activeTab.isPinned ? activeTab : .changes
     }
 
     var dynamicTabs: [InspectorTab] {
         openTabs.filter { !$0.isPinned }
     }
 
-    /// Reorders one dynamic tab to the slot of another dynamic tab while keeping
-    /// pinned tabs anchored at the leading edge and preserving `activeTab`.
+    /// Reorders one tab to the slot of another tab while preserving `activeTab`.
     mutating func moveDynamicTab(_ source: InspectorTab, to target: InspectorTab) {
         guard !source.isPinned, !target.isPinned, source != target else { return }
         guard let sourceIndex = openTabs.firstIndex(of: source),
@@ -87,7 +98,7 @@ struct InspectorWorkspace: Equatable, Sendable {
         openTabs.insert(moved, at: targetIndex)
     }
 
-    /// Returns all dynamic tabs positioned after `tab` in current tab order.
+    /// Returns all tabs positioned after `tab` in current tab order.
     func dynamicTabsToRight(of tab: InspectorTab) -> [InspectorTab] {
         let tabs = dynamicTabs
         guard let index = tabs.firstIndex(of: tab), index + 1 < tabs.count else { return [] }
@@ -95,9 +106,6 @@ struct InspectorWorkspace: Equatable, Sendable {
     }
 
     mutating func open(_ tab: InspectorTab, highlightLine: Int? = nil) {
-        if tab.isPinned {
-            lastPinnedTab = tab
-        }
         if !openTabs.contains(tab) {
             openTabs.append(tab)
         }
@@ -113,9 +121,9 @@ struct InspectorWorkspace: Equatable, Sendable {
         guard wasActive else { return }
 
         pendingHighlightLine = nil
-        let rightNeighbor = openTabs[index...].first(where: { !$0.isPinned })
-        let leftNeighbor = openTabs[..<index].last(where: { !$0.isPinned })
-        activeTab = rightNeighbor ?? leftNeighbor ?? lastPinnedTab
+        let rightNeighbor = index < openTabs.count ? openTabs[index] : nil
+        let leftNeighbor = index > 0 ? openTabs[index - 1] : nil
+        activeTab = rightNeighbor ?? leftNeighbor
     }
 
     mutating func closeOthers(except tab: InspectorTab) {
@@ -123,20 +131,6 @@ struct InspectorWorkspace: Equatable, Sendable {
         if !openTabs.contains(tab) {
             openTabs.append(tab)
         }
-        if tab.isPinned {
-            lastPinnedTab = tab
-        }
-        activeTab = tab
-        pendingHighlightLine = nil
-    }
-
-    mutating func revealPinned(_ tab: InspectorTab) {
-        guard tab.isPinned else { return }
-        if !openTabs.contains(tab) {
-            let insertAt = min(openTabs.count, InspectorTab.pinnedTabs.firstIndex(of: tab) ?? 0)
-            openTabs.insert(tab, at: insertAt)
-        }
-        lastPinnedTab = tab
         activeTab = tab
         pendingHighlightLine = nil
     }

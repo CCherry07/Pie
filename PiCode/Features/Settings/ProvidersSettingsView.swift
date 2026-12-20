@@ -110,7 +110,7 @@ struct ProvidersSettingsView: View {
             }
             SettingsRow("Add a provider") {
                 Button("Add Provider…") { isAddingProvider = true }
-                    .buttonStyle(.settingsPill)
+                    .buttonStyle(.settingsPillProminent)
             }
         }
     }
@@ -143,10 +143,14 @@ struct ProvidersSettingsView: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    Button("Edit") { editingProvider = provider }
-                        .buttonStyle(.settingsPill)
-                    Button("Remove") { pendingRemoval = provider.id }
-                        .buttonStyle(.settingsPill)
+                    PiGlassMorphContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button("Edit") { editingProvider = provider }
+                                .buttonStyle(.settingsPill)
+                            Button("Remove") { pendingRemoval = provider.id }
+                                .buttonStyle(.settingsPill)
+                        }
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)

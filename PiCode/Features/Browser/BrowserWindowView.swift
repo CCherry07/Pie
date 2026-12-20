@@ -43,9 +43,23 @@ struct BrowserWindowView: View {
         VStack(spacing: 0) {
             windowTabBar
             if let tab = activeTab {
+                let browserTabID = InspectorTab.browser(id: tab.id).id
                 BrowserTabView(tab: tab, state: state, isPoppedOutWindow: true)
                     .id(tab.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay {
+                        if state.showsInspectorTabSidecarOverlay(for: browserTabID) {
+                            SidecarFloatingPanelView(
+                                state: state,
+                                host: .inspectorTab(tabID: browserTabID)
+                            )
+                            .id(browserTabID)
+                        }
+                    }
+                    .animation(
+                        .spring(response: 0.28, dampingFraction: 0.88),
+                        value: state.inspectorTabSidecarOverlayPresentation(for: browserTabID)
+                    )
             } else {
                 EmptyStateView(
                     systemImage: "globe",

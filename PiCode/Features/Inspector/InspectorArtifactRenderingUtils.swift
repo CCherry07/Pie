@@ -14,8 +14,21 @@ enum InspectorArtifactRendering {
         let output = nonEmpty(item.toolOutput)
         let tool = (item.toolName ?? "").lowercased()
 
+        if CodemodeNestedParser.isProgramTool(tool) {
+            let run = item.nestedRun
+            let code = item.scriptCode
+            if code != nil || (run?.isEmpty == false) || output != nil {
+                return .codemode(code: code, run: run, output: output)
+            }
+        }
+
         if item.commandText != nil || ["bash", "shell", "terminal", "exec", "command"].contains(tool) {
             return .terminal(command: item.commandText, output: output)
+        }
+
+        if let patch = nonEmpty(item.toolDetails?.string("patch")) ?? nonEmpty(item.toolDetails?.string("diff")),
+           looksLikeDiff(patch) || ["edit", "hashline_edit", "multiedit", "patch", "apply_patch"].contains(tool) {
+            return .diff(numberedEditDiff(for: item))
         }
 
         if !item.editBlocks.isEmpty {
@@ -112,10 +125,14 @@ enum InspectorArtifactRendering {
     /// header is dropped because the panel already names the file. A `write` has no
     /// patch but is the whole file, so its lines are numbered from 1.
     private static func numberedEditDiff(for item: TranscriptItem) -> String {
-        if let patch = item.toolDetails?.string("patch"), patch.contains("\n@@ ") || patch.hasPrefix("@@ ") {
+        if let patch = item.toolDetails?.string("patch") ?? item.toolDetails?.string("diff"),
+           patch.contains("\n@@ ") || patch.hasPrefix("@@ ") {
             let lines = patch.split(separator: "\n", omittingEmptySubsequences: false)
             let body = lines.drop { !$0.hasPrefix("@@") }
             return body.joined(separator: "\n").trimmingCharacters(in: .newlines)
+        }
+        if let diff = item.toolDetails?.string("diff"), !diff.isEmpty, item.editBlocks.isEmpty {
+            return diff
         }
         let blocks = item.editBlocks
         let unified = ToolDiff.unified(blocks)
@@ -161,5 +178,25 @@ enum InspectorArtifactRendering {
     private static func nonEmpty(_ text: String?) -> String? {
         guard let text, !text.isEmpty else { return nil }
         return text
+    }
+}
+
+/// A unified diff rebuilt from Pi's edit arguments when the tool result has no patch.
+enum ToolDiff {
+    static func unified(_ blocks: [(old: String, new: String)]) -> String {
+        var lines: [String] = []
+        for (index, block) in blocks.enumerated() {
+            if blocks.count > 1 { lines.append("@@ edit \(index + 1)") }
+            append(block.old, marker: "-", to: &lines)
+            append(block.new, marker: "+", to: &lines)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func append(_ text: String, marker: String, to lines: inout [String]) {
+        guard !text.isEmpty else { return }
+        var parts = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if parts.last == "" { parts.removeLast() }
+        for part in parts { lines.append(marker + part) }
     }
 }

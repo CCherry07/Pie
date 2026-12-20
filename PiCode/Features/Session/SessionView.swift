@@ -103,7 +103,9 @@ struct SessionView: View {
             ConversationView(state: state, controller: controller,
                              bottomInset: role.isReadOnly ? 16 : (composerHeight + composerBottomPadding),
                              role: role)
-                .id(ObjectIdentifier(controller))
+                // Keep the warm WKWebView alive across session switches so changing
+                // chats reuses the running WebContent process instead of cold-booting
+                // a new WebView (~500ms saved on every sidebar click).
                 // Hidden, not removed, while the landing shows and while the
                 // first prompt is in flight: the transcript keeps measuring
                 // itself, and its first row appears exactly where the flying
@@ -261,7 +263,7 @@ struct SessionView: View {
                 focusTick: composerFocusTick,
                 role: role,
                 tray: hasTrayContent ? AnyView(trayContent) : nil,
-                onOpenContext: { state.openContextInspector() }
+                onOpenContext: { state.openSettings(tab: .sessions) }
             )
         }
         .padding(.top, 8)

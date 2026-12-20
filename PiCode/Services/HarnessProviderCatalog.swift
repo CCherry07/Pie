@@ -2,60 +2,14 @@
 //  HarnessProviderCatalog.swift
 //  PiCode
 //
-//  Translates the neutral provider registry into the subset each harness can
-//  actually speak and into PiCode's canonical model-list payload.
+//  Resolves harness provider support and literal/env API keys.
 //
 
 import Foundation
 
 enum HarnessProviderCatalog {
-    static func providers(for harness: HarnessID) -> [ProviderConfiguration] {
-        guard harness == .pi else { return [] }
-        return ProviderModelCapabilities.normalized(ProviderRegistry.providers())
-    }
-
-    static func models(for harness: HarnessID) -> [JSONValue] {
-        providers(for: harness).flatMap { provider in
-            provider.models.map { model in
-                var object: [String: JSONValue] = [
-                    "id": .string(model.id),
-                    "name": .string(model.displayName),
-                    "provider": .string(provider.id),
-                    "reasoning": .bool(model.reasoning),
-                    "input": .array(model.acceptsImages
-                        ? [.string("text"), .string("image")]
-                        : [.string("text")])
-                ]
-                if let api = provider.api { object["api"] = .string(api) }
-                if let baseURL = provider.baseURL { object["baseUrl"] = .string(baseURL) }
-                if let contextWindow = model.contextWindow {
-                    object["contextWindow"] = .number(Double(contextWindow))
-                }
-                if let maxTokens = model.maxTokens { object["maxTokens"] = .number(Double(maxTokens)) }
-                if model.reasoning {
-                    object["thinking"] = ProviderModelCapabilities.standardThinking
-                }
-                return .object(object)
-            }
-        }
-    }
-
-    static func provider(for modelSelection: String?, harness: HarnessID) -> ProviderConfiguration? {
-        guard let modelSelection,
-              let separator = modelSelection.firstIndex(of: "/") else { return nil }
-        let providerID = String(modelSelection[..<separator])
-        return providers(for: harness).first { $0.id == providerID }
-    }
-
-    static func providerID(for modelSelection: String?, fallback: String) -> String {
-        guard let modelSelection,
-              let separator = modelSelection.firstIndex(of: "/") else { return fallback }
-        return String(modelSelection[..<separator])
-    }
-
     static func supports(providerID: String, on harness: HarnessID) -> Bool {
-        if harness == .pi { return true }
-        return providers(for: harness).contains { $0.id == providerID }
+        harness == .pi
     }
 
     static func apiKey(_ provider: ProviderConfiguration) -> String? {

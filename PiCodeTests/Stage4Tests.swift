@@ -360,6 +360,9 @@ final class Stage4Tests: XCTestCase {
         let (state, _, initialSidecar, initialSidecarID, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
         defer { cleanup() }
 
+        // Configure tab-originated triggers to also open as fixed right-inspector tabs for this parallel-tab test
+        state.preferences.sidecarTabDefaultPresentation = .inspectorTab
+
         // Seed draft on thread 1 and dock it in the right Inspector
         _ = initialSidecar.appendBlockToComposerDraft("Thread 1 original draft")
         state.dockSidecarInInspector()
@@ -780,13 +783,13 @@ final class Stage4Tests: XCTestCase {
         )
 
         await state.sendSelection(snapshot, note: "Why did this happen?", to: .sidecar)
-        XCTAssertEqual(state.sidecarPresentation, .inspectorTab, "Triggering Sidecar opens a new right-inspector tab by default")
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating, "Triggering Sidecar from an Inspector tool tab opens in Capsule (in-window floating panel) by default")
         XCTAssertEqual(state.activeSidecarThreads.count, 2)
         guard let newID = state.activeSidecarID, let newSidecar = state.activeSidecarController else {
             XCTFail("Expected new Sidecar thread")
             return
         }
-        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sidecar(id: newID))
+        XCTAssertNotEqual(state.activeInspectorWorkspace.activeTab, .sidecar(id: newID), "Capsule presentation must not hijack the active right Inspector tab")
         XCTAssertNotEqual(ObjectIdentifier(newSidecar), ObjectIdentifier(initialSidecar))
         XCTAssertNil(initialSidecar.composerPrefill, "Previous Sidecar thread must remain untouched")
         XCTAssertTrue(newSidecar.composerPrefill?.contains("bash") == true)
@@ -795,6 +798,204 @@ final class Stage4Tests: XCTestCase {
 
         await state.sendSelection(snapshot, note: "Fix in build script", to: .main)
         XCTAssertTrue(main.composerPrefill?.contains("Fix in build script") == true)
+    }
+
+    func testSidecarDefaultPresentationPresetsDifferentiateMainChatAndRightTabs() async {
+        let (state, main, _, initialSidecarID, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        // Presets: main chat -> Fixed Tab (.inspectorTab), right tabs -> Capsule (.dockedFloating)
+        XCTAssertEqual(state.preferences.sidecarMainDefaultPresentation, .inspectorTab)
+        XCTAssertEqual(state.preferences.sidecarTabDefaultPresentation, .capsule)
+
+        // 1. Triggering from Main Chat transcript -> Fixed right Inspector tab
+        let transcriptSnap = TextSelectionSnapshot(
+            source: .transcript(messageID: "m-1", role: .assistant, label: nil),
+            selectedText: "Consider decoupling the coordinator",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+        await state.sendSelection(transcriptSnap, note: nil, to: .sidecar)
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        guard let mainTriggeredID = state.activeSidecarID else {
+            XCTFail("Expected Sidecar thread created from main transcript")
+            return
+        }
+        let mainSidecarTab = InspectorTab.sidecar(id: mainTriggeredID)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, mainSidecarTab)
+
+        // 2. Switch Inspector to a Diff tab, then ask Sidecar from that Diff tab -> opens as Capsule (.dockedFloating)
+        //    DIRECTLY ON THAT DIFF TAB (not in the main conversation pane), while keeping the Diff tab active and
+        //    preserving the existing fixed Sidecar tab.
+        let diffTab = InspectorTab.diff(path: "PiCode/App/AppState.swift", source: .workingTree)
+        state.openInspectorTab(diffTab, line: nil)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, diffTab)
+
+        let diffSnap = TextSelectionSnapshot(
+            source: .diff(filePath: "PiCode/App/AppState.swift", diffSource: .workingTree, side: .new, startLine: 42, endLine: 48),
+            selectedText: "func openSidecar()",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+        await state.sendSelection(diffSnap, note: "Check state transitions", to: .sidecar)
+        XCTAssertFalse(state.showsMainPaneSidecarOverlay, "Tab-initiated Sidecar must NOT appear in the main conversation pane")
+        XCTAssertTrue(state.showsInspectorTabSidecarOverlay(for: diffTab.id), "Tab-initiated Sidecar must anchor on the originating Diff tab")
+        XCTAssertEqual(state.sidecarOverlayPresentation(for: .inspectorTab(tabID: diffTab.id)), .dockedFloating)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, diffTab, "Capsule presentation must keep the active Diff tab visible")
+        XCTAssertTrue(state.activeInspectorWorkspace.openTabs.contains(mainSidecarTab), "Existing Inspector Sidecar tab stays intact")
+        guard let diffSidecarID = state.sidecarOverlayThreadID(for: .inspectorTab(tabID: diffTab.id)) else {
+            XCTFail("Expected Diff tab overlay Sidecar thread")
+            return
+        }
+        XCTAssertEqual(state.sidecarThread(for: diffSidecarID)?.anchoredInspectorTabID, diffTab.id)
+        XCTAssertTrue(state.isSidecarDisplayedOnScreen(diffSidecarID))
+
+        // Switching to a different right tab hides the Diff tab's overlay so it only lives on its own tab
+        let otherFileTab = InspectorTab.file(path: "/tmp/Other.swift")
+        state.openInspectorTab(otherFileTab, line: nil)
+        XCTAssertFalse(state.showsInspectorTabSidecarOverlay(for: otherFileTab.id), "Other tabs must not display Diff tab's Sidecar")
+        XCTAssertFalse(state.isSidecarDisplayedOnScreen(diffSidecarID))
+
+        // Returning to Diff tab shows its anchored Sidecar again; minimize/expand stay scoped to Diff tab
+        state.openInspectorTab(diffTab, line: nil)
+        XCTAssertTrue(state.isSidecarDisplayedOnScreen(diffSidecarID))
+        state.minimizeSidecar(in: .inspectorTab(tabID: diffTab.id))
+        XCTAssertEqual(state.sidecarOverlayPresentation(for: .inspectorTab(tabID: diffTab.id)), .minimizedPill)
+        XCTAssertFalse(state.showsMainPaneSidecarOverlay, "Minimizing a tab Sidecar keeps the capsule on that tab, not main pane")
+        state.expandSidecarOverlay(in: .inspectorTab(tabID: diffTab.id))
+        XCTAssertEqual(state.sidecarOverlayPresentation(for: .inspectorTab(tabID: diffTab.id)), .dockedFloating)
+
+        // Switching diff source (Working Tree -> Staged) migrates the anchored Sidecar overlay to the updated tab ID
+        state.switchDiffTabSource(path: "PiCode/App/AppState.swift", from: .workingTree, to: .staged)
+        let stagedDiffTab = InspectorTab.diff(path: "PiCode/App/AppState.swift", source: .staged)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, stagedDiffTab)
+        XCTAssertFalse(state.showsInspectorTabSidecarOverlay(for: diffTab.id))
+        XCTAssertTrue(state.showsInspectorTabSidecarOverlay(for: stagedDiffTab.id))
+        XCTAssertEqual(state.sidecarThread(for: diffSidecarID)?.anchoredInspectorTabID, stagedDiffTab.id)
+
+        // 3. Inspector-hosted Terminal tab selection (explicit .inspectorTab origin) -> anchors on that Terminal tab
+        let termTabID = state.openTerminalTab()
+        let termTab = InspectorTab.terminal(id: termTabID)
+        let inspectorTermSnap = TextSelectionSnapshot(
+            source: .terminal(workingDirectory: "/tmp/repo"),
+            selectedText: "swiftc failed",
+            screenRect: .zero,
+            windowNumber: 0,
+            origin: .inspectorTab
+        )
+        await state.sendSelection(inspectorTermSnap, note: nil, to: .sidecar)
+        XCTAssertFalse(state.showsMainPaneSidecarOverlay)
+        XCTAssertTrue(state.showsInspectorTabSidecarOverlay(for: termTab.id))
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, termTab)
+
+        // 4. Routing pending annotations from Diff tab -> anchored on Diff tab; from Main Composer -> Fixed Tab
+        state.openInspectorTab(stagedDiffTab, line: nil)
+        main.addAnnotation(
+            source: .diff(filePath: "PiCode/App/AppState.swift", diffSource: .staged, side: .new, startLine: 10, endLine: 10),
+            quote: "let x = 1",
+            body: "Diff comment"
+        )
+        _ = await state.routePendingAnnotations(to: .sidecar, from: main, origin: .inspectorTab)
+        XCTAssertFalse(state.showsMainPaneSidecarOverlay)
+        XCTAssertTrue(state.showsInspectorTabSidecarOverlay(for: stagedDiffTab.id))
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, stagedDiffTab)
+
+        main.addAnnotation(
+            source: .transcript(messageID: "m-2", role: .assistant, label: nil),
+            quote: "Summary",
+            body: "Main tray comment"
+        )
+        _ = await state.routePendingAnnotations(to: .sidecar, from: main, origin: .mainSession)
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        if let routedMainID = state.activeSidecarID {
+            XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sidecar(id: routedMainID))
+        }
+
+        // 5. Browser tab diagnostics -> anchored directly on that Browser tab without touching Main pane or replacing Browser tab
+        guard let browserTab = state.openBrowserTab(url: nil, profileMode: .ephemeral) else {
+            XCTFail("Expected browser tab")
+            return
+        }
+        let browserInspectorTab = InspectorTab.browser(id: browserTab.id)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, browserInspectorTab)
+        await state.sendBrowserDiagnostics(tabID: browserTab.id, markdown: "Console error: TypeError", to: .sidecar)
+        XCTAssertFalse(state.showsMainPaneSidecarOverlay)
+        XCTAssertTrue(state.showsInspectorTabSidecarOverlay(for: browserInspectorTab.id))
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, browserInspectorTab, "Browser tab must remain active when sending diagnostics to Sidecar")
+        XCTAssertNotEqual(state.activeSidecarID, initialSidecarID)
+
+        // 6. Promoting/docking Browser's anchored Sidecar into a fixed right tab detaches it cleanly from Browser tab
+        guard let browserSidecarID = state.sidecarOverlayThreadID(for: .inspectorTab(tabID: browserInspectorTab.id)),
+              let browserSidecarController = state.sidecarController(for: browserSidecarID) else {
+            XCTFail("Expected Browser tab anchored Sidecar")
+            return
+        }
+        let browserControllerObjID = ObjectIdentifier(browserSidecarController)
+        state.dockSidecarInInspector(threadID: browserSidecarID)
+        XCTAssertFalse(state.showsInspectorTabSidecarOverlay(for: browserInspectorTab.id))
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sidecar(id: browserSidecarID))
+        XCTAssertEqual(state.sidecarController(for: browserSidecarID).map(ObjectIdentifier.init), browserControllerObjID)
+
+        // 7. Closing a right tab cleans up its anchored Sidecar overlay and threads without affecting other tabs
+        state.closeInspectorTab(stagedDiffTab)
+        XCTAssertFalse(state.showsInspectorTabSidecarOverlay(for: stagedDiffTab.id))
+        XCTAssertNil(state.sidecarController(for: diffSidecarID), "Closing a tab cleans up its anchored overlay Sidecar threads")
+        XCTAssertTrue(state.showsInspectorTabSidecarOverlay(for: termTab.id), "Other tabs' overlays remain intact")
+    }
+
+    func testSidecarDefaultPresentationSettingsCustomizeAllThreeModes() async {
+        let router = AppSceneRouter(windowsProvider: { [] })
+        var openedScenes: [String] = []
+        router.registerOpenWindowHandler { id in
+            openedScenes.append(id)
+        }
+        let (state, _, _, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar(sceneRouter: router)
+        defer { cleanup() }
+
+        // 1. Main chat set to Capsule -> openSidecar() and main selection open .dockedFloating
+        state.preferences.sidecarMainDefaultPresentation = .capsule
+        state.openSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .dockedFloating)
+        state.closeSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+
+        // 2. Main chat set to Floating Window -> openSidecar() opens .poppedOutWindow,
+        //    toggleSidecar() minimizes to capsule and expands back into .poppedOutWindow
+        state.preferences.sidecarMainDefaultPresentation = .floatingWindow
+        state.openSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .poppedOutWindow)
+        XCTAssertEqual(openedScenes.last, SidecarWindowScene.id)
+
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .minimizedPill)
+        XCTAssertEqual(state.lastExpandedSidecarPresentation, .poppedOutWindow)
+
+        state.toggleSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .poppedOutWindow)
+        XCTAssertEqual(openedScenes.last, SidecarWindowScene.id)
+        state.closeSidecar()
+        XCTAssertEqual(state.sidecarPresentation, .hidden)
+
+        // 3. Right tabs set to Floating Window -> Diff selection opens standalone window
+        state.preferences.sidecarTabDefaultPresentation = .floatingWindow
+        let diffSnap = TextSelectionSnapshot(
+            source: .diff(filePath: "PiCode/App/AppState.swift", diffSource: .workingTree, side: .new, startLine: 12, endLine: 15),
+            selectedText: "var x = 1",
+            screenRect: .zero,
+            windowNumber: 0
+        )
+        await state.sendSelection(diffSnap, note: nil, to: .sidecar)
+        XCTAssertEqual(state.sidecarPresentation, .poppedOutWindow)
+        XCTAssertEqual(openedScenes.last, SidecarWindowScene.id)
+
+        // 4. Right tabs set to Fixed Tab -> Diff selection opens a right Inspector tab
+        state.preferences.sidecarTabDefaultPresentation = .inspectorTab
+        await state.sendSelection(diffSnap, note: "Review this", to: .sidecar)
+        XCTAssertEqual(state.sidecarPresentation, .inspectorTab)
+        if let tabID = state.activeSidecarID {
+            XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sidecar(id: tabID))
+        }
     }
 
     func testSendSidecarConclusionToMainInsertsFormattedReply() {
@@ -893,102 +1094,9 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(PaletteCommand.askSidecar.shortcutHint, "⇧⌘L")
     }
 
-    // MARK: - Streaming Text Fade-In & Tool Group Disclosure
+    // MARK: - Static Markdown Preview Layout
 
-    func testStreamingTextRevealTrackerSkipsHistoricTextAndStaggersStreamedBursts() {
-        // 1. Historical non-streaming block is immediately opaque with zero animation
-        let historic = StreamingTextRevealTracker()
-        historic.recordSliceCount(42, isStreaming: false, now: 100.0)
-        XCTAssertFalse(historic.wasEverStreaming)
-        XCTAssertFalse(historic.isAnimating(at: 100.0))
-        XCTAssertEqual(
-            StreamingTextRevealTracker.opacity(
-                forSliceAt: 0,
-                birthTimes: historic.birthTimes,
-                now: 100.0,
-                hidesUnregisteredTail: false
-            ),
-            1.0
-        )
-
-        // 2. Streaming burst staggers glyph birth times left-to-right and fades smoothly via smoothstep
-        let live = StreamingTextRevealTracker()
-        live.recordSliceCount(6, isStreaming: true, now: 10.0)
-        XCTAssertTrue(live.wasEverStreaming)
-        XCTAssertTrue(live.isAnimating(at: 10.0))
-        XCTAssertEqual(live.birthTimes.count, 6)
-        XCTAssertEqual(live.birthTimes[0], 10.0, accuracy: 0.0001)
-        XCTAssertGreaterThan(live.birthTimes[5], live.birthTimes[0], "Later glyphs in a burst must stagger behind earlier glyphs")
-
-        // At birth instant: 0 opacity; halfway through fadeDuration: 0.5 smoothstep; after fadeUntil: 1.0
-        let midTime = 10.0 + StreamingTextRevealTracker.fadeDuration * 0.5
-        let firstAtStart = StreamingTextRevealTracker.opacity(
-            forSliceAt: 0, birthTimes: live.birthTimes, now: 10.0, hidesUnregisteredTail: true
-        )
-        let firstAtMid = StreamingTextRevealTracker.opacity(
-            forSliceAt: 0, birthTimes: live.birthTimes, now: midTime, hidesUnregisteredTail: true
-        )
-        let lastAtMid = StreamingTextRevealTracker.opacity(
-            forSliceAt: 5, birthTimes: live.birthTimes, now: midTime, hidesUnregisteredTail: true
-        )
-        XCTAssertEqual(firstAtStart, 0.0, accuracy: 0.0001)
-        XCTAssertEqual(firstAtMid, 0.5, accuracy: 0.001)
-        XCTAssertLessThan(lastAtMid, firstAtMid, "Trailing glyph must lag smoothly behind leading glyph")
-
-        // Unregistered tail slices stay hidden while streaming (no 1-frame flash) and visible when not streaming
-        XCTAssertEqual(
-            StreamingTextRevealTracker.opacity(
-                forSliceAt: 6, birthTimes: live.birthTimes, now: midTime, hidesUnregisteredTail: true
-            ),
-            0.0
-        )
-        XCTAssertEqual(
-            StreamingTextRevealTracker.opacity(
-                forSliceAt: 6, birthTimes: live.birthTimes, now: midTime, hidesUnregisteredTail: false
-            ),
-            1.0
-        )
-
-        // 3. Markdown delimiter collapse shrinks count without resetting earlier glyphs
-        live.recordSliceCount(4, isStreaming: true, now: 10.2)
-        XCTAssertEqual(live.birthTimes.count, 4)
-        XCTAssertEqual(live.birthTimes[0], 10.0, accuracy: 0.0001)
-
-        // 4. Final chunk arriving as isStreaming flips false still fades softly instead of snapping
-        live.recordSliceCount(8, isStreaming: false, now: 10.5)
-        XCTAssertEqual(live.birthTimes.count, 8)
-        XCTAssertTrue(live.isAnimating(at: 10.5))
-        XCTAssertFalse(live.isAnimating(at: live.fadeUntil + 0.01))
-        XCTAssertEqual(
-            StreamingTextRevealTracker.opacity(
-                forSliceAt: 7, birthTimes: live.birthTimes, now: live.fadeUntil + 0.01, hidesUnregisteredTail: false
-            ),
-            1.0
-        )
-    }
-
-    func testStreamingFadeSessionMaintainsHeadingContinuityAcrossSlugUpdates() {
-        let session = StreamingFadeSession()
-
-        let t1 = session.acquireHeadingTracker(level: 2, sliceCount: 3, isStreaming: true, now: 20.0)
-        XCTAssertEqual(t1.birthTimes.count, 3)
-
-        // Incremental characters on the same heading level reuse the same tracker without resetting glyphs 0..<3
-        let t2 = session.acquireHeadingTracker(level: 2, sliceCount: 7, isStreaming: true, now: 20.05)
-        XCTAssertTrue(t1 === t2, "Growing heading must reuse tracker across Textual slug ID rebuilds")
-        XCTAssertEqual(t2.birthTimes.count, 7)
-        XCTAssertEqual(t2.birthTimes[0], 20.0, accuracy: 0.0001)
-
-        // A distinct later heading starts a fresh tracker
-        let t3 = session.acquireHeadingTracker(level: 2, sliceCount: 2, isStreaming: true, now: 25.0)
-        XCTAssertFalse(t3 === t1)
-        XCTAssertEqual(t3.birthTimes.count, 2)
-    }
-
-    func testStreamingMarkdownViewAndToolGroupViewMountAndLayoutCleanly() {
-        let (_, main, _, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
-        defer { cleanup() }
-
+    func testStaticMarkdownViewMountsAndLayoutsCleanly() {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 520, height: 420),
             styleMask: [.titled, .closable, .resizable],
@@ -996,7 +1104,6 @@ final class Stage4Tests: XCTestCase {
             defer: false
         )
 
-        // Mount streaming MarkdownView with heading, prose, list, and code block
         let sampleMarkdown = """
         ## Summary
 
@@ -1009,26 +1116,10 @@ final class Stage4Tests: XCTestCase {
         let smooth = true
         ```
         """
-        let mdHost = NSHostingView(rootView: MarkdownView(text: sampleMarkdown, isStreaming: true))
+        let mdHost = NSHostingView(rootView: MarkdownView(text: sampleMarkdown, isStreaming: false))
         window.contentView = mdHost
         window.layoutIfNeeded()
         XCTAssertGreaterThan(mdHost.fittingSize.height, 40)
-
-        // Mount multi-step ToolGroupView (leading disclosure chevron) and verify layout
-        var step1 = TranscriptItem(id: "t-1", kind: .toolCall, text: "read", isStreaming: false, timestamp: Date().addingTimeInterval(-7.2))
-        step1.toolName = "read"
-        step1.toolStatus = .success
-        step1.toolEndedAt = Date().addingTimeInterval(-4.0)
-        var step2 = TranscriptItem(id: "t-2", kind: .toolCall, text: "bash", isStreaming: false, timestamp: Date().addingTimeInterval(-3.5))
-        step2.toolName = "bash"
-        step2.toolStatus = .success
-        step2.toolEndedAt = Date()
-        let groupRow = TranscriptRow.group([step1, step2], isLiveTurn: false, workedFor: 7.2)
-
-        let groupHost = NSHostingView(rootView: ToolGroupView(row: groupRow, controller: main))
-        window.contentView = groupHost
-        window.layoutIfNeeded()
-        XCTAssertGreaterThan(groupHost.fittingSize.height, 14)
         window.contentView = nil
     }
 
@@ -1345,22 +1436,25 @@ final class Stage4Tests: XCTestCase {
         XCTAssertTrue(state.isInspectorVisible)
         XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .subagent(id: agentID))
 
-        // 5. ToolGroupView mounts cleanly for both single-step and multi-step subagent groups
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 320),
-            styleMask: [.titled, .closable, .resizable],
-            backing: .buffered,
-            defer: false
+        // 5. TranscriptWebPayloadBuilder projects both single-step and multi-step subagent groups cleanly
+        main.transcript.setDirectItems([settledEvent], isStreaming: false)
+        let singleRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: main,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
         )
-        let singleHost = NSHostingView(rootView: ToolGroupView(row: .group([settledEvent]), controller: main))
-        window.contentView = singleHost
-        window.layoutIfNeeded()
-        XCTAssertGreaterThan(singleHost.fittingSize.height, 14)
+        XCTAssertTrue(singleRows.contains(where: { $0.kind == "activityGroup" }))
 
-        let multiHost = NSHostingView(rootView: ToolGroupView(row: rows[0], controller: main))
-        window.contentView = multiHost
-        window.layoutIfNeeded()
-        XCTAssertGreaterThan(multiHost.fittingSize.height, 14)
-        window.contentView = nil
+        main.transcript.setDirectItems(rows[0].items, isStreaming: false)
+        let multiRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: main,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        XCTAssertTrue(multiRows.contains(where: { $0.kind == "activityGroup" && ($0.activityGroup?.steps.count ?? 0) >= 2 }))
     }
 }

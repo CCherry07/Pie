@@ -201,66 +201,98 @@ struct HarnessDiscoveryService {
         var exitCode: Int32
     }
 
-    /// Runs a short-lived helper process. Never used for a harness itself.
-    func run(executable: URL,
-             arguments: [String],
-             directory: URL,
-             environment: [String: String]?) async -> CommandResult {
+    /// Runs a short-lived helper process with concurrent stdin write and stdout/stderr
+    /// draining on `.userInitiated` QoS so large payloads (>64KB pipe buffer) cannot
+    /// deadlock and waiting threads never suffer QoS priority inversion.
+    static func runProcess(
+        executable: URL,
+        arguments: [String],
+        directory: URL? = nil,
+        environment: [String: String]? = nil,
+        stdinData: Data? = nil
+    ) async -> CommandResult {
         await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
+            let queue = DispatchQueue.global(qos: .userInitiated)
+            queue.async {
                 let process = Process()
                 process.executableURL = executable
                 process.arguments = arguments
-                process.currentDirectoryURL = directory
+                if let directory {
+                    process.currentDirectoryURL = directory
+                }
                 if let environment {
                     var merged = ProcessInfo.processInfo.environment
                     for (key, value) in environment { merged[key] = value }
                     process.environment = merged
                 }
 
+                let stdinPipe = stdinData != nil ? Pipe() : nil
                 let outPipe = Pipe()
                 let errPipe = Pipe()
+                process.standardInput = stdinPipe ?? FileHandle.nullDevice
                 process.standardOutput = outPipe
                 process.standardError = errPipe
-                process.standardInput = FileHandle.nullDevice
+
+                do {
+                    try process.run()
+                } catch {
+                    continuation.resume(returning: CommandResult(
+                        stdout: "",
+                        stderr: error.localizedDescription,
+                        exitCode: -1
+                    ))
+                    return
+                }
 
                 let stdout = Mutex(Data())
                 let stderr = Mutex(Data())
                 let group = DispatchGroup()
-                // Readers match the waiting thread's QoS; a lower class here
-                // would cause a priority inversion on `group.wait`.
+
+                if let stdinPipe, let stdinData {
+                    group.enter()
+                    queue.async {
+                        try? stdinPipe.fileHandleForWriting.write(contentsOf: stdinData)
+                        try? stdinPipe.fileHandleForWriting.close()
+                        group.leave()
+                    }
+                }
                 group.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
+                queue.async {
                     let data = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
                     stdout.withLock { $0 = data }
                     group.leave()
                 }
                 group.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
+                queue.async {
                     let data = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
                     stderr.withLock { $0 = data }
                     group.leave()
                 }
 
-                var exitCode: Int32 = -1
-                do {
-                    try process.run()
-                    process.waitUntilExit()
-                    exitCode = process.terminationStatus
-                } catch {
-                    let message = Data(error.localizedDescription.utf8)
-                    stderr.withLock { $0.append(message) }
-                }
-                _ = group.wait(timeout: .now() + 5)
+                group.wait()
+                process.waitUntilExit()
 
                 let outData = stdout.withLock { $0 }
                 let errData = stderr.withLock { $0 }
                 continuation.resume(returning: CommandResult(
                     stdout: String(data: outData, encoding: .utf8) ?? "",
                     stderr: String(data: errData, encoding: .utf8) ?? "",
-                    exitCode: exitCode
+                    exitCode: process.terminationStatus
                 ))
             }
         }
+    }
+
+    /// Runs a short-lived helper process. Never used for a harness itself.
+    func run(executable: URL,
+             arguments: [String],
+             directory: URL,
+             environment: [String: String]?) async -> CommandResult {
+        await Self.runProcess(
+            executable: executable,
+            arguments: arguments,
+            directory: directory,
+            environment: environment
+        )
     }
 }

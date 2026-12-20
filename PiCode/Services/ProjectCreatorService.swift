@@ -97,7 +97,10 @@ enum ProjectCreatorService {
             return CreatedProject(path: canonicalPath, gitInitialized: false, gitWarning: nil)
         }
 
-        let gitResult = await runGitInit(at: canonicalPath, executable: gitExecutable)
+        let gitResult = await HarnessDiscoveryService.runProcess(
+            executable: gitExecutable,
+            arguments: ["-C", canonicalPath, "init"]
+        )
         if gitResult.exitCode == 0 {
             return CreatedProject(path: canonicalPath, gitInitialized: true, gitWarning: nil)
         }
@@ -106,33 +109,5 @@ enum ProjectCreatorService {
             ? L10n.string("Folder created, but git init failed.")
             : L10n.string("Folder created, but git init failed: \(detail)")
         return CreatedProject(path: canonicalPath, gitInitialized: false, gitWarning: message)
-    }
-
-    private static func runGitInit(at directory: String, executable: URL) async -> (exitCode: Int32, stderr: String) {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = executable
-                process.arguments = ["-C", directory, "init"]
-                process.standardInput = FileHandle.nullDevice
-                let out = Pipe()
-                let err = Pipe()
-                process.standardOutput = out
-                process.standardError = err
-
-                do {
-                    try process.run()
-                } catch {
-                    continuation.resume(returning: (-1, error.localizedDescription))
-                    return
-                }
-
-                _ = try? out.fileHandleForReading.readToEnd()
-                let errData = (try? err.fileHandleForReading.readToEnd()) ?? Data()
-                process.waitUntilExit()
-                let errText = String(data: errData, encoding: .utf8) ?? ""
-                continuation.resume(returning: (process.terminationStatus, errText))
-            }
-        }
     }
 }

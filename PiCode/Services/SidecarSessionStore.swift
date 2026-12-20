@@ -52,11 +52,6 @@ final class SidecarSessionStore {
         bindings[mainKey]
     }
 
-    func setBinding(_ binding: SidecarBinding, for mainKey: String) {
-        bindings[mainKey] = binding
-        save()
-    }
-
     func updateSessionFile(_ sidecarFile: String?, for mainKey: String, defaultLinkedContext: Bool = true) {
         var existing = bindings[mainKey] ?? SidecarBinding(
             sidecarSessionFile: sidecarFile,

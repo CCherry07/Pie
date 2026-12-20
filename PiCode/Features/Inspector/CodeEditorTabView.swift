@@ -30,9 +30,35 @@ struct CodeEditorTabView: View {
     @State private var saveFeedbackTask: Task<Void, Never>?
     @State private var reloadRetryCount = 0
     @State private var annotationProviderID = UUID()
+    @State private var viewMode: FileViewMode = .preview
 
     private var canonicalPath: String {
         CanonicalPath.of(path)
+    }
+
+    private var renderKind: FileRenderKind? {
+        FileRenderKind.detect(forPath: canonicalPath)
+    }
+
+    private var isRasterImage: Bool {
+        FileClassification.isImage(path: canonicalPath)
+    }
+
+    private var matchingDiffTarget: (path: String, source: DiffSource)? {
+        let targetCanonical = canonicalPath
+        let projectPath = controller.projectPath
+        if let sessionChange = controller.sessionChanges.first(where: {
+            CanonicalPath.of(InspectorPathHelper.absolutePath(for: $0.path, projectPath: projectPath)) == targetCanonical
+        }) {
+            return (sessionChange.path, .sessionWrite)
+        }
+        if let gitChange = controller.git.changes.first(where: {
+            CanonicalPath.of(InspectorPathHelper.absolutePath(for: $0.path, projectPath: projectPath)) == targetCanonical
+        }) {
+            let source: DiffSource = (gitChange.hasStagedChanges && !gitChange.hasUnstagedChanges) ? .staged : .workingTree
+            return (gitChange.path, source)
+        }
+        return nil
     }
 
     private var activeBuffer: DocumentBuffer? {
@@ -69,7 +95,7 @@ struct CodeEditorTabView: View {
                     .frame(height: 1)
             }
 
-            if let buffer, buffer.isReadOnly, !Self.isDegradedPlaceholder(buffer) {
+            if !isRasterImage, let buffer, buffer.isReadOnly, !Self.isDegradedPlaceholder(buffer) {
                 readOnlyStrip(reason: buffer.readOnlyReason)
                 Rectangle()
                     .fill(AppTheme.cardStroke)
@@ -81,11 +107,21 @@ struct CodeEditorTabView: View {
         }
         .background(AppTheme.background)
         .task(id: loadKey) {
-            loadDocument()
+            if !isRasterImage {
+                loadDocument()
+            }
         }
         .onChange(of: jumpToken) { _, _ in
             if let line {
+                if renderKind != nil && viewMode != .raw {
+                    viewMode = .raw
+                }
                 coordinator.requestJump(toLine: line)
+            }
+        }
+        .onChange(of: viewMode) { _, newMode in
+            if newMode == .raw, let text = activeBuffer?.text, text != coordinator.lastKnownEditorText {
+                coordinator.applyExternalText(text)
             }
         }
         .onChange(of: activeBuffer?.text) { _, newText in
@@ -95,6 +131,9 @@ struct CodeEditorTabView: View {
             }
         }
         .onAppear {
+            if renderKind != nil {
+                viewMode = line != nil ? .raw : .preview
+            }
             registerAnnotationProvider()
         }
         .onDisappear {
@@ -136,7 +175,8 @@ struct CodeEditorTabView: View {
     private func headerRow(buffer: DocumentBuffer?) -> some View {
         let isReadOnly = buffer?.isReadOnly ?? true
         let isDirty = buffer?.isDirty ?? false
-        let canInteractWithSave = buffer != nil && !isReadOnly
+        let canInteractWithSave = !isRasterImage && buffer != nil && !isReadOnly
+        let canTogglePreview = !isRasterImage && renderKind != nil && buffer != nil && !(buffer.map(Self.isDegradedPlaceholder) ?? false)
 
         return HStack(spacing: 8) {
             FileTypeIcon(path: canonicalPath, size: 14)
@@ -147,7 +187,7 @@ struct CodeEditorTabView: View {
                 .truncationMode(.middle)
                 .help(canonicalPath.abbreviatingHomeDirectory)
 
-            if let buffer, buffer.isReadOnly {
+            if !isRasterImage, let buffer, buffer.isReadOnly {
                 Text("Read-only")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -159,7 +199,9 @@ struct CodeEditorTabView: View {
 
             Spacer(minLength: 4)
 
-            if buffer != nil && !(buffer.map(Self.isDegradedPlaceholder) ?? false) {
+            if canTogglePreview {
+                FileViewModeControl(selection: $viewMode)
+            } else if !isRasterImage && buffer != nil && !(buffer.map(Self.isDegradedPlaceholder) ?? false) {
                 Text(verbatim: CodeEditorLanguageMapper.displayName(for: detectedLanguage))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
@@ -167,45 +209,59 @@ struct CodeEditorTabView: View {
                     .fixedSize()
             }
 
-            Button {
-                if let snap = coordinator.captureSelection(relativePath: relativeDisplayPath, pointerScreenPoint: nil) {
-                    Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
-                } else {
-                    let snap = TextSelectionSnapshot(
-                        source: .file(filePath: relativeDisplayPath, startLine: 1, endLine: 1),
-                        selectedText: buffer?.text.prefix(1_200).description ?? relativeDisplayPath,
-                        screenRect: .zero,
-                        windowNumber: coordinator.windowNumber ?? 0
-                    )
-                    Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
+            if let diffTarget = matchingDiffTarget {
+                Button {
+                    state.openInspectorTab(.diff(path: diffTarget.path, source: diffTarget.source), line: nil)
+                } label: {
+                    HugeIcon(name: "edit-02", size: 13)
                 }
-            } label: {
-                HugeIcon(name: "message-multiple-01", size: 13)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("View Diff")
+                .accessibilityLabel("View Diff")
             }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .help("Ask Sidecar about selection or file")
-            .accessibilityLabel("Ask Sidecar")
 
-            Button(action: saveDocument) {
-                Group {
-                    if didJustSave {
-                        HugeIcon(name: "checkmark-circle-01", size: 13)
-                            .foregroundStyle(.green)
+            if !isRasterImage {
+                Button {
+                    if let snap = coordinator.captureSelection(relativePath: relativeDisplayPath, pointerScreenPoint: nil) {
+                        Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
                     } else {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 12, weight: isDirty ? .semibold : .regular))
-                            .foregroundStyle(isDirty ? Color.accentColor : Color.secondary)
+                        let snap = TextSelectionSnapshot(
+                            source: .file(filePath: relativeDisplayPath, startLine: 1, endLine: 1),
+                            selectedText: buffer?.text.prefix(1_200).description ?? relativeDisplayPath,
+                            screenRect: .zero,
+                            windowNumber: coordinator.windowNumber ?? 0
+                        )
+                        Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
                     }
+                } label: {
+                    HugeIcon(name: "message-multiple-01", size: 13)
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Ask Sidecar about selection or file")
+                .accessibilityLabel("Ask Sidecar")
+
+                Button(action: saveDocument) {
+                    Group {
+                        if didJustSave {
+                            HugeIcon(name: "checkmark-circle-01", size: 13)
+                                .foregroundStyle(.green)
+                        } else {
+                            Image(systemName: "square.and.arrow.down")
+                                .font(.system(size: 12, weight: isDirty ? .semibold : .regular))
+                                .foregroundStyle(isDirty ? Color.accentColor : Color.secondary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(!canInteractWithSave)
+                .opacity(canInteractWithSave ? (isDirty || didJustSave ? 1 : 0.6) : 0.3)
+                .keyboardShortcut("s", modifiers: .command)
+                .help(didJustSave ? LocalizedStringKey("Saved") : LocalizedStringKey("Save (⌘S)"))
+                .accessibilityLabel("Save")
             }
-            .buttonStyle(.borderless)
-            .disabled(!canInteractWithSave)
-            .opacity(canInteractWithSave ? (isDirty || didJustSave ? 1 : 0.6) : 0.3)
-            .keyboardShortcut("s", modifiers: .command)
-            .help(didJustSave ? LocalizedStringKey("Saved") : LocalizedStringKey("Save (⌘S)"))
-            .accessibilityLabel("Save")
 
             Button {
                 WorkspaceLauncher.open(canonicalPath)
@@ -232,23 +288,25 @@ struct CodeEditorTabView: View {
             .help("Reveal in Finder")
             .accessibilityLabel("Reveal in Finder")
 
-            Menu {
-                Toggle(isOn: $wrapsText) {
-                    Label("Text Wrap", huge: "text-align-left")
+            if !isRasterImage && (!canTogglePreview || viewMode == .raw) {
+                Menu {
+                    Toggle(isOn: $wrapsText) {
+                        Label("Text Wrap", huge: "text-align-left")
+                    }
+                } label: {
+                    HugeIcon(name: "settings-02", size: 13)
+                        .foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
                 }
-            } label: {
-                HugeIcon(name: "settings-02", size: 13)
-                    .foregroundStyle(.secondary)
-                    .contentShape(Rectangle())
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Viewer settings")
+                .accessibilityLabel("Viewer settings")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Viewer settings")
-            .accessibilityLabel("Viewer settings")
         }
         .padding(.horizontal, 12)
-        .frame(height: 28)
+        .frame(height: canTogglePreview ? 34 : 28)
         .background(AppTheme.background)
     }
 
@@ -361,27 +419,62 @@ struct CodeEditorTabView: View {
 
     @ViewBuilder
     private func contentArea(buffer: DocumentBuffer?) -> some View {
-        if let openError {
+        if isRasterImage {
+            RasterImageFilePreviewView(filePath: canonicalPath)
+        } else if let openError {
+            let fileExists = FileManager.default.fileExists(atPath: canonicalPath)
             VStack(spacing: 12) {
-                EmptyStateView(
-                    systemImage: "alert-01",
-                    title: "Cannot open this file",
-                    verbatimMessage: openError,
-                    actionTitle: "Reveal in Finder",
-                    action: { WorkspaceLauncher.reveal(canonicalPath) }
-                )
-                Button("Retry") {
-                    reloadRetryCount += 1
+                HugeIcon(name: "alert-01", size: 34)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+                Text("Cannot open this file")
+                    .font(.system(size: 16, weight: .regular))
+                    .multilineTextAlignment(.center)
+                Text(verbatim: openError)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(6)
+                    .frame(maxWidth: 380)
+                    .textSelection(.enabled)
+                HStack(spacing: 8) {
+                    if fileExists {
+                        Button("Reveal in Finder") {
+                            WorkspaceLauncher.reveal(canonicalPath)
+                        }
+                        .buttonStyle(.settingsPillProminent)
+                    } else {
+                        Button("Close Tab") {
+                            state.closeInspectorTab(.file(path: canonicalPath))
+                        }
+                        .buttonStyle(.settingsPillProminent)
+                    }
+                    Button("Retry") {
+                        reloadRetryCount += 1
+                    }
+                    .buttonStyle(.settingsPill)
+                    if fileExists {
+                        Button("Close Tab") {
+                            state.closeInspectorTab(.file(path: canonicalPath))
+                        }
+                        .buttonStyle(.settingsPill)
+                    }
                 }
-                .buttonStyle(.borderless)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .padding(.bottom, 20)
+                .padding(.top, 4)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(28)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         } else if let buffer {
             if Self.isDegradedPlaceholder(buffer) {
                 degradedReadOnlyView(reason: buffer.readOnlyReason)
+            } else if let renderKind, viewMode == .preview {
+                FileRenderPreviewView(
+                    filePath: canonicalPath,
+                    kind: renderKind,
+                    text: buffer.text,
+                    isCompact: false,
+                    onSwitchToRaw: { viewMode = .raw }
+                )
             } else {
                 StandardAppearanceHost(colorScheme: colorScheme) {
                     SourceEditor(
@@ -957,210 +1050,39 @@ private enum CodeEditorLanguageMapper {
 // MARK: - Adaptive EditorTheme
 
 @MainActor
-private extension EditorTheme {
+extension EditorTheme {
     static func piCode(for colorScheme: ColorScheme, palette: PreferencesStore.SyntaxPalette = .standard) -> EditorTheme {
-        switch (colorScheme, palette) {
-        case (.dark, .standard): return piCodeDark
-        case (.light, .standard): return piCodeLight
-        case (.dark, .tokyoNight): return tokyoNightDark
-        case (.light, .tokyoNight): return tokyoNightLight
-        case (.dark, .catppuccin): return catppuccinDark
-        case (.light, .catppuccin): return catppuccinLight
-        case (.dark, .ayu): return ayuDark
-        case (.light, .ayu): return ayuLight
-        case (.dark, .paper): return paperDark
-        case (.light, .paper): return paperLight
-        default: return colorScheme == .dark ? piCodeDark : piCodeLight
-        }
+        let isDark = colorScheme == .dark
+        let spec = SyntaxPaletteSpec.spec(forID: palette.rawValue)
+        return fromVariant(spec.variant(isDark: isDark))
     }
 
-    static let tokyoNightDark = EditorTheme(
-        text: .init(color: NSColor(rgb: 0xC0CAF5)),
-        insertionPoint: NSColor(rgb: 0xC0CAF5),
-        invisibles: .init(color: NSColor(rgb: 0x565F89)),
-        background: NSColor(rgb: 0x171717),
-        lineHighlight: NSColor(rgb: 0x202330),
-        selection: NSColor(srgbRed: 0.24, green: 0.35, blue: 0.62, alpha: 0.42),
-        keywords: .init(color: NSColor(rgb: 0xBB9AF7)),
-        commands: .init(color: NSColor(rgb: 0x7AA2F7)),
-        types: .init(color: NSColor(rgb: 0x2AC3DE)),
-        attributes: .init(color: NSColor(rgb: 0xE0AF68)),
-        variables: .init(color: NSColor(rgb: 0xC0CAF5)),
-        values: .init(color: NSColor(rgb: 0xFF9E64)),
-        numbers: .init(color: NSColor(rgb: 0xFF9E64)),
-        strings: .init(color: NSColor(rgb: 0x9ECE6A)),
-        characters: .init(color: NSColor(rgb: 0x73DACA)),
-        comments: .init(color: NSColor(rgb: 0x7A82A8), italic: true)
-    )
-
-    static let tokyoNightLight = EditorTheme(
-        text: .init(color: NSColor(rgb: 0x24283B)),
-        insertionPoint: NSColor(rgb: 0x24283B),
-        invisibles: .init(color: NSColor(rgb: 0xB8C0D9)),
-        background: NSColor(white: 1, alpha: 1),
-        lineHighlight: NSColor(rgb: 0xF3F5FA),
-        selection: NSColor(srgbRed: 0.66, green: 0.77, blue: 0.98, alpha: 0.55),
-        keywords: .init(color: NSColor(rgb: 0x7847BD)),
-        commands: .init(color: NSColor(rgb: 0x2E5BBF)),
-        types: .init(color: NSColor(rgb: 0x0F7A94)),
-        attributes: .init(color: NSColor(rgb: 0x9A6B16)),
-        variables: .init(color: NSColor(rgb: 0x343B58)),
-        values: .init(color: NSColor(rgb: 0xB15C00)),
-        numbers: .init(color: NSColor(rgb: 0xB15C00)),
-        strings: .init(color: NSColor(rgb: 0x487A2B)),
-        characters: .init(color: NSColor(rgb: 0x248A5A)),
-        comments: .init(color: NSColor(rgb: 0x7A8299), italic: true)
-    )
-
-    static let catppuccinDark = EditorTheme(
-        text: .init(color: NSColor(rgb: 0xCDD6F4)),
-        insertionPoint: NSColor(rgb: 0xF5E0DC),
-        invisibles: .init(color: NSColor(rgb: 0x585B70)),
-        background: NSColor(rgb: 0x171717),
-        lineHighlight: NSColor(rgb: 0x232433),
-        selection: NSColor(srgbRed: 0.35, green: 0.36, blue: 0.52, alpha: 0.45),
-        keywords: .init(color: NSColor(rgb: 0xCBA6F7)),
-        commands: .init(color: NSColor(rgb: 0x89B4FA)),
-        types: .init(color: NSColor(rgb: 0xF9E2AF)),
-        attributes: .init(color: NSColor(rgb: 0x94E2D5)),
-        variables: .init(color: NSColor(rgb: 0xCDD6F4)),
-        values: .init(color: NSColor(rgb: 0xFAB387)),
-        numbers: .init(color: NSColor(rgb: 0xFAB387)),
-        strings: .init(color: NSColor(rgb: 0xA6E3A1)),
-        characters: .init(color: NSColor(rgb: 0x94E2D5)),
-        comments: .init(color: NSColor(rgb: 0x7F849C), italic: true)
-    )
-
-    static let catppuccinLight = EditorTheme(
-        text: .init(color: NSColor(rgb: 0x4C4F69)),
-        insertionPoint: NSColor(rgb: 0x4C4F69),
-        invisibles: .init(color: NSColor(rgb: 0xBCC0CC)),
-        background: NSColor(white: 1, alpha: 1),
-        lineHighlight: NSColor(rgb: 0xF4F5F9),
-        selection: NSColor(srgbRed: 0.72, green: 0.77, blue: 0.96, alpha: 0.55),
-        keywords: .init(color: NSColor(rgb: 0x8839EF)),
-        commands: .init(color: NSColor(rgb: 0x1E66F5)),
-        types: .init(color: NSColor(rgb: 0xDF8E1D)),
-        attributes: .init(color: NSColor(rgb: 0x179299)),
-        variables: .init(color: NSColor(rgb: 0x4C4F69)),
-        values: .init(color: NSColor(rgb: 0xFE640B)),
-        numbers: .init(color: NSColor(rgb: 0xFE640B)),
-        strings: .init(color: NSColor(rgb: 0x40A02B)),
-        characters: .init(color: NSColor(rgb: 0x179299)),
-        comments: .init(color: NSColor(rgb: 0x7C7F93), italic: true)
-    )
-
-    static let ayuDark = EditorTheme(
-        text: .init(color: NSColor(rgb: 0xE6E1CF)),
-        insertionPoint: NSColor(rgb: 0xFFCC66),
-        invisibles: .init(color: NSColor(rgb: 0x5C6773)),
-        background: NSColor(rgb: 0x171717),
-        lineHighlight: NSColor(rgb: 0x21242B),
-        selection: NSColor(srgbRed: 0.25, green: 0.36, blue: 0.50, alpha: 0.45),
-        keywords: .init(color: NSColor(rgb: 0xFF8F40)),
-        commands: .init(color: NSColor(rgb: 0xFFB454)),
-        types: .init(color: NSColor(rgb: 0x59C2FF)),
-        attributes: .init(color: NSColor(rgb: 0xF29668)),
-        variables: .init(color: NSColor(rgb: 0xE6E1CF)),
-        values: .init(color: NSColor(rgb: 0xD2A6FF)),
-        numbers: .init(color: NSColor(rgb: 0xD2A6FF)),
-        strings: .init(color: NSColor(rgb: 0xAAD94C)),
-        characters: .init(color: NSColor(rgb: 0x95E6CB)),
-        comments: .init(color: NSColor(rgb: 0x7B8494), italic: true)
-    )
-
-    static let ayuLight = EditorTheme(
-        text: .init(color: NSColor(rgb: 0x3D424D)),
-        insertionPoint: NSColor(rgb: 0xFF8F40),
-        invisibles: .init(color: NSColor(rgb: 0xC4CBD4)),
-        background: NSColor(white: 1, alpha: 1),
-        lineHighlight: NSColor(rgb: 0xF6F7F9),
-        selection: NSColor(srgbRed: 0.72, green: 0.85, blue: 0.98, alpha: 0.55),
-        keywords: .init(color: NSColor(rgb: 0xD95C00)),
-        commands: .init(color: NSColor(rgb: 0xC27810)),
-        types: .init(color: NSColor(rgb: 0x2574A9)),
-        attributes: .init(color: NSColor(rgb: 0xB85124)),
-        variables: .init(color: NSColor(rgb: 0x3D424D)),
-        values: .init(color: NSColor(rgb: 0x8246BF)),
-        numbers: .init(color: NSColor(rgb: 0x8246BF)),
-        strings: .init(color: NSColor(rgb: 0x5B8C1B)),
-        characters: .init(color: NSColor(rgb: 0x2B8C74)),
-        comments: .init(color: NSColor(rgb: 0x828C99), italic: true)
-    )
-
-    static let paperDark = EditorTheme(
-        text: .init(color: NSColor(rgb: 0xDFDDD8)),
-        insertionPoint: NSColor(rgb: 0xDFDDD8),
-        invisibles: .init(color: NSColor(rgb: 0x5A5854)),
-        background: NSColor(rgb: 0x171717),
-        lineHighlight: NSColor(rgb: 0x22211F),
-        selection: NSColor(srgbRed: 0.36, green: 0.42, blue: 0.50, alpha: 0.42),
-        keywords: .init(color: NSColor(rgb: 0xD4B59E)),
-        commands: .init(color: NSColor(rgb: 0xA6B5D9)),
-        types: .init(color: NSColor(rgb: 0x8FB7C7)),
-        attributes: .init(color: NSColor(rgb: 0xC79BB2)),
-        variables: .init(color: NSColor(rgb: 0xDFDDD8)),
-        values: .init(color: NSColor(rgb: 0xC99E76)),
-        numbers: .init(color: NSColor(rgb: 0xC99E76)),
-        strings: .init(color: NSColor(rgb: 0x9BB88C)),
-        characters: .init(color: NSColor(rgb: 0x9BB88C)),
-        comments: .init(color: NSColor(rgb: 0x88847D), italic: true)
-    )
-
-    static let paperLight = EditorTheme(
-        text: .init(color: NSColor(rgb: 0x262421)),
-        insertionPoint: NSColor(rgb: 0x262421),
-        invisibles: .init(color: NSColor(rgb: 0xC8C3BA)),
-        background: NSColor(white: 1, alpha: 1),
-        lineHighlight: NSColor(rgb: 0xF7F5F0),
-        selection: NSColor(srgbRed: 0.78, green: 0.84, blue: 0.92, alpha: 0.60),
-        keywords: .init(color: NSColor(rgb: 0x7A3E1D)),
-        commands: .init(color: NSColor(rgb: 0x2C4C8A)),
-        types: .init(color: NSColor(rgb: 0x1F5B73)),
-        attributes: .init(color: NSColor(rgb: 0x7D3B5E)),
-        variables: .init(color: NSColor(rgb: 0x262421)),
-        values: .init(color: NSColor(rgb: 0x8A5218)),
-        numbers: .init(color: NSColor(rgb: 0x8A5218)),
-        strings: .init(color: NSColor(rgb: 0x3B662B)),
-        characters: .init(color: NSColor(rgb: 0x3B662B)),
-        comments: .init(color: NSColor(rgb: 0x7A756D), italic: true)
-    )
-
-    static let piCodeDark = EditorTheme(
-        text: .init(color: NSColor(rgb: 0xE6E6E6)),
-        insertionPoint: NSColor(rgb: 0xFFFFFF),
-        invisibles: .init(color: NSColor(rgb: 0x525252)),
-        background: NSColor(rgb: 0x171717),
-        lineHighlight: NSColor(rgb: 0x212121),
-        selection: NSColor(srgbRed: 0.24, green: 0.45, blue: 0.77, alpha: 0.36),
-        keywords: .init(color: NSColor(rgb: 0xFF7AB2)),
-        commands: .init(color: NSColor(rgb: 0xB281EB)),
-        types: .init(color: NSColor(rgb: 0x6BDFFF)),
-        attributes: .init(color: NSColor(rgb: 0xFFA14F)),
-        variables: .init(color: NSColor(rgb: 0xC7D7F5)),
-        values: .init(color: NSColor(rgb: 0xD9BFFF)),
-        numbers: .init(color: NSColor(rgb: 0xD9C97C)),
-        strings: .init(color: NSColor(rgb: 0xFF8170)),
-        characters: .init(color: NSColor(rgb: 0xD9C97C)),
-        comments: .init(color: NSColor(rgb: 0x7F8C98), italic: true)
-    )
-
-    static let piCodeLight = EditorTheme(
-        text: .init(color: NSColor(rgb: 0x1D1D1F)),
-        insertionPoint: NSColor(rgb: 0x1D1D1F),
-        invisibles: .init(color: NSColor(rgb: 0xC7C7CC)),
-        background: NSColor(white: 1, alpha: 1),
-        lineHighlight: NSColor(rgb: 0xF5F6F8),
-        selection: NSColor(srgbRed: 0.70, green: 0.84, blue: 1.0, alpha: 0.65),
-        keywords: .init(color: NSColor(rgb: 0xAD3DA4)),
-        commands: .init(color: NSColor(rgb: 0x6F42C1)),
-        types: .init(color: NSColor(rgb: 0x1C6E8C)),
-        attributes: .init(color: NSColor(rgb: 0x9A4D00)),
-        variables: .init(color: NSColor(rgb: 0x24527A)),
-        values: .init(color: NSColor(rgb: 0x6F42C1)),
-        numbers: .init(color: NSColor(rgb: 0x1C00CF)),
-        strings: .init(color: NSColor(rgb: 0xC41A16)),
-        characters: .init(color: NSColor(rgb: 0x1C00CF)),
-        comments: .init(color: NSColor(rgb: 0x6A737D), italic: true)
-    )
+    private static func fromVariant(_ v: SyntaxPaletteVariant) -> EditorTheme {
+        // Light backgrounds always use sRGB `NSColor(rgb: 0xFFFFFF)` (never grayscale
+        // `NSColor(white: 1, alpha: 1)`): CodeEditSourceEditor's `MinimapView.setTheme(_:)`
+        // reads `background.brightnessComponent`, which throws on grayscale colorspaces.
+        EditorTheme(
+            text: .init(color: NSColor(rgb: v.text)),
+            insertionPoint: NSColor(rgb: v.text),
+            invisibles: .init(color: NSColor(rgb: v.invisibles)),
+            background: NSColor(rgb: v.background),
+            lineHighlight: NSColor(rgb: v.lineHighlight),
+            selection: NSColor(
+                srgbRed: v.selectionRGBA.r,
+                green: v.selectionRGBA.g,
+                blue: v.selectionRGBA.b,
+                alpha: v.selectionRGBA.a
+            ),
+            keywords: .init(color: NSColor(rgb: v.keyword)),
+            commands: .init(color: NSColor(rgb: v.function)),
+            types: .init(color: NSColor(rgb: v.type)),
+            attributes: .init(color: NSColor(rgb: v.attribute)),
+            variables: .init(color: NSColor(rgb: v.variable)),
+            values: .init(color: NSColor(rgb: v.number)),
+            numbers: .init(color: NSColor(rgb: v.number)),
+            strings: .init(color: NSColor(rgb: v.string)),
+            characters: .init(color: NSColor(rgb: v.inserted)),
+            comments: .init(color: NSColor(rgb: v.comment), italic: true)
+        )
+    }
 }

@@ -13,7 +13,9 @@ import SwiftUI
 struct ComposerContextBudgetChip: View {
     var snapshot: ContextBudgetSnapshot
     var modelName: String?
+    var spendBudgetStatus: String? = nil
     var onOpenContext: (() -> Void)?
+    var onOpenBudgetSettings: (() -> Void)? = nil
 
     @State private var isPopoverPresented = false
     @State private var isHoveringChip = false
@@ -73,7 +75,15 @@ struct ComposerContextBudgetChip: View {
             ComposerContextBudgetPopover(
                 snapshot: snapshot,
                 modelName: modelName,
+                spendBudgetStatus: spendBudgetStatus,
                 onOpenContext: onOpenContext.map { action in
+                    {
+                        hoverTask?.cancel()
+                        isPopoverPresented = false
+                        action()
+                    }
+                },
+                onOpenBudgetSettings: onOpenBudgetSettings.map { action in
                     {
                         hoverTask?.cancel()
                         isPopoverPresented = false
@@ -136,7 +146,9 @@ struct ComposerContextBudgetChip: View {
 private struct ComposerContextBudgetPopover: View {
     var snapshot: ContextBudgetSnapshot
     var modelName: String?
+    var spendBudgetStatus: String? = nil
     var onOpenContext: (() -> Void)?
+    var onOpenBudgetSettings: (() -> Void)? = nil
 
     @State private var hoveredKind: ContextBudgetSegmentKind?
 
@@ -209,7 +221,7 @@ private struct ComposerContextBudgetPopover: View {
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
-                .accessibilityLabel(L10n.string("Open Context Inspector"))
+                .accessibilityLabel(L10n.string("Open Session Settings"))
             }
         }
     }
@@ -273,6 +285,28 @@ private struct ComposerContextBudgetPopover: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+            }
+
+            if (spendBudgetStatus != nil && !(spendBudgetStatus?.isEmpty ?? true)) || onOpenBudgetSettings != nil {
+                Divider()
+                    .padding(.vertical, 2)
+                HStack(spacing: 6) {
+                    if let status = spendBudgetStatus, !status.isEmpty {
+                        Text(verbatim: status)
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(status.contains("[BLOCKED]") ? .red : (status.contains("[!]") ? .orange : .secondary))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 4)
+                    if let onOpenBudgetSettings {
+                        Button("Usage & Budget…") {
+                            onOpenBudgetSettings()
+                        }
+                        .buttonStyle(.link)
+                        .font(.system(size: 10.5, weight: .medium))
+                    }
+                }
             }
         }
     }

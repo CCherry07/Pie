@@ -44,10 +44,10 @@ struct SettingsView: View {
             .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
         } detail: {
             detailContent
-                .frame(maxWidth: 760, alignment: .topLeading)
+                .frame(maxWidth: 780, alignment: .topLeading)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(AppTheme.background)
-                .scrollEdgeEffectStyle(.soft, for: .top)
+                .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
                 .navigationTitle(state.settingsTab.title)
                 .toolbar {
                     if state.settingsTab == .pi && state.harnesses.descriptors.count > 1 {
@@ -74,6 +74,7 @@ struct SettingsView: View {
         case .plugins: PluginsSettingsView(state: state)
         case .pi: PiSettingsTab(state: state)
         case .providers: ProvidersSettingsView(state: state)
+        case .usageBudget: UsageBudgetSettingsView(state: state)
         case .git: GitSettingsView(state: state)
         case .sessions: SessionSettings(state: state)
         }
@@ -92,6 +93,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case plugins
     case pi
     case providers
+    case usageBudget
     case git
     case sessions
 
@@ -116,7 +118,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general, .appearance, .composer, .shortcuts: return .personal
         case .mcp, .skills, .plugins: return .extensions
-        case .pi, .providers: return .integrations
+        case .pi, .providers, .usageBudget: return .integrations
         case .git, .sessions: return .coding
         }
     }
@@ -132,6 +134,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .plugins: return L10n.string("Plugins")
         case .pi: return L10n.string("Pi")
         case .providers: return L10n.string("Providers")
+        case .usageBudget: return L10n.string("Usage & Budget")
         case .git: return L10n.string("Git")
         case .sessions: return L10n.string("Sessions")
         }
@@ -148,6 +151,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .plugins: return "puzzle"
         case .pi: return "package"
         case .providers: return "key-01"
+        case .usageBudget: return "chart-01"
         case .git: return "git-branch"
         case .sessions: return "message-multiple-01"
         }
@@ -249,6 +253,38 @@ struct GeneralSettings: View {
 
             SettingsSection("Annotations & Sidecar") {
                 SettingsRow(
+                    "Sidecar from main chat",
+                    detail: "Default presentation when starting Sidecar from the main conversation, toolbar, or shortcuts."
+                ) {
+                    Dropdown(
+                        selection: Binding(
+                            get: { state.preferences.sidecarMainDefaultPresentation },
+                            set: { mode in
+                                state.preferences.sidecarMainDefaultPresentation = mode
+                                state.preferences.persist()
+                            }
+                        ),
+                        values: SidecarDefaultPresentation.allCases,
+                        label: { $0.label }
+                    )
+                }
+                SettingsRow(
+                    "Sidecar from right tabs",
+                    detail: "Default presentation when starting Sidecar from a right tab such as Diff, Code, Terminal, Tool Output, or Browser."
+                ) {
+                    Dropdown(
+                        selection: Binding(
+                            get: { state.preferences.sidecarTabDefaultPresentation },
+                            set: { mode in
+                                state.preferences.sidecarTabDefaultPresentation = mode
+                                state.preferences.persist()
+                            }
+                        ),
+                        values: SidecarDefaultPresentation.allCases,
+                        label: { $0.label }
+                    )
+                }
+                SettingsRow(
                     "Floating selection actions",
                     detail: "Show quick Annotate, Sidecar, and Main actions when selecting text across Diff, Code, Transcript, Tool Artifacts, and Terminal."
                 ) {
@@ -284,7 +320,6 @@ struct GeneralSettings: View {
                         get: { state.isSidecarAlwaysOnTop },
                         set: { enabled in
                             state.isSidecarAlwaysOnTop = enabled
-                            state.preferences.sidecarAlwaysOnTop = enabled
                             state.preferences.persist()
                         }
                     ))
@@ -298,37 +333,33 @@ struct GeneralSettings: View {
                     "Open links in built-in browser",
                     detail: "Choose which links clicked in conversations or the terminal open inside Pie's browser panel."
                 ) {
-                    Picker("", selection: Binding(
-                        get: { state.preferences.browserLinkRoutingPolicy },
-                        set: { policy in
-                            state.preferences.browserLinkRoutingPolicy = policy
-                            state.preferences.persist()
-                        }
-                    )) {
-                        ForEach(BrowserLinkRoutingPolicy.allCases) { policy in
-                            Text(policy.label).tag(policy)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 220)
+                    Dropdown(
+                        selection: Binding(
+                            get: { state.preferences.browserLinkRoutingPolicy },
+                            set: { policy in
+                                state.preferences.browserLinkRoutingPolicy = policy
+                                state.preferences.persist()
+                            }
+                        ),
+                        values: BrowserLinkRoutingPolicy.allCases,
+                        label: { $0.label }
+                    )
                 }
                 SettingsRow(
                     "Default browser storage",
                     detail: "Keep cookies and logins isolated per project, or start every browser tab with temporary storage."
                 ) {
-                    Picker("", selection: Binding(
-                        get: { state.preferences.browserDefaultProfileMode },
-                        set: { mode in
-                            state.preferences.browserDefaultProfileMode = mode
-                            state.preferences.persist()
-                        }
-                    )) {
-                        ForEach(BrowserProfileMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 220)
+                    Dropdown(
+                        selection: Binding(
+                            get: { state.preferences.browserDefaultProfileMode },
+                            set: { mode in
+                                state.preferences.browserDefaultProfileMode = mode
+                                state.preferences.persist()
+                            }
+                        ),
+                        values: BrowserProfileMode.allCases,
+                        label: { $0.label }
+                    )
                 }
                 SettingsRow(
                     "Detect local dev server URLs in terminal",
@@ -360,7 +391,7 @@ struct GeneralSettings: View {
             }
 
             SettingsSection("Workspace") {
-                SettingsRow("Show inspector", detail: "The panel with the session's changes and context.") {
+                SettingsRow("Show inspector", detail: "The panel with Review, Terminal, Sidecar, Browser, and open files.") {
                     Toggle("", isOn: Binding(
                         get: { state.isInspectorVisible },
                         set: { state.isInspectorVisible = $0 }
@@ -467,9 +498,92 @@ struct ComposerSettings: View {
 
 struct SessionSettings: View {
     @Bindable var state: AppState
+    @State private var storedModes = PiAgentModesService.Modes()
+    @State private var modeError: String?
+
+    private var activeModes: PiAgentModesService.Modes {
+        if let sessionState = state.activeController?.state {
+            return PiAgentModesService.Modes(
+                steeringMode: sessionState.steeringMode ?? storedModes.steeringMode,
+                followUpMode: sessionState.followUpMode ?? storedModes.followUpMode,
+                autoCompactionEnabled: sessionState.autoCompactionEnabled ?? storedModes.autoCompactionEnabled,
+                autoRetryEnabled: sessionState.autoRetryEnabled ?? storedModes.autoRetryEnabled
+            )
+        }
+        return storedModes
+    }
 
     var body: some View {
         SettingsPage {
+            SettingsSection(
+                "Modes",
+                caption: "Applies to the active session and saves as the default for new sessions."
+            ) {
+                SettingsRow(
+                    "Steering",
+                    detail: "How queued steering messages are delivered while Pi is running."
+                ) {
+                    Dropdown(
+                        selection: Binding(
+                            get: { activeModes.steeringMode },
+                            set: { applySteeringMode($0) }
+                        ),
+                        options: [
+                            .init(label: L10n.string("One at a time"), value: "one-at-a-time"),
+                            .init(label: L10n.string("All"), value: "all")
+                        ]
+                    )
+                }
+
+                SettingsRow(
+                    "Follow-up",
+                    detail: "How queued follow-up messages are delivered after a turn completes."
+                ) {
+                    Dropdown(
+                        selection: Binding(
+                            get: { activeModes.followUpMode },
+                            set: { applyFollowUpMode($0) }
+                        ),
+                        options: [
+                            .init(label: L10n.string("One at a time"), value: "one-at-a-time"),
+                            .init(label: L10n.string("All"), value: "all")
+                        ]
+                    )
+                }
+
+                SettingsRow(
+                    "Auto-compaction",
+                    detail: "Automatically summarize older conversation context near the model window limit."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { activeModes.autoCompactionEnabled },
+                        set: { applyAutoCompaction($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+
+                SettingsRow(
+                    "Auto-retry",
+                    detail: "Automatically retry transient provider or rate-limit errors."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { activeModes.autoRetryEnabled },
+                        set: { applyAutoRetry($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+
+                if let modeError {
+                    SettingsBlock {
+                        Label(verbatim: modeError, huge: "alert-01")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+
             SettingsSection("Sessions") {
                 SettingsRow("Ask before deleting a session") {
                     Toggle("", isOn: Binding(
@@ -510,10 +624,74 @@ struct SessionSettings: View {
                     Button("Forget Hidden Sessions") {
                         state.preferences.hiddenSessions = []
                         state.preferences.persist()
+                        Task { await state.refreshIndex() }
                     }
                     .buttonStyle(.settingsPill)
+                    .disabled(state.preferences.hiddenSessions.isEmpty)
+                }
+
+                SettingsRow(
+                    "Hidden projects",
+                    detail: "\(state.preferences.hiddenProjects.count) hidden projects."
+                ) {
+                    Button("Restore Hidden Projects") {
+                        Task { await state.restoreHiddenProjects() }
+                    }
+                    .buttonStyle(.settingsPill)
+                    .disabled(state.preferences.hiddenProjects.isEmpty)
                 }
             }
+        }
+        .task {
+            storedModes = PiAgentModesService.load()
+        }
+    }
+
+    private func applySteeringMode(_ value: String) {
+        modeError = nil
+        storedModes.steeringMode = value
+        if let controller = state.activeController, controller.connection.isConnected {
+            Task { await controller.setSteeringMode(value) }
+        } else {
+            persistStoredModes()
+        }
+    }
+
+    private func applyFollowUpMode(_ value: String) {
+        modeError = nil
+        storedModes.followUpMode = value
+        if let controller = state.activeController, controller.connection.isConnected {
+            Task { await controller.setFollowUpMode(value) }
+        } else {
+            persistStoredModes()
+        }
+    }
+
+    private func applyAutoCompaction(_ enabled: Bool) {
+        modeError = nil
+        storedModes.autoCompactionEnabled = enabled
+        if let controller = state.activeController, controller.connection.isConnected {
+            Task { await controller.setAutoCompaction(enabled) }
+        } else {
+            persistStoredModes()
+        }
+    }
+
+    private func applyAutoRetry(_ enabled: Bool) {
+        modeError = nil
+        storedModes.autoRetryEnabled = enabled
+        if let controller = state.activeController, controller.connection.isConnected {
+            Task { await controller.setAutoRetry(enabled) }
+        } else {
+            persistStoredModes()
+        }
+    }
+
+    private func persistStoredModes() {
+        do {
+            try PiAgentModesService.save(storedModes)
+        } catch {
+            modeError = error.localizedDescription
         }
     }
 }
@@ -588,20 +766,22 @@ struct PiSettingsTab: View {
                             verbatim: (entry.path as NSString).lastPathComponent,
                             verbatimDetail: entry.path.abbreviatingHomeDirectory
                         ) {
-                            HStack(spacing: 8) {
-                                StatusPill(
-                                    text: entry.trusted ? "Trusted" : "Untrusted",
-                                    systemImage: entry.trusted ? "checkmark-circle-01" : "lock",
-                                    tint: entry.trusted ? .green : .orange
-                                )
-                                Button(entry.trusted ? "Untrust" : "Trust") {
-                                    updateTrust(path: entry.path, decision: !entry.trusted)
+                            PiGlassMorphContainer(spacing: 8) {
+                                HStack(spacing: 8) {
+                                    StatusPill(
+                                        text: entry.trusted ? "Trusted" : "Untrusted",
+                                        systemImage: entry.trusted ? "checkmark-circle-01" : "lock",
+                                        tint: entry.trusted ? .green : .orange
+                                    )
+                                    Button(entry.trusted ? "Untrust" : "Trust") {
+                                        updateTrust(path: entry.path, decision: !entry.trusted)
+                                    }
+                                    .buttonStyle(.settingsPill)
+                                    Button("Forget") {
+                                        updateTrust(path: entry.path, decision: nil)
+                                    }
+                                    .buttonStyle(.settingsPill)
                                 }
-                                .buttonStyle(.settingsPill)
-                                Button("Forget") {
-                                    updateTrust(path: entry.path, decision: nil)
-                                }
-                                .buttonStyle(.settingsPill)
                             }
                         }
                     }
@@ -634,11 +814,13 @@ struct PiSettingsTab: View {
 
             SettingsSection("Diagnostics") {
                 SettingsRow("Recorded payloads", detail: "\(PiDiagnosticsLog.shared.count) recorded") {
-                    HStack(spacing: 8) {
-                        Button("View Payload Log") { showsPayloadLog = true }
-                            .buttonStyle(.settingsPill)
-                        Button("Clear") { PiDiagnosticsLog.shared.clear() }
-                            .buttonStyle(.settingsPill)
+                    PiGlassMorphContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button("View Payload Log") { showsPayloadLog = true }
+                                .buttonStyle(.settingsPill)
+                            Button("Clear") { PiDiagnosticsLog.shared.clear() }
+                                .buttonStyle(.settingsPill)
+                        }
                     }
                 }
             }

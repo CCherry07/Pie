@@ -61,6 +61,143 @@ struct SyntaxLanguage: Hashable, Sendable {
     static let shell = SyntaxLanguage(family: .shell, label: "Shell")
 }
 
+/// Single source of truth for RGB token colors across SwiftUI `SyntaxTheme`,
+/// `CodeEditSourceEditor`'s `EditorTheme`, and `TranscriptWebView` CSS variables.
+struct SyntaxPaletteVariant: Equatable, Sendable {
+    var text: UInt32
+    var invisibles: UInt32
+    var background: UInt32
+    var lineHighlight: UInt32
+    var selectionRGBA: (r: Double, g: Double, b: Double, a: Double)
+    var keyword: UInt32
+    var type: UInt32
+    var string: UInt32
+    var number: UInt32
+    var comment: UInt32
+    var function: UInt32
+    var attribute: UInt32
+    var variable: UInt32
+    var inserted: UInt32
+    var deleted: UInt32
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text && lhs.keyword == rhs.keyword && lhs.string == rhs.string
+            && lhs.type == rhs.type && lhs.comment == rhs.comment && lhs.background == rhs.background
+    }
+
+    static func hex(_ rgb: UInt32) -> String {
+        String(format: "#%06x", rgb & 0xFFFFFF)
+    }
+}
+
+struct SyntaxPaletteSpec: Sendable {
+    var id: String
+    var dark: SyntaxPaletteVariant
+    var light: SyntaxPaletteVariant
+
+    func variant(isDark: Bool) -> SyntaxPaletteVariant { isDark ? dark : light }
+
+    static func spec(forID id: String) -> SyntaxPaletteSpec {
+        switch id {
+        case "tokyoNight": return .tokyoNight
+        case "catppuccin": return .catppuccin
+        case "ayu": return .ayu
+        case "paper": return .paper
+        default: return .standard
+        }
+    }
+
+    static let standard = SyntaxPaletteSpec(
+        id: "standard",
+        dark: SyntaxPaletteVariant(
+            text: 0xEBEBF0, invisibles: 0x505056, background: 0x171717, lineHighlight: 0x222222,
+            selectionRGBA: (0.20, 0.42, 0.68, 0.42),
+            keyword: 0xFC5FA3, type: 0x9EF1DD, string: 0xFC6A5D, number: 0xD0BF69,
+            comment: 0x7F8C98, function: 0x67B7A4, attribute: 0xA167E6, variable: 0x67B7A4,
+            inserted: 0x63B07A, deleted: 0xCC666B
+        ),
+        light: SyntaxPaletteVariant(
+            text: 0x1C1C1E, invisibles: 0xC4C4C8, background: 0xFFFFFF, lineHighlight: 0xF5F5F7,
+            selectionRGBA: (0.70, 0.84, 1.0, 0.55),
+            keyword: 0x9B2393, type: 0x0B4F79, string: 0xC41A16, number: 0x1C00CF,
+            comment: 0x6A737D, function: 0x326D74, attribute: 0x5C2699, variable: 0x326D74,
+            inserted: 0x22863A, deleted: 0xCB2431
+        )
+    )
+
+    static let tokyoNight = SyntaxPaletteSpec(
+        id: "tokyoNight",
+        dark: SyntaxPaletteVariant(
+            text: 0xC0CAF5, invisibles: 0x565F89, background: 0x171717, lineHighlight: 0x202330,
+            selectionRGBA: (0.24, 0.35, 0.62, 0.42),
+            keyword: 0xBB9AF7, type: 0x2AC3DE, string: 0x9ECE6A, number: 0xFF9E64,
+            comment: 0x7A82A8, function: 0x7AA2F7, attribute: 0xE0AF68, variable: 0xC0CAF5,
+            inserted: 0x73DACA, deleted: 0xF7768E
+        ),
+        light: SyntaxPaletteVariant(
+            text: 0x24283B, invisibles: 0xB8C0D9, background: 0xFFFFFF, lineHighlight: 0xF3F5FA,
+            selectionRGBA: (0.66, 0.77, 0.98, 0.55),
+            keyword: 0x7847BD, type: 0x0F7A94, string: 0x487A2B, number: 0xB15C00,
+            comment: 0x7A8299, function: 0x2E5BBF, attribute: 0x9A6B16, variable: 0x343B58,
+            inserted: 0x248A5A, deleted: 0xC93652
+        )
+    )
+
+    static let catppuccin = SyntaxPaletteSpec(
+        id: "catppuccin",
+        dark: SyntaxPaletteVariant(
+            text: 0xCDD6F4, invisibles: 0x585B70, background: 0x171717, lineHighlight: 0x232433,
+            selectionRGBA: (0.35, 0.36, 0.55, 0.45),
+            keyword: 0xCBA6F7, type: 0xF9E2AF, string: 0xA6E3A1, number: 0xFAB387,
+            comment: 0x7F849C, function: 0x89B4FA, attribute: 0x94E2D5, variable: 0xCDD6F4,
+            inserted: 0xA6E3A1, deleted: 0xF38BA8
+        ),
+        light: SyntaxPaletteVariant(
+            text: 0x4C4F69, invisibles: 0xBCC0CC, background: 0xFFFFFF, lineHighlight: 0xF4F5FA,
+            selectionRGBA: (0.72, 0.78, 0.96, 0.55),
+            keyword: 0x8839EF, type: 0xDF8E1D, string: 0x40A02B, number: 0xFE640B,
+            comment: 0x7C7F93, function: 0x1E66F5, attribute: 0x179299, variable: 0x4C4F69,
+            inserted: 0x40A02B, deleted: 0xD20F39
+        )
+    )
+
+    static let ayu = SyntaxPaletteSpec(
+        id: "ayu",
+        dark: SyntaxPaletteVariant(
+            text: 0xBFBDB6, invisibles: 0x4D5566, background: 0x171717, lineHighlight: 0x20242C,
+            selectionRGBA: (0.22, 0.35, 0.52, 0.45),
+            keyword: 0xFF8F40, type: 0x59C2FF, string: 0xAAD94C, number: 0xD2A6FF,
+            comment: 0x7B8494, function: 0xFFB454, attribute: 0xF29668, variable: 0xBFBDB6,
+            inserted: 0x7FD962, deleted: 0xF07178
+        ),
+        light: SyntaxPaletteVariant(
+            text: 0x3D424D, invisibles: 0xC4C8D0, background: 0xFFFFFF, lineHighlight: 0xF5F6F8,
+            selectionRGBA: (0.72, 0.84, 0.98, 0.55),
+            keyword: 0xD95C00, type: 0x2574A9, string: 0x5B8C1B, number: 0x8246BF,
+            comment: 0x828C99, function: 0xC27810, attribute: 0xB85124, variable: 0x3D424D,
+            inserted: 0x3D8B27, deleted: 0xC93B42
+        )
+    )
+
+    static let paper = SyntaxPaletteSpec(
+        id: "paper",
+        dark: SyntaxPaletteVariant(
+            text: 0xDEDAD4, invisibles: 0x585550, background: 0x171717, lineHighlight: 0x22201E,
+            selectionRGBA: (0.36, 0.34, 0.30, 0.50),
+            keyword: 0xD4B59E, type: 0x8FB7C7, string: 0x9BB88C, number: 0xC99E76,
+            comment: 0x88847D, function: 0xA6B5D9, attribute: 0xC79BB2, variable: 0xDEDAD4,
+            inserted: 0x7FB884, deleted: 0xD48080
+        ),
+        light: SyntaxPaletteVariant(
+            text: 0x292622, invisibles: 0xC9C3BA, background: 0xFFFFFF, lineHighlight: 0xF7F5F0,
+            selectionRGBA: (0.85, 0.81, 0.74, 0.55),
+            keyword: 0x7A3E1D, type: 0x1F5B73, string: 0x3B662B, number: 0x8A5218,
+            comment: 0x7A756D, function: 0x2C4C8A, attribute: 0x7D3B5E, variable: 0x292622,
+            inserted: 0x266B36, deleted: 0xA62E2E
+        )
+    )
+}
+
 /// Semantic syntax palette. Adapts cleanly across light and dark appearances.
 struct SyntaxTheme: Sendable {
     var id: String
@@ -113,6 +250,22 @@ struct SyntaxTheme: Sendable {
         })
     }
 
+    private static func fromSpec(_ spec: SyntaxPaletteSpec) -> SyntaxTheme {
+        SyntaxTheme(
+            id: spec.id,
+            plain: Color(nsColor: .labelColor),
+            keyword: adaptive(dark: spec.dark.keyword, light: spec.light.keyword),
+            type: adaptive(dark: spec.dark.type, light: spec.light.type),
+            string: adaptive(dark: spec.dark.string, light: spec.light.string),
+            number: adaptive(dark: spec.dark.number, light: spec.light.number),
+            comment: adaptive(dark: spec.dark.comment, light: spec.light.comment),
+            function: adaptive(dark: spec.dark.function, light: spec.light.function),
+            attribute: adaptive(dark: spec.dark.attribute, light: spec.light.attribute),
+            inserted: adaptive(dark: spec.dark.inserted, light: spec.light.inserted),
+            deleted: adaptive(dark: spec.dark.deleted, light: spec.light.deleted)
+        )
+    }
+
     static let standard = SyntaxTheme(
         id: "standard",
         plain: Color(nsColor: .labelColor),
@@ -127,61 +280,10 @@ struct SyntaxTheme: Sendable {
         deleted: Color(nsColor: .systemRed)
     )
 
-    static let tokyoNight = SyntaxTheme(
-        id: "tokyoNight",
-        plain: Color(nsColor: .labelColor),
-        keyword: adaptive(dark: 0xBB9AF7, light: 0x7847BD),
-        type: adaptive(dark: 0x2AC3DE, light: 0x0F7A94),
-        string: adaptive(dark: 0x9ECE6A, light: 0x487A2B),
-        number: adaptive(dark: 0xFF9E64, light: 0xB15C00),
-        comment: adaptive(dark: 0x7A82A8, light: 0x7A8299),
-        function: adaptive(dark: 0x7AA2F7, light: 0x2E5BBF),
-        attribute: adaptive(dark: 0xE0AF68, light: 0x9A6B16),
-        inserted: adaptive(dark: 0x73DACA, light: 0x248A5A),
-        deleted: adaptive(dark: 0xF7768E, light: 0xC93652)
-    )
-
-    static let catppuccin = SyntaxTheme(
-        id: "catppuccin",
-        plain: Color(nsColor: .labelColor),
-        keyword: adaptive(dark: 0xCBA6F7, light: 0x8839EF),
-        type: adaptive(dark: 0xF9E2AF, light: 0xDF8E1D),
-        string: adaptive(dark: 0xA6E3A1, light: 0x40A02B),
-        number: adaptive(dark: 0xFAB387, light: 0xFE640B),
-        comment: adaptive(dark: 0x7F849C, light: 0x7C7F93),
-        function: adaptive(dark: 0x89B4FA, light: 0x1E66F5),
-        attribute: adaptive(dark: 0x94E2D5, light: 0x179299),
-        inserted: adaptive(dark: 0xA6E3A1, light: 0x40A02B),
-        deleted: adaptive(dark: 0xF38BA8, light: 0xD20F39)
-    )
-
-    static let ayu = SyntaxTheme(
-        id: "ayu",
-        plain: Color(nsColor: .labelColor),
-        keyword: adaptive(dark: 0xFF8F40, light: 0xD95C00),
-        type: adaptive(dark: 0x59C2FF, light: 0x2574A9),
-        string: adaptive(dark: 0xAAD94C, light: 0x5B8C1B),
-        number: adaptive(dark: 0xD2A6FF, light: 0x8246BF),
-        comment: adaptive(dark: 0x7B8494, light: 0x828C99),
-        function: adaptive(dark: 0xFFB454, light: 0xC27810),
-        attribute: adaptive(dark: 0xF29668, light: 0xB85124),
-        inserted: adaptive(dark: 0x7FD962, light: 0x3D8B27),
-        deleted: adaptive(dark: 0xF07178, light: 0xC93B42)
-    )
-
-    static let paper = SyntaxTheme(
-        id: "paper",
-        plain: Color(nsColor: .labelColor),
-        keyword: adaptive(dark: 0xD4B59E, light: 0x7A3E1D),
-        type: adaptive(dark: 0x8FB7C7, light: 0x1F5B73),
-        string: adaptive(dark: 0x9BB88C, light: 0x3B662B),
-        number: adaptive(dark: 0xC99E76, light: 0x8A5218),
-        comment: adaptive(dark: 0x88847D, light: 0x7A756D),
-        function: adaptive(dark: 0xA6B5D9, light: 0x2C4C8A),
-        attribute: adaptive(dark: 0xC79BB2, light: 0x7D3B5E),
-        inserted: adaptive(dark: 0x7FB884, light: 0x266B36),
-        deleted: adaptive(dark: 0xD48080, light: 0xA62E2E)
-    )
+    static let tokyoNight = fromSpec(.tokyoNight)
+    static let catppuccin = fromSpec(.catppuccin)
+    static let ayu = fromSpec(.ayu)
+    static let paper = fromSpec(.paper)
 
     func color(for kind: TokenKind) -> Color {
         switch kind {
@@ -241,48 +343,62 @@ enum SyntaxHighlighter {
 
     static func tokens(in code: String, language: SyntaxLanguage) -> [Token] {
         guard language.family != .plain else { return [] }
-        let grammar = Grammar(family: language.family)
-        let ns = code as NSString
+        let grammar = Grammar.cached(for: language.family)
+        let units = ContiguousArray(code.utf16)
+        let length = units.count
+        guard length > 0 else { return [] }
         var tokens: [Token] = []
         var index = 0
-        let length = ns.length
 
-        func match(_ literal: String, at position: Int) -> Bool {
-            guard position + literal.count <= length else { return false }
-            return ns.substring(with: NSRange(location: position, length: literal.count)) == literal
+        @inline(__always)
+        func match(_ literal: [UInt16], at position: Int) -> Bool {
+            let count = literal.count
+            guard position + count <= length else { return false }
+            for offset in 0..<count {
+                if units[position + offset] != literal[offset] { return false }
+            }
+            return true
         }
 
         while index < length {
-            let character = ns.character(at: index)
-            let scalar = UnicodeScalar(character) ?? " "
+            let character = units[index]
 
             // Line comments
-            if grammar.lineComment.contains(where: { match($0, at: index) }) {
-                let end = ns.range(of: "\n", options: [], range: NSRange(location: index, length: length - index))
-                let stop = end.location == NSNotFound ? length : end.location
+            if grammar.lineCommentUnits.contains(where: { match($0, at: index) }) {
+                var stop = index
+                while stop < length, units[stop] != 10 { stop += 1 }
                 tokens.append(Token(range: NSRange(location: index, length: stop - index), kind: .comment))
                 index = stop
                 continue
             }
 
             // Block comments
-            if let pair = grammar.blockComment.first(where: { match($0.open, at: index) }) {
-                let searchRange = NSRange(location: index + pair.open.count, length: length - index - pair.open.count)
-                let close = ns.range(of: pair.close, options: [], range: searchRange)
-                let stop = close.location == NSNotFound ? length : close.location + close.length
+            if let pair = grammar.blockCommentUnits.first(where: { match($0.open, at: index) }) {
+                var cursor = index + pair.open.count
+                let closeLen = pair.close.count
+                var stop = length
+                while cursor + closeLen <= length {
+                    if match(pair.close, at: cursor) {
+                        stop = cursor + closeLen
+                        break
+                    }
+                    cursor += 1
+                }
                 tokens.append(Token(range: NSRange(location: index, length: stop - index), kind: .comment))
                 index = stop
                 continue
             }
 
             // Strings
-            if let delimiter = grammar.stringDelimiters.first(where: { match($0, at: index) }) {
-                var cursor = index + delimiter.count
+            if let delimiter = grammar.stringDelimiterUnits.first(where: { match($0, at: index) }) {
+                let delimLen = delimiter.count
+                var cursor = index + delimLen
                 var closed = false
                 while cursor < length {
-                    if match("\\", at: cursor) { cursor += 2; continue }
-                    if match(delimiter, at: cursor) { cursor += delimiter.count; closed = true; break }
-                    if match("\n", at: cursor), delimiter.count == 1 { break }
+                    let unit = units[cursor]
+                    if unit == 92 { cursor += 2; continue } // '\\'
+                    if match(delimiter, at: cursor) { cursor += delimLen; closed = true; break }
+                    if unit == 10, delimLen == 1 { break } // '\n'
                     cursor += 1
                 }
                 let stop = min(cursor, length)
@@ -294,17 +410,17 @@ enum SyntaxHighlighter {
             }
 
             // Numbers
-            if (character >= 48 && character <= 57) || (scalar == "." && index + 1 < length && ns.character(at: index + 1) >= 48 && ns.character(at: index + 1) <= 57) {
+            if (character >= 48 && character <= 57) || (character == 46 && index + 1 < length && units[index + 1] >= 48 && units[index + 1] <= 57) {
                 var cursor = index
                 while cursor < length {
-                    let value = ns.character(at: cursor)
+                    let value = units[cursor]
                     let isDigit = (value >= 48 && value <= 57)
                     let isHex = (value >= 97 && value <= 102) || (value >= 65 && value <= 70)
                     let isDecoration = value == 46 || value == 95 || value == 120 || value == 88 || value == 98
                         || value == 111 || value == 79 || value == 101 || value == 69
                     // A sign only continues a number directly after an exponent marker.
                     let previousIsExponent = cursor > index
-                        && (ns.character(at: cursor - 1) == 101 || ns.character(at: cursor - 1) == 69)
+                        && (units[cursor - 1] == 101 || units[cursor - 1] == 69)
                     let isSignedExponent = previousIsExponent && (value == 43 || value == 45)
                     if isDigit || isHex || isDecoration || isSignedExponent { cursor += 1 } else { break }
                 }
@@ -314,9 +430,9 @@ enum SyntaxHighlighter {
             }
 
             // Attributes / decorators (`@MainActor`, `@dataclass`)
-            if scalar == "@" || (grammar.attributePrefixes.contains(scalar) && grammar.usesAttributes) {
+            if character == 64 || (grammar.usesAttributes && grammar.attributePrefixUnits.contains(character)) {
                 var cursor = index + 1
-                while cursor < length, isIdentifierCharacter(ns.character(at: cursor)) { cursor += 1 }
+                while cursor < length, isIdentifierCharacter(units[cursor]) { cursor += 1 }
                 if cursor > index + 1 {
                     tokens.append(Token(range: NSRange(location: index, length: cursor - index), kind: .attribute))
                     index = cursor
@@ -327,16 +443,16 @@ enum SyntaxHighlighter {
             // Identifiers, keywords, types
             if isIdentifierStart(character) {
                 var cursor = index
-                while cursor < length, isIdentifierCharacter(ns.character(at: cursor)) { cursor += 1 }
-                let word = ns.substring(with: NSRange(location: index, length: cursor - index))
+                while cursor < length, isIdentifierCharacter(units[cursor]) { cursor += 1 }
+                let word = String(decoding: units[index..<cursor], as: UTF16.self)
                 let kind: TokenKind
                 if grammar.keywords.contains(word) {
                     kind = .keyword
                 } else if grammar.builtinTypes.contains(word) {
                     kind = .type
-                } else if let first = word.unicodeScalars.first, CharacterSet.uppercaseLetters.contains(first), grammar.typeIsUppercase {
+                } else if grammar.typeIsUppercase, character >= 65 && character <= 90 {
                     kind = .type
-                } else if cursor < length, ns.character(at: cursor) == 40, grammar.functionsFromCallSyntax {
+                } else if cursor < length, units[cursor] == 40, grammar.functionsFromCallSyntax {
                     kind = .function
                 } else {
                     index = cursor
@@ -388,16 +504,42 @@ enum SyntaxHighlighter {
 
     // MARK: - Grammar
 
-    struct Grammar {
+    struct Grammar: Sendable {
         var lineComment: [String]
         var blockComment: [(open: String, close: String)]
         var stringDelimiters: [String]
+        var lineCommentUnits: [[UInt16]] = []
+        var blockCommentUnits: [(open: [UInt16], close: [UInt16])] = []
+        var stringDelimiterUnits: [[UInt16]] = []
         var keywords: Set<String>
         var builtinTypes: Set<String>
         var usesAttributes: Bool
         var attributePrefixes: Set<UnicodeScalar>
+        var attributePrefixUnits: Set<UInt16> = []
         var typeIsUppercase: Bool
         var functionsFromCallSyntax: Bool
+
+        private static let table: [SyntaxLanguage.Family: Grammar] = [
+            .swift: Grammar(family: .swift),
+            .cLike: Grammar(family: .cLike),
+            .javascript: Grammar(family: .javascript),
+            .python: Grammar(family: .python),
+            .ruby: Grammar(family: .ruby),
+            .shell: Grammar(family: .shell),
+            .json: Grammar(family: .json),
+            .yaml: Grammar(family: .yaml),
+            .toml: Grammar(family: .toml),
+            .markup: Grammar(family: .markup),
+            .css: Grammar(family: .css),
+            .sql: Grammar(family: .sql),
+            .markdown: Grammar(family: .markdown),
+            .diff: Grammar(family: .diff),
+            .plain: Grammar(family: .plain)
+        ]
+
+        static func cached(for family: SyntaxLanguage.Family) -> Grammar {
+            table[family] ?? Grammar(family: family)
+        }
 
         init(family: SyntaxLanguage.Family) {
             usesAttributes = false
@@ -504,6 +646,13 @@ enum SyntaxHighlighter {
                 keywords = []
                 typeIsUppercase = false
             }
+
+            lineCommentUnits = lineComment.map { Array($0.utf16) }
+            blockCommentUnits = blockComment.map { (Array($0.open.utf16), Array($0.close.utf16)) }
+            stringDelimiterUnits = stringDelimiters.map { Array($0.utf16) }
+            attributePrefixUnits = Set(attributePrefixes.compactMap { scalar in
+                scalar.value <= UInt16.max ? UInt16(scalar.value) : nil
+            })
         }
 
         private mutating func configureAttributes() {

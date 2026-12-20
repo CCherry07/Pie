@@ -64,11 +64,11 @@ enum SessionTitleService {
         let arguments = Self.arguments(for: harness, model: model, prompt: message)
         guard !arguments.isEmpty else { return nil }
 
-        let result = await PiDiscoveryService().run(
+        let result = await HarnessDiscoveryService.runProcess(
             executable: installation.executableURL,
             arguments: arguments,
             directory: URL(fileURLWithPath: directory),
-            environment: PiDiscoveryService.launchEnvironment(
+            environment: HarnessDiscoveryService.launchEnvironment(
                 executable: installation.executableURL,
                 shellPath: installation.shellPath
             )

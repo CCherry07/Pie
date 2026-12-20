@@ -98,6 +98,7 @@ struct ComposerView: View {
     @State private var pasteImageCounter = 0
     @State private var pasteSnippetCounter = 0
     @State private var measuredWidth: CGFloat = 0
+    @State private var localFocusTick = 0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.composerLayoutTier) private var inheritedLayoutTier
 
@@ -236,7 +237,7 @@ struct ComposerView: View {
             ComposerTextView(
                 text: $text,
                 placeholder: placeholder,
-                focusTick: focusTick,
+                focusTick: focusTick &+ localFocusTick,
                 sendKey: state.preferences.sendKey,
                 suggestionsActive: isCompletionPanelVisible && !visibleSuggestions.isEmpty,
                 isEnabled: controller.connection.isConnected,
@@ -275,11 +276,23 @@ struct ComposerView: View {
         .padding(.horizontal, ComposerMetrics.boxHorizontalPadding)
         .padding(.top, ComposerMetrics.boxTopPadding)
         .padding(.bottom, ComposerMetrics.boxBottomPadding)
+        .background {
+            Color.clear
+                .contentShape(RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous))
+                .onTapGesture {
+                    focusEditor()
+                }
+        }
         .modifier(ComposerGlassBoxChrome(isDropTargeted: isDropTargeted, reduceTransparency: reduceTransparency))
         .dropDestination(for: URL.self) { urls, _ in
             addAttachments(urls)
             return true
         } isTargeted: { isDropTargeted = $0 }
+    }
+
+    private func focusEditor() {
+        guard controller.connection.isConnected else { return }
+        localFocusTick &+= 1
     }
 
     private var placeholder: String {
@@ -296,6 +309,14 @@ struct ComposerView: View {
                 }
             }
             .padding(.horizontal, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        focusEditor()
+                    }
+            }
         }
     }
 
@@ -473,7 +494,9 @@ struct ComposerView: View {
                     ComposerContextBudgetChip(
                         snapshot: budgetSnapshot,
                         modelName: controller.model?.displayName,
-                        onOpenContext: onOpenContext
+                        spendBudgetStatus: controller.extensionStatuses["budget"],
+                        onOpenContext: onOpenContext,
+                        onOpenBudgetSettings: { state.openSettings(tab: .usageBudget) }
                     )
                 }
                 modelThinkingMenu
@@ -804,14 +827,15 @@ struct ComposerView: View {
         guard !isTriggerDismissed, pendingReplacement == nil, let trigger = activeTrigger else { return [] }
         switch trigger {
         case .command(let query, _):
+            let lowered = query.lowercased()
             let matches = controller.commands.filter { command in
-                query.isEmpty
-                    || command.name.lowercased().contains(query.lowercased())
-                    || command.description.lowercased().contains(query.lowercased())
+                lowered.isEmpty
+                    || command.name.lowercased().contains(lowered)
+                    || command.description.lowercased().contains(lowered)
             }
-            return matches.prefix(8).map(ComposerSuggestion.init(command:))
+            return matches.prefix(200).map(ComposerSuggestion.init(command:))
         case .file:
-            return fileMatches.prefix(8).compactMap { node in
+            return fileMatches.prefix(40).compactMap { node in
                 ComposerSuggestion(node: node, root: controller.projectPath)
             }
         }

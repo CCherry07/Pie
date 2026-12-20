@@ -12,6 +12,11 @@ import SwiftUI
 struct PendingAnnotationsTrayView: View {
     @Bindable var state: AppState
     var controller: PiSessionController
+    var origin: SidecarTriggerOrigin = .mainSession
+    var usesFloatingGlassChrome: Bool = false
+    var onSelectAnnotation: ((ReviewAnnotation) -> Void)? = nil
+    var onDeleteAnnotation: ((ReviewAnnotation) -> Void)? = nil
+    var onBeforeRouteOrClear: (() -> Void)? = nil
 
     @State private var isExpanded = false
 
@@ -20,114 +25,239 @@ struct PendingAnnotationsTrayView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                        isExpanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(verbatim: "\(annotations.count)")
-                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(AppTheme.prominentPillText)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(AppTheme.prominentPillFill, in: Capsule())
-
-                        Text(summaryLabel)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-
-                        HugeIcon(
-                            name: isExpanded ? "arrow-down-01" : "arrow-up-01",
-                            size: 10
-                        )
-                        .foregroundStyle(.secondary)
-                    }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help(isExpanded ? "Hide pending comments" : "Show pending comments")
-
-                Spacer(minLength: 4)
-
-                Button("Clear") {
-                    controller.clearAnnotations()
-                    isExpanded = false
-                }
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-                Button {
-                    Task {
-                        _ = await state.routePendingAnnotations(to: .sidecar, from: controller)
-                        isExpanded = false
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        HugeIcon(name: "message-multiple-01", size: 11)
-                        Text("Sidecar")
-                            .font(.caption.weight(.medium))
-                    }
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Send all pending annotations to Sidecar Chat")
-
-                Button {
-                    Task {
-                        _ = await state.routePendingAnnotations(to: .main, from: controller)
-                        isExpanded = false
-                    }
-                } label: {
-                    Text("Insert")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(AppTheme.prominentPillText)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background(AppTheme.prominentPillFill, in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Insert all pending annotations into main composer")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-
-            if isExpanded {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.065))
-                    .frame(height: 0.5)
-                    .padding(.horizontal, 10)
-
-                ScrollView(.vertical) {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(annotations) { annotation in
-                            PendingAnnotationQueueRow(
-                                annotation: annotation,
-                                projectPath: controller.projectPath,
-                                onSelect: {
-                                    isExpanded = false
-                                    state.jumpToAnnotation(annotation)
-                                },
-                                onDelete: {
-                                    controller.deleteAnnotation(id: annotation.id)
-                                }
+        if usesFloatingGlassChrome {
+            GlassEffectContainer(spacing: 6) {
+                VStack(spacing: 6) {
+                    if isExpanded {
+                        queueList(maxHeight: 210)
+                            .piGlassSurface(
+                                in: RoundedRectangle(cornerRadius: 16, style: .continuous),
+                                interactive: false,
+                                fallbackFill: AppTheme.elevated,
+                                fallbackStroke: AppTheme.cardStroke,
+                                fallbackShadow: AppTheme.composerShadow
                             )
-                        }
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                    .padding(6)
+                    floatingBar
                 }
-                .frame(maxHeight: 168)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                compactHeaderRow
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+
+                if isExpanded {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.065))
+                        .frame(height: 0.5)
+                        .padding(.horizontal, 10)
+                    queueList(maxHeight: 168)
+                }
             }
         }
+    }
+
+    private var floatingBar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                togglePill
+                Spacer(minLength: 6)
+                clearButton
+                sidecarButton
+                insertButton(fullLabel: true)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 7)
+            .padding(.vertical, 6)
+            .piGlassSurface(
+                in: Capsule(),
+                interactive: true,
+                fallbackFill: AppTheme.elevated,
+                fallbackStroke: AppTheme.cardStroke,
+                fallbackShadow: AppTheme.composerShadow
+            )
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    togglePill
+                    Spacer(minLength: 4)
+                    clearButton
+                }
+                HStack(spacing: 6) {
+                    Spacer(minLength: 0)
+                    sidecarButton
+                    insertButton(fullLabel: true)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .piGlassSurface(
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous),
+                interactive: true,
+                fallbackFill: AppTheme.elevated,
+                fallbackStroke: AppTheme.cardStroke,
+                fallbackShadow: AppTheme.composerShadow
+            )
+        }
+    }
+
+    private var compactHeaderRow: some View {
+        HStack(spacing: 8) {
+            togglePill
+            Spacer(minLength: 4)
+            clearButton
+            sidecarButton
+            insertButton(fullLabel: false)
+        }
+    }
+
+    private var togglePill: some View {
+        Button {
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                isExpanded.toggle()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(verbatim: "\(annotations.count)")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(AppTheme.prominentPillText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(AppTheme.prominentPillFill, in: Capsule())
+
+                Text(summaryLabel)
+                    .font(usesFloatingGlassChrome ? .callout.weight(.medium).monospacedDigit() : .caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                HugeIcon(
+                    name: isExpanded ? "arrow-down-01" : "arrow-up-01",
+                    size: usesFloatingGlassChrome ? 11 : 10
+                )
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, usesFloatingGlassChrome ? 6 : 0)
+            .padding(.vertical, usesFloatingGlassChrome ? 3 : 0)
+            .background(
+                Capsule()
+                    .fill(usesFloatingGlassChrome && isExpanded ? AppTheme.sidebarRowHighlight.opacity(0.85) : Color.clear)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+        .help(isExpanded ? "Hide pending comments" : "Show pending comments")
+        .accessibilityLabel(isExpanded ? "Hide pending comments" : "Show pending comments")
+    }
+
+    private var clearButton: some View {
+        Button("Clear") {
+            isExpanded = false
+            onBeforeRouteOrClear?()
+            controller.clearAnnotations()
+        }
+        .buttonStyle(.plain)
+        .font(usesFloatingGlassChrome ? .callout : .caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, usesFloatingGlassChrome ? 10 : 0)
+        .padding(.vertical, usesFloatingGlassChrome ? 4.5 : 0)
+        .background {
+            if usesFloatingGlassChrome {
+                Capsule()
+                    .fill(AppTheme.sidebarRowHighlight.opacity(0.55))
+                    .overlay(Capsule().stroke(AppTheme.cardStroke.opacity(0.45), lineWidth: 0.5))
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var sidecarButton: some View {
+        Button {
+            isExpanded = false
+            onBeforeRouteOrClear?()
+            Task {
+                _ = await state.routePendingAnnotations(to: .sidecar, from: controller, origin: origin)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                HugeIcon(name: "message-multiple-01", size: usesFloatingGlassChrome ? 12 : 11)
+                Text("Sidecar")
+                    .font(usesFloatingGlassChrome ? .callout.weight(.medium) : .caption.weight(.medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, usesFloatingGlassChrome ? 10 : 8)
+            .padding(.vertical, usesFloatingGlassChrome ? 4.5 : 3)
+            .background(Color.accentColor.opacity(0.12), in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(Color.accentColor.opacity(0.28), lineWidth: usesFloatingGlassChrome ? 0.5 : 0)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+        .help("Send all pending annotations to Sidecar Chat")
+    }
+
+    private func insertButton(fullLabel: Bool) -> some View {
+        Button {
+            isExpanded = false
+            onBeforeRouteOrClear?()
+            Task {
+                _ = await state.routePendingAnnotations(to: .main, from: controller)
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(fullLabel ? "Insert into Composer" : "Insert")
+                    .font(fullLabel ? .callout.weight(.medium) : .caption.weight(.medium))
+                    .lineLimit(1)
+                if fullLabel {
+                    HugeIcon(name: "arrow-up-right-01", size: 12)
+                }
+            }
+            .foregroundStyle(AppTheme.prominentPillText)
+            .padding(.leading, fullLabel ? 12 : 9)
+            .padding(.trailing, fullLabel ? 10 : 9)
+            .padding(.vertical, fullLabel ? 5 : 3)
+            .background(AppTheme.prominentPillFill, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+        .help("Insert all pending annotations into main composer")
+    }
+
+    private func queueList(maxHeight: CGFloat) -> some View {
+        ScrollView(.vertical) {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(annotations) { annotation in
+                    PendingAnnotationQueueRow(
+                        annotation: annotation,
+                        projectPath: controller.projectPath,
+                        onSelect: {
+                            isExpanded = false
+                            if let onSelectAnnotation {
+                                onSelectAnnotation(annotation)
+                            } else {
+                                state.jumpToAnnotation(annotation)
+                            }
+                        },
+                        onDelete: {
+                            if let onDeleteAnnotation {
+                                onDeleteAnnotation(annotation)
+                            } else {
+                                controller.deleteAnnotation(id: annotation.id)
+                            }
+                        }
+                    )
+                }
+            }
+            .padding(6)
+        }
+        .frame(maxHeight: maxHeight)
     }
 
     private var summaryLabel: String {
@@ -135,6 +265,34 @@ struct PendingAnnotationsTrayView: View {
         return count == 1
             ? L10n.string("1 comment ready")
             : L10n.string("\(count) comments ready")
+    }
+}
+
+/// Shared icon view for an `AnnotationSource` used by both `PendingAnnotationQueueRow`
+/// and `QuickAnnotationOverlayView`.
+struct AnnotationSourceIconView: View {
+    var source: AnnotationSource
+    var projectPath: String?
+    var fileIconSize: CGFloat = 13
+    var fallbackIconSize: CGFloat = 12
+
+    var body: some View {
+        if let filePath = source.filePath, let projectPath {
+            FileTypeIcon(
+                path: InspectorPathHelper.absolutePath(for: filePath, projectPath: projectPath),
+                size: fileIconSize
+            )
+        } else {
+            let name: String = switch source {
+            case .transcript: "message-01"
+            case .toolOutput: "wrench-01"
+            case .terminal: "terminal"
+            case .browser: "globe"
+            default: "edit-02"
+            }
+            HugeIcon(name: name, size: fallbackIconSize)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -220,23 +378,12 @@ struct PendingAnnotationQueueRow: View {
         .animation(.easeOut(duration: 0.12), value: isHovered)
     }
 
-    @ViewBuilder
     private var rowIcon: some View {
-        if let filePath = annotation.source.filePath {
-            FileTypeIcon(
-                path: InspectorPathHelper.absolutePath(for: filePath, projectPath: projectPath),
-                size: 13
-            )
-        } else {
-            let name: String = switch annotation.source {
-            case .transcript: "message-01"
-            case .toolOutput: "wrench-01"
-            case .terminal: "terminal"
-            case .browser: "globe"
-            default: "edit-02"
-            }
-            HugeIcon(name: name, size: 12)
-                .foregroundStyle(.secondary)
-        }
+        AnnotationSourceIconView(
+            source: annotation.source,
+            projectPath: projectPath,
+            fileIconSize: 13,
+            fallbackIconSize: 12
+        )
     }
 }

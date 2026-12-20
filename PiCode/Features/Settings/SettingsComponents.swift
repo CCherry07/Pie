@@ -3,7 +3,8 @@
 //  PiCode
 //
 //  The building blocks of a settings page: a scrolling column of titled
-//  sections, each a rounded card of rows separated by hairlines.
+//  sections with macOS 27 Liquid Glass floating controls, pills, dropdowns,
+//  and segmented switches paired with crisp opaque content cards.
 //
 
 import SwiftUI
@@ -14,7 +15,7 @@ struct SettingsPage<Content: View>: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: 24) {
                 content
             }
             .padding(.horizontal, 24)
@@ -22,10 +23,11 @@ struct SettingsPage<Content: View>: View {
             .padding(.bottom, 32)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
     }
 }
 
-/// A heading, an optional caption, and a card of rows.
+/// A heading, an optional caption, and a crisp card of rows.
 struct SettingsSection<Content: View>: View {
     var title: DisplayText?
     var caption: DisplayText?
@@ -46,7 +48,7 @@ struct SettingsSection<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let title, !title.isEmpty {
-                title.text.font(.system(size: 16, weight: .medium))
+                title.text.font(.system(size: 15, weight: .semibold))
             }
             if let caption, !caption.isEmpty {
                 caption.text
@@ -59,13 +61,89 @@ struct SettingsSection<Content: View>: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AppTheme.settingsCard)
+                RoundedRectangle(cornerRadius: 16, style: .continuous).fill(AppTheme.settingsCard)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(AppTheme.cardStroke, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(AppTheme.cardStroke.opacity(0.85), lineWidth: 1)
             )
         }
+    }
+}
+
+/// Floating macOS 27 Liquid Glass bar for Settings banners, toolbars, and
+/// elevated control strips, with automatic Reduce Transparency fallback.
+struct SettingsGlassBar<Content: View>: View {
+    var tint: Color? = nil
+    var cornerRadius: CGFloat = 16
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .piGlassSurface(
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+                interactive: false,
+                tint: tint,
+                fallbackFill: AppTheme.elevated,
+                fallbackStroke: tint != nil ? tint?.opacity(0.55) : AppTheme.cardStroke,
+                fallbackShadow: AppTheme.composerShadow
+            )
+    }
+}
+
+/// Native macOS 27 Liquid Glass sliding segmented switcher for Settings views.
+struct SettingsGlassSegmentedControl<Value: Hashable & Identifiable>: View {
+    @Binding var selection: Value
+    var options: [Value]
+    var label: (Value) -> String
+
+    @Namespace private var activeNamespace
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options) { option in
+                let isSelected = option == selection
+                Button {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                        selection = option
+                    }
+                } label: {
+                    Text(verbatim: label(option))
+                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(AppTheme.settingsCard)
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(AppTheme.cardStroke.opacity(0.9), lineWidth: 0.5)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.08), radius: 2, y: 1)
+                                    .matchedGeometryEffect(id: "settings-segment-active", in: activeNamespace)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .zIndex(isSelected ? 1 : 0)
+            }
+        }
+        .padding(3)
+        .background(
+            Capsule()
+                .fill(AppTheme.sidebarRowHighlight.opacity(0.65))
+        )
+        .overlay(
+            Capsule()
+                .stroke(AppTheme.cardStroke.opacity(0.6), lineWidth: 0.5)
+        )
+        .fixedSize()
     }
 }
 
@@ -77,7 +155,7 @@ private struct SettingsDividedLayout: _VariadicView_UnaryViewRoot {
             ForEach(children) { child in
                 child
                 if child.id != last {
-                    Rectangle().fill(AppTheme.cardStroke).frame(height: 1).padding(.horizontal, 16)
+                    Rectangle().fill(AppTheme.cardStroke.opacity(0.7)).frame(height: 1).padding(.horizontal, 16)
                 }
             }
         }
@@ -109,7 +187,7 @@ struct SettingsLabel: View {
             title.text.font(.system(size: 14, weight: .medium))
             if let detail, !detail.isEmpty {
                 detail.text
-                    .font(.system(size: 13, weight: .light))
+                    .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -179,33 +257,65 @@ struct SettingsBlock<Content: View>: View {
     }
 }
 
-/// The soft grey pill button used for row actions ("Change", "View plans").
+/// macOS 27 Liquid Glass interactive capsule pill button for Settings actions.
 struct SettingsPillButtonStyle: ButtonStyle {
     var prominent = false
+    var destructive = false
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.piReduceTransparencyOverride) private var reduceTransparencyOverride
+
+    private var usesSolidFallback: Bool {
+        reduceTransparency || reduceTransparencyOverride
+    }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(prominent ? AppTheme.prominentPillText : Color.primary)
+            .foregroundStyle(foregroundColor)
             .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(prominent ? AppTheme.prominentPillFill : AppTheme.railSelection.opacity(0.7))
+            .padding(.vertical, 6.5)
+            .piGlassSurface(
+                in: Capsule(),
+                interactive: true,
+                tint: glassTint,
+                fallbackFill: fallbackFillColor,
+                fallbackStroke: (prominent || destructive) ? nil : AppTheme.cardStroke.opacity(0.85)
             )
-            .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
+            .contentShape(Capsule())
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+
+    private var glassTint: Color? {
+        if destructive { return Color.red.opacity(0.85) }
+        if prominent { return Color.accentColor.opacity(0.88) }
+        return nil
+    }
+
+    private var fallbackFillColor: Color {
+        if destructive { return Color.red }
+        if prominent { return AppTheme.prominentPillFill }
+        return AppTheme.railSelection.opacity(0.75)
+    }
+
+    private var foregroundColor: Color {
+        if destructive { return Color.white }
+        guard prominent else { return Color.primary }
+        return usesSolidFallback ? AppTheme.prominentPillText : Color.white
     }
 }
 
 extension ButtonStyle where Self == SettingsPillButtonStyle {
     static var settingsPill: SettingsPillButtonStyle { SettingsPillButtonStyle() }
     static var settingsPillProminent: SettingsPillButtonStyle { SettingsPillButtonStyle(prominent: true) }
+    static var settingsPillDestructive: SettingsPillButtonStyle { SettingsPillButtonStyle(destructive: true) }
 }
 
-/// A dropdown: plain text for the current value (first letter capitalised) with a
-/// down chevron on the right. Opens a menu of the options.
+/// A macOS 27 Liquid Glass capsule dropdown: plain text for the current value
+/// with a down chevron on the right. Opens a menu of the options.
 struct Dropdown<Value: Hashable>: View {
     struct Option {
         var label: String
@@ -252,11 +362,69 @@ struct Dropdown<Value: Hashable>: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
             }
-            .contentShape(Rectangle())
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .piGlassSurface(
+                in: Capsule(),
+                interactive: true,
+                fallbackFill: AppTheme.railSelection.opacity(0.55),
+                fallbackStroke: AppTheme.cardStroke.opacity(0.75)
+            )
+            .contentShape(Capsule())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
+    }
+}
+
+/// Shared session-restart notice bar used across MCP, Plugins, and Skills settings.
+struct SettingsReloadBanner: View {
+    var message: LocalizedStringKey
+    var onRestart: () -> Void
+
+    var body: some View {
+        SettingsGlassBar {
+            HStack(spacing: 10) {
+                HugeIcon(name: "information-circle")
+                    .foregroundStyle(.secondary)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("Restart Sessions", action: onRestart)
+                    .buttonStyle(.settingsPill)
+            }
+        }
+    }
+}
+
+/// Shared orange shield banner shown when a project must be trusted before loading
+/// project-scoped MCP servers or skills.
+struct SettingsUntrustedProjectBanner: View {
+    var message: String
+    var projectPath: String?
+    var onTrust: (String) -> Void
+
+    var body: some View {
+        SettingsGlassBar(tint: .orange.opacity(0.16)) {
+            HStack(alignment: .center, spacing: 10) {
+                HugeIcon(name: "shield-01")
+                    .foregroundStyle(.orange)
+                Text(verbatim: message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if let projectPath {
+                    Button("Trust Project") {
+                        onTrust(projectPath)
+                    }
+                    .buttonStyle(.settingsPill)
+                }
+            }
+        }
     }
 }

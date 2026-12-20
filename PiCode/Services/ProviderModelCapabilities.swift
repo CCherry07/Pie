@@ -9,11 +9,6 @@
 import Foundation
 
 enum ProviderModelCapabilities {
-    static let standardThinking: JSONValue = .object([
-        "mode": .string("effort"),
-        "efforts": .array(["low", "medium", "high"].map(JSONValue.string))
-    ])
-
     static func supportsReasoning(modelID: String,
                                   declared: Bool,
                                   supportedParameters: [String] = []) -> Bool {

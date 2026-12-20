@@ -488,6 +488,19 @@ final class ComposerSTTextView: STTextView {
     var onKeyAction: ((ComposerKeyAction) -> Void)?
     var onPastePayload: ((ComposerPastePayload) -> Bool)?
 
+    override class func scrollableTextView(frame: NSRect = .zero) -> NSScrollView {
+        let scrollView = ComposerScrollView(frame: frame)
+        let textView = Self()
+
+        scrollView.clipsToBounds = true
+        scrollView.wantsLayer = true
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.drawsBackground = false
+        scrollView.documentView = textView
+        return scrollView
+    }
+
     private let placeholderView = PlaceholderOverlayView()
 
     override init(frame frameRect: NSRect) {
@@ -722,6 +735,33 @@ final class ComposerSTTextView: STTextView {
             plainText: plainText,
             forcePlainText: forcePlainText
         )
+    }
+}
+
+/// Scroll container for `ComposerSTTextView` that routes clicks in blank areas
+/// (content insets or empty clip-view space below short text) directly into the
+/// editor instead of dropping focus.
+@MainActor
+final class ComposerScrollView: NSScrollView {
+    override func mouseDown(with event: NSEvent) {
+        if let textView = documentView as? ComposerSTTextView, textView.isEditable {
+            let wasFocused = window?.firstResponder === textView
+            window?.makeFirstResponder(textView)
+            let localPoint = textView.convert(event.locationInWindow, from: nil)
+            if !wasFocused || localPoint.y >= textView.bounds.maxY || localPoint.x >= textView.bounds.maxX {
+                let end = (textView.text as NSString?)?.length ?? 0
+                textView.textSelection = NSRange(location: end, length: 0)
+            }
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if let textView = documentView as? ComposerSTTextView, textView.isEditable {
+            addCursorRect(bounds, cursor: .iBeam)
+        }
     }
 }
 

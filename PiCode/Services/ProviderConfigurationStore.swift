@@ -85,7 +85,7 @@ enum ProviderConfigurationStore {
         else { object.removeValue(forKey: key) }
     }
 
-    private static func readObject(at url: URL) throws -> [String: JSONValue] {
+    static func readObject(at url: URL) throws -> [String: JSONValue] {
         let data = try Data(contentsOf: url)
         guard let object = try JSONCoding.decode(data).objectValue else {
             throw NSError(domain: "PiCode.ProviderStore", code: 1,
@@ -94,7 +94,8 @@ enum ProviderConfigurationStore {
         return object
     }
 
-    private static func write(_ value: JSONValue, to url: URL) throws {
+    /// Atomically writes `0600` JSON via a sibling temporary file inside a `0700` directory.
+    static func write(_ value: JSONValue, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])

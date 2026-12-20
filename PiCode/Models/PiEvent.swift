@@ -23,7 +23,7 @@ enum PiEvent: Equatable {
     case bashExecutionUpdate(id: String?, delta: String)
     case toolExecutionStart(toolCallId: String, toolName: String, args: JSONValue?)
     case toolExecutionUpdate(toolCallId: String, toolName: String, partialResult: PiToolResult)
-    case toolExecutionEnd(toolCallId: String, toolName: String, result: PiToolResult?, isError: Bool)
+    case toolExecutionEnd(toolCallId: String, toolName: String, result: PiToolResult?, isError: Bool, durationMs: Double? = nil)
     case queueUpdate(steering: [String], followUp: [String])
     case compactionStart(reason: String)
     case compactionEnd(reason: String, result: PiCompactionResult?, aborted: Bool, errorMessage: String?, willRetry: Bool)
@@ -84,7 +84,8 @@ enum PiEvent: Equatable {
                 toolCallId: json.string("toolCallId") ?? "",
                 toolName: json.string("toolName") ?? "",
                 result: json.object("result").map { PiToolResult(json: $0) },
-                isError: json.bool("isError") ?? false
+                isError: json.bool("isError") ?? false,
+                durationMs: json.double("durationMs")
             )
         case "queue_update":
             self = .queueUpdate(

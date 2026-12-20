@@ -77,7 +77,14 @@ struct AppearanceSettingsView: View {
                             .background(AppTheme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(AppTheme.cardStroke, lineWidth: 1)
+                                    .stroke(AppTheme.cardStroke.opacity(0.75), lineWidth: 1)
+                            )
+                            .padding(6)
+                            .piGlassSurface(
+                                in: RoundedRectangle(cornerRadius: 15, style: .continuous),
+                                interactive: false,
+                                fallbackFill: AppTheme.elevated,
+                                fallbackStroke: AppTheme.cardStroke
                             )
                     }
                 }
@@ -88,36 +95,38 @@ struct AppearanceSettingsView: View {
                     "Reading font size",
                     detail: "Base size for messages, sidebar items, and code surfaces."
                 ) {
-                    HStack(spacing: 8) {
-                        Button {
-                            adjustFontSize(by: -1)
-                        } label: {
-                            Text("A−")
-                                .font(.system(size: 12, weight: .medium))
-                        }
-                        .buttonStyle(.settingsPill)
-                        .disabled(state.preferences.readingFontSize <= (PreferencesStore.readingFontSizeChoices.first ?? 12))
+                    PiGlassMorphContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button {
+                                adjustFontSize(by: -1)
+                            } label: {
+                                Text("A−")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            .buttonStyle(.settingsPill)
+                            .disabled(state.preferences.readingFontSize <= (PreferencesStore.readingFontSizeChoices.first ?? 12))
 
-                        Dropdown(
-                            selection: Binding(
-                                get: { state.preferences.readingFontSize },
-                                set: {
-                                    state.preferences.readingFontSize = $0
-                                    state.preferences.persistAppearanceSettings()
-                                }
-                            ),
-                            values: PreferencesStore.readingFontSizeChoices,
-                            label: { "\($0) pt" }
-                        )
+                            Dropdown(
+                                selection: Binding(
+                                    get: { state.preferences.readingFontSize },
+                                    set: {
+                                        state.preferences.readingFontSize = $0
+                                        state.preferences.persistAppearanceSettings()
+                                    }
+                                ),
+                                values: PreferencesStore.readingFontSizeChoices,
+                                label: { "\($0) pt" }
+                            )
 
-                        Button {
-                            adjustFontSize(by: 1)
-                        } label: {
-                            Text("A+")
-                                .font(.system(size: 12, weight: .medium))
+                            Button {
+                                adjustFontSize(by: 1)
+                            } label: {
+                                Text("A+")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            .buttonStyle(.settingsPill)
+                            .disabled(state.preferences.readingFontSize >= (PreferencesStore.readingFontSizeChoices.last ?? 18))
                         }
-                        .buttonStyle(.settingsPill)
-                        .disabled(state.preferences.readingFontSize >= (PreferencesStore.readingFontSizeChoices.last ?? 18))
                     }
                 }
 
@@ -170,6 +179,40 @@ struct AppearanceSettingsView: View {
                         values: PreferencesStore.TranscriptDensity.allCases,
                         label: { $0.label }
                     )
+                }
+            }
+
+            SettingsSection("Conversation") {
+                SettingsRow(
+                    "Thinking display",
+                    detail: "Control how model reasoning appears in the chat transcript."
+                ) {
+                    Dropdown(
+                        selection: Binding(
+                            get: { state.preferences.thinkingDisplayMode },
+                            set: {
+                                state.preferences.thinkingDisplayMode = $0
+                                state.preferences.persistAppearanceSettings()
+                            }
+                        ),
+                        values: PreferencesStore.ThinkingDisplayMode.allCases,
+                        label: { $0.label }
+                    )
+                }
+
+                SettingsRow(
+                    "Turn metadata & file summary",
+                    detail: "Show subtle model, duration, token count, and modified file chips at the end of completed turns."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { state.preferences.showTurnMetadata },
+                        set: {
+                            state.preferences.showTurnMetadata = $0
+                            state.preferences.persistAppearanceSettings()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
                 }
             }
 

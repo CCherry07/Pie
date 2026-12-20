@@ -113,8 +113,145 @@ final class PiTerminalView: LocalProcessTerminalView {
     var onOpenLink: ((URL) -> Void)?
     var onDetectedLocalURLs: (([URL]) -> Void)?
     private var appliedColorScheme: ColorScheme?
+    private var oscCursorColorOverride: SwiftTerm.Color?
     private var sniffTailBuffer: String = ""
     private var sniffTask: Task<Void, Never>?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        installCursorColorOSCHandlers()
+    }
+
+    override init(frame: CGRect, font: NSFont? = nil, options: TerminalOptions) {
+        super.init(frame: frame, font: font, options: options)
+        installCursorColorOSCHandlers()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        installCursorColorOSCHandlers()
+    }
+
+    /// Work around SwiftTerm 1.21.0's `TerminalDelegate` signature mismatch:
+    /// `Terminal` dispatches OSC 12 / OSC 112 to 2-arg `setCursorColor(source:color:)`,
+    /// which hits the no-op protocol extension default because `TerminalView` only
+    /// implements 3-arg `setCursorColor(source:color:textColor:)`.
+    private func installCursorColorOSCHandlers() {
+        let terminal = getTerminal()
+        terminal.registerOscHandler(code: 12) { [weak self] data in
+            let payload = Array(data)
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.handleOSC12CursorColor(payload[...])
+                }
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.handleOSC12CursorColor(payload[...])
+                }
+            }
+        }
+        terminal.registerOscHandler(code: 112) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.handleOSC112ResetCursorColor()
+                }
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.handleOSC112ResetCursorColor()
+                }
+            }
+        }
+    }
+
+    private func handleOSC12CursorColor(_ data: ArraySlice<UInt8>) {
+        guard let raw = String(bytes: data, encoding: .utf8) else { return }
+        let firstParam = raw
+            .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+            .first
+            .map(String.init) ?? ""
+        let spec = firstParam.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !spec.isEmpty else { return }
+
+        let terminal = getTerminal()
+        if spec == "?" {
+            let reported = oscCursorColorOverride
+                ?? Self.themeCaretSwiftTermColor(for: appliedColorScheme ?? .dark)
+            terminal.sendResponse(text: "\u{1b}]12;\(reported.formatted())\u{1b}\\")
+            return
+        }
+
+        guard let parsed = Self.parseOSCCursorColor(spec) else { return }
+        oscCursorColorOverride = parsed
+        terminal.cursorColor = parsed
+        let textColor = Self.contrastingCaretTextSwiftTermColor(for: parsed)
+        setCursorColor(source: terminal, color: parsed, textColor: textColor)
+    }
+
+    private func handleOSC112ResetCursorColor() {
+        oscCursorColorOverride = nil
+        let terminal = getTerminal()
+        terminal.cursorColor = nil
+        applyThemeCaretColors(for: appliedColorScheme ?? .dark)
+    }
+
+    static func parseOSCCursorColor(_ spec: String) -> SwiftTerm.Color? {
+        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let parsed = SwiftTerm.Color.parse(trimmed) {
+            return parsed
+        }
+        switch trimmed.lowercased() {
+        case "black": return swiftTermColor(rgb: 0x000000)
+        case "white": return swiftTermColor(rgb: 0xFFFFFF)
+        case "gray", "grey": return swiftTermColor(rgb: 0x808080)
+        case "red": return swiftTermColor(rgb: 0xFF0000)
+        case "green": return swiftTermColor(rgb: 0x00FF00)
+        case "blue": return swiftTermColor(rgb: 0x0000FF)
+        case "yellow": return swiftTermColor(rgb: 0xFFFF00)
+        case "cyan": return swiftTermColor(rgb: 0x00FFFF)
+        case "magenta": return swiftTermColor(rgb: 0xFF00FF)
+        default: return nil
+        }
+    }
+
+    /// Picks a high-contrast text color for glyphs under a block cursor based on
+    /// WCAG relative luminance so text remains legible when OSC 12 sets a light
+    /// cursor in a light Pie window (or a dark cursor in a dark Pie window).
+    static func contrastingCaretTextSwiftTermColor(for cursorColor: SwiftTerm.Color) -> SwiftTerm.Color {
+        func linearize(_ channel: UInt16) -> Double {
+            let srgb = Double(channel) / 65535.0
+            return srgb <= 0.04045 ? srgb / 12.92 : pow((srgb + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linearize(cursorColor.red)
+            + 0.7152 * linearize(cursorColor.green)
+            + 0.0722 * linearize(cursorColor.blue)
+        return luminance >= 0.25
+            ? swiftTermColor(rgb: 0x171717)
+            : swiftTermColor(rgb: 0xFFFFFF)
+    }
+
+    private static func themeCaretRGB(for colorScheme: ColorScheme) -> (caret: UInt32, text: UInt32) {
+        switch colorScheme {
+        case .dark:
+            return (caret: 0xE5E5E5, text: 0x171717)
+        case .light:
+            return (caret: 0x1A1A1A, text: 0xFFFFFF)
+        @unknown default:
+            return (caret: 0xE5E5E5, text: 0x171717)
+        }
+    }
+
+    private static func themeCaretSwiftTermColor(for colorScheme: ColorScheme) -> SwiftTerm.Color {
+        swiftTermColor(rgb: themeCaretRGB(for: colorScheme).caret)
+    }
+
+    private func applyThemeCaretColors(for colorScheme: ColorScheme) {
+        let colors = Self.themeCaretRGB(for: colorScheme)
+        setCursorColor(
+            source: getTerminal(),
+            color: Self.swiftTermColor(rgb: colors.caret),
+            textColor: Self.swiftTermColor(rgb: colors.text)
+        )
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -189,8 +326,6 @@ final class PiTerminalView: LocalProcessTerminalView {
 
         let background = Self.backgroundNSColor(for: colorScheme)
         let foreground: NSColor
-        let caret: NSColor
-        let caretText: NSColor
         let selectionBackground: NSColor
         let selectionForeground: NSColor
         let ansiPalette: [SwiftTerm.Color]
@@ -198,22 +333,16 @@ final class PiTerminalView: LocalProcessTerminalView {
         switch colorScheme {
         case .dark:
             foreground = NSColor(rgb: 0xE5E5E5)
-            caret = NSColor(rgb: 0xE5E5E5)
-            caretText = background
             selectionBackground = NSColor(rgb: 0x3A4F6B)
             selectionForeground = NSColor(rgb: 0xFFFFFF)
             ansiPalette = Self.darkANSIPalette
         case .light:
             foreground = NSColor(rgb: 0x1A1A1A)
-            caret = NSColor(rgb: 0x1A1A1A)
-            caretText = background
             selectionBackground = NSColor(rgb: 0xB8D4F5)
             selectionForeground = NSColor(rgb: 0x111111)
             ansiPalette = Self.lightANSIPalette
         @unknown default:
             foreground = NSColor(rgb: 0xE5E5E5)
-            caret = NSColor(rgb: 0xE5E5E5)
-            caretText = background
             selectionBackground = NSColor(rgb: 0x3A4F6B)
             selectionForeground = NSColor(rgb: 0xFFFFFF)
             ansiPalette = Self.darkANSIPalette
@@ -221,8 +350,15 @@ final class PiTerminalView: LocalProcessTerminalView {
 
         nativeBackgroundColor = background
         nativeForegroundColor = foreground
-        caretColor = caret
-        caretTextColor = caretText
+        if let override = oscCursorColorOverride {
+            setCursorColor(
+                source: getTerminal(),
+                color: override,
+                textColor: Self.contrastingCaretTextSwiftTermColor(for: override)
+            )
+        } else {
+            applyThemeCaretColors(for: colorScheme)
+        }
         selectedTextBackgroundColor = selectionBackground
         selectedTextForegroundColor = selectionForeground
         installColors(ansiPalette)

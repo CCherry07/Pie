@@ -214,6 +214,7 @@ struct CommandPaletteView: View {
     }
 
     private func isEnabled(_ command: PaletteCommand) -> Bool {
+        if command == .deleteProject && state.selectedProject == nil { return false }
         if command.requiresSession && state.activeController == nil { return false }
         if command.requiresIdleAgent && state.isActiveSessionBusy { return false }
         return true

@@ -2,14 +2,16 @@
 //  ProviderRegistry.swift
 //  PiCode
 //
-//  PiCode-owned source of truth for third-party provider definitions. Harness
-//  exporters translate this neutral catalog into each runtime's native file.
+//  Single-source-of-truth provider catalog backed directly by Pi's `models.json`
+//  (one-time migration from legacy `Application Support/PiCode/providers.json`).
 //
 
 import Foundation
 
 enum ProviderRegistry {
-    static var fileURL: URL {
+    static var fileURL: URL { PiPaths.modelsFile }
+
+    private static var legacyFileURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         return base
@@ -17,27 +19,25 @@ enum ProviderRegistry {
             .appendingPathComponent("providers.json")
     }
 
-    /// Imports the old Pi-owned catalog once, then uses PiCode's registry.
     static func providers() -> [ProviderConfiguration] {
-        if FileManager.default.fileExists(atPath: fileURL.path) {
-            return ProviderConfigurationStore.load(from: fileURL)
+        let current = ProviderConfigurationStore.load(from: fileURL)
+        if !current.isEmpty || FileManager.default.fileExists(atPath: fileURL.path) {
+            return current
         }
-        let migrated = PiProviderService.customProviders()
-        if !migrated.isEmpty { try? save(migrated) }
-        return migrated
+        // One-time migration if an older build wrote providers only to providers.json.
+        guard FileManager.default.fileExists(atPath: legacyFileURL.path) else { return [] }
+        let legacy = ProviderConfigurationStore.load(from: legacyFileURL)
+        if !legacy.isEmpty { try? save(legacy) }
+        return legacy
     }
 
     static func save(_ providers: [ProviderConfiguration]) throws {
-        try ProviderConfigurationStore.save(providers, to: fileURL)
+        try PiProviderService.saveCustomProviders(ProviderModelCapabilities.normalized(providers))
     }
 
-    /// Applies the complete neutral catalog. Removing a provider therefore also
-    /// removes the PiCode-managed copy from every installed supported harness.
     static func synchronize(_ providers: [ProviderConfiguration],
                             with harnesses: Set<HarnessID>) throws {
-        let providers = ProviderModelCapabilities.normalized(providers)
-        if harnesses.contains(.pi) {
-            try PiProviderService.saveCustomProviders(providers)
-        }
+        guard harnesses.contains(.pi), !providers.isEmpty else { return }
+        try PiProviderService.saveCustomProviders(ProviderModelCapabilities.normalized(providers))
     }
 }

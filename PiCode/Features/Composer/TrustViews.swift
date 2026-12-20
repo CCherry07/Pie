@@ -74,26 +74,6 @@ struct UntrustedProjectNotice: View {
     }
 }
 
-/// Compact trust indicator shown in the composer's context row.
-struct TrustBadge: View {
-    var state: ProjectTrustState
-
-    var body: some View {
-        switch state {
-        case .trusted:
-            StatusPill(text: "Trusted", systemImage: "lock-open", tint: .green)
-        case .notRequired:
-            StatusPill(text: "No project resources", systemImage: "lock", tint: .secondary)
-        case .asked:
-            StatusPill(text: "Trust needed", systemImage: "lock-key", tint: .orange, isProminent: true)
-        case .untrusted:
-            StatusPill(text: "Not trusted", systemImage: "lock", tint: .orange)
-        case .unknown:
-            StatusPill(text: "Trust unknown", systemImage: "lock", tint: .secondary)
-        }
-    }
-}
-
 /// The composer's access control: one icon beside the paperclip that says what
 /// Pi is allowed to load, and a popover that explains the part people get wrong
 /// — Pi always runs with the user's own permissions, so this decision is about

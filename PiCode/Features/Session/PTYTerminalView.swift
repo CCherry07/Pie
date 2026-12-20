@@ -21,6 +21,7 @@ struct PTYTerminalView: NSViewRepresentable {
     var autoFocusOnMount: Bool
     var focusToken: Int
     var annotationRegistry: AnnotationSurfaceRegistry? = nil
+    var triggerOrigin: SidecarTriggerOrigin = .mainSession
     var onSelectionAction: ((AnnotationRouteTarget?, TextSelectionSnapshot) -> Void)? = nil
     var onToggleTerminal: () -> Void
     @Environment(\.piAppearanceRevision) private var appearanceRevision
@@ -38,6 +39,7 @@ struct PTYTerminalView: NSViewRepresentable {
             coordinator: context.coordinator,
             colorScheme: colorScheme,
             annotationRegistry: annotationRegistry,
+            triggerOrigin: triggerOrigin,
             onSelectionAction: onSelectionAction,
             onToggleTerminal: onToggleTerminal,
             requestFocus: autoFocusOnMount
@@ -54,6 +56,7 @@ struct PTYTerminalView: NSViewRepresentable {
             coordinator: context.coordinator,
             colorScheme: colorScheme,
             annotationRegistry: annotationRegistry,
+            triggerOrigin: triggerOrigin,
             onSelectionAction: onSelectionAction,
             onToggleTerminal: onToggleTerminal,
             requestFocus: shouldFocus
@@ -115,6 +118,7 @@ final class PTYTerminalContainerView: NSView {
     private(set) weak var attachedSession: ManagedPTYSession?
     private(set) weak var attachedTerminalView: PiTerminalView?
     private weak var annotationRegistry: AnnotationSurfaceRegistry?
+    private var triggerOrigin: SidecarTriggerOrigin = .mainSession
     private let annotationProviderID = UUID()
     private var onToggleTerminal: (() -> Void)?
     private var keyMonitor: Any?
@@ -136,12 +140,14 @@ final class PTYTerminalContainerView: NSView {
         coordinator: PTYTerminalView.Coordinator,
         colorScheme: ColorScheme,
         annotationRegistry: AnnotationSurfaceRegistry? = nil,
+        triggerOrigin: SidecarTriggerOrigin = .mainSession,
         onSelectionAction: ((AnnotationRouteTarget?, TextSelectionSnapshot) -> Void)? = nil,
         onToggleTerminal: @escaping () -> Void,
         requestFocus: Bool
     ) {
         self.onToggleTerminal = onToggleTerminal
         self.annotationRegistry = annotationRegistry
+        self.triggerOrigin = triggerOrigin
         registerAnnotationProvider()
         session.terminalView.onSelectionContextAction = { [weak self, weak session] target, text in
             guard let self, let window = self.window else { return }
@@ -150,7 +156,8 @@ final class PTYTerminalContainerView: NSView {
                 source: .terminal(workingDirectory: session?.currentDirectory),
                 selectedText: text,
                 screenRect: CGRect(x: screenRect.midX - 16, y: screenRect.midY - 10, width: 32, height: 20),
-                windowNumber: window.windowNumber
+                windowNumber: window.windowNumber,
+                origin: self.triggerOrigin
             )
             onSelectionAction?(target, snapshot)
         }
@@ -170,7 +177,7 @@ final class PTYTerminalContainerView: NSView {
 
         session.viewDelegate = coordinator
         terminalView.onAppearanceChanged = { [weak self, weak terminalView] in
-            guard let self, let terminalView else { return }
+            guard let self, let terminalView, self.window != nil else { return }
             let resolved = PiTerminalView.effectiveColorScheme(for: terminalView.effectiveAppearance)
             terminalView.applyTheme(colorScheme: resolved)
             self.layer?.backgroundColor = PiTerminalView.backgroundNSColor(for: resolved).cgColor
@@ -233,7 +240,8 @@ final class PTYTerminalContainerView: NSView {
                         source: .terminal(workingDirectory: self.attachedSession?.currentDirectory),
                         selectedText: text,
                         screenRect: anchorRect,
-                        windowNumber: window.windowNumber
+                        windowNumber: window.windowNumber,
+                        origin: self.triggerOrigin
                     )
                 }
             )
@@ -272,6 +280,10 @@ final class PTYTerminalContainerView: NSView {
     }
 
     private func applyTheme(colorScheme: ColorScheme) {
+        let targetAppearanceName: NSAppearance.Name = colorScheme == .dark ? .darkAqua : .aqua
+        if appearance?.name != targetAppearanceName {
+            appearance = NSAppearance(named: targetAppearanceName)
+        }
         layer?.backgroundColor = PiTerminalView.backgroundNSColor(for: colorScheme).cgColor
         attachedTerminalView?.applyTheme(colorScheme: colorScheme)
         let targetFont = Typography.monospacedNSFont(size: Typography.baseSize - 2, weight: .regular)

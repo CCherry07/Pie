@@ -96,18 +96,22 @@ enum TranscriptBuilder {
                 text: message.textContent,
                 timestamp: message.timestamp,
                 entryId: entryId,
+                images: message.images,
                 forkEntryId: entryId
             ))
         }
 
         private func appendAssistant(_ message: PiMessage, index: Int) {
             var wroteAnyBlock = false
+            var lastAssistantItemIndex: Int?
+            var pendingImages: [PiContentBlock] = []
 
             for (blockIndex, block) in message.content.enumerated() {
                 switch block.kind {
                 case .text:
                     guard !block.text.isEmpty else { continue }
                     wroteAnyBlock = true
+                    let itemIndex = items.count
                     append(TranscriptItem(
                         id: "msg-\(index)-assistant-\(blockIndex)",
                         kind: .assistant,
@@ -117,8 +121,11 @@ enum TranscriptBuilder {
                         provider: message.provider,
                         usage: message.usage,
                         stopReason: message.stopReason,
+                        images: pendingImages,
                         forkEntryId: lastUserEntryId
                     ))
+                    pendingImages.removeAll(keepingCapacity: true)
+                    lastAssistantItemIndex = itemIndex
 
                 case .thinking:
                     guard !block.thinking.isEmpty else { continue }
@@ -139,7 +146,12 @@ enum TranscriptBuilder {
                     mergeToolCall(block: block, toolCallId: toolCallId, timestamp: message.timestamp)
 
                 case .image:
-                    continue
+                    if let lastIndex = lastAssistantItemIndex {
+                        items[lastIndex].images.append(block)
+                    } else {
+                        pendingImages.append(block)
+                    }
+                    wroteAnyBlock = true
 
                 case .unknown(let type):
                     guard !type.isEmpty else { continue }
@@ -151,6 +163,21 @@ enum TranscriptBuilder {
                         badge: L10n.string("Unsupported")
                     ))
                 }
+            }
+
+            if !pendingImages.isEmpty {
+                append(TranscriptItem(
+                    id: "msg-\(index)-assistant-images",
+                    kind: .assistant,
+                    text: "",
+                    timestamp: message.timestamp,
+                    modelName: message.model,
+                    provider: message.provider,
+                    usage: message.usage,
+                    stopReason: message.stopReason,
+                    images: pendingImages,
+                    forkEntryId: lastUserEntryId
+                ))
             }
 
             let failed = message.stopReason == "error" || (message.errorMessage?.isEmpty == false)
@@ -189,8 +216,10 @@ enum TranscriptBuilder {
             merged.toolOutput = items[existing].toolOutput
             merged.toolStartedAt = items[existing].toolStartedAt
             merged.toolEndedAt = items[existing].toolEndedAt
+            merged.toolDurationMs = items[existing].toolDurationMs
             merged.toolDetails = items[existing].toolDetails
             merged.fullOutputPath = items[existing].fullOutputPath
+            merged.images = items[existing].images
             merged.isStreaming = false
             items[existing] = merged
         }
@@ -198,13 +227,17 @@ enum TranscriptBuilder {
         private func appendToolResult(_ message: PiMessage, index: Int) {
             let resultContent = message.content
             let output = Self.text(of: resultContent)
+            let resultImages = resultContent.filter { $0.kind == .image }
             let status: ToolStatus = message.isError ? .failure : .success
+            let details = message.details.flatMap { $0.isNull ? nil : $0 }
 
             if let toolCallId = message.toolCallId, let existing = indexByItemID["tool-\(toolCallId)"] {
                 items[existing].toolOutput = output
                 items[existing].toolResultContent = resultContent
                 items[existing].toolStatus = status
                 items[existing].toolEndedAt = items[existing].toolEndedAt ?? message.timestamp
+                if let details { items[existing].toolDetails = details }
+                if !resultImages.isEmpty { items[existing].images = resultImages }
                 if items[existing].toolName == nil { items[existing].toolName = message.toolName }
                 return
             }
@@ -216,12 +249,14 @@ enum TranscriptBuilder {
                 kind: .toolResult,
                 text: output,
                 timestamp: message.timestamp,
+                images: resultImages,
                 toolCallId: message.toolCallId,
                 toolName: message.toolName,
                 toolOutput: output,
                 toolResultContent: resultContent,
                 toolStatus: status,
-                toolEndedAt: message.timestamp
+                toolEndedAt: message.timestamp,
+                toolDetails: details
             ))
         }
 
@@ -253,7 +288,8 @@ enum TranscriptBuilder {
                 entryId: message.fromId,
                 // The role is what carries the distinction; the transcript row
                 // names it and picks its glyph from `SummaryKind`.
-                summaryKind: message.role == "branchSummary" ? .branch : .compaction
+                summaryKind: message.role == "branchSummary" ? .branch : .compaction,
+                summaryTokensBefore: message.tokensBefore
             ))
         }
 

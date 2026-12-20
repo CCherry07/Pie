@@ -65,28 +65,6 @@ enum DiffLayoutMode: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
-/// One aligned row in a side-by-side (split) diff view.
-struct SplitDiffRow: Identifiable, Equatable, Sendable {
-    enum Kind: Equatable, Sendable {
-        case metadata(GitDiffLine)
-        case hunk(GitDiffLine)
-        case pair(old: GitDiffLine?, new: GitDiffLine?)
-    }
-
-    let id: Int
-    let kind: Kind
-
-    var oldLine: GitDiffLine? {
-        guard case .pair(let old, _) = kind else { return nil }
-        return old
-    }
-
-    var newLine: GitDiffLine? {
-        guard case .pair(_, let new) = kind else { return nil }
-        return new
-    }
-}
-
 /// Draft line- or range-level review comment attached to a specific file, diff source, side, and line(s).
 struct DiffReviewComment: Identifiable, Equatable, Sendable {
     enum Side: String, Codable, Hashable, Sendable {
@@ -380,57 +358,6 @@ enum DiffCommentRangeBuilder {
 }
 
 enum DiffCommentFormatter {
-    /// Aligns unified diff lines into side-by-side rows. Contiguous deletions
-    /// followed immediately by contiguous additions are paired onto shared rows.
-    static func pairSplitRows(_ lines: [GitDiffLine]) -> [SplitDiffRow] {
-        var rows: [SplitDiffRow] = []
-        rows.reserveCapacity(lines.count)
-        var index = 0
-        var nextID = 0
-
-        while index < lines.count {
-            let line = lines[index]
-            switch line.kind {
-            case .metadata:
-                rows.append(SplitDiffRow(id: nextID, kind: .metadata(line)))
-                nextID += 1
-                index += 1
-            case .hunk:
-                rows.append(SplitDiffRow(id: nextID, kind: .hunk(line)))
-                nextID += 1
-                index += 1
-            case .context:
-                rows.append(SplitDiffRow(id: nextID, kind: .pair(old: line, new: line)))
-                nextID += 1
-                index += 1
-            case .deletion:
-                var deletions: [GitDiffLine] = []
-                while index < lines.count, lines[index].kind == .deletion {
-                    deletions.append(lines[index])
-                    index += 1
-                }
-                var additions: [GitDiffLine] = []
-                while index < lines.count, lines[index].kind == .addition {
-                    additions.append(lines[index])
-                    index += 1
-                }
-                let count = max(deletions.count, additions.count)
-                for offset in 0..<count {
-                    let oldLine = offset < deletions.count ? deletions[offset] : nil
-                    let newLine = offset < additions.count ? additions[offset] : nil
-                    rows.append(SplitDiffRow(id: nextID, kind: .pair(old: oldLine, new: newLine)))
-                    nextID += 1
-                }
-            case .addition:
-                rows.append(SplitDiffRow(id: nextID, kind: .pair(old: nil, new: line)))
-                nextID += 1
-                index += 1
-            }
-        }
-
-        return rows
-    }
-
     /// Partitions comments belonging strictly to `(filePath, source)` into those
     /// whose `(side, lineNumber)` still exists in `diffLines` and those whose line
     /// disappeared. Comments for other files or diff sources are excluded from both.
@@ -566,11 +493,140 @@ enum DiffCommentFormatter {
     }
 }
 
-/// Concatenates chronological `edit`/`write` patches for one file from transcript items.
+/// Isolated diff metadata and unified patch produced by a single file-mutating
+/// tool call (either a standalone `edit`/`write`/etc. call or one nested call
+/// inside a `codemode` / `fabric_exec` script).
+struct ToolScopedDiff: Equatable, Sendable {
+    enum ActionKind: String, Equatable, Hashable, Sendable {
+        case created
+        case edited
+
+        var badgeLabel: String {
+            switch self {
+            case .created: return L10n.string("Created file")
+            case .edited: return L10n.string("Edited file")
+            }
+        }
+
+        var tabTag: String {
+            switch self {
+            case .created: return L10n.string("Create")
+            case .edited: return L10n.string("Edit")
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .created: return "file-01"
+            case .edited: return "edit-02"
+            }
+        }
+    }
+
+    var itemId: String
+    var nestedCallId: String?
+    var toolName: String
+    var isCodemodeNested: Bool
+    var filePath: String?
+    var actionKind: ActionKind
+    var diffText: String?
+    var isRunning: Bool
+    var isFailure: Bool
+    var isCancelled: Bool
+    var errorMessage: String?
+    var durationMs: Double?
+
+    /// Display label identifying the exact tool origin, e.g. `edit`, `write`, or `codemode · edit`.
+    var toolOriginLabel: String {
+        isCodemodeNested ? "codemode · \(toolName)" : toolName
+    }
+}
+
+/// Concatenates chronological `edit`/`write` patches for one file from transcript items,
+/// and extracts isolated single-tool patches for tool-scoped diff review tabs.
 enum SessionWriteDiffBuilder {
-    private static let writeToolNames: Set<String> = [
-        "write", "edit", "multiedit", "patch", "apply_patch"
+    static let writeToolNames: Set<String> = [
+        "write", "edit", "hashline_edit", "multiedit", "patch", "apply_patch"
     ]
+
+    static func isFileWriteTool(_ toolName: String?) -> Bool {
+        guard let toolName else { return false }
+        return writeToolNames.contains(toolName.lowercased())
+    }
+
+    /// Extracts ONLY the diff produced by a single tool invocation (`item`, or a
+    /// specific `nestedCallId` inside a `codemode` / `fabric_exec` script).
+    static func toolDiff(for item: TranscriptItem, nestedCallId: String? = nil) -> ToolScopedDiff? {
+        guard item.kind == .toolCall else { return nil }
+
+        if let nestedCallId {
+            guard CodemodeNestedParser.isProgramTool(item.toolName),
+                  let call = item.nestedCalls.first(where: { $0.id == nestedCallId }),
+                  isFileWriteTool(call.name) else {
+                return nil
+            }
+            let lower = call.name.lowercased()
+            let patch = nestedPatchText(for: call, scriptCode: item.scriptCode)
+            let rawDiffSource = call.diff
+                ?? call.args?.string("patch")
+                ?? call.args?.string("diff")
+                ?? call.output
+            let resolvedPath = call.filePath
+                ?? rawDiffSource.flatMap(extractPathFromDiff)
+                ?? patch.flatMap(extractPathFromDiff)
+            let isRunning = call.status == .running
+                || ((item.isStreaming || item.toolStatus == .running) && patch == nil && !call.status.isFailure)
+            return ToolScopedDiff(
+                itemId: item.id,
+                nestedCallId: call.id,
+                toolName: call.name,
+                isCodemodeNested: true,
+                filePath: resolvedPath,
+                actionKind: lower == "write" ? .created : .edited,
+                diffText: patch,
+                isRunning: isRunning,
+                isFailure: call.status == .error,
+                isCancelled: call.status == .cancelled,
+                errorMessage: call.error,
+                durationMs: call.durationMs
+            )
+        }
+
+        guard let toolName = item.toolName, isFileWriteTool(toolName) else {
+            return nil
+        }
+        let lower = toolName.lowercased()
+        let patch = patchText(for: item)
+        let rawDiffSource = item.toolDetails?.string("patch")
+            ?? item.toolDetails?.string("diff")
+            ?? item.toolArguments?.string("patch")
+            ?? item.toolArguments?.string("diff")
+            ?? item.toolArguments?.string("input")
+            ?? item.toolOutput
+        let resolvedPath = item.toolFilePath
+            ?? rawDiffSource.flatMap(extractPathFromDiff)
+            ?? patch.flatMap(extractPathFromDiff)
+        let durationMs = item.toolDurationMs ?? item.duration.map { $0 * 1000.0 }
+        let errorMessage: String? = {
+            guard item.toolStatus == .failure else { return nil }
+            let trimmed = item.toolOutput?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }()
+        return ToolScopedDiff(
+            itemId: item.id,
+            nestedCallId: nil,
+            toolName: toolName,
+            isCodemodeNested: false,
+            filePath: resolvedPath,
+            actionKind: lower == "write" ? .created : .edited,
+            diffText: patch,
+            isRunning: item.isStreaming || item.toolStatus == .running,
+            isFailure: item.toolStatus == .failure,
+            isCancelled: item.toolStatus == .cancelled,
+            errorMessage: errorMessage,
+            durationMs: durationMs
+        )
+    }
 
     static func combinedDiff(for path: String, in items: [TranscriptItem]) -> String {
         let target = normalizePath(path)
@@ -581,8 +637,29 @@ enum SessionWriteDiffBuilder {
             guard item.kind == .toolCall,
                   item.toolStatus != .failure,
                   item.toolStatus != .cancelled,
-                  let toolName = item.toolName?.lowercased(),
-                  writeToolNames.contains(toolName),
+                  let toolName = item.toolName?.lowercased() else {
+                continue
+            }
+
+            if CodemodeNestedParser.isProgramTool(toolName) {
+                let script = item.scriptCode
+                for call in item.nestedCalls {
+                    guard !call.status.isFailure,
+                          writeToolNames.contains(call.name.lowercased()),
+                          let callPath = call.filePath,
+                          normalizePath(callPath) == target,
+                          let patch = nestedPatchText(for: call, scriptCode: script),
+                          !patch.isEmpty else {
+                        continue
+                    }
+                    changeIndex += 1
+                    let header = "diff --session #\(changeIndex) (codemode · \(call.name)) \(callPath)"
+                    sections.append("\(header)\n\(patch)")
+                }
+                continue
+            }
+
+            guard writeToolNames.contains(toolName),
                   let itemPath = item.toolFilePath,
                   normalizePath(itemPath) == target,
                   let patch = patchText(for: item),
@@ -598,24 +675,123 @@ enum SessionWriteDiffBuilder {
         return sections.joined(separator: "\n\n")
     }
 
-    private static func patchText(for item: TranscriptItem) -> String? {
-        if let patch = item.toolDetails?.string("patch"), !patch.isEmpty {
-            if patch.contains("\n@@ ") || patch.hasPrefix("@@ ") {
-                let lines = patch.split(separator: "\n", omittingEmptySubsequences: false)
-                let body = lines.drop { !$0.hasPrefix("@@") }
-                let text = body.joined(separator: "\n").trimmingCharacters(in: .newlines)
-                if !text.isEmpty { return text }
-            } else {
-                let trimmed = patch.trimmingCharacters(in: .newlines)
-                if !trimmed.isEmpty { return trimmed }
+    private static func nestedPatchText(for call: CodemodeNestedCall, scriptCode: String?) -> String? {
+        if let diff = call.diff, !diff.isEmpty {
+            return stripPatchHeaders(diff)
+        }
+        let lower = call.name.lowercased()
+        if lower == "write" {
+            let fromScript: String? = {
+                guard let path = call.filePath, let scriptCode else { return nil }
+                let extracted = CodemodeScriptSummary.extractWrittenContent(forPath: path, from: scriptCode)
+                return (extracted?.isEmpty == false) ? extracted : nil
+            }()
+            let fromArgs = call.args?.string("content").flatMap { $0.isEmpty ? nil : $0 }
+            let content: String?
+            switch (fromScript, fromArgs) {
+            case (let scriptText?, let argText?):
+                content = scriptText.count >= argText.count ? scriptText : argText
+            case (let scriptText?, nil):
+                content = scriptText
+            case (nil, let argText?):
+                content = argText
+            case (nil, nil):
+                content = nil
             }
+            if let content, !content.isEmpty {
+                return formatUnified([(old: "", new: content)])
+            }
+            return nil
+        }
+        if let args = call.args {
+            var blocks: [(old: String, new: String)] = []
+            if let edits = args.array("edits"), !edits.isEmpty {
+                blocks = edits.compactMap { block in
+                    let old = block.string("oldText") ?? block.string("old_string") ?? ""
+                    let new = block.string("newText") ?? block.string("new_string") ?? ""
+                    return (old.isEmpty && new.isEmpty) ? nil : (old: old, new: new)
+                }
+            } else {
+                let old = args.string("oldText") ?? args.string("old_string") ?? ""
+                let new = args.string("newText") ?? args.string("new_string") ?? ""
+                if !old.isEmpty || !new.isEmpty {
+                    blocks = [(old: old, new: new)]
+                }
+            }
+            if !blocks.isEmpty {
+                let unified = formatUnified(blocks)
+                return unified.isEmpty ? nil : unified
+            }
+            if let rawPatch = args.string("patch") ?? args.string("diff"), !rawPatch.isEmpty {
+                return stripPatchHeaders(rawPatch)
+            }
+        }
+        if let output = call.output, looksLikeUnifiedDiff(output) {
+            return stripPatchHeaders(output)
+        }
+        return nil
+    }
+
+    private static func stripPatchHeaders(_ patch: String) -> String? {
+        if patch.contains("\n@@ ") || patch.hasPrefix("@@ ") {
+            let lines = patch.split(separator: "\n", omittingEmptySubsequences: false)
+            let body = lines.drop { !$0.hasPrefix("@@") }
+            let text = body.joined(separator: "\n").trimmingCharacters(in: .newlines)
+            return text.isEmpty ? nil : text
+        }
+        let trimmed = patch.trimmingCharacters(in: .newlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func patchText(for item: TranscriptItem) -> String? {
+        if let patch = item.toolDetails?.string("patch") ?? item.toolDetails?.string("diff"),
+           !patch.isEmpty,
+           let cleaned = stripPatchHeaders(patch) {
+            return cleaned
         }
 
         let blocks = item.editBlocks
-        guard !blocks.isEmpty else { return nil }
-        let unified = formatUnified(blocks)
-        guard !unified.isEmpty else { return nil }
-        return unified
+        if !blocks.isEmpty {
+            let unified = formatUnified(blocks)
+            if !unified.isEmpty { return unified }
+        }
+
+        if let argPatch = item.toolArguments?.string("patch")
+            ?? item.toolArguments?.string("diff")
+            ?? item.toolArguments?.string("input"),
+           looksLikeUnifiedDiff(argPatch),
+           let cleaned = stripPatchHeaders(argPatch) {
+            return cleaned
+        }
+
+        if let output = item.toolOutput,
+           looksLikeUnifiedDiff(output),
+           let cleaned = stripPatchHeaders(output) {
+            return cleaned
+        }
+
+        return nil
+    }
+
+    private static func looksLikeUnifiedDiff(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("diff --git")
+            || trimmed.hasPrefix("@@")
+            || trimmed.contains("\n@@ ")
+            || (trimmed.hasPrefix("--- ") && trimmed.contains("\n+++ "))
+    }
+
+    private static func extractPathFromDiff(_ patch: String) -> String? {
+        for raw in patch.split(separator: "\n", omittingEmptySubsequences: true) {
+            let line = String(raw)
+            for prefix in ["+++ b/", "+++ ", "*** Update File: ", "*** Add File: "] {
+                if line.hasPrefix(prefix) {
+                    let candidate = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                    if !candidate.isEmpty && candidate != "/dev/null" { return candidate }
+                }
+            }
+        }
+        return nil
     }
 
     private static func formatUnified(_ blocks: [(old: String, new: String)]) -> String {

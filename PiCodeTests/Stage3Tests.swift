@@ -86,14 +86,10 @@ final class Stage3Tests: XCTestCase {
         state.isInspectorVisible = true
         XCTAssertTrue(state.isInspectorPresentedInDetail)
 
-        state.showPackages()
-        XCTAssertTrue(state.isInspectorVisible, "showPackages preserves user's inspector toggle")
-        XCTAssertTrue(state.isPackagesVisible)
-        XCTAssertFalse(state.isInspectorPresentedInDetail, "detail inspector hides while Packages is shown")
-
-        state.hidePackages()
-        XCTAssertFalse(state.isPackagesVisible)
-        XCTAssertTrue(state.isInspectorPresentedInDetail, "leaving Packages restores inspector presentation")
+        state.openSettings(tab: .plugins)
+        XCTAssertEqual(state.settingsTab, .plugins)
+        XCTAssertTrue(state.isInspectorVisible, "opening Plugins settings preserves user's inspector toggle")
+        XCTAssertTrue(state.isInspectorPresentedInDetail)
     }
 
     func testPendingComposerFocusConsumesOnce() {

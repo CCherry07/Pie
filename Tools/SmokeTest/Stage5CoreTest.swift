@@ -262,7 +262,7 @@ private func testInspectorTabAndReviewAnnotationBrowserExtensions() {
     workspace.close(tabB)
     expectEqual(workspace.activeTab, tabA, "closing active browser tab falls back to left neighbor")
     workspace.close(tabA)
-    expectEqual(workspace.activeTab, .changes, "closing last browser tab falls back to pinned tab")
+    expectEqual(workspace.activeTab, nil, "closing last browser tab leaves activeTab nil")
 
     let browserTabID = UUID()
     let source = AnnotationSource.browser(

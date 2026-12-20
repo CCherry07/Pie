@@ -24,9 +24,8 @@ import Foundation
 ///
 /// Getting this wrong is not cosmetic: PiCode writes trust decisions into
 /// `trust.json`, so if `pi-rs` reads a different file the user's answer is
-/// silently ignored while PiCode claims the project is trusted. Both
-/// `PiDiscoveryService.launchEnvironment` and
-/// `HarnessDiscoveryService.launchEnvironment` forward the resolved
+/// silently ignored while PiCode claims the project is trusted.
+/// `HarnessDiscoveryService.launchEnvironment` forwards the resolved
 /// `PI_AGENT_DIR` path so `pi-rs` does not diverge on `~` or `file://`.
 enum PiPaths {
     static var home: URL { URL(fileURLWithPath: NSHomeDirectory()) }
@@ -76,6 +75,8 @@ enum PiPaths {
     static var trustFile: URL { agentDirectory.appendingPathComponent("trust.json") }
     static var authFile: URL { agentDirectory.appendingPathComponent("auth.json") }
     static var modelsFile: URL { agentDirectory.appendingPathComponent("models.json") }
+    static var budgetConfigFile: URL { agentDirectory.appendingPathComponent("budget.json") }
+    static var budgetDatabaseFile: URL { agentDirectory.appendingPathComponent("budget.db") }
     /// Pi's cache of provider model lists. Read-only for PiCode.
     static var modelsStoreFile: URL { agentDirectory.appendingPathComponent("models-store.json") }
 
@@ -158,29 +159,9 @@ struct SessionIndex: @unchecked Sendable {
         }
     }
 
-    func loadSessions(in directory: URL) async -> [SessionRef] {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                guard let entries = try? self.fileManager.contentsOfDirectory(
-                    at: directory,
-                    includingPropertiesForKeys: [.contentModificationDateKey],
-                    options: [.skipsHiddenFiles]
-                ) else {
-                    continuation.resume(returning: [])
-                    return
-                }
-                let refs = entries
-                    .filter { $0.pathExtension == "jsonl" }
-                    .compactMap { self.parse(fileURL: $0) }
-                    .sorted { $0.updatedAt > $1.updatedAt }
-                continuation.resume(returning: refs)
-            }
-        }
-    }
-
     func loadAllSessions() -> [SessionRef] {
-        (sessionFileURLs().compactMap { parse(fileURL: $0) }
-            + HarnessSessionIndex.load())
+        sessionFileURLs()
+            .compactMap { parse(fileURL: $0) }
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 

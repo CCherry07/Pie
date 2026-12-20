@@ -186,14 +186,11 @@ struct PluginsSettingsView: View {
         let _ = locale
 
         SettingsPage {
-            Picker("Plugin type", selection: $mode) {
-                ForEach(Mode.allCases) { item in
-                    Text(item.label).tag(item)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 320)
+            SettingsGlassSegmentedControl(
+                selection: $mode,
+                options: Mode.allCases,
+                label: { $0.label }
+            )
 
             if nativeModel.needsSessionReload {
                 reloadBanner
@@ -313,26 +310,12 @@ struct PluginsSettingsView: View {
     // MARK: - Reload banner
 
     private var reloadBanner: some View {
-        HStack(spacing: 10) {
-            HugeIcon(name: "information-circle")
-                .foregroundStyle(.secondary)
-            Text("Plugin changes apply to new sessions. Restart running sessions to reload them.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            Button("Restart Sessions") {
-                state.restartSessionsForConfigurationChange()
-                nativeModel.needsSessionReload = false
-            }
-            .buttonStyle(.settingsPill)
+        SettingsReloadBanner(
+            message: "Plugin changes apply to new sessions. Restart running sessions to reload them."
+        ) {
+            state.restartSessionsForConfigurationChange()
+            nativeModel.needsSessionReload = false
         }
-        .padding(12)
-        .background(AppTheme.settingsCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(AppTheme.cardStroke, lineWidth: 1)
-        )
     }
 
     // MARK: - Native Plugins
@@ -344,36 +327,38 @@ struct PluginsSettingsView: View {
             caption: "Managed by `pi plugin` with integrity verification and lockfiles."
         ) {
             SettingsBlock {
-                HStack(spacing: 8) {
-                    Button("Refresh") {
-                        Task {
-                            await nativeModel.reload(
-                                projectPath: state.selectedProjectPath,
-                                installation: state.installation
-                            )
+                PiGlassMorphContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button("Refresh") {
+                            Task {
+                                await nativeModel.reload(
+                                    projectPath: state.selectedProjectPath,
+                                    installation: state.installation
+                                )
+                            }
                         }
-                    }
-                    .buttonStyle(.settingsPill)
-                    .disabled(nativeModel.isLoading)
+                        .buttonStyle(.settingsPill)
+                        .disabled(nativeModel.isLoading)
 
-                    Button(nativeModel.isSyncing ? "Syncing…" : "Sync") {
-                        Task {
-                            await nativeModel.sync(
-                                scope: .global,
-                                projectPath: state.selectedProjectPath,
-                                installation: state.installation
-                            )
+                        Button(nativeModel.isSyncing ? "Syncing…" : "Sync") {
+                            Task {
+                                await nativeModel.sync(
+                                    scope: .global,
+                                    projectPath: state.selectedProjectPath,
+                                    installation: state.installation
+                                )
+                            }
                         }
-                    }
-                    .buttonStyle(.settingsPill)
-                    .disabled(nativeModel.isSyncing)
+                        .buttonStyle(.settingsPill)
+                        .disabled(nativeModel.isSyncing)
 
-                    Spacer(minLength: 8)
+                        Spacer(minLength: 8)
 
-                    Button("Install Plugin…") {
-                        isInstallingNative = true
+                        Button("Install Plugin…") {
+                            isInstallingNative = true
+                        }
+                        .buttonStyle(.settingsPillProminent)
                     }
-                    .buttonStyle(.settingsPillProminent)
                 }
             }
 
@@ -425,20 +410,16 @@ struct PluginsSettingsView: View {
     @ViewBuilder
     private var jsPackagesContent: some View {
         if state.installation?.installSource == .localBinary {
-            HStack(alignment: .top, spacing: 10) {
-                HugeIcon(name: "information-circle")
-                    .foregroundStyle(.orange)
-                Text("Your current `pi` binary is a standalone native install. Skills and prompt templates in JS packages load normally, while executable JS/TS extensions require Node-hosted `@pi-rs/cli`.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            SettingsGlassBar(tint: .orange.opacity(0.16)) {
+                HStack(alignment: .top, spacing: 10) {
+                    HugeIcon(name: "information-circle")
+                        .foregroundStyle(.orange)
+                    Text("Your current `pi` binary is a standalone native install. Skills and prompt templates in JS packages load normally, while executable JS/TS extensions require Node-hosted `@pi-rs/cli`.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .padding(12)
-            .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(.orange.opacity(0.28), lineWidth: 1)
-            )
         }
 
         SettingsSection(
@@ -446,30 +427,32 @@ struct PluginsSettingsView: View {
             caption: "Packages listed in ~/.pi/agent/settings.json and the project's .pi/settings.json."
         ) {
             SettingsBlock {
-                HStack(spacing: 8) {
-                    Button("Refresh") {
-                        packagesModel.reloadInstalled(projectPath: state.selectedProjectPath)
-                    }
-                    .buttonStyle(.settingsPill)
-
-                    Button(packagesModel.isUpdatingAll ? "Updating…" : "Update All") {
-                        Task {
-                            await packagesModel.updateAll(
-                                projectPath: state.selectedProjectPath,
-                                installation: state.installation
-                            )
-                            nativeModel.needsSessionReload = true
+                PiGlassMorphContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button("Refresh") {
+                            packagesModel.reloadInstalled(projectPath: state.selectedProjectPath)
                         }
-                    }
-                    .buttonStyle(.settingsPill)
-                    .disabled(packagesModel.installed.isEmpty || packagesModel.isUpdatingAll)
+                        .buttonStyle(.settingsPill)
 
-                    Spacer(minLength: 8)
+                        Button(packagesModel.isUpdatingAll ? "Updating…" : "Update All") {
+                            Task {
+                                await packagesModel.updateAll(
+                                    projectPath: state.selectedProjectPath,
+                                    installation: state.installation
+                                )
+                                nativeModel.needsSessionReload = true
+                            }
+                        }
+                        .buttonStyle(.settingsPill)
+                        .disabled(packagesModel.installed.isEmpty || packagesModel.isUpdatingAll)
 
-                    Button("Install from Source…") {
-                        isInstallingCustomPackage = true
+                        Spacer(minLength: 8)
+
+                        Button("Install from Source…") {
+                            isInstallingCustomPackage = true
+                        }
+                        .buttonStyle(.settingsPillProminent)
                     }
-                    .buttonStyle(.settingsPillProminent)
                 }
             }
 
