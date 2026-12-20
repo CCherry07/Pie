@@ -177,24 +177,57 @@ extension View {
 
 /// Which sidebar row the pointer is on — one value for the whole list.
 ///
-/// Each row used to keep its own `@State` hover flag, set by `onHover`. A list
-/// recycles and re-lays-out its rows while it scrolls, and a menu opening takes the
-/// pointer without sending the row an exit, so a row could miss its "left" event
-/// and stay lit. With one shared id, entering any row replaces a stale one, and the
-/// list leaving or scrolling clears it.
+/// Per-row hover token box so moving the pointer across the sidebar invalidates
+/// ONLY the previously hovered row and the newly hovered row (O(1), 2 rows)
+/// instead of every visible row in the sidebar list (O(V)).
+@Observable
+@MainActor
+final class SidebarRowHoverState {
+    var isHovering = false
+}
+
+/// Coordinates single-active-row hover across the sidebar without O(V) fan-out.
+/// Entering any row immediately clears the previous row's box so menus and list
+/// recycling can never leave a stale highlight behind.
+@MainActor
 @Observable
 final class SidebarHover {
-    var rowID: String?
+    @ObservationIgnored private var activeID: String?
+    @ObservationIgnored private var boxes: [String: SidebarRowHoverState] = [:]
+
+    func box(for id: String) -> SidebarRowHoverState {
+        if let existing = boxes[id] { return existing }
+        let created = SidebarRowHoverState()
+        created.isHovering = (activeID == id)
+        boxes[id] = created
+        return created
+    }
+
+    func release(_ id: String) {
+        if activeID == id { activeID = nil }
+        boxes.removeValue(forKey: id)
+    }
 
     func set(_ id: String, hovering: Bool) {
         if hovering {
-            if rowID != id { rowID = id }
-        } else if rowID == id {
-            rowID = nil
+            guard activeID != id else { return }
+            if let old = activeID {
+                boxes[old]?.isHovering = false
+            }
+            activeID = id
+            box(for: id).isHovering = true
+        } else if activeID == id {
+            boxes[id]?.isHovering = false
+            activeID = nil
         }
     }
 
-    func clear() { if rowID != nil { rowID = nil } }
+    func clear() {
+        if let old = activeID {
+            boxes[old]?.isHovering = false
+            activeID = nil
+        }
+    }
 }
 
 struct SidebarView: View {
@@ -525,8 +558,8 @@ struct SidebarView: View {
     /// project's name.
     @ViewBuilder
     private func chats(of project: ProjectGroup) -> some View {
-        let ephemeral = ephemeralSession(for: project)
         if state.showsChats(of: project) {
+            let ephemeral = ephemeralSession(for: project)
             if let ephemeral {
                 SessionRow(
                     state: state,
@@ -576,11 +609,11 @@ struct SidebarView: View {
 
     /// A session that exists only in memory because Pi has not written it yet.
     private func ephemeralSession(for project: ProjectGroup) -> SessionRef? {
-        guard let controller = state.activeController,
+        guard state.selectedSessionKey?.hasPrefix("new:") == true,
+              let controller = state.activeController,
               controller.harness.id == state.preferences.defaultHarnessID,
               controller.sessionFile == nil,
-              controller.projectPath == project.path,
-              state.selectedSessionKey?.hasPrefix("new:") == true else { return nil }
+              controller.projectPath == project.path else { return nil }
         return SessionRef(
             id: controller.draftKey,
             sessionId: controller.sessionId,
@@ -589,8 +622,8 @@ struct SidebarView: View {
             cwd: project.path,
             createdAt: Date(),
             updatedAt: Date(),
-            messageCount: controller.items.filter(\.kind.isMessage).count,
-            firstUserMessage: controller.items.first(where: { $0.kind == .user })?.text,
+            messageCount: 0,
+            firstUserMessage: controller.firstUserMessageText,
             parentSession: nil,
             isPinned: false,
             isEphemeral: true,
@@ -619,10 +652,8 @@ struct ProjectRow: View {
 
     @Environment(SidebarHover.self) private var hover
     @State private var rowToken = UUID().uuidString
-    private var isHovering: Bool { hover.rowID == rowToken }
+    private var isHovering: Bool { hover.box(for: rowToken).isHovering }
     @State private var isNewChatHovering = false
-    @State private var isAddProjectHovering = false
-    @State private var isRefreshHovering = false
     @State private var isMenuHovering = false
 
     var body: some View {
@@ -662,58 +693,59 @@ struct ProjectRow: View {
         }
         .buttonStyle(.plain)
         .overlay(alignment: .trailing) {
-            HStack(spacing: 0) {
-                Menu {
-                    ProjectRowMenu(state: state, project: project)
-                } label: {
-                    // `Text(Image(…))`, not a bare `Image`: a sidebar `List`
-                    // draws a `borderlessButton` menu by snapshotting its label,
-                    // and an image-only label comes out of that snapshot empty —
-                    // a text-wrapped one draws. Measured in a render lab: the
-                    // same menu beside the same sidebar list shows nothing with
-                    // an `Image` label and a visible glyph with this one.
-                    Text(hugeIconImage("more-horizontal"))
-                        .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
-                        .frame(
-                            width: SidebarStyle.topBarButtonSize,
-                            height: SidebarStyle.rowMinHeight
-                        )
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .foregroundStyle(.primary)
-                .opacity(isMenuHovering ? 1 : SidebarStyle.actionIdleOpacity)
-                .onHover { isMenuHovering = $0 }
-                .help("Project actions")
-                .accessibilityLabel("Project actions for \(project.name)")
+            if isHovering {
+                HStack(spacing: 0) {
+                    Menu {
+                        ProjectRowMenu(state: state, project: project)
+                    } label: {
+                        // `Text(Image(…))`, not a bare `Image`: a sidebar `List`
+                        // draws a `borderlessButton` menu by snapshotting its label,
+                        // and an image-only label comes out of that snapshot empty —
+                        // a text-wrapped one draws. Measured in a render lab: the
+                        // same menu beside the same sidebar list shows nothing with
+                        // an `Image` label and a visible glyph with this one.
+                        Text(hugeIconImage("more-horizontal"))
+                            .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
+                            .frame(
+                                width: SidebarStyle.topBarButtonSize,
+                                height: SidebarStyle.rowMinHeight
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .foregroundStyle(.primary)
+                    .opacity(isMenuHovering ? 1 : SidebarStyle.actionIdleOpacity)
+                    .onHover { isMenuHovering = $0 }
+                    .help("Project actions")
+                    .accessibilityLabel("Project actions for \(project.name)")
 
-                Button {
-                    Task { await state.startNewSession(projectPath: project.path) }
-                } label: {
-                    HugeIcon(name: "edit-02")
-                        .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
-                        .frame(
-                            width: SidebarStyle.topBarButtonSize,
-                            height: SidebarStyle.rowMinHeight
-                        )
-                        .contentShape(Rectangle())
+                    Button {
+                        Task { await state.startNewSession(projectPath: project.path) }
+                    } label: {
+                        HugeIcon(name: "edit-02")
+                            .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
+                            .frame(
+                                width: SidebarStyle.topBarButtonSize,
+                                height: SidebarStyle.rowMinHeight
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.primary)
+                    .opacity(isNewChatHovering ? 1 : SidebarStyle.actionIdleOpacity)
+                    .onHover { isNewChatHovering = $0 }
+                    .help("New chat in \(project.name)")
+                    .accessibilityLabel("New chat in \(project.name)")
                 }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.primary)
-                .opacity(isNewChatHovering ? 1 : SidebarStyle.actionIdleOpacity)
-                .onHover { isNewChatHovering = $0 }
-                .help("New chat in \(project.name)")
-                .accessibilityLabel("New chat in \(project.name)")
             }
-            .opacity(isHovering ? 1 : 0)
-            .allowsHitTesting(isHovering)
         }
         // A project is highlighted exactly like a chat: one fill, one shape, one
         // height. See `SidebarRowChrome`.
         .sidebarRow(fill: isHovering ? SidebarStyle.rowHighlightFill : .clear)
         .onHover { hover.set(rowToken, hovering: $0) }
+        .onDisappear { hover.release(rowToken) }
         .onChange(of: isHovering) { _, now in
             if !now { isMenuHovering = false; isNewChatHovering = false }
         }
@@ -749,7 +781,7 @@ struct SessionRow: View {
 
     @Environment(SidebarHover.self) private var hover
     @State private var rowToken = UUID().uuidString
-    private var isHovering: Bool { hover.rowID == rowToken }
+    private var isHovering: Bool { hover.box(for: rowToken).isHovering }
     @State private var isMenuHovering = false
     @State private var isTrashHovering = false
 
@@ -864,44 +896,18 @@ struct SessionRow: View {
         }
         .buttonStyle(.plain)
         .overlay(alignment: .trailing) {
-            HStack(spacing: 0) {
-                Menu {
-                    SessionRowMenu(state: state, session: session, isEphemeral: isEphemeral)
-                } label: {
-                    // `Text(Image(…))`, not a bare `Image`: a sidebar `List`
-                    // draws a `borderlessButton` menu by snapshotting its label,
-                    // and an image-only label comes out of that snapshot empty —
-                    // a text-wrapped one draws. Measured in a render lab: the
-                    // same menu beside the same sidebar list shows nothing with
-                    // an `Image` label and a visible glyph with this one.
-                    Text(hugeIconImage("more-horizontal"))
-                        .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
-                        .frame(
-                            width: SidebarStyle.topBarButtonSize,
-                            height: SidebarStyle.rowMinHeight
-                        )
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .foregroundStyle(.primary)
-                .opacity(isMenuHovering ? 1 : SidebarStyle.actionIdleOpacity)
-                .onHover { isMenuHovering = $0 }
-                .help("Chat actions")
-                .accessibilityLabel("Chat actions for \(session.displayName)")
-
-                // The row's own action sits at the trailing edge, in the order a
-                // project row already uses — menu, then the action — so the two row
-                // types put their controls in the same two places. A chat with
-                // nothing on disk has nothing to delete, so the button is absent
-                // rather than disabled: the same condition the menu item uses.
-                if session.filePath != nil {
-                    Button {
-                        state.sessionPendingDeletion = session
-                        state.run(.deleteSession)
+            if isHovering {
+                HStack(spacing: 0) {
+                    Menu {
+                        SessionRowMenu(state: state, session: session, isEphemeral: isEphemeral)
                     } label: {
-                        HugeIcon(name: "delete-01")
+                        // `Text(Image(…))`, not a bare `Image`: a sidebar `List`
+                        // draws a `borderlessButton` menu by snapshotting its label,
+                        // and an image-only label comes out of that snapshot empty —
+                        // a text-wrapped one draws. Measured in a render lab: the
+                        // same menu beside the same sidebar list shows nothing with
+                        // an `Image` label and a visible glyph with this one.
+                        Text(hugeIconImage("more-horizontal"))
                             .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
                             .frame(
                                 width: SidebarStyle.topBarButtonSize,
@@ -909,22 +915,49 @@ struct SessionRow: View {
                             )
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
                     .foregroundStyle(.primary)
-                    .opacity(isTrashHovering ? 1 : SidebarStyle.actionIdleOpacity)
-                    .onHover { isTrashHovering = $0 }
-                    .help("Delete this chat")
-                    .accessibilityLabel("Delete \(session.displayName)")
+                    .opacity(isMenuHovering ? 1 : SidebarStyle.actionIdleOpacity)
+                    .onHover { isMenuHovering = $0 }
+                    .help("Chat actions")
+                    .accessibilityLabel("Chat actions for \(session.displayName)")
+
+                    // The row's own action sits at the trailing edge, in the order a
+                    // project row already uses — menu, then the action — so the two row
+                    // types put their controls in the same two places. A chat with
+                    // nothing on disk has nothing to delete, so the button is absent
+                    // rather than disabled: the same condition the menu item uses.
+                    if session.filePath != nil {
+                        Button {
+                            state.sessionPendingDeletion = session
+                            state.run(.deleteSession)
+                        } label: {
+                            HugeIcon(name: "delete-01")
+                                .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
+                                .frame(
+                                    width: SidebarStyle.topBarButtonSize,
+                                    height: SidebarStyle.rowMinHeight
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.primary)
+                        .opacity(isTrashHovering ? 1 : SidebarStyle.actionIdleOpacity)
+                        .onHover { isTrashHovering = $0 }
+                        .help("Delete this chat")
+                        .accessibilityLabel("Delete \(session.displayName)")
+                    }
                 }
             }
-            .opacity(isHovering ? 1 : 0)
-            .allowsHitTesting(isHovering)
         }
         .sidebarRow(fill: (isSelected || isHovering) ? SidebarStyle.rowHighlightFill : .clear)
         .background(alignment: .leading) {
             if depth > 0 { BranchGuides(guides: guides).allowsHitTesting(false) }
         }
         .onHover { hover.set(rowToken, hovering: $0) }
+        .onDisappear { hover.release(rowToken) }
         .onChange(of: isHovering) { _, now in
             if !now { isMenuHovering = false; isTrashHovering = false }
         }
@@ -980,7 +1013,7 @@ struct ShowMoreRow: View {
 
     @Environment(SidebarHover.self) private var hover
     @State private var rowToken = UUID().uuidString
-    private var isHovering: Bool { hover.rowID == rowToken }
+    private var isHovering: Bool { hover.box(for: rowToken).isHovering }
 
     var body: some View {
         Button(action: action) {
@@ -998,6 +1031,7 @@ struct ShowMoreRow: View {
         .buttonStyle(.plain)
         .sidebarRow(fill: isHovering ? SidebarStyle.rowHighlightFill : .clear)
         .onHover { hover.set(rowToken, hovering: $0) }
+        .onDisappear { hover.release(rowToken) }
         .help(noun == .projects
             ? LocalizedStringKey("Show all \(hiddenCount) more projects")
             : LocalizedStringKey("Show all \(hiddenCount) more chats"))

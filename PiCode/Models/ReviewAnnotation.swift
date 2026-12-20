@@ -36,6 +36,40 @@ enum SidecarPresentation: String, Equatable, Hashable, Sendable {
     }
 }
 
+/// Captures the most recent Sidecar presentation transition so floating overlays
+/// and right-Inspector tabs can pick spatially coherent animations.
+struct SidecarPresentationTransition: Equatable, Sendable {
+    enum MotionKind: Equatable, Sendable {
+        /// Liquid Glass morph between expanded floating panel and compact capsule.
+        case overlayMorph
+        /// Popping out to or returning from the standalone Sidecar window.
+        case standaloneWindow
+        /// Detaching from or docking into the right-hand Inspector column.
+        case inspectorEdge
+        /// Appearing from or dismissing to `.hidden`.
+        case appearDismiss
+    }
+
+    var from: SidecarPresentation
+    var to: SidecarPresentation
+    var revision: Int
+
+    static let initial = SidecarPresentationTransition(from: .hidden, to: .hidden, revision: 0)
+
+    var motionKind: MotionKind {
+        if from.isInMainWindowOverlay && to.isInMainWindowOverlay {
+            return .overlayMorph
+        }
+        if from == .poppedOutWindow || to == .poppedOutWindow {
+            return .standaloneWindow
+        }
+        if from == .inspectorTab || to == .inspectorTab {
+            return .inspectorEdge
+        }
+        return .appearDismiss
+    }
+}
+
 /// User-configurable default presentation mode when opening a Sidecar chat.
 /// - `inspectorTab`: Fixed/docked tab in the right Inspector panel.
 /// - `capsule`: In-window floating Liquid Glass panel that collapses into a draggable

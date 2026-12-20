@@ -17,8 +17,8 @@ enum ComposerModelPickerLevel: Equatable {
 }
 
 enum ComposerModelPickerLayout {
-    static let width: CGFloat = 380
-    static let maximumHeight: CGFloat = 420
+    static let width: CGFloat = 376
+    static let maximumHeight: CGFloat = 440
 
     static func height(for level: ComposerModelPickerLevel,
                        harnessCount: Int,
@@ -30,21 +30,29 @@ enum ComposerModelPickerLayout {
 
         switch level {
         case .root:
-            let harnessRowHeight: CGFloat = harnessCount > 1 ? 34 : 0
-            height = (reasoningCount > 0 ? 168 : 140) + harnessRowHeight
+            let harnessRowHeight: CGFloat = harnessCount > 1 ? 41 : 0
+            let reasoningCardHeight: CGFloat = reasoningCount >= 2 ? 96 : 48
+            // Outer vertical padding (24) + selection card (2 rows: 89 + optional harness) + gap (10) + reasoning card.
+            height = 24 + 89 + harnessRowHeight + 10 + reasoningCardHeight
         case .harness:
-            // Header + rows (which carry subtitles) + the explanatory footer.
-            height = 44 + CGFloat(max(harnessCount, 1)) * 47 + 68
+            // Header + rows (with subtitles) + inset explanatory card.
+            height = 48 + 12 + CGFloat(max(harnessCount, 1)) * 50 + 78
         case .provider:
-            height = 44 + CGFloat(max(providerCount, 1)) * 35
+            height = 48 + 12 + CGFloat(max(providerCount, 1)) * 38
         case .model:
-            // Header, search field, provider section headers, and model rows.
-            height = 82
-                + CGFloat(modelGroupCount) * 26
-                + CGFloat(max(modelCount, 1)) * 35
+            // Header + capsule search bar + optional provider section headers + model rows.
+            if modelCount == 0 {
+                height = 236
+            } else {
+                let sectionHeadersHeight = modelGroupCount > 1 ? CGFloat(modelGroupCount) * 28 : 0
+                height = 98
+                    + sectionHeadersHeight
+                    + CGFloat(modelCount) * 44
+                    + 12
+            }
         }
 
-        return min(maximumHeight, max(height, 114))
+        return min(maximumHeight, max(height, 140))
     }
 }
 

@@ -78,7 +78,6 @@ struct ComposerView: View {
 
     @State private var text = ""
     @State private var attachments: [Attachment] = []
-    @State private var suggestionIndex = 0
     @State private var fileMatches: [FileNode] = []
     @State private var fileSearchTask: Task<Void, Never>?
     @State private var caretContext: ComposerCaretContext?
@@ -94,13 +93,16 @@ struct ComposerView: View {
     @State private var attachmentError: String?
     @State private var isDropTargeted = false
     @State private var isModelPickerPresented = false
+    @State private var isHoveringModelPicker = false
     @State private var previewingSnippetID: UUID?
     @State private var pasteImageCounter = 0
     @State private var pasteSnippetCounter = 0
     @State private var measuredWidth: CGFloat = 0
     @State private var localFocusTick = 0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.piReduceTransparencyOverride) private var reduceTransparencyOverride
     @Environment(\.composerLayoutTier) private var inheritedLayoutTier
+    @Environment(\.locale) private var locale
 
     private var layoutTier: ComposerLayoutTier {
         if measuredWidth > 0 {
@@ -202,10 +204,10 @@ struct ComposerView: View {
         .onChange(of: visibleSuggestions) { _, _ in
             updateCompletionPanel()
         }
-        .onChange(of: suggestionIndex) { _, _ in
+        .onChange(of: controller.connection.isConnected) { _, _ in
             updateCompletionPanel()
         }
-        .onChange(of: controller.connection.isConnected) { _, _ in
+        .onChange(of: locale) { _, _ in
             updateCompletionPanel()
         }
         .onDisappear {
@@ -225,13 +227,30 @@ struct ComposerView: View {
 
     // MARK: - Editor
 
-    /// One rounded box: the editor on top, every control on one row beneath it.
-    /// The box is the only filled shape in the composer — there is no second
-    /// container behind it, so the whole thing reads as one object instead of a
-    /// card sitting inside a bar. It is also deliberately short: two lines of
-    /// text, then the controls (§6).
+    private var linkedComposerContext: PromptContext? {
+        controller.isSidecar ? controller.pendingSidecarContext : nil
+    }
+
+    private var hasDisplayedContexts: Bool {
+        linkedComposerContext != nil || !controller.composerContexts.isEmpty
+    }
+
+    /// One rounded box: optional carried-context pills on top, the editor below,
+    /// and every control on one row beneath it.
     private var composerBox: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if hasDisplayedContexts {
+                ComposerContextChipsBar(
+                    linkedContext: linkedComposerContext,
+                    contexts: controller.composerContexts,
+                    onRemoveContext: { id in controller.removeComposerContext(id: id) },
+                    onDismissLinked: { controller.dismissPendingSidecarContext() },
+                    onExpandIntoEditor: { id in expandContextIntoEditor(id: id) },
+                    onTapBackground: { focusEditor() }
+                )
+                .padding(.top, 9)
+            }
+
             // The placeholder is drawn inside the text view, at the same origin
             // as real text, so the two cannot sit on different lines.
             ComposerTextView(
@@ -254,7 +273,7 @@ struct ComposerView: View {
             )
             .frame(minWidth: 0, maxWidth: .infinity)
             .frame(minHeight: ComposerMetrics.editorMinHeight, maxHeight: ComposerMetrics.editorMaxHeight)
-            .padding(.top, 8)
+            .padding(.top, hasDisplayedContexts ? 4 : 8)
             
             // `.frame(minHeight:maxHeight:)` is flexible: the composer floats in
             // an overlay, so the stack that holds the box is proposed the whole
@@ -283,7 +302,12 @@ struct ComposerView: View {
                     focusEditor()
                 }
         }
-        .modifier(ComposerGlassBoxChrome(isDropTargeted: isDropTargeted, reduceTransparency: reduceTransparency))
+        .modifier(
+            ComposerGlassBoxChrome(
+                isDropTargeted: isDropTargeted,
+                reduceTransparency: reduceTransparency || reduceTransparencyOverride
+            )
+        )
         .dropDestination(for: URL.self) { urls, _ in
             addAttachments(urls)
             return true
@@ -449,6 +473,24 @@ struct ComposerView: View {
         attachments.removeAll { $0.id == id }
     }
 
+    private func expandContextIntoEditor(id: UUID) {
+        guard let snippet = controller.takeComposerContextContentForExpansion(id: id), !snippet.isEmpty else { return }
+        let utf16Length = (text as NSString).length
+        let caretOffset: Int
+        if let caretContext, caretContext.text == text {
+            caretOffset = max(0, min(caretContext.utf16Offset, utf16Length))
+        } else {
+            caretOffset = utf16Length
+        }
+        let needsLeadingGap = caretOffset > 0 && !text.hasSuffix("\n")
+        let insertion = (needsLeadingGap ? "\n\n" : "") + snippet
+        pendingReplacement = ComposerRangeReplacement(
+            utf16Range: NSRange(location: caretOffset, length: 0),
+            insertion: insertion
+        )
+        focusEditor()
+    }
+
     private func expandSnippetIntoEditor(_ attachment: Attachment) {
         let snippet = attachment.textContent ?? ""
         let utf16Length = (text as NSString).length
@@ -581,7 +623,8 @@ struct ComposerView: View {
     /// popover rather than a native menu so provider and model names are
     /// searchable. The popover also names the harness that supplied the catalog.
     private var modelThinkingMenu: some View {
-        Button {
+        let isActive = isHoveringModelPicker || isModelPickerPresented
+        return Button {
             isModelPickerPresented.toggle()
         } label: {
             HStack(spacing: 4) {
@@ -592,25 +635,33 @@ struct ComposerView: View {
                     .layoutPriority(0)
                 if let effort {
                     Text(verbatim: effort.localizedReasoningEffort)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isActive ? .primary : .secondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .layoutPriority(1)
                 }
                 HugeIcon(name: "arrow-down-01")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isActive ? .primary : .secondary)
                     .padding(.leading, 1)
                     .fixedSize()
                     .layoutPriority(1)
             }
-            .font(.system(size: layoutTier == .regular ? 13.5 : 12.5))
-            .contentShape(Rectangle())
+            .font(.system(size: layoutTier == .regular ? 13 : 12.5))
+            .padding(.horizontal, layoutTier == .regular ? 7 : 4)
+            .frame(height: 24)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isActive ? AppTheme.sidebarRowHighlight : .clear)
+            )
+            .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
         .frame(minWidth: 0, alignment: .trailing)
         .layoutPriority(-1)
         .foregroundStyle(.secondary)
+        .onHover { isHoveringModelPicker = $0 }
+        .animation(.easeOut(duration: 0.12), value: isActive)
         .help("Model and reasoning effort used for new prompts")
         .popover(isPresented: $isModelPickerPresented, arrowEdge: .bottom) {
             ComposerModelPicker(
@@ -637,6 +688,7 @@ struct ComposerView: View {
 
     private var canSend: Bool {
         let hasContent = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !controller.composerContexts.isEmpty
             || attachments.contains { $0.imagePayload != nil || $0.kind == .text }
         return hasContent && controller.connection.isConnected && !isSending
     }
@@ -645,6 +697,7 @@ struct ComposerView: View {
         guard canSend else { return }
         let outgoing = text
         let outgoingAttachments = attachments
+        let outgoingContexts = controller.composerContexts
         isSending = true
         // Cleared now rather than once Pi answers, so the prompt leaves the box
         // the moment it appears in the transcript (a new chat's first prompt
@@ -658,11 +711,15 @@ struct ComposerView: View {
         lastFileQuery = nil
         lastTriggerIdentity = nil
         dismissedTriggerSignature = nil
-        suggestionIndex = 0
         completionPanel.hide()
         isCompletionPanelVisible = false
         Task {
-            let delivered = await controller.send(text: outgoing, attachments: outgoingAttachments, delivery: delivery)
+            let delivered = await controller.send(
+                text: outgoing,
+                attachments: outgoingAttachments,
+                contexts: outgoingContexts,
+                delivery: delivery
+            )
             isSending = false
             if !delivered, text.isEmpty, attachments.isEmpty {
                 text = outgoing
@@ -691,7 +748,6 @@ struct ComposerView: View {
                 utf16Offset: caretContext.utf16Offset
             )
         }
-        suggestionIndex = 0
         completionPanel.hide()
         isCompletionPanelVisible = false
     }
@@ -728,10 +784,10 @@ struct ComposerView: View {
         dismissedTriggerSignature = nil
         pendingReplacement = nil
         caretContext = nil
-        suggestionIndex = 0
         previewingSnippetID = nil
         attachmentError = nil
         attachments = []
+        controller.restoreComposerContextsFromDraftIfNeeded()
         applyInjectedComposerAttachments()
         completionPanel.hide()
         isCompletionPanelVisible = false
@@ -752,19 +808,25 @@ struct ComposerView: View {
     }
 
     private func addAttachments(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
         attachmentError = nil
-        var failures: [String] = []
-        for url in urls {
-            switch AttachmentLoader.load(url: url) {
-            case .success(let attachment):
-                guard !attachments.contains(where: { $0.path == attachment.path && $0.fileName == attachment.fileName }) else { continue }
-                attachments.append(attachment)
-            case .failure(let failure):
-                failures.append(failure.message)
+        Task {
+            let loaded = await Task.detached(priority: .userInitiated) {
+                urls.map { AttachmentLoader.load(url: $0) }
+            }.value
+            var failures: [String] = []
+            for result in loaded {
+                switch result {
+                case .success(let attachment):
+                    guard !attachments.contains(where: { $0.path == attachment.path && $0.fileName == attachment.fileName }) else { continue }
+                    attachments.append(attachment)
+                case .failure(let failure):
+                    failures.append(failure.message)
+                }
             }
-        }
-        if !failures.isEmpty {
-            attachmentError = L10n.string("\(failures.joined(separator: "\n")) (AppleScript-based and binary formats are not attached.)")
+            if !failures.isEmpty {
+                attachmentError = L10n.string("\(failures.joined(separator: "\n")) (AppleScript-based and binary formats are not attached.)")
+            }
         }
     }
 
@@ -786,16 +848,22 @@ struct ComposerView: View {
                 return true
             }
             pasteImageCounter += 1
-            attachments.append(Attachment(
-                kind: .image,
-                fileName: fileName,
-                mimeType: mimeType,
-                byteSize: pngData.count,
-                path: nil,
-                imageData: pngData.base64EncodedString(),
-                textContent: nil,
-                error: nil
-            ))
+            let byteCount = pngData.count
+            Task {
+                let base64 = await Task.detached(priority: .userInitiated) {
+                    pngData.base64EncodedString()
+                }.value
+                attachments.append(Attachment(
+                    kind: .image,
+                    fileName: fileName,
+                    mimeType: mimeType,
+                    byteSize: byteCount,
+                    path: nil,
+                    imageData: base64,
+                    textContent: nil,
+                    error: nil
+                ))
+            }
             return true
         case .foldTextSnippet(let snippetText, _, _):
             attachmentError = nil
@@ -827,13 +895,7 @@ struct ComposerView: View {
         guard !isTriggerDismissed, pendingReplacement == nil, let trigger = activeTrigger else { return [] }
         switch trigger {
         case .command(let query, _):
-            let lowered = query.lowercased()
-            let matches = controller.commands.filter { command in
-                lowered.isEmpty
-                    || command.name.lowercased().contains(lowered)
-                    || command.description.lowercased().contains(lowered)
-            }
-            return matches.prefix(200).map(ComposerSuggestion.init(command:))
+            return ComposerSuggestion.commandSuggestions(from: controller.commands, query: query)
         case .file:
             return fileMatches.prefix(40).compactMap { node in
                 ComposerSuggestion(node: node, root: controller.projectPath)
@@ -856,12 +918,12 @@ struct ComposerView: View {
 
     private func syncTriggerStateAndPanel() {
         let identity = triggerIdentity(for: activeTrigger)
-        if identity != lastTriggerIdentity {
+        let triggerChanged = identity != lastTriggerIdentity
+        if triggerChanged {
             lastTriggerIdentity = identity
-            suggestionIndex = 0
         }
         refreshFileMatchesIfNeeded()
-        updateCompletionPanel()
+        updateCompletionPanel(resetSelection: triggerChanged)
     }
 
     private func triggerIdentity(for trigger: ComposerActiveTrigger?) -> TriggerIdentity? {
@@ -895,17 +957,15 @@ struct ComposerView: View {
         let query = fileQuery.query
         fileSearchTask?.cancel()
         fileSearchTask = Task {
-            try? await Task.sleep(nanoseconds: 180_000_000)
+            try? await Task.sleep(nanoseconds: 70_000_000)
             guard !Task.isCancelled else { return }
-            let matches = await Task.detached(priority: .userInitiated) {
-                ProjectFileTree.search(root: root, query: query, limit: 60)
-            }.value
+            let matches = await ProjectFileIndex.shared.search(root: root, query: query, limit: 60)
             guard !Task.isCancelled else { return }
             fileMatches = matches
         }
     }
 
-    private func updateCompletionPanel() {
+    private func updateCompletionPanel(resetSelection: Bool = false) {
         completionPanel.onDidHide = handleCompletionPanelAutoHide
         let currentSuggestions = visibleSuggestions
         guard controller.connection.isConnected,
@@ -917,10 +977,9 @@ struct ComposerView: View {
             return
         }
 
-        let clampedIndex = min(max(suggestionIndex, 0), currentSuggestions.count - 1)
-        if clampedIndex != suggestionIndex {
-            suggestionIndex = clampedIndex
-        }
+        let desiredIndex = resetSelection ? 0 : completionPanel.selectedIndex
+        let clampedIndex = min(max(desiredIndex, 0), currentSuggestions.count - 1)
+        let panel = completionPanel
 
         completionPanel.update(
             suggestions: currentSuggestions,
@@ -928,10 +987,8 @@ struct ComposerView: View {
             caretScreenRect: caretContext.caretScreenRect,
             parentWindow: caretContext.window,
             onSelect: accept(suggestion:),
-            onHover: { index in
-                if suggestionIndex != index {
-                    suggestionIndex = index
-                }
+            onHover: { [weak panel] index in
+                panel?.select(index: index, scrollIntoView: false)
             }
         )
         isCompletionPanelVisible = completionPanel.isVisible
@@ -953,23 +1010,27 @@ struct ComposerView: View {
         lastFileQuery = nil
         lastTriggerIdentity = nil
         dismissedTriggerSignature = nil
-        suggestionIndex = 0
         completionPanel.hide()
         isCompletionPanelVisible = false
     }
 
     private func acceptCurrentSuggestion() {
         guard isCompletionPanelVisible else { return }
+        if let selected = completionPanel.selectedSuggestion {
+            accept(suggestion: selected)
+            return
+        }
         let list = visibleSuggestions
         guard !list.isEmpty else { return }
-        accept(suggestion: list[min(suggestionIndex, list.count - 1)])
+        accept(suggestion: list[min(completionPanel.selectedIndex, list.count - 1)])
     }
 
     private func moveSuggestion(_ delta: Int) {
         guard isCompletionPanelVisible else { return }
-        let count = visibleSuggestions.count
+        let count = completionPanel.suggestionCount
         guard count > 0 else { return }
-        suggestionIndex = (suggestionIndex + delta + count) % count
+        let next = (completionPanel.selectedIndex + delta + count) % count
+        completionPanel.select(index: next, scrollIntoView: true)
     }
 
 }
@@ -979,21 +1040,81 @@ struct ComposerView: View {
 struct ComposerSuggestion: Identifiable, Equatable {
     enum Kind: Equatable { case command, file }
 
+    enum Group: Int, CaseIterable, Equatable, Hashable, Sendable {
+        case commands = 0
+        case prompts = 1
+        case skills = 2
+
+        init(command: PiCommand) {
+            switch command.source {
+            case .session, .`extension`:
+                self = .commands
+            case .prompt:
+                self = .prompts
+            case .skill:
+                self = .skills
+            case .unknown:
+                let normalized = command.name.hasPrefix("/") ? String(command.name.dropFirst()) : command.name
+                self = normalized.hasPrefix("skill:") ? .skills : .commands
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .commands:
+                return L10n.string("Commands")
+            case .prompts:
+                return L10n.string("Prompt Templates")
+            case .skills:
+                return L10n.string("Skills")
+            }
+        }
+
+        /// Crisp native SF Symbol shown once on the section header rather than
+        /// repeated on every command/skill row.
+        var symbolName: String {
+            switch self {
+            case .commands:
+                return "terminal"
+            case .prompts:
+                return "doc.text"
+            case .skills:
+                return "sparkles"
+            }
+        }
+    }
+
     var id: String
     var kind: Kind
+    var group: Group? = nil
     var title: String
+    var displayPrefix: String? = nil
+    var displayName: String
     var subtitle: String?
     var insertion: String
     var systemImage: String
     var filePath: String? = nil
 
     init(command: PiCommand) {
-        id = "command-\(command.name)"
+        let group = Group(command: command)
+        let invocation = command.invocation
+        id = "command-\(command.source.rawValue)-\(command.name)"
         kind = .command
-        title = command.invocation
-        subtitle = command.description.isEmpty ? command.sourceLabel : command.description
-        insertion = command.invocation + " "
-        systemImage = command.source == .skill ? "magic-wand-01" : "slash"
+        self.group = group
+        title = invocation
+        if invocation.hasPrefix("/skill:"), invocation.count > "/skill:".count {
+            displayPrefix = "/skill:"
+            displayName = String(invocation.dropFirst("/skill:".count))
+        } else if invocation.hasPrefix("/"), invocation.count > 1 {
+            displayPrefix = "/"
+            displayName = String(invocation.dropFirst())
+        } else {
+            displayPrefix = nil
+            displayName = invocation
+        }
+        subtitle = command.description.isEmpty ? nil : command.description
+        insertion = invocation + " "
+        systemImage = group.symbolName
         filePath = nil
     }
 
@@ -1002,62 +1123,179 @@ struct ComposerSuggestion: Identifiable, Equatable {
         let relative = ProjectFileTree.relativePath(of: node.path, from: root)
         id = "file-\(node.path)"
         kind = .file
+        group = nil
         title = relative
+        displayPrefix = nil
+        displayName = relative
         subtitle = node.byteSize > 0 ? ByteCountFormatter.string(fromByteCount: Int64(node.byteSize), countStyle: .file) : nil
         insertion = "@" + relative + " "
         systemImage = "note-01"
         filePath = node.path
     }
+
+    /// Filters and groups slash commands in canonical section order
+    /// (`Commands` → `Prompt Templates` → `Skills`), preserving relative order
+    /// when `query` is empty and prioritizing name matches ahead of
+    /// description-only matches within each group when filtering.
+    static func commandSuggestions(
+        from commands: [PiCommand],
+        query: String,
+        limit: Int = 200
+    ) -> [ComposerSuggestion] {
+        guard limit > 0 else { return [] }
+        let lowered = query.lowercased()
+
+        var buckets: [Group: [(rank: Int, order: Int, command: PiCommand)]] = [:]
+        for (order, command) in commands.enumerated() {
+            let rank: Int
+            if lowered.isEmpty {
+                rank = 0
+            } else {
+                let rawNameLower = command.name.lowercased()
+                let nameLower = rawNameLower.hasPrefix("/") ? String(rawNameLower.dropFirst()) : rawNameLower
+                let bareNameLower = nameLower.hasPrefix("skill:")
+                    ? String(nameLower.dropFirst("skill:".count))
+                    : nameLower
+                if nameLower.hasPrefix(lowered) || bareNameLower.hasPrefix(lowered) {
+                    rank = 0
+                } else if nameLower.contains(lowered) {
+                    rank = 1
+                } else if command.description.lowercased().contains(lowered) {
+                    rank = 2
+                } else {
+                    continue
+                }
+            }
+            let group = Group(command: command)
+            buckets[group, default: []].append((rank: rank, order: order, command: command))
+        }
+
+        var ordered: [ComposerSuggestion] = []
+        ordered.reserveCapacity(min(commands.count, limit))
+
+        for group in Group.allCases {
+            guard var entries = buckets[group], !entries.isEmpty else { continue }
+            if !lowered.isEmpty {
+                entries.sort { lhs, rhs in
+                    if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+                    return lhs.order < rhs.order
+                }
+            }
+            for entry in entries {
+                ordered.append(ComposerSuggestion(command: entry.command))
+                if ordered.count >= limit {
+                    return ordered
+                }
+            }
+        }
+
+        return ordered
+    }
+}
+
+struct ComposerSuggestionSection: Identifiable, Equatable {
+    struct Entry: Identifiable, Equatable {
+        var flatIndex: Int
+        var suggestion: ComposerSuggestion
+
+        var id: String { "\(flatIndex)-\(suggestion.id)" }
+    }
+
+    var sectionIndex: Int
+    var group: ComposerSuggestion.Group?
+    var entries: [Entry]
+
+    var id: String {
+        if let group {
+            return "\(sectionIndex)-group-\(group.rawValue)"
+        }
+        return "\(sectionIndex)-ungrouped"
+    }
+
+    /// Coalesces consecutive suggestions with the same `group` into sections
+    /// while preserving exact flat indices (`0..<suggestions.count`) for
+    /// keyboard navigation, hover tracking, and `ScrollViewReader`.
+    static func build(from suggestions: [ComposerSuggestion]) -> [ComposerSuggestionSection] {
+        var sections: [ComposerSuggestionSection] = []
+        for (index, suggestion) in suggestions.enumerated() {
+            let entry = Entry(flatIndex: index, suggestion: suggestion)
+            if var last = sections.last, last.group == suggestion.group {
+                last.entries.append(entry)
+                sections[sections.count - 1] = last
+            } else {
+                sections.append(
+                    ComposerSuggestionSection(
+                        sectionIndex: sections.count,
+                        group: suggestion.group,
+                        entries: [entry]
+                    )
+                )
+            }
+        }
+        return sections
+    }
 }
 
 struct ComposerSuggestionList: View {
-    var suggestions: [ComposerSuggestion]
+    var sections: [ComposerSuggestionSection]
     var selectedIndex: Int
+    var isLazy: Bool = false
     var drawsShadow: Bool = true
     var drawsBackground: Bool = true
     var onSelect: (ComposerSuggestion) -> Void
     var onHover: (Int) -> Void
 
+    init(
+        sections: [ComposerSuggestionSection],
+        selectedIndex: Int,
+        isLazy: Bool = false,
+        drawsShadow: Bool = true,
+        drawsBackground: Bool = true,
+        onSelect: @escaping (ComposerSuggestion) -> Void,
+        onHover: @escaping (Int) -> Void
+    ) {
+        self.sections = sections
+        self.selectedIndex = selectedIndex
+        self.isLazy = isLazy
+        self.drawsShadow = drawsShadow
+        self.drawsBackground = drawsBackground
+        self.onSelect = onSelect
+        self.onHover = onHover
+    }
+
+    init(
+        suggestions: [ComposerSuggestion],
+        selectedIndex: Int,
+        isLazy: Bool = false,
+        drawsShadow: Bool = true,
+        drawsBackground: Bool = true,
+        onSelect: @escaping (ComposerSuggestion) -> Void,
+        onHover: @escaping (Int) -> Void
+    ) {
+        self.init(
+            sections: ComposerSuggestionSection.build(from: suggestions),
+            selectedIndex: selectedIndex,
+            isLazy: isLazy,
+            drawsShadow: drawsShadow,
+            drawsBackground: drawsBackground,
+            onSelect: onSelect,
+            onHover: onHover
+        )
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, suggestion in
-                Button {
-                    onSelect(suggestion)
-                } label: {
-                    HStack(spacing: 8) {
-                        if let filePath = suggestion.filePath {
-                            FileTypeIcon(path: filePath, size: 15)
-                                .frame(width: 16)
-                        } else {
-                            HugeIcon(name: suggestion.systemImage)
-                                .imageScale(.small)
-                                .foregroundStyle(.secondary)
-                                .frame(width: 16)
-                        }
-                        Text(suggestion.title)
-                            .font(.callout.monospaced())
-                            .lineLimit(1)
-                        if let subtitle = suggestion.subtitle {
-                            Text(subtitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(index == selectedIndex ? Color.accentColor.opacity(0.14) : .clear)
-                    .contentShape(Rectangle())
+        Group {
+            if isLazy {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    sectionRows
                 }
-                .buttonStyle(.plain)
-                .id(index)
-                .onHover { hovering in
-                    if hovering { onHover(index) }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    sectionRows
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 5)
         .background {
             if drawsBackground {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -1071,6 +1309,116 @@ struct ComposerSuggestionList: View {
             }
         }
         .shadow(color: drawsShadow ? .black.opacity(0.12) : .clear, radius: drawsShadow ? 10 : 0, y: drawsShadow ? 3 : 0)
+    }
+
+    @ViewBuilder
+    private var sectionRows: some View {
+        ForEach(sections) { section in
+            if section.sectionIndex > 0 {
+                Divider()
+                    .opacity(0.55)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 5)
+                    .padding(.bottom, 2)
+            }
+
+            if let group = section.group {
+                sectionHeader(
+                    group: group,
+                    count: section.entries.count,
+                    isFirst: section.sectionIndex == 0
+                )
+            }
+
+            ForEach(section.entries) { entry in
+                ComposerSuggestionRow(
+                    entry: entry,
+                    isSelected: entry.flatIndex == selectedIndex,
+                    onSelect: onSelect,
+                    onHover: onHover
+                )
+            }
+        }
+    }
+
+    private func sectionHeader(group: ComposerSuggestion.Group, count: Int, isFirst: Bool) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: group.symbolName)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.tertiary)
+            Text(verbatim: group.title)
+                .textCase(.uppercase)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Text(verbatim: "\(count)")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, isFirst ? 3 : 5)
+        .padding(.bottom, 3)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct ComposerSuggestionRow: View {
+    var entry: ComposerSuggestionSection.Entry
+    var isSelected: Bool
+    var onSelect: (ComposerSuggestion) -> Void
+    var onHover: (Int) -> Void
+
+    var body: some View {
+        let index = entry.flatIndex
+        let suggestion = entry.suggestion
+        Button {
+            onSelect(suggestion)
+        } label: {
+            HStack(spacing: 8) {
+                if let filePath = suggestion.filePath {
+                    FileTypeIcon(path: filePath, size: 15)
+                        .frame(width: 16)
+                }
+                Text(formattedTitle(for: suggestion))
+                    .font(.callout.monospaced())
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
+                if let subtitle = suggestion.subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isSelected ? Color.accentColor.opacity(0.16) : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 5)
+        .id(index)
+        .onHover { hovering in
+            if hovering { onHover(index) }
+        }
+    }
+
+    private func formattedTitle(for suggestion: ComposerSuggestion) -> AttributedString {
+        var attributed = AttributedString(suggestion.title)
+        if let prefix = suggestion.displayPrefix,
+           !prefix.isEmpty,
+           prefix.count < suggestion.title.count {
+            let split = attributed.index(attributed.startIndex, offsetByCharacters: prefix.count)
+            attributed[attributed.startIndex..<split].foregroundColor = .secondary
+            attributed[split..<attributed.endIndex].foregroundColor = .primary
+        }
+        return attributed
     }
 }
 

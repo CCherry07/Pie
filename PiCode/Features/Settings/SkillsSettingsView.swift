@@ -38,6 +38,7 @@ final class SkillsSettingsModel {
     var needsSessionReload = false
     var statusMessage: String?
     var lastError: String?
+    @ObservationIgnored private var reloadGeneration: UInt64 = 0
 
     var filteredSkills: [PiSkillsService.SkillItem] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -60,6 +61,22 @@ final class SkillsSettingsModel {
             projectPath: projectPath,
             projectTrusted: trusted
         )
+        skills = discovery.skills
+        enableSkillCommands = discovery.enableSkillCommands
+        untrustedProjectSkillsCount = discovery.untrustedProjectSkillsCount
+    }
+
+    func reloadAsync(projectPath: String?) async {
+        reloadGeneration &+= 1
+        let expectedGen = reloadGeneration
+        let discovery = await Task.detached(priority: .userInitiated) {
+            let trusted = projectPath.map { ProjectTrustService().effectiveTrust(cwd: $0) } ?? false
+            return PiSkillsService.discover(
+                projectPath: projectPath,
+                projectTrusted: trusted
+            )
+        }.value
+        guard reloadGeneration == expectedGen else { return }
         skills = discovery.skills
         enableSkillCommands = discovery.enableSkillCommands
         untrustedProjectSkillsCount = discovery.untrustedProjectSkillsCount
@@ -169,10 +186,10 @@ struct SkillsSettingsView: View {
             statusArea
         }
         .task {
-            model.reload(projectPath: state.selectedProjectPath)
+            await model.reloadAsync(projectPath: state.selectedProjectPath)
         }
         .onChange(of: state.selectedProjectPath) { _, newPath in
-            model.reload(projectPath: newPath)
+            Task { await model.reloadAsync(projectPath: newPath) }
         }
         .sheet(isPresented: $isCreatingSkill) {
             CreateSkillSheet(projectPath: state.selectedProjectPath) { name, desc, body, manualOnly, scope in
@@ -286,7 +303,7 @@ struct SkillsSettingsView: View {
                         PiGlassMorphContainer(spacing: 8) {
                             HStack(spacing: 8) {
                                 Button("Refresh") {
-                                    model.reload(projectPath: state.selectedProjectPath)
+                                    Task { await model.reloadAsync(projectPath: state.selectedProjectPath) }
                                 }
                                 .buttonStyle(.settingsPill)
 

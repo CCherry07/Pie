@@ -47,26 +47,65 @@ enum AppLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
 }
 
 enum AppLocalization {
-    private static let languageStore = Mutex<AppLanguage>(.system)
+    private struct CacheState: Sendable {
+        var language: AppLanguage = .system
+        var cachedSystemLocale: Locale?
+        var observerInstalled: Bool = false
+    }
+
+    private static let stateStore = Mutex<CacheState>(CacheState())
+    private static let englishLocale = Locale(identifier: "en")
+    private static let chineseLocale = Locale(identifier: "zh-Hans")
 
     static let preferenceKey = "picode.language"
     private static let appleLanguagesKey = "AppleLanguages"
 
     static var currentLanguage: AppLanguage {
-        languageStore.withLock { $0 }
+        stateStore.withLock { $0.language }
     }
 
     static var effectiveLocale: Locale {
-        switch currentLanguage {
+        let snapshot = stateStore.withLock { state -> (AppLanguage, Locale?, Bool) in
+            let needsObserver = !state.observerInstalled && state.language == .system
+            if needsObserver {
+                state.observerInstalled = true
+            }
+            return (state.language, state.cachedSystemLocale, needsObserver)
+        }
+
+        if snapshot.2 {
+            NotificationCenter.default.addObserver(
+                forName: NSLocale.currentLocaleDidChangeNotification,
+                object: nil,
+                queue: nil
+            ) { _ in
+                invalidateSystemLocaleCache()
+            }
+        }
+
+        switch snapshot.0 {
         case .english:
-            return Locale(identifier: "en")
+            return englishLocale
         case .simplifiedChinese:
-            return Locale(identifier: "zh-Hans")
+            return chineseLocale
         case .system:
+            if let cached = snapshot.1 {
+                return cached
+            }
             let globalLanguages = UserDefaults.standard
                 .persistentDomain(forName: UserDefaults.globalDomain)?[appleLanguagesKey] as? [String]
-            return resolveSystemLocale(globalPreferredLanguages: globalLanguages)
+            let resolved = resolveSystemLocale(globalPreferredLanguages: globalLanguages)
+            stateStore.withLock { state in
+                if state.language == .system {
+                    state.cachedSystemLocale = resolved
+                }
+            }
+            return resolved
         }
+    }
+
+    static func invalidateSystemLocaleCache() {
+        stateStore.withLock { $0.cachedSystemLocale = nil }
     }
 
     static let supportedLocalizations = ["en", "zh-Hans"]
@@ -92,7 +131,12 @@ enum AppLocalization {
     }
 
     static func setLanguage(_ language: AppLanguage) {
-        languageStore.withLock { $0 = language }
+        stateStore.withLock { state in
+            state.language = language
+            if language == .system {
+                state.cachedSystemLocale = nil
+            }
+        }
     }
 
     static func apply(_ language: AppLanguage, to defaults: UserDefaults) {

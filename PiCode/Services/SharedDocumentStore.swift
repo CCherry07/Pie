@@ -9,6 +9,7 @@
 //
 
 import CryptoKit
+import Darwin
 import Foundation
 import Observation
 
@@ -29,19 +30,53 @@ enum DocumentStoreError: LocalizedError, Equatable {
     }
 }
 
+struct DocumentStatSignature: Equatable, Sendable {
+    var mtimeSec: Int
+    var mtimeNsec: Int
+    var size: Int64
+    var inode: UInt64
+}
+
 struct DocumentBuffer: Equatable, Sendable {
     let canonicalPath: String
-    var text: String
-    var savedSnapshot: String
+    var text: String {
+        didSet { isDirty = (text != savedSnapshot) }
+    }
+    var savedSnapshot: String {
+        didSet { isDirty = (text != savedSnapshot) }
+    }
     var diskMtime: Date?
+    var diskStat: DocumentStatSignature? = nil
     var diskContentHash: String?
     var hasExternalConflict: Bool
     var isReadOnly: Bool
     var readOnlyReason: String?
     var referrerKeys: Set<String>
+    private(set) var isDirty: Bool
 
-    var isDirty: Bool {
-        text != savedSnapshot
+    init(
+        canonicalPath: String,
+        text: String,
+        savedSnapshot: String,
+        diskMtime: Date?,
+        diskStat: DocumentStatSignature? = nil,
+        diskContentHash: String?,
+        hasExternalConflict: Bool,
+        isReadOnly: Bool,
+        readOnlyReason: String?,
+        referrerKeys: Set<String>
+    ) {
+        self.canonicalPath = canonicalPath
+        self.text = text
+        self.savedSnapshot = savedSnapshot
+        self.diskMtime = diskMtime
+        self.diskStat = diskStat
+        self.diskContentHash = diskContentHash
+        self.hasExternalConflict = hasExternalConflict
+        self.isReadOnly = isReadOnly
+        self.readOnlyReason = readOnlyReason
+        self.referrerKeys = referrerKeys
+        self.isDirty = (text != savedSnapshot)
     }
 }
 
@@ -77,6 +112,7 @@ final class SharedDocumentStore {
             text: snapshot.text,
             savedSnapshot: snapshot.text,
             diskMtime: snapshot.mtime,
+            diskStat: snapshot.stat,
             diskContentHash: snapshot.hash,
             hasExternalConflict: false,
             isReadOnly: snapshot.isReadOnly,
@@ -107,9 +143,10 @@ final class SharedDocumentStore {
         let data = Data(buffer.text.utf8)
         try data.write(to: url, options: .atomic)
 
-        let attributes = try? FileManager.default.attributesOfItem(atPath: canonical)
+        let statInfo = Self.statInfo(atPath: canonical)
         buffer.savedSnapshot = buffer.text
-        buffer.diskMtime = attributes?[.modificationDate] as? Date
+        buffer.diskMtime = statInfo?.mtime
+        buffer.diskStat = statInfo?.signature
         buffer.diskContentHash = Self.sha256Hex(of: data)
         buffer.hasExternalConflict = false
         buffer.readOnlyReason = nil
@@ -126,6 +163,7 @@ final class SharedDocumentStore {
         buffer.text = snapshot.text
         buffer.savedSnapshot = snapshot.text
         buffer.diskMtime = snapshot.mtime
+        buffer.diskStat = snapshot.stat
         buffer.diskContentHash = snapshot.hash
         buffer.isReadOnly = snapshot.isReadOnly
         buffer.readOnlyReason = snapshot.readOnlyReason
@@ -144,6 +182,7 @@ final class SharedDocumentStore {
             buffer.text = snapshot.text
             buffer.savedSnapshot = snapshot.text
             buffer.diskMtime = snapshot.mtime
+            buffer.diskStat = snapshot.stat
             buffer.diskContentHash = snapshot.hash
             buffer.isReadOnly = snapshot.isReadOnly
             buffer.readOnlyReason = snapshot.readOnlyReason
@@ -169,6 +208,7 @@ final class SharedDocumentStore {
         buffer.hasExternalConflict = false
         if let snapshot = try? loadSnapshot(canonicalPath: canonical) {
             buffer.diskMtime = snapshot.mtime
+            buffer.diskStat = snapshot.stat
             buffer.diskContentHash = snapshot.hash
             if !snapshot.isReadOnly {
                 buffer.savedSnapshot = snapshot.text
@@ -186,9 +226,32 @@ final class SharedDocumentStore {
         let canonical = CanonicalPath.of(path)
         guard var buffer = buffers[canonical] else { return }
 
+        // Fast-path POSIX `stat()` check with nanosecond mtime + size + inode.
+        // Avoids reading up to 4 MB and computing SHA-256 on `@MainActor` when
+        // the file on disk has not changed (e.g. on every Cmd-Tab activation).
+        if let currentStat = Self.statInfo(atPath: canonical),
+           let recordedStat = buffer.diskStat,
+           currentStat.signature == recordedStat,
+           !buffer.hasExternalConflict {
+            // Still detect permission-only changes (`chmod`) on editable files.
+            let isPermissionReadOnly = buffer.readOnlyReason == "File is read-only on disk."
+            if !buffer.isReadOnly || isPermissionReadOnly {
+                let isWritable = FileManager.default.isWritableFile(atPath: canonical)
+                let nextReadOnly = !isWritable
+                let nextReason: String? = isWritable ? nil : "File is read-only on disk."
+                if buffer.isReadOnly != nextReadOnly || buffer.readOnlyReason != nextReason {
+                    buffer.isReadOnly = nextReadOnly
+                    buffer.readOnlyReason = nextReason
+                    buffers[canonical] = buffer
+                }
+            }
+            return
+        }
+
         guard let snapshot = try? loadSnapshot(canonicalPath: canonical) else {
             buffer.hasExternalConflict = true
             buffer.readOnlyReason = Self.removedReadOnlyReason
+            buffer.diskStat = nil
             if !buffer.isDirty {
                 buffer.isReadOnly = true
             }
@@ -196,10 +259,109 @@ final class SharedDocumentStore {
             return
         }
 
+        applySnapshot(snapshot, to: &buffer, canonicalPath: canonical)
+    }
+
+    /// Runs `stat()` + disk read + SHA-256 checks for `paths` off `@MainActor`
+    /// and applies only actual state changes back on `@MainActor`.
+    func checkExternalChangesAsync(paths: [String]) async {
+        guard !paths.isEmpty else { return }
+        struct ProbeInput: Sendable {
+            let canonicalPath: String
+            let recordedStat: DocumentStatSignature?
+            let hasExternalConflict: Bool
+            let isReadOnly: Bool
+            let readOnlyReason: String?
+            let diskContentHash: String?
+        }
+        enum ProbeOutcome: Sendable {
+            case unchanged
+            case permissionsChanged(isReadOnly: Bool, readOnlyReason: String?)
+            case removed
+            case snapshot(DiskSnapshot)
+        }
+
+        let inputs: [ProbeInput] = paths.compactMap { rawPath in
+            let canonical = CanonicalPath.of(rawPath)
+            guard let buffer = buffers[canonical] else { return nil }
+            return ProbeInput(
+                canonicalPath: canonical,
+                recordedStat: buffer.diskStat,
+                hasExternalConflict: buffer.hasExternalConflict,
+                isReadOnly: buffer.isReadOnly,
+                readOnlyReason: buffer.readOnlyReason,
+                diskContentHash: buffer.diskContentHash
+            )
+        }
+        guard !inputs.isEmpty else { return }
+
+        let limitBytes = maxEditableBytes
+        let results = await Task.detached(priority: .utility) { () -> [(String, ProbeOutcome)] in
+            var outcomes: [(String, ProbeOutcome)] = []
+            outcomes.reserveCapacity(inputs.count)
+            for input in inputs {
+                if Task.isCancelled { break }
+                if let currentStat = Self.statInfo(atPath: input.canonicalPath),
+                   let recordedStat = input.recordedStat,
+                   currentStat.signature == recordedStat,
+                   !input.hasExternalConflict {
+                    let isPermissionReadOnly = input.readOnlyReason == "File is read-only on disk."
+                    if !input.isReadOnly || isPermissionReadOnly {
+                        let isWritable = FileManager.default.isWritableFile(atPath: input.canonicalPath)
+                        let nextReadOnly = !isWritable
+                        let nextReason: String? = isWritable ? nil : "File is read-only on disk."
+                        if input.isReadOnly != nextReadOnly || input.readOnlyReason != nextReason {
+                            outcomes.append((input.canonicalPath, .permissionsChanged(isReadOnly: nextReadOnly, readOnlyReason: nextReason)))
+                            continue
+                        }
+                    }
+                    outcomes.append((input.canonicalPath, .unchanged))
+                    continue
+                }
+                if let snapshot = try? Self.loadSnapshot(canonicalPath: input.canonicalPath, maxEditableBytes: limitBytes) {
+                    outcomes.append((input.canonicalPath, .snapshot(snapshot)))
+                } else {
+                    outcomes.append((input.canonicalPath, .removed))
+                }
+            }
+            return outcomes
+        }.value
+
+        guard !Task.isCancelled else { return }
+        for (canonical, outcome) in results {
+            guard var buffer = buffers[canonical] else { continue }
+            switch outcome {
+            case .unchanged:
+                continue
+            case .permissionsChanged(let nextReadOnly, let nextReason):
+                if buffer.isReadOnly != nextReadOnly || buffer.readOnlyReason != nextReason {
+                    buffer.isReadOnly = nextReadOnly
+                    buffer.readOnlyReason = nextReason
+                    buffers[canonical] = buffer
+                }
+            case .removed:
+                buffer.hasExternalConflict = true
+                buffer.readOnlyReason = Self.removedReadOnlyReason
+                buffer.diskStat = nil
+                if !buffer.isDirty {
+                    buffer.isReadOnly = true
+                }
+                buffers[canonical] = buffer
+            case .snapshot(let snapshot):
+                applySnapshot(snapshot, to: &buffer, canonicalPath: canonical)
+            }
+        }
+    }
+
+    private func applySnapshot(_ snapshot: DiskSnapshot, to buffer: inout DocumentBuffer, canonicalPath: String) {
         guard snapshot.hash != buffer.diskContentHash else {
             var didChange = false
             if buffer.diskMtime != snapshot.mtime {
                 buffer.diskMtime = snapshot.mtime
+                didChange = true
+            }
+            if buffer.diskStat != snapshot.stat {
+                buffer.diskStat = snapshot.stat
                 didChange = true
             }
             if !buffer.isDirty, buffer.hasExternalConflict {
@@ -215,13 +377,14 @@ final class SharedDocumentStore {
                 didChange = true
             }
             if didChange {
-                buffers[canonical] = buffer
+                buffers[canonicalPath] = buffer
             }
             return
         }
 
         if buffer.isDirty {
             buffer.hasExternalConflict = true
+            buffer.diskStat = snapshot.stat
             if buffer.readOnlyReason == Self.removedReadOnlyReason {
                 buffer.readOnlyReason = nil
             }
@@ -229,12 +392,13 @@ final class SharedDocumentStore {
             buffer.text = snapshot.text
             buffer.savedSnapshot = snapshot.text
             buffer.diskMtime = snapshot.mtime
+            buffer.diskStat = snapshot.stat
             buffer.diskContentHash = snapshot.hash
             buffer.isReadOnly = snapshot.isReadOnly
             buffer.readOnlyReason = snapshot.readOnlyReason
             buffer.hasExternalConflict = false
         }
-        buffers[canonical] = buffer
+        buffers[canonicalPath] = buffer
     }
 
     func release(path: String, referrerKey: String) {
@@ -260,32 +424,67 @@ final class SharedDocumentStore {
             .sorted { $0.canonicalPath < $1.canonicalPath }
     }
 
+    /// Evicts clean (non-dirty) buffers whose referrers are no longer among `activeReferrerKeys`
+    /// when total open buffers exceed `limit`. Dirty buffers are NEVER evicted.
+    func pruneCleanBuffers(keepingReferrers activeReferrerKeys: Set<String>, limit: Int = 16) {
+        guard buffers.count > limit else { return }
+        let candidates = buffers.values.filter { buffer in
+            !buffer.isDirty && buffer.referrerKeys.isDisjoint(with: activeReferrerKeys)
+        }
+        var currentCount = buffers.count
+        for buffer in candidates {
+            if currentCount <= limit { break }
+            buffers.removeValue(forKey: buffer.canonicalPath)
+            currentCount -= 1
+        }
+    }
+
     // MARK: - Disk snapshots
 
-    private struct DiskSnapshot {
+    private struct DiskSnapshot: Sendable {
         let text: String
         let mtime: Date?
+        let stat: DocumentStatSignature?
         let hash: String
         let isReadOnly: Bool
         let readOnlyReason: String?
     }
 
+    nonisolated static func statInfo(atPath path: String) -> (mtime: Date, size: Int, signature: DocumentStatSignature)? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        let sec = Int(st.st_mtimespec.tv_sec)
+        let nsec = Int(st.st_mtimespec.tv_nsec)
+        let mtime = Date(timeIntervalSince1970: Double(sec) + Double(nsec) / 1_000_000_000.0)
+        let sig = DocumentStatSignature(
+            mtimeSec: sec,
+            mtimeNsec: nsec,
+            size: st.st_size,
+            inode: UInt64(st.st_ino)
+        )
+        return (mtime, Int(st.st_size), sig)
+    }
+
     private func loadSnapshot(canonicalPath: String) throws -> DiskSnapshot {
+        try Self.loadSnapshot(canonicalPath: canonicalPath, maxEditableBytes: maxEditableBytes)
+    }
+
+    private nonisolated static func loadSnapshot(canonicalPath: String, maxEditableBytes: Int) throws -> DiskSnapshot {
         let url = URL(fileURLWithPath: canonicalPath)
-        let attributes: [FileAttributeKey: Any]
-        do {
-            attributes = try FileManager.default.attributesOfItem(atPath: canonicalPath)
-        } catch {
-            throw DocumentStoreError.unreadable(path: canonicalPath, reason: error.localizedDescription)
+        guard let statResult = Self.statInfo(atPath: canonicalPath) else {
+            let reason = String(cString: strerror(errno))
+            throw DocumentStoreError.unreadable(path: canonicalPath, reason: reason)
         }
 
-        let mtime = attributes[.modificationDate] as? Date
-        let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+        let mtime = statResult.mtime
+        let size = statResult.size
+        let signature = statResult.signature
         if size > maxEditableBytes {
             return DiskSnapshot(
                 text: "",
                 mtime: mtime,
-                hash: "oversized:\(size):\(mtime?.timeIntervalSince1970 ?? 0)",
+                stat: signature,
+                hash: "oversized:\(size):\(mtime.timeIntervalSince1970)",
                 isReadOnly: true,
                 readOnlyReason: "File is too large to edit in the inspector."
             )
@@ -299,10 +498,11 @@ final class SharedDocumentStore {
         }
 
         let hash = Self.sha256Hex(of: data)
-        if data.contains(0) {
+        if data.prefix(8192).contains(0) {
             return DiskSnapshot(
                 text: "",
                 mtime: mtime,
+                stat: signature,
                 hash: hash,
                 isReadOnly: true,
                 readOnlyReason: "Binary files cannot be edited."
@@ -312,6 +512,7 @@ final class SharedDocumentStore {
             return DiskSnapshot(
                 text: "",
                 mtime: mtime,
+                stat: signature,
                 hash: hash,
                 isReadOnly: true,
                 readOnlyReason: "Non-UTF-8 files cannot be edited."
@@ -322,13 +523,14 @@ final class SharedDocumentStore {
         return DiskSnapshot(
             text: text,
             mtime: mtime,
+            stat: signature,
             hash: hash,
             isReadOnly: !isWritable,
             readOnlyReason: isWritable ? nil : "File is read-only on disk."
         )
     }
 
-    private static func sha256Hex(of data: Data) -> String {
+    private nonisolated static func sha256Hex(of data: Data) -> String {
         let digest = SHA256.hash(data: data)
         return digest.map { String(format: "%02x", $0) }.joined()
     }

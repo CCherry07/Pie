@@ -13,6 +13,7 @@
 #if DEBUG
 import AppKit
 import QuartzCore
+import WebKit
 
 @MainActor
 final class DebugScrollBench {
@@ -53,9 +54,18 @@ final class DebugScrollBench {
 
     private func start() {
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 400 }),
-              let root = window.contentView,
-              let scrollView = Self.transcriptScrollView(in: root) else {
-            finish(note: "no transcript scroll view found")
+              let root = window.contentView else {
+            finish(note: "no visible window found")
+            return
+        }
+        // Prefer the live `WKWebView` transcript canvas (post-WebView migration);
+        // fall back to legacy `NSScrollView` discovery if no transcript WebView is present.
+        if let webView = Self.transcriptWebView(in: root) {
+            runWebViewBench(webView: webView)
+            return
+        }
+        guard let scrollView = Self.transcriptScrollView(in: root) else {
+            finish(note: "no transcript scroll view or web view found")
             return
         }
         self.scrollView = scrollView
@@ -129,6 +139,87 @@ final class DebugScrollBench {
         }
         try? lines.joined(separator: "\n").appending("\n").write(toFile: output, atomically: true, encoding: .utf8)
         Self.current = nil
+    }
+
+    private func runWebViewBench(webView: WKWebView) {
+        let js = """
+        return await new Promise((resolve) => {
+          const step = \(Double(step));
+          let passesLeft = \(passesLeft);
+          const doc = document.documentElement;
+          const rowsHost = document.getElementById('rows');
+          const domNodes = rowsHost ? rowsHost.getElementsByTagName('*').length : document.getElementsByTagName('*').length;
+          const rowCount = rowsHost ? rowsHost.children.length : 0;
+          const maxY = () => Math.max(0, doc.scrollHeight - window.innerHeight);
+          const log = [
+            `webview document height at start: ${Math.round(doc.scrollHeight)}pt, viewport ${Math.round(window.innerHeight)}pt, step ${Math.round(step)}pt, rows ${rowCount}, domNodes ${domNodes}`
+          ];
+          if (maxY() <= 0) {
+            resolve({ log, samples: [], note: 'webview document not scrollable' });
+            return;
+          }
+          let dir = -1;
+          window.scrollTo(0, maxY());
+          const samples = [];
+          let lastTs = performance.now();
+          function frame(now) {
+            const dt = now - lastTs;
+            lastTs = now;
+            samples.push(dt);
+            const curMax = maxY();
+            let y = Math.min(Math.max(0, window.scrollY + step * dir), curMax);
+            window.scrollTo(0, y);
+            const atTop = y <= 0.5;
+            const atBottom = y >= curMax - 0.5;
+            if ((dir < 0 && atTop) || (dir > 0 && atBottom)) {
+              passesLeft -= 1;
+              log.push(`pass ${dir < 0 ? 'up' : 'down'} done, document height ${Math.round(doc.scrollHeight)}pt`);
+              dir *= -1;
+              if (passesLeft <= 0) {
+                resolve({ log, samples, note: null });
+                return;
+              }
+            }
+            requestAnimationFrame(frame);
+          }
+          requestAnimationFrame(frame);
+        });
+        """
+        webView.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { [weak self] result in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                switch result {
+                case .success(let raw):
+                    if let dict = raw as? [String: Any] {
+                        if let jsLog = dict["log"] as? [String] {
+                            self.log.append(contentsOf: jsLog)
+                        }
+                        if let jsSamples = dict["samples"] as? [Double] {
+                            self.samples = jsSamples
+                        }
+                        let footprintMB = Double(PiPerfSignpost.currentFootprintBytes()) / (1024 * 1024)
+                        self.log.append(String(format: "host footprint: %.1fMB", footprintMB))
+                        self.finish(note: dict["note"] as? String)
+                    } else {
+                        self.finish(note: "unexpected webview bench payload")
+                    }
+                case .failure(let error):
+                    self.finish(note: "webview bench error: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private static func transcriptWebView(in root: NSView) -> WKWebView? {
+        var found: [WKWebView] = []
+        func walk(_ view: NSView) {
+            if let wv = view as? TranscriptWKWebView {
+                found.append(wv)
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(root)
+        return found.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
     }
 
     /// The transcript is the tallest scrolling document in the window whose

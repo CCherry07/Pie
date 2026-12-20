@@ -393,7 +393,10 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(state.activeInspectorWorkspace.activeTab, tab2)
         XCTAssertEqual(state.sidecarTitle(for: id2), "AppState.swift:88")
         XCTAssertEqual(initialSidecar.composerPrefill, "Thread 1 original draft", "Thread 1 draft must remain untouched")
-        XCTAssertTrue(sidecar2.composerPrefill?.contains("Explain thread creation") == true)
+        XCTAssertEqual(sidecar2.composerContexts.count, 1)
+        XCTAssertEqual(sidecar2.composerContexts.first?.kind, .quote)
+        XCTAssertTrue(sidecar2.composerContexts.first?.content.contains("func startNewSidecarThread()") == true)
+        XCTAssertEqual(sidecar2.composerPrefill, "Explain thread creation")
 
         // Trigger 2: tool output selection -> adds a 3rd parallel Sidecar tab
         let toolSnap = TextSelectionSnapshot(
@@ -534,9 +537,11 @@ final class Stage4Tests: XCTestCase {
         XCTAssertFalse(readySnap.canStop)
         XCTAssertTrue(readySnap.canSendConclusionToMain)
 
-        // Sending conclusion directly from capsule inserts into Main composer and clears Sidecar unread state
+        // Sending conclusion directly from capsule attaches context chip to Main composer and clears Sidecar unread state
         state.sendSidecarConclusionToMain()
-        XCTAssertTrue(main.composerPrefill?.contains("Root Cause") == true)
+        XCTAssertEqual(main.composerContexts.count, 1)
+        XCTAssertEqual(main.composerContexts.first?.kind, .sidecarConclusion)
+        XCTAssertTrue(main.composerContexts.first?.content.contains("Root Cause") == true)
         XCTAssertEqual(state.activeSidecarPillSnapshot.status, .idle, "Sending conclusion from capsule clears unread badge")
     }
 
@@ -760,15 +765,20 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sidecar(id: routedID))
         XCTAssertNotEqual(ObjectIdentifier(routedSidecar), ObjectIdentifier(initialSidecar))
         XCTAssertNil(initialSidecar.composerPrefill, "Existing Sidecar thread must not be overwritten")
+        XCTAssertTrue(initialSidecar.composerContexts.isEmpty, "Existing Sidecar thread must not receive routed annotations")
         XCTAssertTrue(main.reviewAnnotations.isEmpty, "Consuming pool clears pending annotations")
-        XCTAssertNotNil(routedSidecar.composerPrefill)
-        XCTAssertTrue(routedSidecar.composerPrefill?.contains("PiCode/App/AppState.swift") == true)
-        XCTAssertTrue(routedSidecar.composerPrefill?.contains("Explain root cause") == true)
+        XCTAssertEqual(routedSidecar.composerContexts.count, 1)
+        XCTAssertEqual(routedSidecar.composerContexts.first?.kind, .annotations)
+        XCTAssertEqual(routedSidecar.composerContexts.first?.itemCount, 2)
+        XCTAssertTrue(routedSidecar.composerContexts.first?.content.contains("PiCode/App/AppState.swift") == true)
+        XCTAssertTrue(routedSidecar.composerContexts.first?.content.contains("Explain root cause") == true)
+        XCTAssertNil(routedSidecar.composerPrefill, "Routing annotations keeps composer editor text clean")
         XCTAssertNil(main.composerPrefill, "Routing to Sidecar must not touch Main composer")
+        XCTAssertTrue(main.composerContexts.isEmpty, "Routing to Sidecar must not add context chips to Main composer")
 
         main.undoLastConsumedAnnotations()
         XCTAssertEqual(main.reviewAnnotations.count, 2, "Undo must restore consumed annotations to pool")
-        XCTAssertNil(routedSidecar.composerPrefill, "Undo must revert Sidecar composer prefill")
+        XCTAssertTrue(routedSidecar.composerContexts.isEmpty, "Undo must remove routed context chip from Sidecar composer")
     }
 
     func testSendSelectionQuotesDirectlyToSidecarOrMain() async {
@@ -792,12 +802,19 @@ final class Stage4Tests: XCTestCase {
         XCTAssertNotEqual(state.activeInspectorWorkspace.activeTab, .sidecar(id: newID), "Capsule presentation must not hijack the active right Inspector tab")
         XCTAssertNotEqual(ObjectIdentifier(newSidecar), ObjectIdentifier(initialSidecar))
         XCTAssertNil(initialSidecar.composerPrefill, "Previous Sidecar thread must remain untouched")
-        XCTAssertTrue(newSidecar.composerPrefill?.contains("bash") == true)
-        XCTAssertTrue(newSidecar.composerPrefill?.contains("Why did this happen?") == true)
+        XCTAssertTrue(initialSidecar.composerContexts.isEmpty, "Previous Sidecar thread must remain untouched")
+        XCTAssertEqual(newSidecar.composerContexts.count, 1)
+        XCTAssertEqual(newSidecar.composerContexts.first?.kind, .quote)
+        XCTAssertEqual(newSidecar.composerContexts.first?.sourceLabel, "bash")
+        XCTAssertTrue(newSidecar.composerContexts.first?.content.contains("xcodebuild: error: scheme not found") == true)
+        XCTAssertEqual(newSidecar.composerPrefill, "Why did this happen?")
         XCTAssertNil(main.composerPrefill)
+        XCTAssertTrue(main.composerContexts.isEmpty)
 
         await state.sendSelection(snapshot, note: "Fix in build script", to: .main)
-        XCTAssertTrue(main.composerPrefill?.contains("Fix in build script") == true)
+        XCTAssertEqual(main.composerContexts.count, 1)
+        XCTAssertEqual(main.composerContexts.first?.sourceLabel, "bash")
+        XCTAssertEqual(main.composerPrefill, "Fix in build script")
     }
 
     func testSidecarDefaultPresentationPresetsDifferentiateMainChatAndRightTabs() async {
@@ -1017,8 +1034,9 @@ final class Stage4Tests: XCTestCase {
         )
 
         state.sendSidecarConclusionToMain()
-        XCTAssertNotNil(main.composerPrefill)
-        XCTAssertTrue(main.composerPrefill?.contains("SidecarWindowScene.id") == true)
+        XCTAssertEqual(main.composerContexts.count, 1)
+        XCTAssertEqual(main.composerContexts.first?.kind, .sidecarConclusion)
+        XCTAssertTrue(main.composerContexts.first?.content.contains("SidecarWindowScene.id") == true)
     }
 
     // MARK: - Selection Action Panel Geometry & Accessibility
@@ -1268,10 +1286,12 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(subController.items[1].kind, .assistant)
         XCTAssertTrue(subController.items[1].text.contains("Focus lost after saving edit"))
 
-        // Send findings to Main composer inserts formatted block
+        // Send findings to Main composer attaches carried context chip
         state.sendSubagentReportToMain(from: agentID)
-        XCTAssertTrue(main.composerPrefill?.contains("reviewer") == true)
-        XCTAssertTrue(main.composerPrefill?.contains("Focus lost after saving edit") == true)
+        XCTAssertEqual(main.composerContexts.count, 1)
+        XCTAssertEqual(main.composerContexts.first?.kind, .subagentReport)
+        XCTAssertEqual(main.composerContexts.first?.sourceLabel, "reviewer")
+        XCTAssertTrue(main.composerContexts.first?.content.contains("Focus lost after saving edit") == true)
 
         // Closing the dynamic subagent tab cleans up the read-only controller
         state.closeInspectorTab(.subagent(id: agentID))
@@ -1471,5 +1491,104 @@ final class Stage4Tests: XCTestCase {
             thinkingIndicatorStartedAt: nil
         )
         XCTAssertTrue(multiRows.contains(where: { $0.kind == "activityGroup" && ($0.activityGroup?.steps.count ?? 0) >= 2 }))
+    }
+
+    func testSidecarPresentationTransitionsTrackDirectionAcrossAllModesAndTabOverlays() async {
+        let router = AppSceneRouter(windowsProvider: { [] })
+        router.registerOpenWindowHandler { _ in }
+        let (state, _, _, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar(sceneRouter: router)
+        defer { cleanup() }
+
+        // Initial state
+        XCTAssertEqual(state.sidecarPresentationTransition, .initial)
+        XCTAssertEqual(state.sidecarOverlayTransition(for: .mainPane), .initial)
+
+        // 1. hidden -> inspectorTab
+        state.openSidecar()
+        XCTAssertEqual(state.sidecarPresentationTransition.from, .hidden)
+        XCTAssertEqual(state.sidecarPresentationTransition.to, .inspectorTab)
+        XCTAssertEqual(state.sidecarPresentationTransition.motionKind, .inspectorEdge)
+        let rev1 = state.sidecarPresentationTransition.revision
+        XCTAssertGreaterThan(rev1, 0)
+
+        // 2. inspectorTab -> dockedFloating
+        state.dockSidecar()
+        XCTAssertEqual(state.sidecarPresentationTransition.from, .inspectorTab)
+        XCTAssertEqual(state.sidecarPresentationTransition.to, .dockedFloating)
+        XCTAssertEqual(state.sidecarPresentationTransition.motionKind, .inspectorEdge)
+        XCTAssertGreaterThan(state.sidecarPresentationTransition.revision, rev1)
+
+        // 3. dockedFloating <-> minimizedPill (Liquid Glass overlay morph)
+        state.minimizeSidecar()
+        XCTAssertEqual(state.sidecarPresentationTransition.from, .dockedFloating)
+        XCTAssertEqual(state.sidecarPresentationTransition.to, .minimizedPill)
+        XCTAssertEqual(state.sidecarPresentationTransition.motionKind, .overlayMorph)
+
+        state.expandSidecarOverlay(in: .mainPane)
+        XCTAssertEqual(state.sidecarPresentationTransition.from, .minimizedPill)
+        XCTAssertEqual(state.sidecarPresentationTransition.to, .dockedFloating)
+        XCTAssertEqual(state.sidecarPresentationTransition.motionKind, .overlayMorph)
+
+        // 4. dockedFloating -> poppedOutWindow -> inspectorTab
+        state.popOutSidecar()
+        XCTAssertEqual(state.sidecarPresentationTransition.from, .dockedFloating)
+        XCTAssertEqual(state.sidecarPresentationTransition.to, .poppedOutWindow)
+        XCTAssertEqual(state.sidecarPresentationTransition.motionKind, .standaloneWindow)
+
+        state.dockSidecarInInspector()
+        XCTAssertEqual(state.sidecarPresentationTransition.from, .poppedOutWindow)
+        XCTAssertEqual(state.sidecarPresentationTransition.to, .inspectorTab)
+        XCTAssertEqual(state.sidecarPresentationTransition.motionKind, .standaloneWindow)
+
+        // 5. inspectorTab -> minimizedPill -> hidden
+        state.minimizeSidecar()
+        XCTAssertEqual(state.sidecarPresentationTransition.from, .inspectorTab)
+        XCTAssertEqual(state.sidecarPresentationTransition.to, .minimizedPill)
+        XCTAssertEqual(state.sidecarPresentationTransition.motionKind, .inspectorEdge)
+
+        state.closeSidecar()
+        XCTAssertEqual(state.sidecarPresentationTransition.from, .minimizedPill)
+        XCTAssertEqual(state.sidecarPresentationTransition.to, .hidden)
+        XCTAssertEqual(state.sidecarPresentationTransition.motionKind, .appearDismiss)
+
+        // 6. Per-Inspector-tab overlay transitions and handoff into fixed right tab
+        let diffTab = InspectorTab.diff(path: "Sources/Demo.swift", source: .workingTree)
+        state.openInspectorTab(diffTab)
+        let host = SidecarOverlayHost.inspectorTab(tabID: diffTab.id)
+        let anchoredController = await state.startNewSidecarThread(
+            title: "Diff Sidecar",
+            origin: .inspectorTab,
+            anchorTabID: diffTab.id,
+            preferredPresentation: .dockedFloating
+        )
+        let anchoredID = try? XCTUnwrap(anchoredController?.sidecarThreadID)
+        XCTAssertNotNil(anchoredID)
+
+        let tabEnter = state.sidecarOverlayTransition(for: host)
+        XCTAssertEqual(tabEnter.from, .hidden)
+        XCTAssertEqual(tabEnter.to, .dockedFloating)
+        XCTAssertEqual(tabEnter.motionKind, .appearDismiss)
+
+        state.minimizeSidecar(in: host)
+        let tabCollapse = state.sidecarOverlayTransition(for: host)
+        XCTAssertEqual(tabCollapse.from, .dockedFloating)
+        XCTAssertEqual(tabCollapse.to, .minimizedPill)
+        XCTAssertEqual(tabCollapse.motionKind, .overlayMorph)
+
+        state.expandSidecarOverlay(in: host)
+        let tabExpand = state.sidecarOverlayTransition(for: host)
+        XCTAssertEqual(tabExpand.from, .minimizedPill)
+        XCTAssertEqual(tabExpand.to, .dockedFloating)
+        XCTAssertEqual(tabExpand.motionKind, .overlayMorph)
+
+        // Docking the in-tab floating Sidecar into a fixed right tab records both the
+        // tab overlay exit and the effective floating -> inspectorTab arrival.
+        state.dockSidecarInInspector(threadID: anchoredID)
+        let tabExit = state.sidecarOverlayTransition(for: host)
+        XCTAssertEqual(tabExit.from, .dockedFloating)
+        XCTAssertEqual(tabExit.to, .hidden)
+        XCTAssertEqual(state.sidecarPresentationTransition.from, .dockedFloating)
+        XCTAssertEqual(state.sidecarPresentationTransition.to, .inspectorTab)
+        XCTAssertEqual(state.sidecarPresentationTransition.motionKind, .inspectorEdge)
     }
 }

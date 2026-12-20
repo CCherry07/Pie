@@ -28,20 +28,25 @@ enum JSONScanner {
     // MARK: - Reading
 
     static func parse(_ data: Data) throws -> JSONValue {
-        var reader = Reader(bytes: [UInt8](data))
-        return try reader.parseDocument()
+        try data.withUnsafeBytes { raw in
+            var reader = Reader(bytes: raw.bindMemory(to: UInt8.self))
+            return try reader.parseDocument()
+        }
     }
 
     static func parse(_ string: String) throws -> JSONValue {
-        var reader = Reader(bytes: Array(string.utf8))
-        return try reader.parseDocument()
+        var copy = string
+        return try copy.withUTF8 { buffer in
+            var reader = Reader(bytes: buffer)
+            return try reader.parseDocument()
+        }
     }
 
     struct Reader {
-        private let bytes: [UInt8]
+        private let bytes: UnsafeBufferPointer<UInt8>
         private var index = 0
 
-        init(bytes: [UInt8]) {
+        init(bytes: UnsafeBufferPointer<UInt8>) {
             self.bytes = bytes
         }
 
@@ -56,20 +61,22 @@ enum JSONScanner {
 
         mutating func parseDocument() throws -> JSONValue {
             var stack: [Frame] = []
+            stack.reserveCapacity(16)
             var result: JSONValue?
             // Tracked so a missing comma between two values is rejected.
             var needsSeparator = false
 
             while result == nil {
                 skipWhitespace()
-                if needsSeparator, let frame = stack.last {
+                if needsSeparator, !stack.isEmpty {
+                    let isObject = stack[stack.count - 1].isObject
                     let byte = peek()
                     if byte == Self.comma {
                         index += 1
                         skipWhitespace()
                         needsSeparator = false
-                    } else if (frame.isObject && byte == Self.closeBrace)
-                        || (!frame.isObject && byte == Self.closeBracket) {
+                    } else if (isObject && byte == Self.closeBrace)
+                        || (!isObject && byte == Self.closeBracket) {
                         // Let the closer branch below run.
                         needsSeparator = false
                     } else {
@@ -109,9 +116,9 @@ enum JSONScanner {
                         attach(container, to: &stack)
                     }
                 default:
-                    if var frame = stack.last, frame.isObject, frame.pendingKey == nil {
-                        frame.pendingKey = try parseString()
-                        stack[stack.count - 1] = frame
+                    if !stack.isEmpty, stack[stack.count - 1].isObject, stack[stack.count - 1].pendingKey == nil {
+                        let key = try parseString()
+                        stack[stack.count - 1].pendingKey = key
                         skipWhitespace()
                         guard peek() == Self.colon else { throw error("Expected ':' after a key") }
                         index += 1
@@ -133,21 +140,21 @@ enum JSONScanner {
         }
 
         private func attach(_ value: JSONValue, to stack: inout [Frame]) {
-            var frame = stack[stack.count - 1]
-            if frame.isObject {
+            // Mutate in-place on `stack` to keep unique CoW ownership of `keys` and `values`.
+            let lastIndex = stack.count - 1
+            if stack[lastIndex].isObject {
                 // Duplicate keys: last one wins, matching `JSONDecoder`.
-                frame.keys.append(frame.pendingKey ?? "")
-                frame.pendingKey = nil
+                stack[lastIndex].keys.append(stack[lastIndex].pendingKey ?? "")
+                stack[lastIndex].pendingKey = nil
             }
-            frame.values.append(value)
-            stack[stack.count - 1] = frame
+            stack[lastIndex].values.append(value)
         }
 
         private static func makeObject(keys: [String], values: [JSONValue]) -> [String: JSONValue] {
             var dictionary: [String: JSONValue] = [:]
             dictionary.reserveCapacity(keys.count)
-            for (key, value) in zip(keys, values) {
-                dictionary[key] = value
+            for idx in 0..<keys.count {
+                dictionary[keys[idx]] = values[idx]
             }
             return dictionary
         }
@@ -167,31 +174,81 @@ enum JSONScanner {
         }
 
         private mutating func parseLiteral() throws -> JSONValue {
-            if match("true") { return .bool(true) }
-            if match("false") { return .bool(false) }
-            if match("null") { return .null }
+            guard let first = peek() else { throw error("Unrecognized value") }
+            switch first {
+            case 0x74: // 't' -> true
+                if index + 4 <= bytes.count,
+                   bytes[index + 1] == 0x72,
+                   bytes[index + 2] == 0x75,
+                   bytes[index + 3] == 0x65 {
+                    index += 4
+                    return .bool(true)
+                }
+            case 0x66: // 'f' -> false
+                if index + 5 <= bytes.count,
+                   bytes[index + 1] == 0x61,
+                   bytes[index + 2] == 0x6C,
+                   bytes[index + 3] == 0x73,
+                   bytes[index + 4] == 0x65 {
+                    index += 5
+                    return .bool(false)
+                }
+            case 0x6E: // 'n' -> null
+                if index + 4 <= bytes.count,
+                   bytes[index + 1] == 0x75,
+                   bytes[index + 2] == 0x6C,
+                   bytes[index + 3] == 0x6C {
+                    index += 4
+                    return .null
+                }
+            default:
+                break
+            }
             throw error("Unrecognized value")
         }
 
         private mutating func parseNumber() throws -> JSONValue {
             let start = index
-            if peek() == Self.minus { index += 1 }
+            var isNegative = false
+            if peek() == Self.minus {
+                isNegative = true
+                index += 1
+            }
             var sawDigit = false
-            while let byte = peek() {
-                switch byte {
-                case 0x30...0x39:
+            var isSimpleInteger = true
+            var digitCount = 0
+            var intAccum: Int64 = 0
+
+            while index < bytes.count {
+                let byte = bytes[index]
+                if byte >= 0x30 && byte <= 0x39 {
                     sawDigit = true
-                    index += 1
-                case Self.plus, Self.minus, 0x2E, 0x65, 0x45:  // + - . e E
-                    index += 1
-                default:
-                    guard sawDigit, let value = Double(String(decoding: bytes[start..<index], as: UTF8.self)) else {
-                        throw error("Malformed number", at: start)
+                    digitCount += 1
+                    if isSimpleInteger {
+                        if digitCount <= 15 {
+                            intAccum = intAccum * 10 + Int64(byte - 0x30)
+                        } else {
+                            isSimpleInteger = false
+                        }
                     }
-                    return .number(value)
+                    index += 1
+                } else if byte == Self.plus || byte == Self.minus || byte == 0x2E || byte == 0x65 || byte == 0x45 {
+                    isSimpleInteger = false
+                    index += 1
+                } else {
+                    break
                 }
             }
-            guard sawDigit, let value = Double(String(decoding: bytes[start..<index], as: UTF8.self)) else {
+
+            guard sawDigit else {
+                throw error("Malformed number", at: start)
+            }
+            if isSimpleInteger {
+                let value = Double(intAccum)
+                return .number(isNegative ? -value : value)
+            }
+            let slice = UnsafeBufferPointer(rebasing: bytes[start..<index])
+            guard let value = Double(String(decoding: slice, as: UTF8.self)) else {
                 throw error("Malformed number", at: start)
             }
             return .number(value)
@@ -202,20 +259,28 @@ enum JSONScanner {
             index += 1
             // Fast path: no escapes, so the whole value is one contiguous slice.
             let start = index
-            while let byte = peek(), byte != Self.quote {
+            while index < bytes.count {
+                let byte = bytes[index]
+                if byte == Self.quote {
+                    let slice = UnsafeBufferPointer(rebasing: bytes[start..<index])
+                    let text = String(decoding: slice, as: UTF8.self)
+                    index += 1
+                    return text
+                }
                 if byte == Self.backslash {
-                    return try parseStringWithEscapes(prefix: bytes[start..<index])
+                    return try parseStringWithEscapes(prefixStart: start, prefixEnd: index)
                 }
                 index += 1
             }
-            guard peek() == Self.quote else { throw error("Unterminated string", at: start) }
-            let text = String(decoding: bytes[start..<index], as: UTF8.self)
-            index += 1
-            return text
+            throw error("Unterminated string", at: start)
         }
 
-        private mutating func parseStringWithEscapes(prefix: ArraySlice<UInt8>) throws -> String {
-            var output = Array(prefix)
+        private mutating func parseStringWithEscapes(prefixStart: Int, prefixEnd: Int) throws -> String {
+            var output: [UInt8] = []
+            output.reserveCapacity((prefixEnd - prefixStart) + 32)
+            if prefixEnd > prefixStart {
+                output.append(contentsOf: bytes[prefixStart..<prefixEnd])
+            }
             while true {
                 guard let byte = peek() else { throw error("Unterminated string") }
                 index += 1
@@ -247,14 +312,14 @@ enum JSONScanner {
                             if low >= 0xDC00, low <= 0xDFFF {
                                 scalar = 0x10000 + ((scalar - 0xD800) << 10) + (low - 0xDC00)
                             } else {
-                                output.append(contentsOf: replacementBytes(for: scalar))
+                                Self.appendUTF8(for: scalar, to: &output)
                                 scalar = low
                             }
                         } else {
                             index = saved
                         }
                     }
-                    output.append(contentsOf: replacementBytes(for: scalar))
+                    Self.appendUTF8(for: scalar, to: &output)
                 default:
                     throw error("Unknown escape sequence")
                 }
@@ -263,10 +328,23 @@ enum JSONScanner {
 
         /// Lone surrogates cannot be represented in Swift strings, so they become
         /// U+FFFD — same as Foundation.
-        private func replacementBytes(for scalar: UInt32) -> [UInt8] {
-            let value = (scalar >= 0xD800 && scalar <= 0xDFFF) ? 0xFFFD : scalar
-            guard let unicode = UnicodeScalar(value) else { return Array("\u{FFFD}".utf8) }
-            return Array(String(Character(unicode)).utf8)
+        private static func appendUTF8(for scalar: UInt32, to output: inout [UInt8]) {
+            let value = (scalar >= 0xD800 && scalar <= 0xDFFF) || scalar > 0x10FFFF ? 0xFFFD : scalar
+            if value < 0x80 {
+                output.append(UInt8(value))
+            } else if value < 0x800 {
+                output.append(UInt8(0xC0 | (value >> 6)))
+                output.append(UInt8(0x80 | (value & 0x3F)))
+            } else if value < 0x10000 {
+                output.append(UInt8(0xE0 | (value >> 12)))
+                output.append(UInt8(0x80 | ((value >> 6) & 0x3F)))
+                output.append(UInt8(0x80 | (value & 0x3F)))
+            } else {
+                output.append(UInt8(0xF0 | (value >> 18)))
+                output.append(UInt8(0x80 | ((value >> 12) & 0x3F)))
+                output.append(UInt8(0x80 | ((value >> 6) & 0x3F)))
+                output.append(UInt8(0x80 | (value & 0x3F)))
+            }
         }
 
         private mutating func parseHex4() throws -> UInt32 {
@@ -292,24 +370,21 @@ enum JSONScanner {
 
         // MARK: Byte helpers
 
+        @inline(__always)
         private func peek() -> UInt8? {
             index < bytes.count ? bytes[index] : nil
         }
 
+        @inline(__always)
         private mutating func skipWhitespace() {
-            while let byte = peek(), byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D {
-                index += 1
+            while index < bytes.count {
+                let byte = bytes[index]
+                if byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D {
+                    index += 1
+                } else {
+                    break
+                }
             }
-        }
-
-        private mutating func match(_ literal: String) -> Bool {
-            let expected = Array(literal.utf8)
-            guard index + expected.count <= bytes.count else { return false }
-            for (offset, byte) in expected.enumerated() where bytes[index + offset] != byte {
-                return false
-            }
-            index += expected.count
-            return true
         }
 
         private func error(_ message: String, at offset: Int? = nil) -> ParseError {

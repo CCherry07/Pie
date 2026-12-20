@@ -10,6 +10,7 @@
 //
 
 import Foundation
+import Synchronization
 
 /// Well-known locations under Pi's agent directory. Credentials live here and
 /// are read only to detect whether authentication exists; secrets are never
@@ -119,13 +120,15 @@ struct SessionIndex: @unchecked Sendable {
     /// Bytes read from the tail, which is where the newest name/activity lives.
     var tailBytes = 128 * 1024
 
+    /// Optional override for tests; defaults to `PiPaths.sessionsDirectory`.
+    var sessionsDirectory: URL? = nil
     private let fileManager = FileManager.default
 
     // MARK: - Directory discovery
 
     func sessionDirectories() -> [URL] {
         guard let contents = try? fileManager.contentsOfDirectory(
-            at: PiPaths.sessionsDirectory,
+            at: sessionsDirectory ?? PiPaths.sessionsDirectory,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else { return [] }
@@ -139,7 +142,7 @@ struct SessionIndex: @unchecked Sendable {
         for directory in sessionDirectories() {
             guard let entries = try? fileManager.contentsOfDirectory(
                 at: directory,
-                includingPropertiesForKeys: [.contentModificationDateKey],
+                includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
                 options: [.skipsHiddenFiles]
             ) else { continue }
             files.append(contentsOf: entries.filter { $0.pathExtension == "jsonl" })
@@ -149,20 +152,88 @@ struct SessionIndex: @unchecked Sendable {
 
     // MARK: - Loading
 
-    /// Loads every session and groups it by canonical working directory.
-    func loadAllProjects() async -> [ProjectGroup] {
+    /// Loads every session (incrementally reusing cached entries whose `(mtime, size)`
+    /// are unchanged on disk) and groups it by canonical working directory.
+    func loadAllProjects(cachedByPath: [String: SessionRef] = [:]) async -> [ProjectGroup] {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let refs = self.loadAllSessions()
-                continuation.resume(returning: self.group(refs))
+                let sp = PiPerfSignpost.begin("index.loadAllProjects")
+                let refs = self.loadAllSessions(cachedByPath: cachedByPath)
+                let grouped = self.group(refs)
+                PiPerfSignpost.end("index.loadAllProjects", sp)
+                continuation.resume(returning: grouped)
             }
         }
     }
 
-    func loadAllSessions() -> [SessionRef] {
-        sessionFileURLs()
-            .compactMap { parse(fileURL: $0) }
-            .sorted { $0.updatedAt > $1.updatedAt }
+    func loadAllSessions(cachedByPath: [String: SessionRef] = [:]) -> [SessionRef] {
+        let urls = sessionFileURLs()
+        var reused: [SessionRef] = []
+        reused.reserveCapacity(urls.count)
+        var toParse: [(url: URL, modified: Date?, size: Int?)] = []
+
+        for url in urls {
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let modified = values?.contentModificationDate
+            let size = values?.fileSize
+            if let modified,
+               let size,
+               size > 0,
+               let cached = cachedByPath[url.path],
+               cached.fileSize == Int64(size),
+               abs(cached.updatedAt.timeIntervalSince1970 - modified.timeIntervalSince1970) < 0.001 {
+                reused.append(cached)
+            } else {
+                toParse.append((url, modified, size))
+            }
+        }
+
+        if toParse.count <= 8 {
+            for item in toParse {
+                if let parsed = PiSessionJSONLDecoder.parseMetadata(
+                    fileURL: item.url,
+                    headBytes: headBytes,
+                    tailBytes: tailBytes,
+                    knownModified: item.modified,
+                    knownSize: item.size
+                ) {
+                    reused.append(parsed)
+                }
+            }
+        } else {
+            // Bounded parallel parsing across cold/modified files.
+            let parseItems = toParse
+            let workerCount = min(6, parseItems.count)
+            let chunkSize = (parseItems.count + workerCount - 1) / workerCount
+            let buckets = Mutex<[[SessionRef]]>(Array(repeating: [], count: workerCount))
+            let headLimit = headBytes
+            let tailLimit = tailBytes
+            DispatchQueue.concurrentPerform(iterations: workerCount) { worker in
+                let start = worker * chunkSize
+                let end = min(parseItems.count, start + chunkSize)
+                guard start < end else { return }
+                var local: [SessionRef] = []
+                local.reserveCapacity(end - start)
+                for idx in start..<end {
+                    let item = parseItems[idx]
+                    if let parsed = PiSessionJSONLDecoder.parseMetadata(
+                        fileURL: item.url,
+                        headBytes: headLimit,
+                        tailBytes: tailLimit,
+                        knownModified: item.modified,
+                        knownSize: item.size
+                    ) {
+                        local.append(parsed)
+                    }
+                }
+                buckets.withLock { $0[worker] = local }
+            }
+            for bucket in buckets.withLock({ $0 }) {
+                reused.append(contentsOf: bucket)
+            }
+        }
+
+        return reused.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     func group(_ refs: [SessionRef]) -> [ProjectGroup] {
@@ -225,12 +296,43 @@ struct SessionIndex: @unchecked Sendable {
 }
 
 /// Canonical path helper. Uses `resolvingSymlinksInPath` so a project reached
-/// through a symlink groups with the same sessions Pi recorded.
+/// through a symlink groups with the same sessions Pi recorded. Results are
+/// cached briefly in memory (5s TTL, bounded to 4,096 entries) to eliminate
+/// redundant POSIX `realpath`/`lstat` syscalls inside hot loops and SwiftUI views.
 enum CanonicalPath {
+    private struct CacheState: Sendable {
+        var entries: [String: (resolved: String, expiresAt: Double)] = [:]
+    }
+
+    private static let cache = Mutex<CacheState>(CacheState())
+    private static let ttlSeconds: Double = 5.0
+    private static let maxEntries = 4_096
+
     static func of(_ path: String) -> String {
-        URL(fileURLWithPath: path)
+        guard !path.isEmpty else { return path }
+        let now = CFAbsoluteTimeGetCurrent()
+        if let hit = cache.withLock({ state -> String? in
+            guard let entry = state.entries[path], entry.expiresAt > now else { return nil }
+            return entry.resolved
+        }) {
+            return hit
+        }
+
+        let resolved = URL(fileURLWithPath: path)
             .resolvingSymlinksInPath()
             .standardizedFileURL
             .path
+
+        cache.withLock { state in
+            if state.entries.count >= maxEntries {
+                state.entries.removeAll(keepingCapacity: true)
+            }
+            state.entries[path] = (resolved, now + ttlSeconds)
+        }
+        return resolved
+    }
+
+    static func invalidateCache() {
+        cache.withLock { $0.entries.removeAll(keepingCapacity: true) }
     }
 }

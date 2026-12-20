@@ -54,6 +54,7 @@ final class SelectionMonitorNSView: NSView {
 
     private let panelController = SelectionActionPanelController()
     private var mouseDownScreenPoint: CGPoint?
+    private var mouseDownHitChromeControl = false
     private var dwellWorkItem: DispatchWorkItem?
     private var eventMonitor: Any?
 
@@ -115,11 +116,15 @@ final class SelectionMonitorNSView: NSView {
                 return
             }
             dismissSelectionPill()
+            mouseDownHitChromeControl = Self.isNonSelectableChromeView(
+                hostWindow.contentView?.hitTest(event.locationInWindow)
+            )
             mouseDownScreenPoint = hostWindow.convertPoint(toScreen: event.locationInWindow)
 
         case .leftMouseUp:
             guard isEnabled, event.window === hostWindow else {
                 mouseDownScreenPoint = nil
+                mouseDownHitChromeControl = false
                 return
             }
             let upPoint = hostWindow.convertPoint(toScreen: event.locationInWindow)
@@ -127,28 +132,65 @@ final class SelectionMonitorNSView: NSView {
                 guard let down = mouseDownScreenPoint else { return 0 }
                 return hypot(upPoint.x - down.x, upPoint.y - down.y)
             }()
+            let startedOnChrome = mouseDownHitChromeControl
             mouseDownScreenPoint = nil
+            mouseDownHitChromeControl = false
+
+            // Dragging split dividers, scrollbars, buttons, sliders, or sidebar items
+            // must never trigger a clipboard-preserving selection probe.
+            let endedOnChrome = Self.isNonSelectableChromeView(
+                hostWindow.contentView?.hitTest(event.locationInWindow)
+            )
+            let allowClipboard = !startedOnChrome && !endedOnChrome
 
             let didLikelySelect = dragDistance >= Self.minimumDragDistance || event.clickCount >= 2
             guard didLikelySelect else { return }
 
-            scheduleSelectionProbe(in: hostWindow, pointerScreenPoint: upPoint)
+            scheduleSelectionProbe(
+                in: hostWindow,
+                pointerScreenPoint: upPoint,
+                allowClipboardProbe: allowClipboard
+            )
 
         default:
             break
         }
     }
 
-    private func scheduleSelectionProbe(in window: NSWindow, pointerScreenPoint: CGPoint) {
+    private static func isNonSelectableChromeView(_ view: NSView?) -> Bool {
+        var cursor = view
+        while let current = cursor {
+            if current is NSScroller || current is NSControl || current is NSTableView || current is NSOutlineView {
+                return true
+            }
+            // Directly hitting an NSSplitView (not a subview inside a pane) means a divider drag.
+            if current === view && current is NSSplitView {
+                return true
+            }
+            cursor = current.superview
+        }
+        return false
+    }
+
+    private func scheduleSelectionProbe(
+        in window: NSWindow,
+        pointerScreenPoint: CGPoint,
+        allowClipboardProbe: Bool
+    ) {
         dwellWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self, weak window] in
             MainActor.assumeIsolated {
                 guard let self, let window, self.isEnabled, window.isKeyWindow else { return }
                 guard let registry = self.registry else { return }
+                // Only touch the pasteboard probe when the responder chain actually has
+                // a copy target (avoids snapshotting NSPasteboard on arbitrary UI drags).
+                let canCopy = allowClipboardProbe
+                    && window.firstResponder !== window
+                    && NSApp.target(forAction: #selector(NSText.copy(_:))) != nil
                 guard let snapshot = registry.captureCurrentSelection(
                     in: window,
                     pointerScreenPoint: pointerScreenPoint,
-                    allowClipboardProbe: true
+                    allowClipboardProbe: canCopy
                 ) else {
                     return
                 }

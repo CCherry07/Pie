@@ -116,8 +116,12 @@ struct TranscriptWebView: NSViewRepresentable {
         private var reduceMotion: Bool
 
         private var webView: TranscriptWKWebView?
+        private var pooledEntry: TranscriptWebViewPool.PooledEntry?
         private var isWebReady = false
         private var isTornDown = false
+        private var inFlightPatch = false
+        private var hasPendingSync = false
+        private var pendingForceFull = false
 
         private var lastSentTheme: TranscriptWebTheme?
         private var lastSentRows: [TranscriptWebRow] = []
@@ -176,28 +180,13 @@ struct TranscriptWebView: NSViewRepresentable {
         // MARK: - Lifecycle
 
         func makeWebView() -> WKWebView {
-            let config = WKWebViewConfiguration()
-            let userContent = WKUserContentController()
-            userContent.add(WeakScriptMessageHandler(delegate: self), name: Self.bridgeName)
-            config.userContentController = userContent
-            config.setURLSchemeHandler(TranscriptAssetSchemeHandler(), forURLScheme: "pie-asset")
-            config.suppressesIncrementalRendering = false
-            #if DEBUG
-            config.preferences.setValue(true, forKey: "developerExtrasEnabled")
-            #endif
-
-            let wv = TranscriptWKWebView(frame: .zero, configuration: config)
-            wv.setValue(false, forKey: "drawsBackground")
+            let entry = TranscriptWebViewPool.shared.acquire(bridgeName: Self.bridgeName, delegate: self)
+            let wv = entry.webView
             wv.navigationDelegate = self
             wv.uiDelegate = self
-            wv.allowsBackForwardNavigationGestures = false
-            wv.allowsMagnification = false
-
+            self.pooledEntry = entry
             self.webView = wv
-            wv.loadHTMLString(
-                TranscriptWebTemplate.html,
-                baseURL: URL(string: "pie-asset://transcript/")
-            )
+            self.isWebReady = entry.isReady
 
             startObservationLoop()
             beginOpeningSession()
@@ -217,6 +206,10 @@ struct TranscriptWebView: NSViewRepresentable {
         ) {
             let controllerChanged = self.controller !== controller
             let stateChanged = self.state !== state
+            let themeInputsChanged = abs(self.bottomInset - bottomInset) > 0.5
+                || abs(self.horizontalPadding - horizontalPadding) > 0.5
+                || self.isDark != isDark
+                || self.reduceMotion != reduceMotion
             let bottomOnlyChanged = !controllerChanged && !stateChanged
                 && abs(self.bottomInset - bottomInset) > 0.5
                 && abs(self.horizontalPadding - horizontalPadding) <= 0.5
@@ -253,9 +246,11 @@ struct TranscriptWebView: NSViewRepresentable {
                 return
             }
 
-            if isWebReady {
+            // Observation loop owns row syncing; `updateFromSwiftUI` only forwards
+            // theme/environment changes so arbitrary SwiftUI body passes never
+            // double-sync rows or rebuild localized theme strings on streaming ticks.
+            if themeInputsChanged, isWebReady {
                 pushThemeIfNeeded()
-                syncRows(forceFull: false)
             }
         }
 
@@ -266,7 +261,14 @@ struct TranscriptWebView: NSViewRepresentable {
             openingFallbackTask = nil
             prependCooldownTask?.cancel()
             prependCooldownTask = nil
-            if let wv = webView {
+            inFlightPatch = false
+            hasPendingSync = false
+            pendingForceFull = false
+            if let entry = pooledEntry {
+                entry.isReady = isWebReady
+                TranscriptWebViewPool.shared.recycle(entry)
+                pooledEntry = nil
+            } else if let wv = webView {
                 wv.configuration.userContentController.removeScriptMessageHandler(forName: Self.bridgeName)
                 wv.navigationDelegate = nil
                 wv.uiDelegate = nil
@@ -379,6 +381,7 @@ struct TranscriptWebView: NSViewRepresentable {
             openingFallbackTask?.cancel()
             prependCooldownTask?.cancel()
             isPrepending = false
+            rowCache.clear()
             lastSentRows = []
             pendingFullReset = true
             pendingPinToBottom = true
@@ -436,6 +439,13 @@ struct TranscriptWebView: NSViewRepresentable {
 
         private func syncRows(forceFull: Bool) {
             guard isWebReady else { return }
+            if inFlightPatch {
+                hasPendingSync = true
+                if forceFull { pendingForceFull = true }
+                return
+            }
+            let sp = PiPerfSignpost.begin("webview.syncRows")
+            defer { PiPerfSignpost.end("webview.syncRows", sp) }
 
             let hasStatusBlocker = controller.isCompacting
                 || controller.retryDescription != nil
@@ -475,7 +485,8 @@ struct TranscriptWebView: NSViewRepresentable {
                 new: nextRows,
                 forceFull: shouldFull,
                 pinToBottom: pinFlag,
-                resetExpansion: resetExpansion
+                resetExpansion: resetExpansion,
+                hasEarlierTranscript: controller.hasEarlierTranscript
             ) else {
                 if status.isOpeningSession && canRevealTranscript {
                     openingFallbackTask?.cancel()
@@ -485,8 +496,27 @@ struct TranscriptWebView: NSViewRepresentable {
             }
 
             lastSentRows = nextRows
-            guard let json = encodeJSJSON(patch) else { return }
-            evaluate("window.__pie.applyPatch(\(json));")
+            guard let data = try? encoder.encode(patch),
+                  let rawJSON = String(data: data, encoding: .utf8) else { return }
+
+            inFlightPatch = true
+            webView?.callAsyncJavaScript(
+                "window.__pie.applyPatch(JSON.parse(raw));",
+                arguments: ["raw": rawJSON],
+                in: nil,
+                in: .page
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.isTornDown else { return }
+                    self.inFlightPatch = false
+                    if self.hasPendingSync {
+                        let nextForce = self.pendingForceFull
+                        self.hasPendingSync = false
+                        self.pendingForceFull = false
+                        self.syncRows(forceFull: nextForce)
+                    }
+                }
+            }
         }
 
         private func jumpToLatest(animated: Bool) {
@@ -509,6 +539,7 @@ struct TranscriptWebView: NSViewRepresentable {
             switch type {
             case "ready":
                 isWebReady = true
+                pooledEntry?.isReady = true
                 pushThemeIfNeeded(force: true)
                 syncRows(forceFull: true)
 
@@ -720,9 +751,91 @@ struct TranscriptWebView: NSViewRepresentable {
     }
 }
 
+// MARK: - Warm WKWebView Pool (Eliminates ~400ms Cold Boot on Sidecar / Subagent / Inspector Switches)
+
+@MainActor
+final class TranscriptWebViewPool {
+    static let shared = TranscriptWebViewPool()
+
+    final class PooledEntry {
+        let webView: TranscriptWKWebView
+        let messageProxy: MutableScriptMessageProxy
+        var isReady: Bool
+
+        init(webView: TranscriptWKWebView, messageProxy: MutableScriptMessageProxy, isReady: Bool) {
+            self.webView = webView
+            self.messageProxy = messageProxy
+            self.isReady = isReady
+        }
+    }
+
+    final class MutableScriptMessageProxy: NSObject, WKScriptMessageHandler {
+        weak var delegate: TranscriptWebView.Coordinator?
+
+        func userContentController(
+            _ userContentController: WKUserContentController,
+            didReceive message: WKScriptMessage
+        ) {
+            delegate?.handleWebMessage(message.body)
+        }
+    }
+
+    private var idle: [PooledEntry] = []
+    private let maxIdleCount = 2
+
+    func acquire(bridgeName: String, delegate: TranscriptWebView.Coordinator) -> PooledEntry {
+        if let entry = idle.popLast() {
+            entry.messageProxy.delegate = delegate
+            return entry
+        }
+
+        let config = WKWebViewConfiguration()
+        let userContent = WKUserContentController()
+        let proxy = MutableScriptMessageProxy()
+        proxy.delegate = delegate
+        userContent.add(proxy, name: bridgeName)
+        config.userContentController = userContent
+        config.setURLSchemeHandler(TranscriptAssetSchemeHandler(), forURLScheme: "pie-asset")
+        config.suppressesIncrementalRendering = false
+        #if DEBUG
+        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        #endif
+
+        let wv = TranscriptWKWebView(frame: .zero, configuration: config)
+        wv.setValue(false, forKey: "drawsBackground")
+        wv.allowsBackForwardNavigationGestures = false
+        wv.allowsMagnification = false
+        wv.loadHTMLString(
+            TranscriptWebTemplate.html,
+            baseURL: URL(string: "pie-asset://transcript/")
+        )
+        return PooledEntry(webView: wv, messageProxy: proxy, isReady: false)
+    }
+
+    func recycle(_ entry: PooledEntry) {
+        entry.messageProxy.delegate = nil
+        entry.webView.navigationDelegate = nil
+        entry.webView.uiDelegate = nil
+        entry.webView.removeFromSuperview()
+
+        guard entry.isReady, idle.count < maxIdleCount else {
+            entry.webView.stopLoading()
+            entry.webView.configuration.userContentController.removeAllScriptMessageHandlers()
+            return
+        }
+
+        // Clear DOM so recycled WebViews hold zero prior session memory.
+        entry.webView.evaluateJavaScript(
+            "window.__pie && window.__pie.applyPatch({op:'full',rows:[],resetExpansion:true,pinToBottom:false});",
+            completionHandler: nil
+        )
+        idle.append(entry)
+    }
+}
+
 // MARK: - Custom WKWebView Subclass
 
-private final class TranscriptWKWebView: WKWebView {
+final class TranscriptWKWebView: WKWebView {
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         // Strip browser-only Reload / Inspect items from the right-click menu in Release
         // so the transcript feels 100% native macOS.
@@ -742,30 +855,130 @@ private final class TranscriptWKWebView: WKWebView {
     }
 }
 
-// MARK: - Zero-Copy Local Image Asset Scheme Handler
+// MARK: - Zero-Copy Local Image & Material File-Icon Asset Scheme Handler
+
+/// Caches Retina `@3x` (48×48px) PNGs rasterized once from Pie's bundled
+/// Material Icon Theme vector SVGs (`Assets.xcassets/FileIcons/*`) so the
+/// conversation WebView displays identical crisp file icons to the native Inspector.
+@MainActor
+final class TranscriptFileIconAssetStore {
+    static let shared = TranscriptFileIconAssetStore()
+
+    private var cache: [String: Data] = [:]
+
+    func pngData(forStem rawStem: String) -> Data? {
+        let stem = Self.sanitizeStem(rawStem)
+        if let cached = cache[stem] {
+            return cached
+        }
+        let image = NSImage(named: "FileIcons/\(stem)")
+            ?? NSImage(named: "FileIcons/\(FileIconResolver.fallbackIcon)")
+        guard let image, let png = Self.rasterizePNG(image, pixelSize: 48) else {
+            return nil
+        }
+        cache[stem] = png
+        return png
+    }
+
+    static func sanitizeStem(_ raw: String) -> String {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleaned.isEmpty,
+              cleaned.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else {
+            return FileIconResolver.fallbackIcon
+        }
+        return cleaned
+    }
+
+    private static func rasterizePNG(_ image: NSImage, pixelSize: Int) -> Data? {
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelSize,
+            pixelsHigh: pixelSize,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+        rep.size = NSSize(width: pixelSize, height: pixelSize)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.current = ctx
+        ctx.imageInterpolation = .high
+
+        let srcSize = image.size
+        let drawRect: NSRect
+        if srcSize.width > 0 && srcSize.height > 0 {
+            let scale = min(CGFloat(pixelSize) / srcSize.width, CGFloat(pixelSize) / srcSize.height)
+            let w = srcSize.width * scale
+            let h = srcSize.height * scale
+            drawRect = NSRect(
+                x: (CGFloat(pixelSize) - w) * 0.5,
+                y: (CGFloat(pixelSize) - h) * 0.5,
+                width: w,
+                height: h
+            )
+        } else {
+            drawRect = NSRect(x: 0, y: 0, width: pixelSize, height: pixelSize)
+        }
+
+        image.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        ctx.flushGraphics()
+        return rep.representation(using: .png, properties: [:])
+    }
+}
 
 private final class TranscriptAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
-        guard let url = urlSchemeTask.request.url,
-              url.host == "img" else {
+        guard let url = urlSchemeTask.request.url else {
             urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
             return
         }
         let rawPath = url.path.hasPrefix("/") ? String(url.path.dropFirst()) : url.path
         let key = rawPath.removingPercentEncoding ?? rawPath
-        guard let asset = TranscriptImageAssetStore.shared.asset(for: key) else {
-            urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
-            return
+
+        switch url.host {
+        case "img":
+            guard let asset = TranscriptImageAssetStore.shared.asset(for: key) else {
+                urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+                return
+            }
+            let response = URLResponse(
+                url: url,
+                mimeType: asset.mimeType,
+                expectedContentLength: asset.data.count,
+                textEncodingName: nil
+            )
+            urlSchemeTask.didReceive(response)
+            urlSchemeTask.didReceive(asset.data)
+            urlSchemeTask.didFinish()
+
+        case "file-icon":
+            let png = MainActor.assumeIsolated {
+                TranscriptFileIconAssetStore.shared.pngData(forStem: key)
+            }
+            guard let png else {
+                urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+                return
+            }
+            let response = URLResponse(
+                url: url,
+                mimeType: "image/png",
+                expectedContentLength: png.count,
+                textEncodingName: nil
+            )
+            urlSchemeTask.didReceive(response)
+            urlSchemeTask.didReceive(png)
+            urlSchemeTask.didFinish()
+
+        default:
+            urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
         }
-        let response = URLResponse(
-            url: url,
-            mimeType: asset.mimeType,
-            expectedContentLength: asset.data.count,
-            textEncodingName: nil
-        )
-        urlSchemeTask.didReceive(response)
-        urlSchemeTask.didReceive(asset.data)
-        urlSchemeTask.didFinish()
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {

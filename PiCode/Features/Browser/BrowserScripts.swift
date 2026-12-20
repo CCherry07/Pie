@@ -25,7 +25,7 @@ enum BrowserScripts {
         WKUserScript(
             source: telemetrySource,
             injectionTime: .atDocumentStart,
-            forMainFrameOnly: false,
+            forMainFrameOnly: true,
             in: telemetryWorld
         )
     }
@@ -357,7 +357,12 @@ enum BrowserScripts {
         return `${tag} · ${Math.round(rect.width)}×${Math.round(rect.height)}`;
       }
 
+      let pendingMoveRaf = 0;
+      let lastMoveX = 0;
+      let lastMoveY = 0;
+
       function highlight(el) {
+        if (el === currentTarget) return;
         if (!el || el === host || host.contains(el)) {
           box.style.display = 'none';
           badge.style.display = 'none';
@@ -381,8 +386,14 @@ enum BrowserScripts {
       }
 
       function onMouseMove(event) {
-        const el = document.elementFromPoint(event.clientX, event.clientY);
-        if (el) highlight(el);
+        lastMoveX = event.clientX;
+        lastMoveY = event.clientY;
+        if (pendingMoveRaf) return;
+        pendingMoveRaf = requestAnimationFrame(() => {
+          pendingMoveRaf = 0;
+          const el = document.elementFromPoint(lastMoveX, lastMoveY);
+          if (el) highlight(el);
+        });
       }
 
       function onKeyDown(event) {
@@ -452,6 +463,10 @@ enum BrowserScripts {
       }
 
       function cleanup() {
+        if (pendingMoveRaf) {
+          cancelAnimationFrame(pendingMoveRaf);
+          pendingMoveRaf = 0;
+        }
         document.removeEventListener('mousemove', onMouseMove, true);
         document.removeEventListener('click', onClick, true);
         document.removeEventListener('keydown', onKeyDown, true);

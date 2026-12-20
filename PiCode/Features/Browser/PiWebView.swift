@@ -48,7 +48,11 @@ final class PiWebView: WKWebView {
 
     override init(frame: CGRect, configuration: WKWebViewConfiguration) {
         super.init(frame: frame, configuration: configuration)
+        #if DEBUG
         isInspectable = true
+        #else
+        isInspectable = false
+        #endif
         allowsBackForwardNavigationGestures = true
         allowsMagnification = true
         let initialScheme: ColorScheme = (NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)

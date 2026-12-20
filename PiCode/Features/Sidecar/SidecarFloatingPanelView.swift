@@ -23,6 +23,7 @@ struct SidecarFloatingPanelView: View {
     private static let defaultPillSize = CGSize(width: 112, height: 36)
     static let maxPillWidth: CGFloat = 340
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var morphNamespace
     @State private var liveDragTranslation: CGSize = .zero
     @State private var livePillDragTranslation: CGSize = .zero
@@ -30,9 +31,64 @@ struct SidecarFloatingPanelView: View {
     @State private var resizeStartSize: CGSize?
     @State private var isLeadingEdgeHovered = false
     @State private var isTopEdgeHovered = false
+    @State private var lastVisibleOverlayPresentation: SidecarPresentation = .dockedFloating
 
     private var presentation: SidecarPresentation {
         state.sidecarOverlayPresentation(for: host)
+    }
+
+    private var transition: SidecarPresentationTransition {
+        state.sidecarOverlayTransition(for: host)
+    }
+
+    private var presentationAnimation: Animation {
+        SidecarCoordinator.presentationAnimation(reduceMotion: reduceMotion)
+    }
+
+    private var panelTransition: AnyTransition {
+        if reduceMotion { return .opacity }
+        let insertion: AnyTransition
+        switch transition.motionKind {
+        case .overlayMorph:
+            insertion = .scale(scale: 0.92, anchor: .bottomTrailing).combined(with: .opacity)
+        case .inspectorEdge:
+            insertion = .offset(x: 24, y: 0)
+                .combined(with: .scale(scale: 0.95, anchor: .trailing))
+                .combined(with: .opacity)
+        case .standaloneWindow:
+            insertion = .offset(x: 10, y: -14)
+                .combined(with: .scale(scale: 0.95, anchor: .topTrailing))
+                .combined(with: .opacity)
+        case .appearDismiss:
+            insertion = .offset(x: 0, y: 12)
+                .combined(with: .scale(scale: 0.93, anchor: .bottomTrailing))
+                .combined(with: .opacity)
+        }
+        let removal: AnyTransition = .scale(scale: 0.92, anchor: .bottomTrailing).combined(with: .opacity)
+        return .asymmetric(insertion: insertion, removal: removal)
+    }
+
+    private var pillTransition: AnyTransition {
+        if reduceMotion { return .opacity }
+        let insertion: AnyTransition
+        switch transition.motionKind {
+        case .overlayMorph:
+            insertion = .scale(scale: 0.86, anchor: .bottomTrailing).combined(with: .opacity)
+        case .inspectorEdge:
+            insertion = .offset(x: 20, y: 0)
+                .combined(with: .scale(scale: 0.88, anchor: .trailing))
+                .combined(with: .opacity)
+        case .standaloneWindow:
+            insertion = .offset(x: 8, y: -10)
+                .combined(with: .scale(scale: 0.88, anchor: .topTrailing))
+                .combined(with: .opacity)
+        case .appearDismiss:
+            insertion = .offset(x: 0, y: 10)
+                .combined(with: .scale(scale: 0.86, anchor: .bottomTrailing))
+                .combined(with: .opacity)
+        }
+        let removal: AnyTransition = .scale(scale: 0.86, anchor: .bottomTrailing).combined(with: .opacity)
+        return .asymmetric(insertion: insertion, removal: removal)
     }
 
     private var hostPanelSize: CGSize {
@@ -137,6 +193,14 @@ struct SidecarFloatingPanelView: View {
                 max(160, containerSize.width - Self.edgeInset * 2)
             )
 
+            let effectiveOffsetPresentation = presentation.isInMainWindowOverlay
+                ? presentation
+                : lastVisibleOverlayPresentation
+            let activeOffset = effectiveOffsetPresentation == .minimizedPill
+                ? clampedPillOffset
+                : clampedPanelOffset
+            let activeThreadID = state.sidecarOverlayThreadID(for: host)
+
             // Position via real layout margins (trailing/bottom padding >= edgeInset)
             // instead of `.offset(...)` so AppKit tracking areas, Liquid Glass surfaces,
             // and hit-testing always match the exact rendered bounds with zero phantom area.
@@ -146,16 +210,19 @@ struct SidecarFloatingPanelView: View {
 
                 PiGlassMorphContainer(spacing: 0) {
                     if presentation == .dockedFloating {
-                        panelChrome(size: clampedPanelSize, containerSize: containerSize)
+                        panelChrome(
+                            size: clampedPanelSize,
+                            containerSize: containerSize,
+                            threadID: activeThreadID
+                        )
                             .frame(width: clampedPanelSize.width, height: clampedPanelSize.height)
                             .piGlassMorphID("sidecar-shell", in: morphNamespace)
-                            .padding(.trailing, Self.edgeInset - clampedPanelOffset.width)
-                            .padding(.bottom, Self.edgeInset - clampedPanelOffset.height)
-                            .transition(.scale(scale: 0.92, anchor: .bottomTrailing).combined(with: .opacity))
+                            .transition(panelTransition)
                     } else if presentation == .minimizedPill {
                         SidecarMinimizedPillView(
                             state: state,
                             host: host,
+                            threadID: activeThreadID,
                             maxWidth: availablePillMaxWidth,
                             onDragChanged: { translation in
                                 livePillDragTranslation = translation
@@ -177,20 +244,33 @@ struct SidecarFloatingPanelView: View {
                             }
                         )
                         .piGlassMorphID("sidecar-shell", in: morphNamespace)
-                        .padding(.trailing, Self.edgeInset - clampedPillOffset.width)
-                        .padding(.bottom, Self.edgeInset - clampedPillOffset.height)
-                        .transition(.scale(scale: 0.86, anchor: .bottomTrailing).combined(with: .opacity))
+                        .transition(pillTransition)
                     }
                 }
+                .padding(.trailing, Self.edgeInset - activeOffset.width)
+                .padding(.bottom, Self.edgeInset - activeOffset.height)
+            }
+            .animation(presentationAnimation, value: presentation)
+        }
+        .allowsHitTesting(presentation.isInMainWindowOverlay)
+        .onAppear {
+            if presentation.isInMainWindowOverlay {
+                lastVisibleOverlayPresentation = presentation
+            }
+        }
+        .onChange(of: presentation) { _, newValue in
+            if newValue.isInMainWindowOverlay {
+                lastVisibleOverlayPresentation = newValue
             }
         }
     }
 
-    private func panelChrome(size: CGSize, containerSize: CGSize) -> some View {
+    private func panelChrome(size: CGSize, containerSize: CGSize, threadID: UUID?) -> some View {
         let shape = RoundedRectangle(cornerRadius: Self.outerCornerRadius, style: .continuous)
         return SidecarChatView(
             state: state,
             mode: .dockedFloating,
+            threadID: threadID,
             overlayHost: host,
             onHeaderDragChanged: { translation in
                 liveDragTranslation = translation
@@ -215,7 +295,6 @@ struct SidecarFloatingPanelView: View {
             fallbackStroke: AppTheme.cardStroke,
             fallbackShadow: AppTheme.composerShadow
         )
-        .shadow(color: AppTheme.composerShadow.opacity(0.65), radius: 22, y: 10)
         // Leading-edge horizontal resize handle
         .overlay(alignment: .leading) {
             Color.clear
@@ -329,6 +408,7 @@ struct SidecarFloatingPanelView: View {
 private struct SidecarMinimizedPillView: View {
     @Bindable var state: AppState
     var host: SidecarOverlayHost
+    var threadID: UUID? = nil
     var maxWidth: CGFloat
     var onDragChanged: (CGSize) -> Void
     var onDragEnded: (CGSize) -> Void
@@ -337,12 +417,12 @@ private struct SidecarMinimizedPillView: View {
     @State private var isHovered = false
     @State private var isDragging = false
 
-    private var threadID: UUID? {
-        state.sidecarOverlayThreadID(for: host)
+    private var resolvedThreadID: UUID? {
+        threadID ?? state.sidecarOverlayThreadID(for: host)
     }
 
     private var snapshot: SidecarPillSnapshot {
-        state.sidecarPillSnapshot(for: host)
+        state.sidecarPillSnapshot(for: resolvedThreadID)
     }
 
     var body: some View {
@@ -406,7 +486,7 @@ private struct SidecarMinimizedPillView: View {
                                 help: "Stop Sidecar",
                                 accessibilityLabel: "Stop Sidecar"
                             ) {
-                                Task { await state.interruptActiveSidecar(threadID: threadID) }
+                                Task { await state.interruptActiveSidecar(threadID: resolvedThreadID) }
                             }
                         } else if snapshot.canSendConclusionToMain {
                             DiffCircularIconButton(
@@ -417,7 +497,7 @@ private struct SidecarMinimizedPillView: View {
                                 help: "Send latest reply to main composer",
                                 accessibilityLabel: "Send latest reply to main composer"
                             ) {
-                                state.sendSidecarConclusionToMain(from: threadID)
+                                state.sendSidecarConclusionToMain(from: resolvedThreadID)
                             }
                         }
 
@@ -428,7 +508,7 @@ private struct SidecarMinimizedPillView: View {
                                 diameter: 22,
                                 help: "Dock in right tab"
                             ) {
-                                state.dockSidecarInInspector(threadID: threadID)
+                                state.dockSidecarInInspector(threadID: resolvedThreadID)
                             }
 
                             DiffCircularIconButton(
@@ -437,7 +517,7 @@ private struct SidecarMinimizedPillView: View {
                                 diameter: 22,
                                 help: "Pop out Sidecar window"
                             ) {
-                                state.popOutSidecar(threadID: threadID)
+                                state.popOutSidecar(threadID: resolvedThreadID)
                             }
                         } else if state.lastExpandedSidecarPresentation == .inspectorTab {
                             DiffCircularIconButton(
@@ -446,7 +526,7 @@ private struct SidecarMinimizedPillView: View {
                                 diameter: 22,
                                 help: "Float as panel"
                             ) {
-                                state.dockSidecar(threadID: threadID)
+                                state.dockSidecar(threadID: resolvedThreadID)
                             }
 
                             DiffCircularIconButton(
@@ -455,7 +535,7 @@ private struct SidecarMinimizedPillView: View {
                                 diameter: 22,
                                 help: "Pop out Sidecar window"
                             ) {
-                                state.popOutSidecar(threadID: threadID)
+                                state.popOutSidecar(threadID: resolvedThreadID)
                             }
                         } else if state.lastExpandedSidecarPresentation == .poppedOutWindow {
                             DiffCircularIconButton(
@@ -464,7 +544,7 @@ private struct SidecarMinimizedPillView: View {
                                 diameter: 22,
                                 help: "Float as panel"
                             ) {
-                                state.dockSidecar(threadID: threadID)
+                                state.dockSidecar(threadID: resolvedThreadID)
                             }
 
                             DiffCircularIconButton(
@@ -473,7 +553,7 @@ private struct SidecarMinimizedPillView: View {
                                 diameter: 22,
                                 help: "Dock in right tab"
                             ) {
-                                state.dockSidecarInInspector(threadID: threadID)
+                                state.dockSidecarInInspector(threadID: resolvedThreadID)
                             }
                         } else {
                             DiffCircularIconButton(
@@ -482,7 +562,7 @@ private struct SidecarMinimizedPillView: View {
                                 diameter: 22,
                                 help: "Dock in right tab"
                             ) {
-                                state.dockSidecarInInspector(threadID: threadID)
+                                state.dockSidecarInInspector(threadID: resolvedThreadID)
                             }
 
                             DiffCircularIconButton(
@@ -491,7 +571,7 @@ private struct SidecarMinimizedPillView: View {
                                 diameter: 22,
                                 help: "Pop out Sidecar window"
                             ) {
-                                state.popOutSidecar(threadID: threadID)
+                                state.popOutSidecar(threadID: resolvedThreadID)
                             }
                         }
 
@@ -542,8 +622,8 @@ private struct SidecarMinimizedPillView: View {
             fallbackStroke: fallbackStrokeColor,
             fallbackShadow: AppTheme.composerShadow
         )
-        .shadow(color: AppTheme.composerShadow.opacity(0.55), radius: 14, y: 6)
-        .animation(.spring(response: 0.26, dampingFraction: 0.88), value: snapshot)
+        .animation(.spring(response: 0.26, dampingFraction: 0.88), value: snapshot.status)
+        .animation(.spring(response: 0.22, dampingFraction: 0.9), value: isHovered)
     }
 
     @ViewBuilder

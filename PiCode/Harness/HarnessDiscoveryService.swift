@@ -43,12 +43,13 @@ struct HarnessDiscoveryService {
 
     func discover() async -> HarnessDiscoveryResult {
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        let shellPath = await loginShellPath(shell: shell)
+        let probe = await loginShellProbe(binary: descriptor.binaryName, shell: shell)
+        let shellPath = probe.shellPath
 
         var searched: [String] = []
         var detail: String?
 
-        if let located = await loginShellWhich(binary: descriptor.binaryName, shell: shell) {
+        if let located = probe.whichPath {
             searched.append(located)
             if let installation = await makeInstallation(
                 path: located,
@@ -123,32 +124,31 @@ struct HarnessDiscoveryService {
 
     // MARK: - Shell probing
 
-    private func loginShellWhich(binary: String, shell: String) async -> String? {
-        let result = await run(
+    /// Single login-shell invocation resolving both `$PATH` and `command -v <binary>`,
+    /// cutting cold-launch login-shell spawning in half.
+    private func loginShellProbe(binary: String, shell: String) async -> (shellPath: String?, whichPath: String?) {
+        let marker = "__PICODE_WHICH_MARKER__"
+        let script = "printf '%s\\n\(marker)\\n' \"$PATH\"; command -v \(binary) 2>/dev/null || true"
+        let result = await Self.runProcess(
             executable: URL(fileURLWithPath: shell),
-            arguments: ["-lc", "command -v \(binary)"],
+            arguments: ["-lc", script],
             directory: URL(fileURLWithPath: NSHomeDirectory()),
-            environment: nil
+            environment: nil,
+            timeout: timeout
         )
-        guard result.exitCode == 0 else { return nil }
-        let path = result.stdout
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .last { !$0.isEmpty }
-        guard let path, path.hasPrefix("/") else { return nil }
-        return path
-    }
-
-    private func loginShellPath(shell: String) async -> String? {
-        let result = await run(
-            executable: URL(fileURLWithPath: shell),
-            arguments: ["-lc", "printf %s \"$PATH\""],
-            directory: URL(fileURLWithPath: NSHomeDirectory()),
-            environment: nil
-        )
-        guard result.exitCode == 0 else { return nil }
-        let path = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        return path.isEmpty ? nil : path
+        guard result.exitCode == 0 else { return (nil, nil) }
+        if let markerRange = result.stdout.range(of: marker) {
+            let rawPath = result.stdout[..<markerRange.lowerBound]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let shellPath = rawPath.isEmpty ? nil : rawPath
+            let whichPath = result.stdout[markerRange.upperBound...]
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .last { $0.hasPrefix("/") }
+            return (shellPath, whichPath)
+        }
+        let fallbackPath = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (fallbackPath.isEmpty ? nil : fallbackPath, nil)
     }
 
     /// GUI apps often start before a version manager or package manager has
@@ -199,22 +199,72 @@ struct HarnessDiscoveryService {
         var stdout: String
         var stderr: String
         var exitCode: Int32
+        var wasTruncated: Bool = false
     }
 
-    /// Runs a short-lived helper process with concurrent stdin write and stdout/stderr
-    /// draining on `.userInitiated` QoS so large payloads (>64KB pipe buffer) cannot
-    /// deadlock and waiting threads never suffer QoS priority inversion.
+    /// Runs a short-lived helper process asynchronously without blocking GCD worker
+    /// threads, with cooperative `Task` cancellation, optional timeout enforcement,
+    /// and streaming output byte capping so huge diffs/logs cannot spike memory.
     static func runProcess(
         executable: URL,
         arguments: [String],
         directory: URL? = nil,
         environment: [String: String]? = nil,
-        stdinData: Data? = nil
+        stdinData: Data? = nil,
+        timeout: TimeInterval? = nil,
+        maxOutputBytes: Int? = nil
     ) async -> CommandResult {
-        await withCheckedContinuation { continuation in
-            let queue = DispatchQueue.global(qos: .userInitiated)
-            queue.async {
-                let process = Process()
+        final class RunBox: @unchecked Sendable {
+            let process = Process()
+            let lock = NSLock()
+            var stdout = Data()
+            var stderr = Data()
+            var stdoutTruncated = false
+            var finished = false
+            var cancelledOrTimedOut = false
+            var timeoutWorkItem: DispatchWorkItem?
+            var killWorkItem: DispatchWorkItem?
+            var continuation: CheckedContinuation<CommandResult, Never>?
+
+            func terminateChild() {
+                lock.lock()
+                if finished {
+                    lock.unlock()
+                    return
+                }
+                cancelledOrTimedOut = true
+                let running = process.isRunning
+                let pid = process.processIdentifier
+                lock.unlock()
+
+                guard running else { return }
+                process.terminate()
+                if pid > 0 {
+                    let killItem = DispatchWorkItem { [process] in
+                        if process.isRunning {
+                            kill(pid, SIGKILL)
+                        }
+                    }
+                    lock.lock()
+                    if !finished {
+                        killWorkItem?.cancel()
+                        killWorkItem = killItem
+                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2, execute: killItem)
+                    }
+                    lock.unlock()
+                }
+            }
+        }
+
+        let box = RunBox()
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                box.lock.lock()
+                box.continuation = continuation
+                box.lock.unlock()
+
+                let process = box.process
                 process.executableURL = executable
                 process.arguments = arguments
                 if let directory {
@@ -233,10 +283,151 @@ struct HarnessDiscoveryService {
                 process.standardOutput = outPipe
                 process.standardError = errPipe
 
+                let byteCap = maxOutputBytes
+                let errCap = 256 * 1024
+
+                outPipe.fileHandleForReading.readabilityHandler = { handle in
+                    let chunk = handle.availableData
+                    if chunk.isEmpty {
+                        handle.readabilityHandler = nil
+                        return
+                    }
+                    var shouldTerminate = false
+                    box.lock.lock()
+                    if let byteCap {
+                        let remaining = byteCap - box.stdout.count
+                        if remaining > 0 {
+                            if chunk.count <= remaining {
+                                box.stdout.append(chunk)
+                            } else {
+                                box.stdout.append(chunk.prefix(remaining))
+                                box.stdoutTruncated = true
+                                shouldTerminate = true
+                            }
+                        } else {
+                            box.stdoutTruncated = true
+                            shouldTerminate = true
+                        }
+                    } else {
+                        box.stdout.append(chunk)
+                    }
+                    box.lock.unlock()
+                    if shouldTerminate {
+                        handle.readabilityHandler = nil
+                        box.terminateChild()
+                    }
+                }
+
+                errPipe.fileHandleForReading.readabilityHandler = { handle in
+                    let chunk = handle.availableData
+                    if chunk.isEmpty {
+                        handle.readabilityHandler = nil
+                        return
+                    }
+                    box.lock.lock()
+                    let remaining = errCap - box.stderr.count
+                    if remaining > 0 {
+                        box.stderr.append(chunk.prefix(remaining))
+                    }
+                    box.lock.unlock()
+                }
+
+                process.terminationHandler = { proc in
+                    // Drain any unread bytes still sitting in kernel pipe buffers
+                    // before closing handles and resuming the continuation.
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+
+                    var trailingOut = Data()
+                    while true {
+                        let chunk = outPipe.fileHandleForReading.availableData
+                        if chunk.isEmpty { break }
+                        if let byteCap {
+                            box.lock.lock()
+                            let already = box.stdout.count + trailingOut.count
+                            box.lock.unlock()
+                            let remaining = byteCap - already
+                            if remaining <= 0 {
+                                box.lock.lock()
+                                box.stdoutTruncated = true
+                                box.lock.unlock()
+                                break
+                            }
+                            if chunk.count <= remaining {
+                                trailingOut.append(chunk)
+                            } else {
+                                trailingOut.append(chunk.prefix(remaining))
+                                box.lock.lock()
+                                box.stdoutTruncated = true
+                                box.lock.unlock()
+                                break
+                            }
+                        } else {
+                            trailingOut.append(chunk)
+                        }
+                    }
+
+                    var trailingErr = Data()
+                    while trailingErr.count < errCap {
+                        let chunk = errPipe.fileHandleForReading.availableData
+                        if chunk.isEmpty { break }
+                        trailingErr.append(chunk.prefix(errCap - trailingErr.count))
+                    }
+
+                    try? outPipe.fileHandleForReading.close()
+                    try? errPipe.fileHandleForReading.close()
+
+                    box.lock.lock()
+                    if !trailingOut.isEmpty { box.stdout.append(trailingOut) }
+                    if !trailingErr.isEmpty { box.stderr.append(trailingErr) }
+                    let outData = box.stdout
+                    let errData = box.stderr
+                    let truncated = box.stdoutTruncated
+                    let wasCancelled = box.cancelledOrTimedOut
+                    box.finished = true
+                    let timeoutItem = box.timeoutWorkItem
+                    box.timeoutWorkItem = nil
+                    let killItem = box.killWorkItem
+                    box.killWorkItem = nil
+                    let cont = box.continuation
+                    box.continuation = nil
+                    box.lock.unlock()
+
+                    timeoutItem?.cancel()
+                    killItem?.cancel()
+
+                    let exitCode: Int32 = (truncated && wasCancelled) ? 0 : proc.terminationStatus
+                    cont?.resume(returning: CommandResult(
+                        stdout: String(decoding: outData, as: UTF8.self),
+                        stderr: String(decoding: errData, as: UTF8.self),
+                        exitCode: exitCode,
+                        wasTruncated: truncated
+                    ))
+                }
+
+                if Task.isCancelled {
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    box.lock.lock()
+                    box.finished = true
+                    let cont = box.continuation
+                    box.continuation = nil
+                    box.lock.unlock()
+                    cont?.resume(returning: CommandResult(stdout: "", stderr: "Cancelled", exitCode: -1))
+                    return
+                }
+
                 do {
                     try process.run()
                 } catch {
-                    continuation.resume(returning: CommandResult(
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    box.lock.lock()
+                    box.finished = true
+                    let cont = box.continuation
+                    box.continuation = nil
+                    box.lock.unlock()
+                    cont?.resume(returning: CommandResult(
                         stdout: "",
                         stderr: error.localizedDescription,
                         exitCode: -1
@@ -244,42 +435,27 @@ struct HarnessDiscoveryService {
                     return
                 }
 
-                let stdout = Mutex(Data())
-                let stderr = Mutex(Data())
-                let group = DispatchGroup()
+                if let timeout, timeout > 0 {
+                    let timer = DispatchWorkItem {
+                        box.terminateChild()
+                    }
+                    box.lock.lock()
+                    if !box.finished {
+                        box.timeoutWorkItem = timer
+                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timer)
+                    }
+                    box.lock.unlock()
+                }
 
                 if let stdinPipe, let stdinData {
-                    group.enter()
-                    queue.async {
+                    DispatchQueue.global(qos: .userInitiated).async {
                         try? stdinPipe.fileHandleForWriting.write(contentsOf: stdinData)
                         try? stdinPipe.fileHandleForWriting.close()
-                        group.leave()
                     }
                 }
-                group.enter()
-                queue.async {
-                    let data = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
-                    stdout.withLock { $0 = data }
-                    group.leave()
-                }
-                group.enter()
-                queue.async {
-                    let data = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
-                    stderr.withLock { $0 = data }
-                    group.leave()
-                }
-
-                group.wait()
-                process.waitUntilExit()
-
-                let outData = stdout.withLock { $0 }
-                let errData = stderr.withLock { $0 }
-                continuation.resume(returning: CommandResult(
-                    stdout: String(data: outData, encoding: .utf8) ?? "",
-                    stderr: String(data: errData, encoding: .utf8) ?? "",
-                    exitCode: process.terminationStatus
-                ))
             }
+        } onCancel: {
+            box.terminateChild()
         }
     }
 
@@ -292,7 +468,8 @@ struct HarnessDiscoveryService {
             executable: executable,
             arguments: arguments,
             directory: directory,
-            environment: environment
+            environment: environment,
+            timeout: timeout
         )
     }
 }

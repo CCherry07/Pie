@@ -15,12 +15,16 @@ struct CodeViewer: View {
     var highlightLine: Int?
     var wrapsText = false
 
+    @State private var cachedLines: [String] = []
+    @State private var cachedTextSignature: (count: Int, hash: Int) = (-1, 0)
+
     var body: some View {
         ScrollViewReader { proxy in
             GeometryReader { geometry in
                 ScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                        ForEach(cachedLines.indices, id: \.self) { index in
+                            let line = cachedLines[index]
                             HStack(alignment: .top, spacing: 8) {
                                 Text("\(index + 1)")
                                     .font(.caption.monospacedDigit())
@@ -42,14 +46,21 @@ struct CodeViewer: View {
                     .padding(.vertical, 6)
                 }
             }
-            .onAppear { scroll(proxy) }
+            .onAppear {
+                syncLinesIfNeeded()
+                scroll(proxy)
+            }
+            .onChange(of: text) { _, _ in syncLinesIfNeeded() }
             .onChange(of: highlightLine) { _, _ in scroll(proxy) }
         }
         .background(AppTheme.background)
     }
 
-    private var lines: [String] {
-        text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    private func syncLinesIfNeeded() {
+        let sig = (text.utf8.count, text.hashValue)
+        guard sig != cachedTextSignature else { return }
+        cachedTextSignature = sig
+        cachedLines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     }
 
     private func scroll(_ proxy: ScrollViewProxy) {
@@ -86,7 +97,7 @@ struct TerminalPane: View {
                 )
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
+                    LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(commands.reversed()) { item in
                             bashCard(item)
                         }

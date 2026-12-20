@@ -35,14 +35,20 @@ enum DiffWordHighlighter {
 
     /// Maximum line length (in UTF-16 units) for computing intra-line diffs.
     private static let maxLineLength = 2_000
+    /// Maximum paired deletion/addition lines to word-diff per file so huge
+    /// refactored files or lockfiles stay bounded in latency.
+    static let maxPairsPerFile = 500
+    /// Maximum tokens per line before skipping Myers diff on minified lines.
+    static let maxTokensPerLine = 256
 
     /// Computes UTF-16 highlight ranges keyed by `GitDiffLine.id` for paired
     /// contiguous deletion/addition blocks.
     static func highlights(for lines: [GitDiffLine]) -> [Int: [DiffUTF16Range]] {
         var result: [Int: [DiffUTF16Range]] = [:]
         var index = 0
+        var processedPairs = 0
 
-        while index < lines.count {
+        while index < lines.count, processedPairs < maxPairsPerFile {
             guard lines[index].kind == .deletion else {
                 index += 1
                 continue
@@ -60,8 +66,10 @@ enum DiffWordHighlighter {
                 index += 1
             }
 
-            let pairCount = min(deletions.count, additions.count)
+            let remainingBudget = maxPairsPerFile - processedPairs
+            let pairCount = min(min(deletions.count, additions.count), remainingBudget)
             for offset in 0..<pairCount {
+                processedPairs += 1
                 let oldLine = deletions[offset]
                 let newLine = additions[offset]
                 let pair = diffPair(old: oldLine.text, new: newLine.text)
@@ -85,9 +93,12 @@ enum DiffWordHighlighter {
         let newUTF16Count = new.utf16.count
         guard oldUTF16Count <= maxLineLength, newUTF16Count <= maxLineLength else { return ([], []) }
 
-        let oldTokens = tokenize(old)
-        let newTokens = tokenize(new)
-        guard !oldTokens.isEmpty, !newTokens.isEmpty else { return ([], []) }
+        let oldTokens = tokenize(old, maxTokens: maxTokensPerLine)
+        let newTokens = tokenize(new, maxTokens: maxTokensPerLine)
+        guard !oldTokens.isEmpty, !newTokens.isEmpty,
+              oldTokens.count <= maxTokensPerLine, newTokens.count <= maxTokensPerLine else {
+            return ([], [])
+        }
 
         let oldTexts = oldTokens.map(\.text)
         let newTexts = newTokens.map(\.text)
@@ -123,7 +134,7 @@ enum DiffWordHighlighter {
         return (oldRanges, newRanges)
     }
 
-    private static func tokenize(_ text: String) -> [Token] {
+    private static func tokenize(_ text: String, maxTokens: Int) -> [Token] {
         var tokens: [Token] = []
         var current = ""
         var currentStart = 0
@@ -139,13 +150,23 @@ enum DiffWordHighlighter {
         }
 
         for scalar in text.unicodeScalars {
+            let v = scalar.value
             let scalarLen = scalar.utf16.count
-            let isWord = CharacterSet.alphanumerics.contains(scalar) || scalar == "_"
-            let isSpace = scalar == " " || scalar == "\t"
+            let isWord: Bool
+            if v < 0x80 {
+                isWord = (v >= 0x30 && v <= 0x39)
+                    || (v >= 0x41 && v <= 0x5A)
+                    || (v >= 0x61 && v <= 0x7A)
+                    || v == 0x5F
+            } else {
+                isWord = CharacterSet.alphanumerics.contains(scalar)
+            }
+            let isSpace = v == 0x20 || v == 0x09
 
             if isWord {
                 if currentKind != 1 {
                     flush()
+                    if tokens.count > maxTokens { return tokens }
                     currentStart = utf16Offset
                     currentKind = 1
                 }
@@ -153,6 +174,7 @@ enum DiffWordHighlighter {
             } else if isSpace {
                 if currentKind != 2 {
                     flush()
+                    if tokens.count > maxTokens { return tokens }
                     currentStart = utf16Offset
                     currentKind = 2
                 }
@@ -160,6 +182,7 @@ enum DiffWordHighlighter {
             } else {
                 flush()
                 tokens.append(Token(text: String(scalar), location: utf16Offset, length: scalarLen))
+                if tokens.count > maxTokens { return tokens }
             }
             utf16Offset += scalarLen
         }

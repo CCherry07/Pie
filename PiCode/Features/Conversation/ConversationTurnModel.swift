@@ -356,13 +356,6 @@ enum ConversationTurnBuilder {
     }
 
     private static func cleanUserPromptPreview(for item: TranscriptItem) -> String? {
-        let raw = item.skillInvocation?.userText ?? item.text
-        let collapsed = raw
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        guard !collapsed.isEmpty else { return nil }
-        if collapsed.count <= 140 { return collapsed }
-        return String(collapsed.prefix(140)) + "…"
+        PromptContextCodec.cleanPromptSummary(from: item.text, limit: 140)
     }
 }

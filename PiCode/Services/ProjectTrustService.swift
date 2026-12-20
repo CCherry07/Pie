@@ -19,8 +19,19 @@
 
 import Darwin
 import Foundation
+import Synchronization
 
 struct ProjectTrustService {
+    private struct TrustFileCache: Sendable {
+        var path: String = ""
+        var mtimeSec: Int = 0
+        var mtimeNsec: Int = 0
+        var size: Int64 = -1
+        var inode: UInt64 = 0
+        var store: [String: Bool] = [:]
+    }
+
+    private static let trustCache = Mutex<TrustFileCache>(TrustFileCache())
     private let fileManager = FileManager.default
 
     /// Resource names under `.pi` that Pi gates behind trust.
@@ -64,13 +75,44 @@ struct ProjectTrustService {
     // MARK: - Saved decisions
 
     /// Contents of the trust store, or an empty dictionary when absent.
+    /// Cached by POSIX `(mtime, size, inode)` so `AppState.decorate` does not
+    /// re-read and re-parse `trust.json` once per sidebar project.
     func trustStore() -> [String: Bool] {
+        let trustPath = PiPaths.trustFile.path
+        var st = stat()
+        guard stat(trustPath, &st) == 0 else {
+            return [:]
+        }
+        let sec = Int(st.st_mtimespec.tv_sec)
+        let nsec = Int(st.st_mtimespec.tv_nsec)
+        let size = st.st_size
+        let inode = UInt64(st.st_ino)
+
+        if let cached = Self.trustCache.withLock({ cache -> [String: Bool]? in
+            guard cache.path == trustPath,
+                  cache.mtimeSec == sec,
+                  cache.mtimeNsec == nsec,
+                  cache.size == size,
+                  cache.inode == inode else { return nil }
+            return cache.store
+        }) {
+            return cached
+        }
+
         guard let data = try? Data(contentsOf: PiPaths.trustFile),
               let json = try? JSONCoding.decode(data),
               let object = json.objectValue else { return [:] }
         var result: [String: Bool] = [:]
         for (key, value) in object {
             if let decision = value.boolValue { result[key] = decision }
+        }
+        Self.trustCache.withLock { cache in
+            cache.path = trustPath
+            cache.mtimeSec = sec
+            cache.mtimeNsec = nsec
+            cache.size = size
+            cache.inode = inode
+            cache.store = result
         }
         return result
     }

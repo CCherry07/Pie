@@ -40,19 +40,33 @@ enum ThinkingHeadlineExtractor {
     /// thinking trace so the live header updates dynamically as reasoning moves
     /// through phases (e.g. `**Diagnosing Liquid Glass contrast bug**`).
     static func latestFocus(in text: String, maxLength: Int = 78) -> String? {
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard !text.isEmpty else { return nil }
+        // Scan only the trailing 12 KB window on long streaming traces (O(1) bounded work).
+        let window: Substring
+        if text.utf8.count > 12_288 {
+            let rawStart = text.utf8.index(text.utf8.endIndex, offsetBy: -12_288)
+            if let nl = text[rawStart...].firstIndex(of: "\n") {
+                window = text[text.index(after: nl)...]
+            } else {
+                window = text[rawStart...]
+            }
+        } else {
+            window = text[...]
+        }
+        let lines = window.split(separator: "\n", omittingEmptySubsequences: false)
 
         // 1. Prefer the latest explicit heading (`**...**` standalone line or `## ...`).
         for rawLine in lines.reversed() {
-            if let heading = parseExplicitHeading(from: rawLine),
+            let lineStr = rawLine.last == "\r" ? String(rawLine.dropLast()) : String(rawLine)
+            if let heading = parseExplicitHeading(from: lineStr),
                !isGenericHeading(heading) {
                 return clamp(heading, maxLength: maxLength)
             }
         }
 
         // 2. Fallback: extract a concise intent clause from the opening or latest line.
-        return fallbackIntentClause(from: lines, preferLatest: true, maxLength: maxLength)
+        let stringLines = lines.map { $0.last == "\r" ? String($0.dropLast()) : String($0) }
+        return fallbackIntentClause(from: stringLines, preferLatest: true, maxLength: maxLength)
     }
 
     /// Extracts the best semantic summary title for a completed group's thinking items.
@@ -186,16 +200,17 @@ enum ThinkingHeadlineExtractor {
 
     private static func firstClause(of text: String, maxLength: Int) -> String {
         let terminators: Set<Character> = ["。", "！", "？", "；", ";", "\n"]
-        for (offset, ch) in text.enumerated() {
+        var offset = 0
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            let ch = text[idx]
             if terminators.contains(ch), offset >= 8 {
-                let idx = text.index(text.startIndex, offsetBy: offset)
                 let slice = String(text[..<idx]).trimmingCharacters(in: .whitespaces)
                 if !slice.isEmpty {
                     return clamp(slice, maxLength: maxLength)
                 }
             }
             if ch == "." && offset >= 14 {
-                let idx = text.index(text.startIndex, offsetBy: offset)
                 let nextIdx = text.index(after: idx)
                 let isSentenceEnd = nextIdx == text.endIndex || text[nextIdx].isWhitespace
                 if isSentenceEnd {
@@ -205,6 +220,8 @@ enum ThinkingHeadlineExtractor {
                     }
                 }
             }
+            idx = text.index(after: idx)
+            offset += 1
         }
         return clamp(text, maxLength: maxLength)
     }

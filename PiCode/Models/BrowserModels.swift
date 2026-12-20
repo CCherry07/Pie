@@ -305,12 +305,13 @@ enum LocalDevURLDetector {
     )
 
     static func stripANSIEscapes(_ raw: String) -> String {
-        guard let regex = ansiRegex else { return raw }
+        guard raw.utf8.contains(0x1B), let regex = ansiRegex else { return raw }
         let range = NSRange(raw.startIndex..<raw.endIndex, in: raw)
         return regex.stringByReplacingMatches(in: raw, options: [], range: range, withTemplate: "")
     }
 
     static func extractURLs(from rawText: String) -> [URL] {
+        guard rawText.utf8.contains(UInt8(ascii: ":")) else { return [] }
         let cleaned = stripANSIEscapes(rawText)
         guard let regex = localURLRegex else { return [] }
         let nsRange = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)

@@ -27,6 +27,9 @@ enum Typography {
         let lock = NSLock()
         var baseSize: CGFloat = 14
         var codeFontFamilyName: String? = nil
+        /// Validated font family name confirmed available on this Mac once at `configure`
+        /// time so `monospacedFont(size:)` does not allocate a probe `NSFont` on every render.
+        var validatedCodeFontFamilyName: String? = nil
     }
 
     private static let storage = Storage()
@@ -36,9 +39,14 @@ enum Typography {
     static func configure(baseSize: CGFloat, codeFontFamilyName: String?) {
         let clamped = min(max(baseSize, 11), 22)
         let cleaned = codeFontFamilyName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let configuredName = (cleaned?.isEmpty == false) ? cleaned : nil
+        let validatedName: String? = configuredName.flatMap { name in
+            NSFont(name: name, size: clamped) != nil ? name : nil
+        }
         storage.lock.lock()
         storage.baseSize = clamped
-        storage.codeFontFamilyName = (cleaned?.isEmpty == false) ? cleaned : nil
+        storage.codeFontFamilyName = configuredName
+        storage.validatedCodeFontFamilyName = validatedName
         storage.lock.unlock()
     }
 
@@ -58,9 +66,15 @@ enum Typography {
         return storage.codeFontFamilyName
     }
 
+    private static var validatedCodeFontFamilyName: String? {
+        storage.lock.lock()
+        defer { storage.lock.unlock() }
+        return storage.validatedCodeFontFamilyName
+    }
+
     /// Resolves a SwiftUI monospace font honoring the user's configured code font family.
     static func monospacedFont(size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        if let family = codeFontFamilyName, NSFont(name: family, size: size) != nil {
+        if let family = validatedCodeFontFamilyName {
             return Font.custom(family, size: size).weight(weight)
         }
         return Font.system(size: size, weight: weight, design: .monospaced)
@@ -68,7 +82,7 @@ enum Typography {
 
     /// Resolves an AppKit monospace `NSFont` honoring the user's configured code font family.
     static func monospacedNSFont(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
-        if let family = codeFontFamilyName, let custom = NSFont(name: family, size: size) {
+        if let family = validatedCodeFontFamilyName, let custom = NSFont(name: family, size: size) {
             return custom
         }
         return NSFont.monospacedSystemFont(ofSize: size, weight: weight)

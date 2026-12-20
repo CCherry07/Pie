@@ -31,9 +31,12 @@ struct CodeEditorTabView: View {
     @State private var reloadRetryCount = 0
     @State private var annotationProviderID = UUID()
     @State private var viewMode: FileViewMode = .preview
+    @State private var cachedCanonicalPath: String?
+    @State private var cachedMatchingDiffTarget: (path: String, source: DiffSource)?
+    @State private var cachedDetectedLanguage: CodeLanguage = .default
 
     private var canonicalPath: String {
-        CanonicalPath.of(path)
+        cachedCanonicalPath ?? CanonicalPath.of(path)
     }
 
     private var renderKind: FileRenderKind? {
@@ -44,21 +47,27 @@ struct CodeEditorTabView: View {
         FileClassification.isImage(path: canonicalPath)
     }
 
-    private var matchingDiffTarget: (path: String, source: DiffSource)? {
+    private var diffLookupKey: String {
+        "\(canonicalPath)::\(controller.projectPath)::\(controller.sessionChanges.count)::\(controller.git.changes.count)::\(controller.git.lastUpdated?.timeIntervalSinceReferenceDate ?? 0)"
+    }
+
+    private func recomputeMatchingDiffTarget() {
         let targetCanonical = canonicalPath
         let projectPath = controller.projectPath
         if let sessionChange = controller.sessionChanges.first(where: {
             CanonicalPath.of(InspectorPathHelper.absolutePath(for: $0.path, projectPath: projectPath)) == targetCanonical
         }) {
-            return (sessionChange.path, .sessionWrite)
+            cachedMatchingDiffTarget = (sessionChange.path, .sessionWrite)
+            return
         }
         if let gitChange = controller.git.changes.first(where: {
             CanonicalPath.of(InspectorPathHelper.absolutePath(for: $0.path, projectPath: projectPath)) == targetCanonical
         }) {
             let source: DiffSource = (gitChange.hasStagedChanges && !gitChange.hasUnstagedChanges) ? .staged : .workingTree
-            return (gitChange.path, source)
+            cachedMatchingDiffTarget = (gitChange.path, source)
+            return
         }
-        return nil
+        cachedMatchingDiffTarget = nil
     }
 
     private var activeBuffer: DocumentBuffer? {
@@ -70,7 +79,7 @@ struct CodeEditorTabView: View {
     }
 
     private var detectedLanguage: CodeLanguage {
-        CodeEditorLanguageMapper.language(forPath: canonicalPath, content: activeBuffer?.text)
+        cachedDetectedLanguage
     }
 
     private var loadKey: String {
@@ -107,9 +116,18 @@ struct CodeEditorTabView: View {
         }
         .background(AppTheme.background)
         .task(id: loadKey) {
+            cachedCanonicalPath = CanonicalPath.of(path)
             if !isRasterImage {
                 loadDocument()
             }
+            cachedDetectedLanguage = CodeEditorLanguageMapper.language(
+                forPath: canonicalPath,
+                content: activeBuffer?.text
+            )
+            recomputeMatchingDiffTarget()
+        }
+        .task(id: diffLookupKey) {
+            recomputeMatchingDiffTarget()
         }
         .onChange(of: jumpToken) { _, _ in
             if let line {
@@ -209,7 +227,7 @@ struct CodeEditorTabView: View {
                     .fixedSize()
             }
 
-            if let diffTarget = matchingDiffTarget {
+            if let diffTarget = cachedMatchingDiffTarget {
                 Button {
                     state.openInspectorTab(.diff(path: diffTarget.path, source: diffTarget.source), line: nil)
                 } label: {
@@ -476,7 +494,19 @@ struct CodeEditorTabView: View {
                     onSwitchToRaw: { viewMode = .raw }
                 )
             } else {
-                StandardAppearanceHost(colorScheme: colorScheme) {
+                let configKey = StandardAppearanceConfigKey(
+                    canonicalPath: canonicalPath,
+                    colorScheme: colorScheme,
+                    syntaxPalette: state.preferences.syntaxPalette,
+                    fontSizeTenths: Int(Typography.baseSize * 10),
+                    codeFontFamily: Typography.codeFontFamilyName ?? "",
+                    wrapsText: wrapsText,
+                    tabWidth: state.preferences.editorTabWidth,
+                    isReadOnly: buffer.isReadOnly,
+                    languageID: detectedLanguage.id.rawValue,
+                    appearanceRevision: state.preferences.appearanceRevision
+                )
+                StandardAppearanceHost(colorScheme: colorScheme, configKey: configKey) {
                     SourceEditor(
                         textBinding(for: buffer),
                         language: detectedLanguage,
@@ -685,9 +715,31 @@ struct CodeEditorTabView: View {
 /// (used inside `LineFoldRibbonView.init`) only switches on `.aqua` and
 /// `.darkAqua`, returning a bare abstract `NSColor()` for all other appearances
 /// and throwing `NSInvalidArgumentException` when `.cgColor` is evaluated.
+private struct StandardAppearanceConfigKey: Equatable {
+    var canonicalPath: String
+    var colorScheme: ColorScheme
+    var syntaxPalette: PreferencesStore.SyntaxPalette
+    var fontSizeTenths: Int
+    var codeFontFamily: String
+    var wrapsText: Bool
+    var tabWidth: Int
+    var isReadOnly: Bool
+    var languageID: String
+    var appearanceRevision: Int
+}
+
 private struct StandardAppearanceHost<Content: View>: NSViewRepresentable {
     var colorScheme: ColorScheme
+    var configKey: StandardAppearanceConfigKey
     @ViewBuilder var content: () -> Content
+
+    final class Coordinator {
+        var lastConfigKey: StandardAppearanceConfigKey?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     private var targetAppearance: NSAppearance? {
         NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
@@ -707,6 +759,7 @@ private struct StandardAppearanceHost<Content: View>: NSViewRepresentable {
             hosting = NSHostingView(rootView: root)
             hosting.sizingOptions = []
         }
+        context.coordinator.lastConfigKey = configKey
         return hosting
     }
 
@@ -715,6 +768,10 @@ private struct StandardAppearanceHost<Content: View>: NSViewRepresentable {
         if nsView.appearance?.name != appearance?.name {
             nsView.appearance = appearance
         }
+        // Skip tearing down / rebuilding the inner `SourceEditor` hosting hierarchy
+        // on pure text keystrokes — `CodeEditorCoordinator` already owns live text sync.
+        guard context.coordinator.lastConfigKey != configKey else { return }
+        context.coordinator.lastConfigKey = configKey
         let root = content()
         if let appearance {
             appearance.performAsCurrentDrawingAppearance {

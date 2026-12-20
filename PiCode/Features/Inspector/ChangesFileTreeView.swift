@@ -12,326 +12,442 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Compact List / Tree Icon Switcher
+// MARK: - Compact Review Right File-Tree Sidebar
 
-struct ChangesViewModeToggle: View {
-    @Binding var selection: ChangesViewMode
-
-    @Namespace private var selectionNamespace
-    @State private var hoveredMode: ChangesViewMode?
-
-    var body: some View {
-        HStack(spacing: 2) {
-            modeButton(.list, icon: "text-align-left", help: "List view")
-            modeButton(.tree, icon: "folder-open", help: "File tree view")
-        }
-        .padding(2.5)
-        .background(
-            Capsule()
-                .fill(Color.primary.opacity(0.065))
-        )
-        .overlay(
-            Capsule()
-                .stroke(AppTheme.cardStroke.opacity(0.45), lineWidth: 0.5)
-        )
-        .fixedSize()
-    }
-
-    private func modeButton(
-        _ mode: ChangesViewMode,
-        icon: String,
-        help: LocalizedStringKey
-    ) -> some View {
-        let isSelected = selection == mode
-        let isHovered = hoveredMode == mode
-
-        return Button {
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                selection = mode
-            }
-        } label: {
-            HugeIcon(name: icon, size: 12)
-                .foregroundStyle(
-                    isSelected
-                        ? Color.primary
-                        : (isHovered ? Color.primary.opacity(0.88) : Color.secondary)
-                )
-                .frame(width: 24, height: 20)
-                .background {
-                    if isSelected {
-                        DiffSlidingCapsuleThumb(usesSolidFallback: true)
-                            .matchedGeometryEffect(id: "changesViewModeThumb", in: selectionNamespace)
-                    } else if isHovered {
-                        Capsule()
-                            .fill(AppTheme.sidebarRowHighlight.opacity(0.5))
-                    }
-                }
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .onHover { inside in
-            if inside {
-                hoveredMode = mode
-            } else if hoveredMode == mode {
-                hoveredMode = nil
-            }
-        }
-        .help(help)
-        .accessibilityLabel(help)
-    }
-}
-
-// MARK: - Changed-Files Tree
-
-struct ChangesTreeSection: Identifiable {
-    var id: String
-    var title: LocalizedStringKey?
+struct ReviewFileTreeItem: Identifiable, Equatable {
+    var id: String { path }
+    var path: String
+    var change: GitFileChange
     var source: DiffSource
-    var result: ChangesFileTreeBuildResult
 }
 
-struct ChangesTreeSectionsView: View {
+/// Compact right-hand changed-file tree sidebar paired with the left multi-file
+/// diff accordion inside `Review` (`ChangesPane` & `TurnDiffReviewView`).
+struct ReviewFileTreeSidebar: View {
+    private enum FlattenedRow: Identifiable {
+        case directory(id: String, relativePath: String, displayName: String, depth: Int)
+        case file(
+            id: String,
+            path: String,
+            displayName: String,
+            canonicalPath: String,
+            change: GitFileChange,
+            source: DiffSource,
+            depth: Int
+        )
+
+        var id: String {
+            switch self {
+            case .directory(let id, _, _, _): return id
+            case .file(let id, _, _, _, _, _, _): return id
+            }
+        }
+    }
+
+    var items: [ReviewFileTreeItem]
+    var selectedPath: String?
+    @Binding var collapsedDirectoryIDs: Set<String>
     @Bindable var state: AppState
     var controller: PiSessionController
-    var sections: [ChangesTreeSection]
-    var occurrences: [String: Int]
-    @Binding var collapsedDirectoryIDs: Set<String>
-    var onSwitchToList: () -> Void
-    var onSwitchToAllFiles: () -> Void
+    var onSelectFile: (String) -> Void
+    var onOpenStandaloneDiff: (String, DiffSource) -> Void
 
-    private var totalEligibleCount: Int {
-        sections.reduce(0) { $0 + $1.result.eligibleCount }
+    @State private var builtTree: ChangesFileTreeBuildResult?
+    @State private var flattenedRows: [FlattenedRow] = []
+
+    private var buildTaskKey: String {
+        var parts = "\(controller.projectPath)::\(controller.git.root ?? "")::\(controller.git.isRepository)::\(items.count)"
+        for item in items {
+            parts.append("|")
+            parts.append(item.path)
+            parts.append(":")
+            parts.append(item.change.status.rawValue)
+            parts.append(":")
+            parts.append(item.source.rawValue)
+        }
+        return parts
     }
 
-    private var totalExcludedCount: Int {
-        sections.reduce(0) { $0 + $1.result.excludedChanges.count }
+    private var sourceByPath: [String: DiffSource] {
+        Dictionary(items.map { ($0.path, $0.source) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func rebuildFlattenedRows(from built: ChangesFileTreeBuildResult?) {
+        guard let built, !built.roots.isEmpty else {
+            flattenedRows = []
+            return
+        }
+        let sources = sourceByPath
+        let collapsed = collapsedDirectoryIDs
+        var rows: [FlattenedRow] = []
+        rows.reserveCapacity(built.eligibleCount + built.directoryIDs.count)
+
+        func walk(_ nodes: [ChangesFileTreeNode], depth: Int) {
+            for node in nodes {
+                switch node.kind {
+                case .directory(let relativePath, let displayName, let children, _, _, _):
+                    rows.append(.directory(id: node.id, relativePath: relativePath, displayName: displayName, depth: depth))
+                    if !collapsed.contains(node.id) {
+                        walk(children, depth: depth + 1)
+                    }
+                case .file(let change, let eligibleFile, let fallbackSource):
+                    let resolvedSource = sources[change.path] ?? fallbackSource
+                    rows.append(.file(
+                        id: node.id,
+                        path: change.path,
+                        displayName: (eligibleFile.relativePath as NSString).lastPathComponent,
+                        canonicalPath: eligibleFile.canonicalPath,
+                        change: change,
+                        source: resolvedSource,
+                        depth: depth
+                    ))
+                }
+            }
+        }
+        walk(built.roots, depth: 0)
+        flattenedRows = rows
     }
 
     var body: some View {
-        if totalEligibleCount == 0 && totalExcludedCount > 0 {
-            VStack(spacing: 14) {
-                EmptyStateView(
-                    systemImage: "folder-02",
-                    title: "No repository files in changes",
-                    message: "Only actual non-temporary files inside this repository appear in the file tree."
-                )
-                HStack(spacing: 8) {
-                    Button("View List", action: onSwitchToList)
-                        .buttonStyle(.settingsPill)
-                    Button("All Files", action: onSwitchToAllFiles)
-                        .buttonStyle(.settingsPillProminent)
+        let built = builtTree
+        let allDirIDs = built?.directoryIDs ?? []
+        let allDirsCollapsed = !allDirIDs.isEmpty && allDirIDs.isSubset(of: collapsedDirectoryIDs)
+        let gitByPath = Dictionary(controller.git.changes.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text("Files")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+
+                Spacer(minLength: 4)
+
+                Text(verbatim: "\(items.count)")
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(.tertiary)
+
+                if !allDirIDs.isEmpty {
+                    DiffCircularIconButton(
+                        iconName: allDirsCollapsed ? "arrow-down-01" : "shrink",
+                        iconSize: 10.5,
+                        diameter: 20,
+                        help: allDirsCollapsed ? "Expand all folders" : "Collapse all folders"
+                    ) {
+                        withAnimation(.easeInOut(duration: 0.14)) {
+                            if allDirsCollapsed {
+                                collapsedDirectoryIDs.subtract(allDirIDs)
+                            } else {
+                                collapsedDirectoryIDs.formUnion(allDirIDs)
+                            }
+                        }
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(AppTheme.background)
-        } else {
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(sections.enumerated()), id: \.element.id) { sectionIndex, section in
-                        if !section.result.roots.isEmpty {
-                            if let title = section.title {
-                                HStack(spacing: 6) {
-                                    Text(title)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    Text(verbatim: "\(section.result.eligibleCount)")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.tertiary)
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.top, sectionIndex == 0 ? 10 : 14)
-                                .padding(.bottom, 4)
-                            }
-                            ForEach(section.result.roots) { node in
-                                ChangesTreeNodeRow(
-                                    node: node,
-                                    depth: 0,
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    if !flattenedRows.isEmpty {
+                        ForEach(flattenedRows) { row in
+                            switch row {
+                            case .directory(let id, let relativePath, let displayName, let depth):
+                                ReviewSidebarDirectoryRow(
+                                    id: id,
+                                    relativePath: relativePath,
+                                    displayName: displayName,
+                                    depth: depth,
+                                    isCollapsed: collapsedDirectoryIDs.contains(id),
+                                    onToggle: {
+                                        withAnimation(.easeInOut(duration: 0.14)) {
+                                            if collapsedDirectoryIDs.contains(id) {
+                                                collapsedDirectoryIDs.remove(id)
+                                            } else {
+                                                collapsedDirectoryIDs.insert(id)
+                                            }
+                                        }
+                                    }
+                                )
+                            case .file(_, let path, let displayName, let canonicalPath, let change, let source, let depth):
+                                ReviewSidebarFileRow(
+                                    path: path,
+                                    displayName: displayName,
+                                    canonicalPath: canonicalPath,
+                                    change: change,
+                                    source: source,
+                                    gitMatch: gitByPath[path],
+                                    depth: depth,
+                                    isSelected: selectedPath == path,
                                     state: state,
                                     controller: controller,
-                                    occurrences: occurrences,
-                                    collapsedDirectoryIDs: $collapsedDirectoryIDs
+                                    onSelect: { onSelectFile(path) },
+                                    onOpenStandaloneDiff: { onOpenStandaloneDiff(path, source) }
                                 )
                             }
                         }
                     }
 
-                    if totalExcludedCount > 0 {
-                        excludedNoticeFooter(count: totalExcludedCount)
+                    // Show external/non-repo or flat fallback items so every left-pane diff stays navigable.
+                    let flatRemainder: [ReviewFileTreeItem] = {
+                        guard let built else { return items }
+                        let excludedPaths = Set(built.excludedChanges.map(\.path))
+                        return items.filter { excludedPaths.contains($0.path) }
+                    }()
+
+                    if !flatRemainder.isEmpty {
+                        if let built, !built.roots.isEmpty {
+                            HStack(spacing: 6) {
+                                Text("Other")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.top, 8)
+                            .padding(.bottom, 2)
+                        }
+                        ForEach(flatRemainder) { item in
+                            let absPath = InspectorPathHelper.absolutePath(for: item.path, projectPath: controller.projectPath)
+                            ReviewSidebarFileRow(
+                                path: item.path,
+                                displayName: (item.path as NSString).lastPathComponent,
+                                canonicalPath: CanonicalPath.of(absPath),
+                                change: item.change,
+                                source: item.source,
+                                gitMatch: gitByPath[item.path],
+                                depth: 0,
+                                isSelected: selectedPath == item.path,
+                                state: state,
+                                controller: controller,
+                                onSelect: { onSelectFile(item.path) },
+                                onOpenStandaloneDiff: { onOpenStandaloneDiff(item.path, item.source) }
+                            )
+                        }
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 4)
             }
             .scrollEdgeEffectStyle(.soft, for: .top)
-            .background(AppTheme.background)
         }
-    }
-
-    private func excludedNoticeFooter(count: Int) -> some View {
-        HStack(spacing: 6) {
-            HugeIcon(name: "information-circle", size: 12)
-                .foregroundStyle(.tertiary)
-            Text("\(count) item(s) outside this repository or temporary are shown in List view.")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Button("List", action: onSwitchToList)
-                .buttonStyle(.borderless)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(Color.accentColor)
+        .background(AppTheme.background)
+        .task(id: buildTaskKey) {
+            let projectPath = controller.projectPath
+            let gitState = controller.git
+            let changes = items.map(\.change)
+            let primarySource = items.first?.source ?? .workingTree
+            let result = await Task.detached(priority: .userInitiated) { () -> ChangesFileTreeBuildResult? in
+                guard let repoRoot = RepoFileTreePolicy.eligibleRepositoryRoot(
+                    projectPath: projectPath,
+                    gitState: gitState
+                ) else { return nil }
+                return ChangesFileTreeBuilder.build(
+                    changes: changes,
+                    source: primarySource,
+                    repoRoot: repoRoot,
+                    projectPath: projectPath
+                )
+            }.value
+            guard !Task.isCancelled else { return }
+            builtTree = result
+            rebuildFlattenedRows(from: result)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
+        .onChange(of: collapsedDirectoryIDs) { _, _ in
+            rebuildFlattenedRows(from: builtTree)
+        }
     }
 }
 
-struct ChangesTreeNodeRow: View {
-    var node: ChangesFileTreeNode
+private struct ReviewSidebarDirectoryRow: View {
+    var id: String
+    var relativePath: String
+    var displayName: String
     var depth: Int
-    @Bindable var state: AppState
-    var controller: PiSessionController
-    var occurrences: [String: Int]
-    @Binding var collapsedDirectoryIDs: Set<String>
+    var isCollapsed: Bool
+    var onToggle: () -> Void
 
     @State private var isHovering = false
 
     var body: some View {
-        switch node.kind {
-        case .directory(let relativePath, let displayName, let children, let fileCount, let additions, let deletions):
-            let isCollapsed = collapsedDirectoryIDs.contains(node.id)
-            VStack(alignment: .leading, spacing: 0) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.14)) {
-                        if isCollapsed {
-                            collapsedDirectoryIDs.remove(node.id)
-                        } else {
-                            collapsedDirectoryIDs.insert(node.id)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        HugeIcon(name: isCollapsed ? "arrow-right-01" : "arrow-down-01", size: 10)
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 12)
-                        HugeIcon(name: isCollapsed ? "folder-02" : "folder-open", size: 14)
-                            .foregroundStyle(Color.accentColor.opacity(0.85))
-                            .frame(width: 15)
-                        Text(verbatim: displayName)
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Text(verbatim: "\(fileCount)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                        Spacer(minLength: 4)
-                        DiffStatView(additions: additions, deletions: deletions)
-                    }
-                    .padding(.leading, CGFloat(depth) * 14 + 10)
-                    .padding(.trailing, 12)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isHovering ? AppTheme.sidebarRowHighlight.opacity(0.45) : .clear)
-                        .padding(.horizontal, 6)
-                )
-                .onHover { isHovering = $0 }
-                .help(relativePath)
-
-                if !isCollapsed {
-                    ForEach(children) { child in
-                        ChangesTreeNodeRow(
-                            node: child,
-                            depth: depth + 1,
-                            state: state,
-                            controller: controller,
-                            occurrences: occurrences,
-                            collapsedDirectoryIDs: $collapsedDirectoryIDs
-                        )
-                    }
-                }
+        Button(action: onToggle) {
+            HStack(spacing: 5) {
+                HugeIcon(name: isCollapsed ? "arrow-right-01" : "arrow-down-01", size: 9.5)
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 11)
+                Text(verbatim: displayName)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.primary.opacity(0.86))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                Circle()
+                    .fill(Color.accentColor.opacity(0.55))
+                    .frame(width: 5, height: 5)
             }
-
-        case .file(let change, let eligibleFile, let source):
-            let fileName = (eligibleFile.relativePath as NSString).lastPathComponent
-            let isActive = state.activeInspectorWorkspace.activeTab == .diff(path: change.path, source: source)
-            let count = occurrences[change.path] ?? 1
-            let gitMatch = controller.git.changes.first { $0.path == change.path }
-
-            HStack(spacing: 6) {
-                Button {
-                    state.openInspectorTab(.diff(path: change.path, source: source), line: nil)
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(change.status.rawValue)
-                            .font(.caption2.monospaced().weight(.semibold))
-                            .foregroundStyle(Self.statusColor(for: change.status))
-                            .frame(width: 14)
-                        FileTypeIcon(path: eligibleFile.canonicalPath, size: 14)
-                        Text(verbatim: fileName)
-                            .font(.callout)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer(minLength: 4)
-                        DiffStatView(additions: change.additions, deletions: change.deletions)
-                        if source == .staged {
-                            HugeIcon(name: "seal", size: 11)
-                                .foregroundStyle(.tertiary)
-                                .help("Staged")
-                        }
-                        if count > 1 {
-                            Text("×\(count)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                                .help("Pi touched this file \(count) times this session")
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if change.status != .deleted {
-                    DiffCircularIconButton(
-                        iconName: "note-01",
-                        iconSize: 12,
-                        diameter: 22,
-                        help: "Edit file"
-                    ) {
-                        state.openInspectorTab(.file(path: eligibleFile.canonicalPath), line: nil)
-                    }
-                    .opacity(isHovering || isActive ? 1 : 0.45)
-                }
-            }
-            .padding(.leading, CGFloat(depth) * 14 + 22)
+            .padding(.leading, CGFloat(depth) * 12 + 10)
             .padding(.trailing, 10)
             .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isActive ? AppTheme.sidebarRowHighlight : (isHovering ? AppTheme.sidebarRowHighlight.opacity(0.55) : .clear))
-                    .padding(.horizontal, 6)
-            )
-            .onHover { isHovering = $0 }
-            .help(eligibleFile.relativePath)
-            .contextMenu {
-                ChangedFileContextMenu(
-                    change: change,
-                    source: source,
-                    gitMatch: gitMatch,
-                    canonicalPath: eligibleFile.canonicalPath,
-                    relativePath: eligibleFile.relativePath,
-                    state: state,
-                    controller: controller
-                )
-            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isHovering ? AppTheme.sidebarRowHighlight.opacity(0.55) : .clear)
+                .padding(.horizontal, 5)
+        )
+        .onHover { isHovering = $0 }
+        .help(relativePath)
+    }
+}
+
+private struct ReviewSidebarFileRow: View {
+    var path: String
+    var displayName: String
+    var canonicalPath: String
+    var change: GitFileChange
+    var source: DiffSource
+    var gitMatch: GitFileChange?
+    var depth: Int
+    var isSelected: Bool
+    @Bindable var state: AppState
+    var controller: PiSessionController
+    var onSelect: () -> Void
+    var onOpenStandaloneDiff: () -> Void
+
+    @State private var isHovering = false
+
+    private var statusBadgeLetter: String {
+        switch change.status {
+        case .added, .untracked: return "A"
+        case .modified: return "M"
+        case .deleted: return "D"
+        case .renamed: return "R"
+        case .copied: return "C"
+        case .typeChanged: return "T"
+        case .conflicted: return "!"
         }
     }
 
+    private var statusBadgeColor: Color {
+        switch change.status {
+        case .added, .untracked: return AppTheme.diffAddedAccent
+        case .modified: return Color(nsColor: .systemTeal)
+        case .deleted: return AppTheme.diffRemovedAccent
+        case .renamed, .copied, .typeChanged: return Color.accentColor
+        case .conflicted: return .orange
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            FileTypeIcon(path: canonicalPath, size: 14)
+                .frame(width: 15, alignment: .center)
+
+            Text(verbatim: displayName)
+                .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
+                .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.88))
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 4)
+
+            Text(verbatim: statusBadgeLetter)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(statusBadgeColor)
+                .frame(width: 13, alignment: .trailing)
+        }
+        .padding(.leading, CGFloat(depth) * 12 + (depth > 0 ? 18 : 10))
+        .padding(.trailing, 10)
+        .padding(.vertical, 4.5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(
+                    isSelected
+                        ? AppTheme.sidebarRowHighlight
+                        : (isHovering ? AppTheme.sidebarRowHighlight.opacity(0.5) : .clear)
+                )
+                .padding(.horizontal, 5)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            onOpenStandaloneDiff()
+        }
+        .onTapGesture(count: 1) {
+            onSelect()
+        }
+        .onHover { isHovering = $0 }
+        .help(path)
+        .contextMenu {
+            ChangedFileContextMenu(
+                change: change,
+                source: source,
+                gitMatch: gitMatch,
+                canonicalPath: canonicalPath,
+                relativePath: path,
+                state: state,
+                controller: controller
+            )
+        }
+    }
+}
+
+/// Sleek 1px hairline vertical resize splitter between the left diff accordion
+/// and the right changed-file tree sidebar.
+struct ReviewPaneResizeHandle: View {
+    @Binding var trailingWidth: Double
+    var minWidth: Double = 160
+    var maxWidth: Double = 340
+
+    @State private var dragStartWidth: Double?
+    @State private var isHovering = false
+    @State private var didPushCursor = false
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(isHovering || dragStartWidth != nil ? Color.accentColor.opacity(0.45) : AppTheme.cardStroke)
+                .frame(width: 1)
+        }
+        .frame(width: 7)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+            if hovering && !didPushCursor {
+                NSCursor.resizeLeftRight.push()
+                didPushCursor = true
+            } else if !hovering && didPushCursor {
+                NSCursor.pop()
+                didPushCursor = false
+            }
+        }
+        .onDisappear {
+            if didPushCursor {
+                NSCursor.pop()
+                didPushCursor = false
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStartWidth == nil {
+                        dragStartWidth = trailingWidth
+                    }
+                    let start = dragStartWidth ?? trailingWidth
+                    let proposed = start - value.translation.width
+                    trailingWidth = min(max(proposed, minWidth), maxWidth)
+                }
+                .onEnded { _ in
+                    dragStartWidth = nil
+                }
+        )
+        .padding(.horizontal, -3)
+        .zIndex(2)
+    }
+}
+
+/// Shared status color mapping used across Review and Repo file trees.
+enum ChangesFileStatusStyle {
     static func statusColor(for status: GitFileChange.Status) -> Color {
         switch status {
         case .added, .untracked: return AppTheme.diffAddedAccent
@@ -343,7 +459,7 @@ struct ChangesTreeNodeRow: View {
     }
 }
 
-/// Shared context menu for changed-file rows across `ChangesPane` list and tree views.
+/// Shared context menu for changed-file rows across `Review` and `Files` views.
 struct ChangedFileContextMenu: View {
     var change: GitFileChange
     var source: DiffSource
@@ -726,7 +842,7 @@ private struct RepoDirectoryTreeRow: View {
                             DiffStatView(additions: badge.change.additions, deletions: badge.change.deletions)
                             Text(badge.change.status.rawValue)
                                 .font(.caption2.monospaced().weight(.semibold))
-                                .foregroundStyle(ChangesTreeNodeRow.statusColor(for: badge.change.status))
+                                .foregroundStyle(ChangesFileStatusStyle.statusColor(for: badge.change.status))
                                 .frame(width: 14)
                         }
                     }
@@ -858,7 +974,7 @@ private struct RepoSearchFileRow: View {
                         DiffStatView(additions: badge.change.additions, deletions: badge.change.deletions)
                         Text(badge.change.status.rawValue)
                             .font(.caption2.monospaced().weight(.semibold))
-                            .foregroundStyle(ChangesTreeNodeRow.statusColor(for: badge.change.status))
+                            .foregroundStyle(ChangesFileStatusStyle.statusColor(for: badge.change.status))
                             .frame(width: 14)
                     }
                 }

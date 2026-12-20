@@ -14,6 +14,7 @@
 //
 
 import AppKit
+import Observation
 import SwiftUI
 
 @MainActor
@@ -27,6 +28,11 @@ final class ComposerCompletionPanelController {
     static let preferredWidth: CGFloat = 380
     static let maxHeight: CGFloat = 280
     private static let cornerRadius: CGFloat = 12
+    /// Minimum suggestion count guaranteed to exceed `maxHeight` even without
+    /// section headers (each row is ≥ 26pt, so 14 rows ≥ 364pt > 280pt).
+    /// Short-circuiting offscreen measurement avoids synchronously laying out
+    /// 100+ SwiftUI rows on the main thread just to clamp to `maxHeight`.
+    static let scrollShortCircuitRowThreshold = 14
 
     nonisolated static func usesGlassEffect(reduceTransparency: Bool) -> Bool {
         !reduceTransparency
@@ -44,6 +50,33 @@ final class ComposerCompletionPanelController {
         isPresented
     }
 
+    var selectedIndex: Int {
+        model.selectedIndex
+    }
+
+    var suggestionCount: Int {
+        lastSuggestions.count
+    }
+
+    var selectedSuggestion: ComposerSuggestion? {
+        guard !lastSuggestions.isEmpty else { return nil }
+        let clamped = min(max(model.selectedIndex, 0), lastSuggestions.count - 1)
+        return lastSuggestions[clamped]
+    }
+
+    /// Exposed for unit tests to verify hover/selection updates don't re-trigger
+    /// offscreen measurement or fight manual scrolling.
+    private(set) var scrollRequestCount: Int = 0
+    private(set) var measurementPassCount: Int = 0
+
+    private struct MeasurementCacheKey: Equatable {
+        var suggestions: [ComposerSuggestion]
+        var width: CGFloat
+        var appearanceName: NSAppearance.Name
+        var localeIdentifier: String
+    }
+
+    private let model = ComposerCompletionPanelModel()
     private var isPresented = false
     private var panel: NonKeyCompletionPanel?
     private var glassView: NSGlassEffectView?
@@ -61,6 +94,8 @@ final class ComposerCompletionPanelController {
     private var lastSelectedIndex = 0
     private var lastOnSelect: ((ComposerSuggestion) -> Void)?
     private var lastOnHover: ((Int) -> Void)?
+    private var cachedMeasurementKey: MeasurementCacheKey?
+    private var cachedNaturalHeight: CGFloat = 0
 
     init() {
         accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -144,11 +179,29 @@ final class ComposerCompletionPanelController {
         )
     }
 
+    /// Fast O(1) selection update that bypasses height measurement, AppKit frame
+    /// changes, and `ComposerView` re-evaluation. Pass `scrollIntoView: true`
+    /// only for keyboard navigation so mouse hover never fights trackpad scroll.
+    func select(index: Int, scrollIntoView: Bool) {
+        guard isPresented, !lastSuggestions.isEmpty else { return }
+        let clamped = min(max(index, 0), lastSuggestions.count - 1)
+        lastSelectedIndex = clamped
+        if model.selectedIndex != clamped {
+            model.selectedIndex = clamped
+        }
+        if scrollIntoView {
+            model.scrollTarget = clamped
+            model.scrollRequestID &+= 1
+            scrollRequestCount += 1
+        }
+    }
+
     func update(
         suggestions: [ComposerSuggestion],
         selectedIndex: Int,
         caretScreenRect: NSRect,
         parentWindow: NSWindow?,
+        scrollSelectionIntoView: Bool = false,
         onSelect: @escaping (ComposerSuggestion) -> Void,
         onHover: @escaping (Int) -> Void
     ) {
@@ -163,58 +216,96 @@ final class ComposerCompletionPanelController {
             return
         }
 
+        let clampedIndex = min(max(selectedIndex, 0), suggestions.count - 1)
+        let suggestionsChanged = suggestions != lastSuggestions
         let backdrop = Self.backdropKind(
             reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         )
+        let activeLocale = AppLocalization.effectiveLocale
         let targetWidth = min(Self.preferredWidth, max(180, parentWindow.frame.width))
-        let naturalHeight = measureNaturalHeight(
+
+        let sections: [ComposerSuggestionSection]
+        if suggestionsChanged || model.sections.isEmpty {
+            sections = ComposerSuggestionSection.build(from: suggestions)
+        } else {
+            sections = model.sections
+        }
+
+        let naturalHeight = resolvedNaturalHeight(
             suggestions: suggestions,
-            selectedIndex: selectedIndex,
+            sections: sections,
             width: targetWidth,
-            appearance: parentWindow.effectiveAppearance
+            appearance: parentWindow.effectiveAppearance,
+            locale: activeLocale
         )
         let targetHeight = min(max(naturalHeight, 1), Self.maxHeight)
         let panelSize = CGSize(width: targetWidth, height: targetHeight)
         let shouldScroll = naturalHeight > Self.maxHeight
 
-        let content = ComposerCompletionPanelContent(
-            suggestions: suggestions,
-            selectedIndex: selectedIndex,
-            width: targetWidth,
-            height: targetHeight,
-            shouldScroll: shouldScroll,
-            drawsBackground: backdrop == .solidFallback,
-            onSelect: onSelect,
-            onHover: onHover
-        )
+        // Update the observable model in place; SwiftUI diffs only changed properties
+        // without tearing down the ScrollView or swapping NSHostingView.rootView.
+        if suggestionsChanged || model.sections.isEmpty {
+            model.sections = sections
+            model.contentVersion &+= 1
+        }
+        if model.selectedIndex != clampedIndex {
+            model.selectedIndex = clampedIndex
+        }
+        if scrollSelectionIntoView {
+            model.scrollTarget = clampedIndex
+            model.scrollRequestID &+= 1
+            scrollRequestCount += 1
+        }
+        if model.width != targetWidth {
+            model.width = targetWidth
+        }
+        if model.height != targetHeight {
+            model.height = targetHeight
+        }
+        if model.shouldScroll != shouldScroll {
+            model.shouldScroll = shouldScroll
+        }
+        let drawsBackground = backdrop == .solidFallback
+        if model.drawsBackground != drawsBackground {
+            model.drawsBackground = drawsBackground
+        }
+        if model.locale != activeLocale {
+            model.locale = activeLocale
+        }
+        model.onSelect = onSelect
+        model.onHover = onHover
 
-        let panel = ensurePanel(backdrop: backdrop, initialContent: content, initialSize: panelSize)
-        panel.appearance = parentWindow.effectiveAppearance
+        let previousSize = lastPanelSize
+        let needsBackdropRebuild = hostingView == nil || appliedBackdropKind != backdrop
+        let panel = ensurePanel(backdrop: backdrop, initialSize: panelSize)
+        if panel.appearance?.name != parentWindow.effectiveAppearance.name {
+            panel.appearance = parentWindow.effectiveAppearance
+        }
         attachObserversIfNeeded(to: parentWindow)
 
-        if let hostingView {
-            hostingView.rootView = content
-            hostingView.layoutSubtreeIfNeeded()
-        }
-        if let glassView {
-            glassView.frame = NSRect(origin: .zero, size: panelSize)
-            glassView.layoutSubtreeIfNeeded()
+        if needsBackdropRebuild || previousSize != panelSize {
+            hostingView?.frame = NSRect(origin: .zero, size: panelSize)
+            if let glassView {
+                glassView.frame = NSRect(origin: .zero, size: panelSize)
+                glassView.layoutSubtreeIfNeeded()
+            }
         }
 
         lastSuggestions = suggestions
-        lastSelectedIndex = selectedIndex
+        lastSelectedIndex = clampedIndex
         lastOnSelect = onSelect
         lastOnHover = onHover
         lastCaretScreenRect = caretScreenRect
         lastWindowFrame = parentWindow.frame
-        let previousSize = lastPanelSize
         lastPanelSize = panelSize
 
         let targetFrame = Self.position(relativeTo: caretScreenRect, in: parentWindow, panelSize: panelSize)
-        panel.setFrame(targetFrame, display: true)
-        if panel.frame.size != targetFrame.size {
-            panel.setContentSize(targetFrame.size)
+        if panel.frame != targetFrame {
             panel.setFrame(targetFrame, display: true)
+            if panel.frame.size != targetFrame.size {
+                panel.setContentSize(targetFrame.size)
+                panel.setFrame(targetFrame, display: true)
+            }
         }
 
         if panel.parent !== parentWindow {
@@ -242,8 +333,11 @@ final class ComposerCompletionPanelController {
         lastCaretScreenRect = .zero
         lastPanelSize = .zero
         lastSuggestions = []
+        lastSelectedIndex = 0
         lastOnSelect = nil
         lastOnHover = nil
+        cachedMeasurementKey = nil
+        cachedNaturalHeight = 0
         if notify && wasVisible {
             onDidHide?()
         }
@@ -266,19 +360,11 @@ final class ComposerCompletionPanelController {
     }
 
     private func clearContentViews() {
-        if let hostingView {
-            hostingView.rootView = ComposerCompletionPanelContent(
-                suggestions: [],
-                selectedIndex: 0,
-                width: Self.preferredWidth,
-                height: 1,
-                shouldScroll: false,
-                drawsBackground: false,
-                onSelect: { _ in },
-                onHover: { _ in }
-            )
-            hostingView.layoutSubtreeIfNeeded()
-        }
+        model.sections = []
+        model.selectedIndex = 0
+        model.scrollTarget = nil
+        model.onSelect = nil
+        model.onHover = nil
         measureView?.rootView = ComposerSuggestionList(
             suggestions: [],
             selectedIndex: 0,
@@ -297,7 +383,6 @@ final class ComposerCompletionPanelController {
 
     private func ensurePanel(
         backdrop: BackdropKind,
-        initialContent: ComposerCompletionPanelContent,
         initialSize: CGSize
     ) -> NonKeyCompletionPanel {
         let panel: NonKeyCompletionPanel
@@ -325,8 +410,7 @@ final class ComposerCompletionPanelController {
         }
 
         if hostingView == nil || appliedBackdropKind != backdrop {
-            let hosting = hostingView ?? NSHostingView(rootView: initialContent)
-            hosting.rootView = initialContent
+            let hosting = hostingView ?? NSHostingView(rootView: ComposerCompletionPanelContent(model: model))
             hosting.frame = NSRect(origin: .zero, size: initialSize)
             hosting.wantsLayer = true
             hosting.layer?.backgroundColor = NSColor.clear.cgColor
@@ -357,15 +441,36 @@ final class ComposerCompletionPanelController {
         return panel
     }
 
-    private func measureNaturalHeight(
+    private func resolvedNaturalHeight(
         suggestions: [ComposerSuggestion],
-        selectedIndex: Int,
+        sections: [ComposerSuggestionSection],
         width: CGFloat,
-        appearance: NSAppearance
+        appearance: NSAppearance,
+        locale: Locale
     ) -> CGFloat {
-        let list = ComposerSuggestionList(
+        // Any list above the threshold is guaranteed to overflow `maxHeight` and scroll;
+        // avoid spinning up a full offscreen SwiftUI layout pass for 100+ items.
+        if suggestions.count >= Self.scrollShortCircuitRowThreshold {
+            cachedMeasurementKey = nil
+            cachedNaturalHeight = Self.maxHeight + 1
+            return Self.maxHeight + 1
+        }
+
+        let key = MeasurementCacheKey(
             suggestions: suggestions,
-            selectedIndex: selectedIndex,
+            width: width,
+            appearanceName: appearance.name,
+            localeIdentifier: locale.identifier
+        )
+        if cachedMeasurementKey == key, cachedNaturalHeight > 0 {
+            return cachedNaturalHeight
+        }
+
+        measurementPassCount += 1
+        let list = ComposerSuggestionList(
+            sections: sections,
+            selectedIndex: 0,
+            isLazy: false,
             drawsShadow: false,
             drawsBackground: false,
             onSelect: { _ in },
@@ -384,10 +489,16 @@ final class ComposerCompletionPanelController {
         measurer.frame = NSRect(x: 0, y: 0, width: width, height: 0)
         measurer.layoutSubtreeIfNeeded()
         let fitted = measurer.fittingSize.height
+        let resolved: CGFloat
         if fitted > 0 {
-            return fitted
+            resolved = fitted
+        } else {
+            let sectionCount = sections.filter { $0.group != nil }.count
+            resolved = CGFloat(suggestions.count) * 26 + CGFloat(sectionCount) * 22 + 8
         }
-        return CGFloat(suggestions.count) * 26 + 8
+        cachedMeasurementKey = key
+        cachedNaturalHeight = resolved
+        return resolved
     }
 
     private func attachObserversIfNeeded(to window: NSWindow) {
@@ -474,43 +585,78 @@ private final class NonKeyCompletionPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+@Observable
+@MainActor
+private final class ComposerCompletionPanelModel {
+    var sections: [ComposerSuggestionSection] = []
+    var selectedIndex: Int = 0
+    var scrollTarget: Int? = nil
+    var scrollRequestID: Int = 0
+    var contentVersion: Int = 0
+    var width: CGFloat = ComposerCompletionPanelController.preferredWidth
+    var height: CGFloat = 1
+    var shouldScroll: Bool = false
+    var drawsBackground: Bool = false
+    var locale: Locale = AppLocalization.effectiveLocale
+
+    @ObservationIgnored var onSelect: ((ComposerSuggestion) -> Void)?
+    @ObservationIgnored var onHover: ((Int) -> Void)?
+}
+
 private struct ComposerCompletionPanelContent: View {
-    var suggestions: [ComposerSuggestion]
-    var selectedIndex: Int
-    var width: CGFloat
-    var height: CGFloat
-    var shouldScroll: Bool
-    var drawsBackground: Bool
-    var onSelect: (ComposerSuggestion) -> Void
-    var onHover: (Int) -> Void
+    var model: ComposerCompletionPanelModel
 
     var body: some View {
         Group {
-            if shouldScroll {
+            if model.shouldScroll {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: true) {
-                        suggestionList
+                        ComposerSuggestionList(
+                            sections: model.sections,
+                            selectedIndex: model.selectedIndex,
+                            isLazy: true,
+                            drawsShadow: false,
+                            drawsBackground: false,
+                            onSelect: { model.onSelect?($0) },
+                            onHover: { model.onHover?($0) }
+                        )
+                        .frame(width: model.width)
                     }
-                    .onChange(of: selectedIndex) { _, newIndex in
-                        proxy.scrollTo(newIndex, anchor: .center)
+                    .onChange(of: model.scrollRequestID) { _, _ in
+                        if let target = model.scrollTarget {
+                            proxy.scrollTo(target)
+                        }
+                    }
+                    .onChange(of: model.contentVersion) { _, _ in
+                        proxy.scrollTo(0, anchor: .top)
                     }
                 }
             } else {
-                suggestionList
+                ComposerSuggestionList(
+                    sections: model.sections,
+                    selectedIndex: model.selectedIndex,
+                    isLazy: false,
+                    drawsShadow: false,
+                    drawsBackground: false,
+                    onSelect: { model.onSelect?($0) },
+                    onHover: { model.onHover?($0) }
+                )
+                .frame(width: model.width)
             }
         }
-        .frame(width: width, height: height, alignment: .top)
-    }
-
-    private var suggestionList: some View {
-        ComposerSuggestionList(
-            suggestions: suggestions,
-            selectedIndex: selectedIndex,
-            drawsShadow: false,
-            drawsBackground: drawsBackground,
-            onSelect: onSelect,
-            onHover: onHover
-        )
-        .frame(width: width)
+        .environment(\.locale, model.locale)
+        .frame(width: model.width, height: model.height, alignment: .top)
+        .background {
+            if model.drawsBackground {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(AppTheme.elevated)
+            }
+        }
+        .overlay {
+            if model.drawsBackground {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(AppTheme.cardStroke, lineWidth: 1)
+            }
+        }
     }
 }

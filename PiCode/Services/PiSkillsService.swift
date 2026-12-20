@@ -242,10 +242,13 @@ enum PiSkillsService {
         }
 
         var found: [URL] = []
+        var visitedDirs: Set<String> = []
 
         func walk(_ directory: URL, depth: Int) {
-            guard depth <= maxScanDepth,
-                  let children = try? fm.contentsOfDirectory(
+            guard depth <= maxScanDepth else { return }
+            let canonicalDir = CanonicalPath.of(directory.path)
+            guard visitedDirs.insert(canonicalDir).inserted else { return }
+            guard let children = try? fm.contentsOfDirectory(
                     at: directory,
                     includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
                     options: [.skipsHiddenFiles]
@@ -309,7 +312,25 @@ enum PiSkillsService {
 
     // MARK: - Frontmatter parser
 
+    /// Prefix size sufficient for almost all YAML frontmatter headers without
+    /// reading entire multi-hundred-KB skill instruction documents into memory.
+    private static let frontmatterPrefixBytes = 16 * 1024
+
     static func parseSkillFile(at url: URL) -> ParsedFrontmatter {
+        if let handle = try? FileHandle(forReadingFrom: url) {
+            defer { try? handle.close() }
+            if let chunk = try? handle.read(upToCount: frontmatterPrefixBytes) {
+                let isPossiblyTruncated = chunk.count == frontmatterPrefixBytes
+                if let prefixText = decodeUTF8Prefix(chunk, trimIncompleteTrailingScalar: isPossiblyTruncated) {
+                    let parsed = parseFrontmatter(prefixText)
+                    // If the file wasn't truncated, or frontmatter terminated cleanly inside the prefix,
+                    // avoid reading the remainder of the file.
+                    if !isPossiblyTruncated || parsed.diagnostic != L10n.string("Unterminated YAML frontmatter.") {
+                        return parsed
+                    }
+                }
+            }
+        }
         guard let data = try? Data(contentsOf: url),
               let content = String(data: data, encoding: .utf8) else {
             return ParsedFrontmatter(
@@ -320,6 +341,21 @@ enum PiSkillsService {
             )
         }
         return parseFrontmatter(content)
+    }
+
+    /// Decodes a prefix `Data` slice as UTF-8, trimming up to 3 trailing bytes
+    /// if a fixed-size read split a multi-byte UTF-8 scalar.
+    private static func decodeUTF8Prefix(_ data: Data, trimIncompleteTrailingScalar: Bool) -> String? {
+        if let text = String(data: data, encoding: .utf8) {
+            return text
+        }
+        guard trimIncompleteTrailingScalar, !data.isEmpty else { return nil }
+        for trim in 1...min(3, data.count) {
+            if let text = String(data: data.dropLast(trim), encoding: .utf8) {
+                return text
+            }
+        }
+        return nil
     }
 
     static func parseFrontmatter(_ content: String) -> ParsedFrontmatter {

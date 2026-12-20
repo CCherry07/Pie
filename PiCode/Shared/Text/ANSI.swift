@@ -11,98 +11,79 @@ import AppKit
 import SwiftUI
 
 enum ANSIParser {
-    /// Strips every escape sequence and normalizes carriage-return overwrites.
+    private static let attributedCache = RenderCache<AttributedString>(totalCostLimit: 2_000_000)
+
+    /// Strips every escape sequence (CSI, OSC, and short escapes) and normalizes
+    /// carriage-return overwrites in O(N) time using a single-line buffer.
     static func plainText(_ text: String) -> String {
+        guard text.utf8.contains(0x1B) || text.utf8.contains(0x0D) else { return text }
+
         var output = ""
-        output.reserveCapacity(text.count)
-        var iterator = text.makeIterator()
-        var pending: Character?
+        output.reserveCapacity(text.utf8.count)
+        var currentLine = ""
+        var iterator = text.unicodeScalars.makeIterator()
 
-        func flushPending() {
-            if let character = pending { output.append(character) }
-            pending = nil
-        }
-
-        while let character = iterator.next() {
-            if character == "\u{1B}" {
+        while let scalar = iterator.next() {
+            if scalar == "\u{1B}" {
                 consumeEscape(&iterator)
                 continue
             }
-            if character == "\r" {
-                // Keep only the final frame of an in-place progress line.
-                if let newline = output.lastIndex(of: "\n") {
-                    output.removeSubrange(output.index(after: newline)...)
-                } else {
-                    output.removeAll()
-                }
+            if scalar == "\r" {
+                // Keep only the final frame of an in-place progress line in O(1).
+                currentLine.removeAll(keepingCapacity: true)
                 continue
             }
-            flushPending()
-            pending = character
+            if scalar == "\n" {
+                output.append(currentLine)
+                output.append("\n")
+                currentLine.removeAll(keepingCapacity: true)
+                continue
+            }
+            currentLine.unicodeScalars.append(scalar)
         }
-        flushPending()
+        if !currentLine.isEmpty {
+            output.append(currentLine)
+        }
         return output
     }
 
-    /// Builds a styled string, mapping SGR attributes to semantic colors.
+    /// Builds a styled string, mapping SGR attributes to semantic colors in O(N)
+    /// time (buffering the current line so `\r` progress bars never rescan the
+    /// whole output) with bounded caching.
     static func attributed(
         _ text: String,
         scheme: ColorScheme,
         baseFont: Font = .system(.body, design: .monospaced),
         defaultForeground: Color? = nil
     ) -> AttributedString {
-        var result = AttributedString()
+        let keyPrefix = "\(scheme == .dark ? "d" : "l"):\(defaultForeground != nil ? "1" : "0"):\(Int(Typography.baseSize * 10))"
+        let cacheKey = RenderCache<AttributedString>.compactKey(prefix: keyPrefix, content: text)
+        return attributedCache.value(forKey: cacheKey, cost: max(16, text.utf8.count)) {
+            buildAttributedUncached(
+                text,
+                scheme: scheme,
+                baseFont: baseFont,
+                defaultForeground: defaultForeground
+            )
+        }
+    }
+
+    private static func buildAttributedUncached(
+        _ text: String,
+        scheme: ColorScheme,
+        baseFont: Font,
+        defaultForeground: Color?
+    ) -> AttributedString {
+        var committed = AttributedString()
+        var currentLine = AttributedString()
         var state = SGRState()
 
         var index = text.startIndex
-        while index < text.endIndex {
-            let character = text[index]
+        let endIndex = text.endIndex
 
-            if character == "\u{1B}" {
-                let next = text.index(after: index)
-                guard next < text.endIndex, text[next] == "[" else {
-                    index = next
-                    continue
-                }
-                var cursor = text.index(after: next)
-                var parameters = ""
-                var final: Character?
-                while cursor < text.endIndex {
-                    let value = text[cursor]
-                    if value.isNumber || value == ";" || value == "?" || value == ":" || value == ">" || value == "<" {
-                        parameters.append(value)
-                        cursor = text.index(after: cursor)
-                        continue
-                    }
-                    final = value
-                    cursor = text.index(after: cursor)
-                    break
-                }
-                if final == "m" {
-                    state.apply(parameters)
-                }
-                index = cursor
-                continue
-            }
-
-            if character == "\r" {
-                // Emulate in-place overwrite by trimming the current line.
-                let characters = result.characters
-                if let newline = characters.lastIndex(of: "\n") {
-                    let start = characters.index(after: newline)
-                    result.removeSubrange(start..<characters.endIndex)
-                } else {
-                    result.removeSubrange(result.startIndex..<result.endIndex)
-                }
-                index = text.index(after: index)
-                continue
-            }
-
-            let start = index
-            while index < text.endIndex, text[index] != "\u{1B}", text[index] != "\r" {
-                index = text.index(after: index)
-            }
-            var segment = AttributedString(String(text[start..<index]))
+        func appendSegment(_ slice: Substring, to target: inout AttributedString) {
+            guard !slice.isEmpty else { return }
+            var segment = AttributedString(slice)
             segment.font = state.bold ? .system(.body, design: .monospaced).bold() : baseFont
             segment.foregroundColor = state.foreground(scheme: scheme, defaultColor: defaultForeground)
             if state.underline {
@@ -111,19 +92,106 @@ enum ANSIParser {
             if state.italic {
                 segment.inlinePresentationIntent = .emphasized
             }
-            result.append(segment)
+            target.append(segment)
         }
 
-        return result
+        while index < endIndex {
+            let character = text[index]
+
+            if character == "\u{1B}" {
+                let next = text.index(after: index)
+                guard next < endIndex else { break }
+                let lead = text[next]
+                if lead == "[" {
+                    var cursor = text.index(after: next)
+                    var parameters = ""
+                    var final: Character?
+                    while cursor < endIndex {
+                        let value = text[cursor]
+                        if value.isNumber || value == ";" || value == "?" || value == ":" || value == ">" || value == "<" {
+                            parameters.append(value)
+                            cursor = text.index(after: cursor)
+                            continue
+                        }
+                        final = value
+                        cursor = text.index(after: cursor)
+                        break
+                    }
+                    if final == "m" {
+                        state.apply(parameters)
+                    }
+                    index = cursor
+                    continue
+                } else if lead == "]" {
+                    // Skip OSC (`ESC ] ... BEL|ST`).
+                    var cursor = text.index(after: next)
+                    while cursor < endIndex {
+                        let c = text[cursor]
+                        cursor = text.index(after: cursor)
+                        if c == "\u{07}" { break }
+                        if c == "\u{1B}" {
+                            if cursor < endIndex { cursor = text.index(after: cursor) }
+                            break
+                        }
+                    }
+                    index = cursor
+                    continue
+                } else {
+                    index = text.index(after: next)
+                    continue
+                }
+            }
+
+            if character == "\r" {
+                // Handle `\r\n` as a normal line break; standalone `\r` clears the
+                // current line in O(1) without touching committed lines.
+                let afterCR = text.index(after: index)
+                if afterCR < endIndex && text[afterCR] == "\n" {
+                    committed.append(currentLine)
+                    committed.append(AttributedString("\n"))
+                    currentLine = AttributedString()
+                    index = text.index(after: afterCR)
+                } else {
+                    currentLine = AttributedString()
+                    index = afterCR
+                }
+                continue
+            }
+
+            if character == "\n" {
+                committed.append(currentLine)
+                committed.append(AttributedString("\n"))
+                currentLine = AttributedString()
+                index = text.index(after: index)
+                continue
+            }
+
+            let start = index
+            while index < endIndex {
+                let ch = text[index]
+                if ch == "\u{1B}" || ch == "\r" || ch == "\n" { break }
+                index = text.index(after: index)
+            }
+            appendSegment(text[start..<index], to: &currentLine)
+        }
+
+        if !currentLine.characters.isEmpty {
+            committed.append(currentLine)
+        }
+        return committed
     }
 
-    private static func consumeEscape<I: IteratorProtocol>(_ iterator: inout I) where I.Element == Character {
-        // Handles OSC (`ESC ] ... BEL|ST`) and short escapes (`ESC c`, `ESC ( B`).
+    private static func consumeEscape<I: IteratorProtocol>(_ iterator: inout I) where I.Element == Unicode.Scalar {
+        // Handles CSI (`ESC [ ... 0x40-0x7E`), OSC (`ESC ] ... BEL|ST`), and short escapes.
         guard let next = iterator.next() else { return }
-        if next == "]" {
-            while let character = iterator.next() {
-                if character == "\u{07}" { return }
-                if character == "\u{1B}" {
+        if next == "[" {
+            while let scalar = iterator.next() {
+                if scalar.value >= 0x40 && scalar.value <= 0x7E { return }
+            }
+        } else if next == "]" {
+            while let scalar = iterator.next() {
+                if scalar == "\u{07}" { return }
+                if scalar == "\u{1B}" {
                     _ = iterator.next()
                     return
                 }

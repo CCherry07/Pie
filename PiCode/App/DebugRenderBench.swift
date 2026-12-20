@@ -76,9 +76,10 @@ enum DebugRenderBench {
             lastBytes = data.count
         }
         let warmMean = repeats > 1 ? warmTotalMs / Double(repeats - 1) : coldTotalMs
+        let footprintMB = Double(PiPerfSignpost.currentFootprintBytes()) / (1024 * 1024)
         let report = String(
-            format: "entries %d  webRows %d  payloadBytes %d  cold %.2fms  warmMean %.2fms\n",
-            controller.renderEntries.count, lastRowCount, lastBytes, coldTotalMs, warmMean
+            format: "entries %d  webRows %d  payloadBytes %d  cold %.2fms  warmMean %.2fms  footprint %.1fMB\n",
+            controller.renderEntries.count, lastRowCount, lastBytes, coldTotalMs, warmMean, footprintMB
         )
         try? report.write(toFile: output, atomically: true, encoding: .utf8)
         NSApp.terminate(nil)
@@ -108,8 +109,9 @@ enum DebugRenderBench {
         let sorted = samples.dropFirst().sorted()
         let mean = sorted.reduce(0, +) / Double(sorted.count)
         func percentile(_ p: Double) -> Double { sorted[min(sorted.count - 1, Int(Double(sorted.count) * p))] }
-        let report = String(format: "entries %d  stream ticks %d  model work/tick %.2fms  extra per tick: mean %.2fms  p50 %.2fms  p90 %.2fms  p99 %.2fms  max %.2fms\n",
-                            controller.renderEntries.count, sorted.count, workMs / Double(samples.count), mean, percentile(0.5), percentile(0.9), percentile(0.99), sorted.last ?? 0)
+        let footprintMB = Double(PiPerfSignpost.currentFootprintBytes()) / (1024 * 1024)
+        let report = String(format: "entries %d  stream ticks %d  model work/tick %.2fms  extra per tick: mean %.2fms  p50 %.2fms  p90 %.2fms  p99 %.2fms  max %.2fms  footprint %.1fMB\n",
+                            controller.renderEntries.count, sorted.count, workMs / Double(samples.count), mean, percentile(0.5), percentile(0.9), percentile(0.99), sorted.last ?? 0, footprintMB)
         try? (pipeline + "\n" + report).write(toFile: output, atomically: true, encoding: .utf8)
         NSApp.terminate(nil)
     }

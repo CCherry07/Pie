@@ -89,24 +89,37 @@ enum PiSessionJSONLDecoder {
     static func parseMetadata(
         fileURL: URL,
         headBytes: Int = 512 * 1024,
-        tailBytes: Int = 128 * 1024
+        tailBytes: Int = 128 * 1024,
+        knownModified: Date? = nil,
+        knownSize: Int? = nil
     ) -> SessionRef? {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
-        let modified = (attributes?[.modificationDate] as? Date) ?? Date.distantPast
-        let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+        let modified: Date
+        let size: Int
+        if let knownModified, let knownSize {
+            modified = knownModified
+            size = knownSize
+        } else {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+            modified = (attributes?[.modificationDate] as? Date) ?? Date.distantPast
+            size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+        }
         guard size > 0 else { return nil }
+
+        // Open a SINGLE FileHandle per file (previously opened up to 3 separate handles).
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return nil }
+        defer { try? handle.close() }
 
         let headLines: [Data.SubSequence]
         var tailLines: [Data.SubSequence] = []
         if size <= max(0, headBytes) + max(0, tailBytes) {
             // Reads are contiguous with no middle gap; read once so no line spanning
             // `headBytes` gets trimmed from both sides.
-            let whole = read(url: fileURL, from: 0, length: size)
+            let whole = (try? handle.read(upToCount: size)) ?? Data()
             guard !whole.isEmpty else { return nil }
             headLines = whole.split(separator: newline, omittingEmptySubsequences: true)
         } else {
             let headLength = min(size, max(0, headBytes))
-            let head = read(url: fileURL, from: 0, length: headLength)
+            let head = (try? handle.read(upToCount: headLength)) ?? Data()
             var lines = head.split(separator: newline, omittingEmptySubsequences: true)
             if headLength > 0, head.last != newline, !lines.isEmpty {
                 lines.removeLast()
@@ -115,12 +128,17 @@ enum PiSessionJSONLDecoder {
 
             if tailBytes > 0 {
                 let tailStart = size - tailBytes
-                let startsAtLineBoundary = tailStart == 0
-                    || read(url: fileURL, from: tailStart - 1, length: 1).first == newline
-                let tail = read(url: fileURL, from: tailStart, length: tailBytes)
-                tailLines = tail.split(separator: newline, omittingEmptySubsequences: true)
-                if !startsAtLineBoundary, !tailLines.isEmpty {
-                    tailLines.removeFirst()
+                let readStart = tailStart > 0 ? tailStart - 1 : 0
+                let readLen = tailStart > 0 ? tailBytes + 1 : tailBytes
+                if (try? handle.seek(toOffset: UInt64(readStart))) != nil,
+                   let rawTail = try? handle.read(upToCount: readLen),
+                   !rawTail.isEmpty {
+                    let startsAtLineBoundary = tailStart == 0 || rawTail.first == newline
+                    let tailSlice = tailStart > 0 ? rawTail.dropFirst() : rawTail[...]
+                    tailLines = tailSlice.split(separator: newline, omittingEmptySubsequences: true)
+                    if !startsAtLineBoundary, !tailLines.isEmpty {
+                        tailLines.removeFirst()
+                    }
                 }
             }
 
@@ -137,8 +155,27 @@ enum PiSessionJSONLDecoder {
         var firstUserMessage: String?
         var messageCount = 0
 
-        func ingest(_ line: Data.SubSequence) {
-            guard let value = try? JSONCoding.decode(Data(line)) else { return }
+        let factMarker = Data("\"fact\"".utf8)
+        let sessionInfoMarker = Data("\"session_info\"".utf8)
+        let messageTypeMarker = Data("\"message\"".utf8)
+
+        func clampFirstUserMessage(_ text: String) -> String {
+            text.count <= 512 ? text : String(text.prefix(512))
+        }
+
+        func ingest(_ line: Data.SubSequence, isTail: Bool) {
+            // Fast-path byte filter on tail lines once header & first user message
+            // are already known: skip parsing huge non-metadata / tool-result lines.
+            if isTail && sawHeader && firstUserMessage != nil {
+                let isFactOrInfo = line.range(of: factMarker) != nil || line.range(of: sessionInfoMarker) != nil
+                if !isFactOrInfo {
+                    if line.range(of: messageTypeMarker) != nil {
+                        messageCount += 1
+                    }
+                    return
+                }
+            }
+            guard let value = try? JSONScanner.parse(line) else { return }
 
             if !sawHeader {
                 let detected = Self.formatVersion(for: value)
@@ -168,7 +205,7 @@ enum PiSessionJSONLDecoder {
                        let messageJSON = value.object("message"),
                        messageJSON.string("role") == "user" {
                         let text = PiMessage(raw: messageJSON).textContent
-                        if !text.isEmpty { firstUserMessage = text }
+                        if !text.isEmpty { firstUserMessage = clampFirstUserMessage(text) }
                     }
                 case "fact":
                     if value.string("fact") == "name" {
@@ -197,7 +234,7 @@ enum PiSessionJSONLDecoder {
                 if firstUserMessage == nil, value.object("message")?.string("role") == "user" {
                     let message = PiMessage(raw: value.object("message") ?? .null)
                     let text = message.textContent
-                    if !text.isEmpty { firstUserMessage = text }
+                    if !text.isEmpty { firstUserMessage = clampFirstUserMessage(text) }
                 }
             case "session_info":
                 if let candidate = value.string("name") { name = candidate }
@@ -206,8 +243,8 @@ enum PiSessionJSONLDecoder {
             }
         }
 
-        headLines.forEach(ingest)
-        tailLines.forEach(ingest)
+        for line in headLines { ingest(line, isTail: false) }
+        for line in tailLines { ingest(line, isTail: true) }
 
         if cwd == nil {
             let directoryName = fileURL.deletingLastPathComponent().lastPathComponent
@@ -226,7 +263,8 @@ enum PiSessionJSONLDecoder {
             messageCount: messageCount,
             firstUserMessage: firstUserMessage,
             parentSession: parentSession,
-            formatVersion: formatVersion
+            formatVersion: formatVersion,
+            fileSize: Int64(size)
         )
     }
 
@@ -242,18 +280,105 @@ enum PiSessionJSONLDecoder {
         }.value
     }
 
+    struct IncrementalReadResult: Sendable {
+        var format: SessionFormatVersion
+        var entries: [JSONValue]
+        var nextOffset: UInt64
+        var didReset: Bool
+    }
+
+    /// Reads only newly appended complete JSONL lines past `fromOffset` (falling back
+    /// to a full read if the file was truncated/replaced or `fromOffset == 0`).
+    static func readEntriesIncremental(
+        at path: String,
+        fromOffset: UInt64,
+        existingFormat: SessionFormatVersion
+    ) async -> IncrementalReadResult {
+        await Task.detached(priority: .userInitiated) {
+            let url = URL(fileURLWithPath: path)
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+                  let fileSize = (attrs[.size] as? NSNumber)?.uint64Value else {
+                return IncrementalReadResult(format: existingFormat, entries: [], nextOffset: fromOffset, didReset: false)
+            }
+            if fromOffset == 0 || fileSize < fromOffset {
+                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+                    return IncrementalReadResult(format: .unknown, entries: [], nextOffset: 0, didReset: true)
+                }
+                let usableLength = completePrefixLength(in: data)
+                let slice = usableLength == data.count ? data : data.subdata(in: 0..<usableLength)
+                let decoded = decodeEntries(from: slice)
+                return IncrementalReadResult(
+                    format: decoded.format,
+                    entries: decoded.entries,
+                    nextOffset: UInt64(usableLength),
+                    didReset: true
+                )
+            }
+            guard fileSize > fromOffset else {
+                return IncrementalReadResult(format: existingFormat, entries: [], nextOffset: fromOffset, didReset: false)
+            }
+            guard let handle = try? FileHandle(forReadingFrom: url) else {
+                return IncrementalReadResult(format: existingFormat, entries: [], nextOffset: fromOffset, didReset: false)
+            }
+            defer { try? handle.close() }
+            do {
+                try handle.seek(toOffset: fromOffset)
+                guard let tailData = try handle.readToEnd(), !tailData.isEmpty else {
+                    return IncrementalReadResult(format: existingFormat, entries: [], nextOffset: fromOffset, didReset: false)
+                }
+                let completeLen = completePrefixLength(in: tailData)
+                guard completeLen > 0 else {
+                    // Wait for the currently-streaming partial JSONL line to finish.
+                    return IncrementalReadResult(format: existingFormat, entries: [], nextOffset: fromOffset, didReset: false)
+                }
+                let completeSlice = completeLen == tailData.count ? tailData : tailData.subdata(in: 0..<completeLen)
+                let decoded = decodeEntries(from: completeSlice, knownFormat: existingFormat)
+                return IncrementalReadResult(
+                    format: decoded.format,
+                    entries: decoded.entries,
+                    nextOffset: fromOffset + UInt64(completeLen),
+                    didReset: false
+                )
+            } catch {
+                return IncrementalReadResult(format: existingFormat, entries: [], nextOffset: fromOffset, didReset: false)
+            }
+        }.value
+    }
+
+    /// Returns the byte length of the complete JSONL prefix of `data`.
+    /// Files ending in `\n` take the O(1) fast path; if a trailing line omits `\n`,
+    /// it is included if it already parses as valid JSON, or held back if truncated mid-write.
+    private static func completePrefixLength(in data: Data) -> Int {
+        guard !data.isEmpty else { return 0 }
+        if data.last == newline { return data.count }
+        let lastNL = data.lastIndex(of: newline)
+        let tailStart = lastNL.map { data.index(after: $0) } ?? data.startIndex
+        let tailSlice = data[tailStart..<data.endIndex]
+        let hasNonWhitespace = tailSlice.contains { byte in
+            byte != 0x20 && byte != 0x09 && byte != 0x0D && byte != 0x0A
+        }
+        if !hasNonWhitespace { return data.count }
+        if (try? JSONScanner.parse(Data(tailSlice))) != nil {
+            return data.count
+        }
+        return lastNL.map { data.distance(from: data.startIndex, to: $0) + 1 } ?? 0
+    }
+
     /// Decodes a session JSONL buffer into entries compatible with `PiSessionEntry.init(json:)`.
     /// For v4 files, header, lane, record, fact, and non-main-lane lines are filtered out
-    /// and timestamps are normalized so both `PiSessionEntry` and `PiMessage` consume them.
-    static func decodeEntries(from data: Data) -> (format: SessionFormatVersion, entries: [JSONValue]) {
+    /// and timestamps are preserved directly (numeric millis are consumed natively without ISO-8601 round-trips).
+    static func decodeEntries(
+        from data: Data,
+        knownFormat: SessionFormatVersion? = nil
+    ) -> (format: SessionFormatVersion, entries: [JSONValue]) {
         let lines = data.split(separator: newline, omittingEmptySubsequences: true)
-        var format: SessionFormatVersion = .unknown
-        var sawFirstRecord = false
+        var format: SessionFormatVersion = knownFormat ?? .unknown
+        var sawFirstRecord = (knownFormat != nil && knownFormat != .unknown)
         var entries: [JSONValue] = []
         entries.reserveCapacity(lines.count)
 
         for line in lines {
-            guard let value = try? JSONCoding.decode(Data(line)) else { continue }
+            guard let value = try? JSONScanner.parse(line) else { continue }
             if !sawFirstRecord {
                 sawFirstRecord = true
                 format = formatVersion(for: value)
@@ -288,13 +413,9 @@ enum PiSessionJSONLDecoder {
         object.removeValue(forKey: "kind")
         object.removeValue(forKey: "lane")
 
+        // Both `PiSessionEntry.init(json:)` and `PiMessage.init(raw:)` consume numeric
+        // millisecond timestamps natively, avoiding thousands of ISO-8601 format+parse round-trips.
         let originalTimestamp = object["timestamp"]
-        if let originalTimestamp,
-           let date = decodeTimestamp(originalTimestamp),
-           originalTimestamp.stringValue == nil {
-            object["timestamp"] = .string(PiCodeISO8601.string(from: date))
-        }
-
         if object["type"]?.stringValue == "message",
            var message = object["message"]?.objectValue {
             if message["timestamp"] == nil || message["timestamp"]?.isNull == true,

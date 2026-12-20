@@ -67,6 +67,12 @@ struct BrowserTabView: View {
                 isFindFieldFocused = true
             }
         }
+        .onAppear {
+            state.browserSessions.markActive(tabID: tab.id)
+        }
+        .onDisappear {
+            tab.pauseMediaIfPlaying()
+        }
     }
 
     // MARK: - Navigation & tool chrome

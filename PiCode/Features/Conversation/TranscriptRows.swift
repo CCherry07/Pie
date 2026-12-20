@@ -564,30 +564,59 @@ enum TranscriptRows {
 
 extension TranscriptItem {
     /// Clean single-line teaser of a `.thinking` block, stripping common markdown
-    /// decorators so collapsed rows read smoothly.
+    /// decorators so collapsed rows read smoothly. Scans only enough characters
+    /// to satisfy `limit` (O(limit) instead of O(text.count) on 50 KB thoughts).
     func thinkingPreview(limit: Int = 110, tail: Bool = false) -> String {
-        let stripped = text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .split(whereSeparator: \.isNewline)
-            .map { line -> String in
-                var s = line.trimmingCharacters(in: .whitespaces)
-                while s.hasPrefix("#") || s.hasPrefix(">") || s.hasPrefix("-") || s.hasPrefix("*") {
-                    s.removeFirst()
-                    s = s.trimmingCharacters(in: .whitespaces)
-                }
-                return s
-                    .replacingOccurrences(of: "**", with: "")
-                    .replacingOccurrences(of: "__", with: "")
-                    .replacingOccurrences(of: "`", with: "")
-            }
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        guard !stripped.isEmpty else { return "" }
-        if stripped.count <= limit { return stripped }
-        if tail {
-            return "…" + String(stripped.suffix(max(1, limit - 1)))
+        guard limit > 0, !text.isEmpty else { return "" }
+        // Tail previews only need the trailing window of the thought text.
+        let source: Substring
+        if tail, text.utf8.count > limit * 12 {
+            let cut = text.utf8.index(text.utf8.endIndex, offsetBy: -(limit * 12))
+            source = text[cut...]
+        } else {
+            source = text[...]
         }
-        return String(stripped.prefix(max(1, limit - 1))) + "…"
+
+        var output = ""
+        output.reserveCapacity(min(limit + 16, 256))
+        var charCount = 0
+        var truncatedEarly = false
+        let scanBudget = tail ? Int.max : (limit + 2)
+
+        for rawLine in source.split(whereSeparator: \.isNewline) {
+            var s = rawLine.drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" })
+            while let first = s.first, first == "#" || first == ">" || first == "-" || first == "*" {
+                s = s.dropFirst().drop(while: { $0 == " " || $0 == "\t" })
+            }
+            while let last = s.last, last == " " || last == "\t" || last == "\r" {
+                s = s.dropLast()
+            }
+            guard !s.isEmpty else { continue }
+
+            let cleaned = String(s)
+                .replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "__", with: "")
+                .replacingOccurrences(of: "`", with: "")
+            guard !cleaned.isEmpty else { continue }
+
+            if !output.isEmpty {
+                output.append(" ")
+                charCount += 1
+            }
+            output.append(cleaned)
+            charCount += cleaned.count
+            if charCount >= scanBudget {
+                truncatedEarly = true
+                break
+            }
+        }
+
+        guard !output.isEmpty else { return "" }
+        if !truncatedEarly && charCount <= limit { return output }
+        if tail {
+            return "…" + String(output.suffix(max(1, limit - 1)))
+        }
+        return String(output.prefix(max(1, limit - 1))) + "…"
     }
 
     /// The one line that identifies this call on a folded row.

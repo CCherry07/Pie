@@ -77,21 +77,22 @@ enum DiffCodeLineRenderer {
     ) -> AttributedString {
         let theme = SyntaxTheme.active
         let text = line.text
-        var key = "\(theme.id)\u{1F}\(Int(Typography.baseSize * 10))\u{1F}\(Typography.codeFontFamilyName ?? "")\u{1F}\(language.family.rawValue)\u{1F}\(line.kind)\u{1F}"
+        var prefix = "\(theme.id)\u{1F}\(Int(Typography.baseSize * 10))\u{1F}\(Typography.codeFontFamilyName ?? "")\u{1F}\(language.family.rawValue)\u{1F}\(line.kind)"
         if !wordRanges.isEmpty {
+            prefix.append("\u{1F}")
             for range in wordRanges {
-                key.append("\(range.location):\(range.length),")
+                prefix.append("\(range.location):\(range.length),")
             }
         }
-        key.append("\u{1F}")
-        key.append(text)
+        let key = RenderCache<AttributedString>.compactKey(prefix: prefix, content: text)
 
         return baseLineCache.value(forKey: key, cost: max(16, text.utf8.count)) {
             var attributed: AttributedString
             if (line.kind == .context || line.kind == .addition || line.kind == .deletion),
                language.family != .plain,
                text.count <= syntaxHighlightLimit {
-                attributed = SyntaxHighlighter.highlight(text, language: language, theme: theme)
+                // Avoid double-caching in SyntaxHighlighter.cache since baseLineCache owns the final attributed line.
+                attributed = SyntaxHighlighter.highlight(text, language: language, theme: theme, useCache: false)
             } else {
                 attributed = AttributedString(text)
             }
@@ -164,6 +165,36 @@ enum DiffTextHitTester {
         Typography.monospacedNSFont(size: Typography.baseSize - 2, weight: .regular)
     }
 
+    // Reusable scratch TextKit 1 stack (avoids per-pixel drag allocations).
+    private static let scratchStorage = NSTextStorage()
+    private static let scratchLayoutManager: NSLayoutManager = {
+        let lm = NSLayoutManager()
+        scratchStorage.addLayoutManager(lm)
+        lm.addTextContainer(scratchContainer)
+        return lm
+    }()
+    private static let scratchContainer: NSTextContainer = {
+        let tc = NSTextContainer(size: NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+        tc.lineFragmentPadding = 0
+        return tc
+    }()
+
+    private static var cachedAdvanceKey: String = ""
+    private static var cachedMonoAdvance: CGFloat = 0
+
+    private static func monospacedASCIIAdvance(for font: NSFont) -> CGFloat {
+        let key = "\(font.fontName):\(font.pointSize)"
+        if key == cachedAdvanceKey, cachedMonoAdvance > 0 {
+            return cachedMonoAdvance
+        }
+        let width = ("M" as NSString).size(withAttributes: [.font: font]).width
+        if width > 0 {
+            cachedAdvanceKey = key
+            cachedMonoAdvance = width
+        }
+        return width
+    }
+
     /// Maps a point in a code text view's local coordinate space to a safe
     /// UTF-16 character boundary in `text`, respecting wrapping and CJK/Emoji.
     static func utf16Offset(
@@ -175,25 +206,33 @@ enum DiffTextHitTester {
         let nsText = text as NSString
         let length = nsText.length
         guard length > 0 else { return 0 }
-
-        let storage = NSTextStorage(string: text, attributes: [.font: codeFont])
-        let layoutManager = NSLayoutManager()
-        let containerWidth = wrapsText ? max(1, maxWidth) : CGFloat.greatestFiniteMagnitude
-        let container = NSTextContainer(size: NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude))
-        container.lineFragmentPadding = 0
-        layoutManager.addTextContainer(container)
-        storage.addLayoutManager(layoutManager)
-        layoutManager.ensureLayout(for: container)
-
-        let used = layoutManager.usedRect(for: container)
         if localPoint.y < 0 { return 0 }
+
+        let font = codeFont
+
+        // O(1) fast path for single-line unwrapped printable ASCII (no tabs/CJK/emoji).
+        if !wrapsText && text.utf8.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) {
+            let advance = monospacedASCIIAdvance(for: font)
+            if advance > 0 {
+                let col = Int(round(max(0, localPoint.x) / advance))
+                return min(max(0, col), length)
+            }
+        }
+
+        let containerWidth = wrapsText ? max(1, maxWidth) : CGFloat.greatestFiniteMagnitude
+        scratchContainer.containerSize = NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude)
+        scratchStorage.setAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        let layoutManager = scratchLayoutManager
+        layoutManager.ensureLayout(for: scratchContainer)
+
+        let used = layoutManager.usedRect(for: scratchContainer)
         if localPoint.y > used.maxY { return length }
 
         let clampedPoint = CGPoint(x: max(0, localPoint.x), y: max(0, localPoint.y))
         var fraction: CGFloat = 0
         let glyphIndex = layoutManager.glyphIndex(
             for: clampedPoint,
-            in: container,
+            in: scratchContainer,
             fractionOfDistanceThroughGlyph: &fraction
         )
         var charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
@@ -363,8 +402,8 @@ struct DiffSegmentedControl<Value: Hashable>: View {
     }
 }
 
-/// Shared sliding capsule thumb used across `DiffSegmentedControl`,
-/// `DiffLayoutControlGroup`, and `ChangesViewModeToggle`.
+/// Shared sliding capsule thumb used across `DiffSegmentedControl`
+/// and `DiffLayoutControlGroup`.
 struct DiffSlidingCapsuleThumb: View {
     var usesSolidFallback: Bool = false
     var isLiquidGlass: Bool = false
@@ -1584,30 +1623,60 @@ final class ScopedWindowKeyMonitorNSView: NSView {
     }
 }
 
-/// Focus-aware `⌘F` / `⌘G` / `⇧⌘G` shortcut monitor scoped to diff views.
+/// Focus-aware `⌘F` / `⌘G` / `⇧⌘G` plus optional `⌘C` / `Esc` shortcut monitor scoped to diff views.
 struct DiffFindShortcutMonitor: View {
     var isFindVisible: Bool = false
     var onTriggerFind: () -> Void
     var onNextMatch: (() -> Void)? = nil
     var onPreviousMatch: (() -> Void)? = nil
+    var onCopySelection: (() -> Bool)? = nil
+    var onEscape: (() -> Bool)? = nil
 
     var body: some View {
         ScopedWindowKeyMonitor { event, inside in
-            guard let action = DiffFindShortcutMatcher.action(
+            if let action = DiffFindShortcutMatcher.action(
                 charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                 modifierFlags: event.modifierFlags,
                 isInsideDiffView: inside,
                 isFindVisible: isFindVisible
-            ) else {
+            ) {
+                switch action {
+                case .toggleFind: onTriggerFind()
+                case .nextMatch: onNextMatch?()
+                case .previousMatch: onPreviousMatch?()
+                }
+                return true
+            }
+
+            guard inside else { return false }
+            let responder = event.window?.firstResponder
+            if Self.isEditableTextResponder(responder) {
                 return false
             }
-            switch action {
-            case .toggleFind: onTriggerFind()
-            case .nextMatch: onNextMatch?()
-            case .previousMatch: onPreviousMatch?()
+
+            let normalized = event.modifierFlags
+                .intersection(.deviceIndependentFlagsMask)
+                .subtracting([.capsLock, .numericPad, .function])
+            let key = event.charactersIgnoringModifiers?.lowercased()
+
+            if normalized == .command, key == "c", let onCopySelection {
+                return onCopySelection()
             }
+            if !isFindVisible, normalized.isEmpty, event.keyCode == 53, let onEscape {
+                return onEscape()
+            }
+            return false
+        }
+    }
+
+    private static func isEditableTextResponder(_ responder: NSResponder?) -> Bool {
+        if let textView = responder as? NSTextView, textView.isEditable {
             return true
         }
+        if responder is NSTextField {
+            return true
+        }
+        return false
     }
 }
 

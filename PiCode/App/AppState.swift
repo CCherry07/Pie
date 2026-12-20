@@ -206,26 +206,32 @@ final class AppState {
 
     static let minInspectorWidth = InspectorCoordinator.minWidth
     static let maxInspectorWidthCap = InspectorCoordinator.maxWidthCap
+    static let maxReviewInspectorWidthCap = InspectorCoordinator.maxReviewWidthCap
     static let maxBrowserInspectorWidthCap = InspectorCoordinator.maxBrowserWidthCap
     static let minCenterColumnWidth = InspectorCoordinator.minCenterColumnWidth
     static let minSplitDiffRenderWidth = InspectorCoordinator.minSplitDiffRenderWidth
     static let minSplitDiffInspectorWidth = InspectorCoordinator.minSplitDiffWidth
     static let idealBrowserInspectorWidth = InspectorCoordinator.idealBrowserWidth
+    static let idealReviewInspectorWidth = InspectorCoordinator.idealReviewWidth
 
     var isBrowserTabActiveInInspector: Bool { inspector.isBrowserTabActive }
+    var isReviewTabActiveInInspector: Bool { inspector.isReviewTabActive }
     var currentInspectorMaxWidthCap: CGFloat { inspector.currentMaxWidthCap }
+    var inspectorExpandTargetWidth: CGFloat { inspector.expandTargetWidth }
 
     static func maxInspectorWidth(
         windowWidth: CGFloat,
         sidebarVisible: Bool,
         sidebarWidth: CGFloat,
-        isBrowserActive: Bool = false
+        isBrowserActive: Bool = false,
+        isReviewActive: Bool = false
     ) -> CGFloat {
         InspectorCoordinator.maxWidth(
             windowWidth: windowWidth,
             sidebarVisible: sidebarVisible,
             sidebarWidth: sidebarWidth,
-            isBrowserActive: isBrowserActive
+            isBrowserActive: isBrowserActive,
+            isReviewActive: isReviewActive
         )
     }
 
@@ -240,6 +246,7 @@ final class AppState {
     func recordMeasuredInspectorWidth(_ newWidth: CGFloat) { inspector.recordMeasuredWidth(newWidth) }
     func clampInspectorWidth() { inspector.clampWidth() }
     @discardableResult func requestSplitDiffRoom() -> Bool { inspector.requestSplitDiffRoom() }
+    func requestReviewInspectorRoom() { inspector.requestReviewRoom() }
 
     var fileJumpRevision: Int { inspector.fileJumpRevision }
     var pendingDirtyClose: PendingDirtyFileClose? {
@@ -291,6 +298,36 @@ final class AppState {
             await newChatInCurrentProject()
             requestComposerFocus()
         }
+    }
+
+    struct MenuBarStatusIndicator: Equatable, Sendable {
+        var attentionCount: Int = 0
+        var runningCount: Int = 0
+
+        var hasAttention: Bool { attentionCount > 0 }
+        var hasRunning: Bool { runningCount > 0 }
+
+        var badgeText: String? {
+            if attentionCount > 0 { return "\(attentionCount)" }
+            if runningCount > 0 { return "\(runningCount)" }
+            return nil
+        }
+    }
+
+    /// Lightweight O(active controllers) status indicator for `MenuBarStatusLabel`.
+    /// Never scans disk projects or subscribes to `TranscriptStore.items`, so
+    /// 30 Hz token streaming causes zero MenuBar body invalidations.
+    var menuBarStatusIndicator: MenuBarStatusIndicator {
+        var attentionCount = 0
+        var runningCount = 0
+        for controller in controllers.values {
+            if controller.sessionAttention != .none {
+                attentionCount += 1
+            } else if controller.hasPendingWork {
+                runningCount += 1
+            }
+        }
+        return MenuBarStatusIndicator(attentionCount: attentionCount, runningCount: runningCount)
     }
 
     /// Aggregated, prioritized session snapshot for `MenuBarExtra`.
@@ -360,10 +397,10 @@ final class AppState {
            session.isNamed || session.firstUserMessage?.isEmpty == false {
             return session.displayName
         }
-        if let firstPrompt = controller.items.first(where: { $0.kind == .user })?.text
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !firstPrompt.isEmpty {
-            return firstPrompt.oneLinePreview(limit: 48)
+        if let firstPrompt = controller.firstUserMessageText,
+           let clean = PromptContextCodec.cleanPromptSummary(from: firstPrompt, limit: 48),
+           !clean.isEmpty {
+            return clean
         }
         return controller.projectName
     }
@@ -374,6 +411,7 @@ final class AppState {
         get { sidecar.presentation }
         set { sidecar.presentation = newValue }
     }
+    var sidecarPresentationTransition: SidecarPresentationTransition { sidecar.lastTransition }
     var lastExpandedSidecarPresentation: SidecarPresentation { sidecar.lastExpandedPresentation }
     var isSidecarAlwaysOnTop: Bool {
         get { preferences.sidecarAlwaysOnTop }
@@ -434,6 +472,7 @@ final class AppState {
     var showsMainPaneSidecarOverlay: Bool { sidecar.showsMainPaneOverlay }
     func sidecarTabOverlay(for tabID: String) -> TabSidecarOverlayState? { sidecar.tabOverlay(for: tabID) }
     func sidecarOverlayPresentation(for host: SidecarOverlayHost) -> SidecarPresentation { sidecar.overlayPresentation(for: host) }
+    func sidecarOverlayTransition(for host: SidecarOverlayHost) -> SidecarPresentationTransition { sidecar.overlayTransition(for: host) }
     func inspectorTabSidecarOverlayPresentation(for tabID: String?) -> SidecarPresentation { sidecar.inspectorTabOverlayPresentation(for: tabID) }
     func showsInspectorTabSidecarOverlay(for tabID: String) -> Bool { sidecar.showsInspectorTabOverlay(for: tabID) }
     func sidecarThreads(anchoredToInspectorTabID tabID: String) -> [SidecarThread] { sidecar.threads(anchoredToInspectorTabID: tabID) }
@@ -624,7 +663,7 @@ final class AppState {
     /// badge is a nudge, not an inbox.
     private(set) var completionBadgeCount = 0
     /// Held for the lifetime of `AppState` to clear the dock badge on activation.
-    @ObservationIgnored private var activationObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var activationObserver: NSObjectProtocol?
 
     /// Incremented whenever a menu command should reach the focused view.
     private(set) var commandTick = 0
@@ -685,13 +724,28 @@ final class AppState {
     }
     #endif
 
+    deinit {
+        if let activationObserver {
+            NotificationCenter.default.removeObserver(activationObserver)
+        }
+    }
+
     // MARK: - Launch sequence
 
     func launch() async {
+        let launchSignpost = PiPerfSignpost.begin("app.coldLaunch")
+        defer { PiPerfSignpost.end("app.coldLaunch", launchSignpost) }
+
         phase = .starting
         updater.startChecking()
-        await harnesses.refresh()
-        synchronizeProviders()
+
+        // Fast path: restore cached harness installations (<1ms stat check) so
+        // the cached sidebar and last session open immediately without blocking
+        // on login-shell initialization (`zsh -lc`).
+        let restoredFromCache = harnesses.restoreCachedInstallations()
+        if !restoredFromCache {
+            await harnesses.refresh()
+        }
 
         if let descriptor = preferredHarness() {
             activeHarness = descriptor
@@ -707,7 +761,25 @@ final class AppState {
             phase = .ready
             isOnboardingPresented = false
             installCachedIndex()
-            await refreshIndex()
+
+            // Refresh session index and (if booted from cache) verify harness
+            // discovery + providers asynchronously so first paint & session
+            // restore never stall behind full-disk scans or login shells.
+            Task { [weak self] in
+                await self?.refreshIndex()
+            }
+            if restoredFromCache {
+                Task { [weak self] in
+                    guard let self else { return }
+                    await self.harnesses.refresh()
+                    self.synchronizeProviders()
+                }
+            } else {
+                Task { [weak self] in
+                    self?.synchronizeProviders()
+                }
+            }
+
             if let key = pendingNotificationControllerKey {
                 pendingNotificationControllerKey = nil
                 await openSession(forControllerKey: key)
@@ -718,6 +790,7 @@ final class AppState {
                 restoreLastSession()
             }
         } else {
+            synchronizeProviders()
             let detail = harnesses.missingDetail[.pi]
                 ?? L10n.string("No coding-agent harness with a PiCode adapter is installed.")
             discoveryDetail = detail
@@ -779,27 +852,41 @@ final class AppState {
 
     // MARK: - Index maintenance
 
+    @ObservationIgnored private var indexRefreshInFlight = false
+    @ObservationIgnored private var needsAnotherIndexRefresh = false
+
     func refreshIndex() async {
         guard phase.isReady else { return }
-        isIndexing = true
-        let loaded = await index.loadAllProjects()
-        // Reconcile newly persisted sessions with their existing controllers.
-        // Native IDs and file paths are different for Claude Code and Codex.
-        for session in loaded.flatMap(\.sessions) {
-            guard let oldKey = controllers.first(where: {
-                $0.value.harness.id == session.harnessID
-                    && ($0.value.sessionFile == session.resumeIdentifier
-                        || (session.sessionId != nil && $0.value.sessionId == session.sessionId))
-            })?.key, oldKey != session.controllerKey else { continue }
-            controllers[session.controllerKey] = controllers.removeValue(forKey: oldKey)
-            lastAccess[session.controllerKey] = lastAccess.removeValue(forKey: oldKey)
-            migrateSessionResources(from: oldKey, to: session.controllerKey)
-            if selectedSessionKey == oldKey { selectedSessionKey = session.controllerKey }
+        if indexRefreshInFlight {
+            needsAnotherIndexRefresh = true
+            return
         }
-        projects = sort(decorate(loaded))
-        catalog.save(projects: projects)
-        isIndexing = false
-        lastIndexedAt = Date()
+        indexRefreshInFlight = true
+        defer { indexRefreshInFlight = false }
+
+        repeat {
+            needsAnotherIndexRefresh = false
+            isIndexing = true
+            let cachedByPath = await catalog.loadCachedRefsByPath()
+            let loaded = await index.loadAllProjects(cachedByPath: cachedByPath)
+            // Reconcile newly persisted sessions with their existing controllers.
+            // Native IDs and file paths are different for Claude Code and Codex.
+            for session in loaded.flatMap(\.sessions) {
+                guard let oldKey = controllers.first(where: {
+                    $0.value.harness.id == session.harnessID
+                        && ($0.value.sessionFile == session.resumeIdentifier
+                            || (session.sessionId != nil && $0.value.sessionId == session.sessionId))
+                })?.key, oldKey != session.controllerKey else { continue }
+                controllers[session.controllerKey] = controllers.removeValue(forKey: oldKey)
+                lastAccess[session.controllerKey] = lastAccess.removeValue(forKey: oldKey)
+                migrateSessionResources(from: oldKey, to: session.controllerKey)
+                if selectedSessionKey == oldKey { selectedSessionKey = session.controllerKey }
+            }
+            projects = sort(decorate(loaded))
+            catalog.save(projects: projects)
+            isIndexing = false
+            lastIndexedAt = Date()
+        } while needsAnotherIndexRefresh && phase.isReady
     }
 
     private func migrateSessionResources(from oldKey: String, to newKey: String) {
@@ -1049,7 +1136,16 @@ final class AppState {
                 self?.presentLegacyV3Notice(forFilePath: path, fallbackProjectPath: projectPath, harnessID: harness.id)
             }
             lastAccess[key] = Date()
-            await existing.refreshAll()
+            // An already-connected controller stays synchronized via its live
+            // RPC event stream; avoid re-running an 8-RPC waterfall on every
+            // sidebar switch unless it hasn't loaded its transcript yet.
+            if !existing.connection.isConnected || (!existing.hasTranscriptItems && existing.sessionFile != nil) {
+                await existing.refreshAll()
+            } else {
+                Task { [weak existing] in
+                    await existing?.refreshGit(immediately: false)
+                }
+            }
             pruneControllers()
             return
         }
@@ -1222,15 +1318,37 @@ final class AppState {
     /// Interactive PTY shells in `terminalSessions` are intentionally untouched
     /// here so pruning idle RPC controllers never kills running dev servers.
     private func pruneControllers(limit: Int = 4) {
-        guard controllers.count > limit else { return }
-        let ordered = lastAccess.sorted { $0.value < $1.value }
-        for (key, _) in ordered where key != selectedSessionKey {
-            if controllers.count <= limit { break }
-            guard controllers[key]?.hasPendingWork != true else { continue }
-            controllers[key]?.stop()
-            controllers[key] = nil
-            lastAccess[key] = nil
+        if controllers.count > limit {
+            let ordered = lastAccess.sorted { $0.value < $1.value }
+            for (key, _) in ordered where key != selectedSessionKey {
+                if controllers.count <= limit { break }
+                guard controllers[key]?.hasPendingWork != true else { continue }
+                controllers[key]?.stop()
+                controllers[key] = nil
+                lastAccess[key] = nil
+            }
         }
+
+        // Coordinated LRU eviction across companion Sidecar processes, read-only
+        // subagent tabs, background Browser WebViews, and clean editor buffers.
+        sidecar.pruneIdleControllers(limit: 3, keepingMainKey: selectedSessionKey)
+        subagents.pruneIdleControllers(keepingMainKey: selectedSessionKey, limit: 4)
+
+        var protectedBrowserIDs = Set<UUID>()
+        if let popped = browser.poppedOutTabID {
+            protectedBrowserIDs.insert(popped)
+        }
+        if case .browser(let activeBrowserID) = inspector.activeWorkspace.activeTab {
+            protectedBrowserIDs.insert(activeBrowserID)
+        }
+        browserSessions.hibernateBackgroundTabs(keepingTabIDs: protectedBrowserIDs, maxLiveWebViews: 4)
+
+        var activeReferrers = Set(controllers.keys)
+        if let currentKey = currentWorkspaceKey {
+            activeReferrers.insert(currentKey)
+        }
+        activeReferrers.insert("active")
+        sharedDocuments.pruneCleanBuffers(keepingReferrers: activeReferrers, limit: 16)
     }
 
     /// Whether the Pi process for a session has work in flight, even when that
@@ -1317,6 +1435,24 @@ final class AppState {
         }
         showToast(toastMessage, actionTitle: L10n.string("Undo"), duration: duration) {
             undo?()
+        }
+    }
+
+    func insertContextIntoMainComposer(
+        _ context: PromptContext,
+        note: String? = nil,
+        in mainController: PiSessionController,
+        toastMessage: String,
+        duration: TimeInterval = 5.0,
+        revealMainWindow: Bool = true
+    ) {
+        let undo = mainController.appendComposerContext(context, note: note)
+        run(.focusComposer)
+        if revealMainWindow {
+            sceneRouter.showMainWindow()
+        }
+        showToast(toastMessage, actionTitle: L10n.string("Undo"), duration: duration) {
+            undo()
         }
     }
 
@@ -1846,18 +1982,25 @@ final class AppState {
                 .prefix(8)
         )
         let snapshot = projects
+        let service = index
         paletteTask?.cancel()
         paletteTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 120_000_000)
-            guard !Task.isCancelled, let service = self?.index else { return }
-            let matches = service.search(query, in: snapshot)
-            var rows: [(ProjectGroup, SessionRef)] = []
-            for project in matches {
-                for session in project.sessions.prefix(5) {
-                    rows.append((project, session))
+            guard !Task.isCancelled else { return }
+            let rows = await Task.detached(priority: .userInitiated) { () -> [(ProjectGroup, SessionRef)] in
+                let matches = service.search(query, in: snapshot)
+                var collected: [(ProjectGroup, SessionRef)] = []
+                collected.reserveCapacity(40)
+                for project in matches {
+                    for session in project.sessions.prefix(5) {
+                        collected.append((project, session))
+                        if collected.count >= 40 { return collected }
+                    }
                 }
-            }
-            self?.paletteResults = Array(rows.prefix(40))
+                return collected
+            }.value
+            guard !Task.isCancelled else { return }
+            self?.paletteResults = rows
         }
     }
 

@@ -808,6 +808,229 @@ final class ComposerTests: XCTestCase {
         )
     }
 
+    // MARK: - 6. Slash command grouping & section building
+
+    func testSlashCommandGroupingOrderFilteringAndSections() throws {
+        // Deliberately pass mixed order across sources, including cross-source name collision (`alpha`),
+        // built-in/extension/session/unknown sources, and `sourceInfo` metadata.
+        let commands = [
+            PiCommand(json: .object([
+                "name": .string("skill:bits-env"),
+                "description": .string("Manage BOE/PPE test environments"),
+                "source": .string("skill"),
+                "sourceInfo": .object([
+                    "path": .string("/Users/test/.agents/skills/bits-env/SKILL.md"),
+                    "source": .string("local"),
+                    "scope": .string("user"),
+                ]),
+            ])),
+            PiCommand(json: .object([
+                "name": .string("alpha"),
+                "description": .string("Alpha prompt template"),
+                "source": .string("prompt"),
+            ])),
+            PiCommand(json: .object([
+                "name": .string("mcp"),
+                "description": .string("Manage MCP servers"),
+                "source": .string("extension"),
+                "sourceInfo": .object([
+                    "path": .string("builtin:pi-plugin-mcp"),
+                    "source": .string("builtin"),
+                    "scope": .string("temporary"),
+                ]),
+            ])),
+            PiCommand(json: .object([
+                "name": .string("skill:argos"),
+                "description": .string("Manages Argos monitoring and bits alerts"),
+                "source": .string("skill"),
+            ])),
+            PiCommand(json: .object([
+                "name": .string("alpha"),
+                "description": .string("Alpha extension command"),
+                "source": .string("extension"),
+            ])),
+            PiCommand(json: .object([
+                "name": .string("compact"),
+                "description": .string("Compact session history"),
+                "source": .string("session"),
+            ])),
+            PiCommand(json: .object([
+                "name": .string("skill:legacy-unknown"),
+                "description": .string("Fallback skill without explicit source"),
+                "source": .string("other"),
+            ])),
+            PiCommand(json: .object([
+                "name": .string("custom"),
+                "description": .string(""),
+                "source": .string("other"),
+            ])),
+        ]
+
+        // `sourceInfo` fallback populates `location` and `path`, and cross-source IDs never collide.
+        XCTAssertEqual(commands[0].location, "user")
+        XCTAssertEqual(commands[0].path, "/Users/test/.agents/skills/bits-env/SKILL.md")
+        XCTAssertNotEqual(commands[1].id, commands[4].id)
+
+        // Empty query groups into canonical order: Commands → Prompt Templates → Skills,
+        // preserving relative order within each group.
+        let allSuggestions = ComposerSuggestion.commandSuggestions(from: commands, query: "")
+        XCTAssertEqual(
+            allSuggestions.map(\.title),
+            ["/mcp", "/alpha", "/compact", "/custom", "/alpha", "/skill:bits-env", "/skill:argos", "/skill:legacy-unknown"]
+        )
+        XCTAssertEqual(
+            allSuggestions.map(\.group),
+            [.commands, .commands, .commands, .commands, .prompts, .skills, .skills, .skills]
+        )
+        XCTAssertEqual(Set(allSuggestions.map(\.id)).count, allSuggestions.count)
+        XCTAssertEqual(allSuggestions[0].systemImage, "terminal")
+        XCTAssertEqual(allSuggestions[0].displayPrefix, "/")
+        XCTAssertEqual(allSuggestions[0].displayName, "mcp")
+        XCTAssertEqual(allSuggestions[4].systemImage, "doc.text")
+        XCTAssertEqual(allSuggestions[5].systemImage, "sparkles")
+        XCTAssertEqual(allSuggestions[5].displayPrefix, "/skill:")
+        XCTAssertEqual(allSuggestions[5].displayName, "bits-env")
+        XCTAssertNil(allSuggestions[3].subtitle, "Commands with empty descriptions should omit redundant subtitle")
+
+        let sections = ComposerSuggestionSection.build(from: allSuggestions)
+        XCTAssertEqual(sections.map(\.group), [.commands, .prompts, .skills])
+        XCTAssertEqual(sections.map { $0.entries.count }, [4, 1, 3])
+        XCTAssertEqual(
+            sections.flatMap { $0.entries.map(\.flatIndex) },
+            Array(0..<allSuggestions.count),
+            "Flat indices across sections must stay contiguous for keyboard/hover selection"
+        )
+
+        // Query filtering omits empty groups and ranks bare-name prefix matches ahead of description-only matches.
+        let bitsMatches = ComposerSuggestion.commandSuggestions(from: commands, query: "bits")
+        XCTAssertEqual(bitsMatches.map(\.title), ["/skill:bits-env", "/skill:argos"])
+        XCTAssertEqual(ComposerSuggestionSection.build(from: bitsMatches).map(\.group), [.skills])
+
+        // Bare skill name prefix (`arg`) matches `/skill:argos`.
+        let argMatches = ComposerSuggestion.commandSuggestions(from: commands, query: "arg")
+        XCTAssertEqual(argMatches.map(\.title), ["/skill:argos"])
+
+        // File suggestions remain ungrouped (`group == nil`) in a single section.
+        let fileNodes = [
+            FileNode(path: "/repo/README.md", name: "README.md", isDirectory: false, byteSize: 120, children: nil),
+            FileNode(path: "/repo/Sources/App.swift", name: "App.swift", isDirectory: false, byteSize: 640, children: nil),
+        ]
+        let fileSuggestions = fileNodes.compactMap { ComposerSuggestion(node: $0, root: "/repo") }
+        let fileSections = ComposerSuggestionSection.build(from: fileSuggestions)
+        XCTAssertEqual(fileSections.count, 1)
+        XCTAssertNil(fileSections[0].group)
+        XCTAssertEqual(fileSections[0].entries.map(\.flatIndex), [0, 1])
+
+        // Panel height grows when the same number of rows is split across multiple groups (headers + divider).
+        let window = KeyTestWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 480, height: 320),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.makeKeyAndOrderFront(nil)
+
+        let panelCtrl = ComposerCompletionPanelController()
+        let caretRect = NSRect(x: 140, y: 140, width: 2, height: 18)
+
+        let singleGroupTwoRows = [
+            ComposerSuggestion(command: PiCommand(json: .object([
+                "name": .string("mcp"),
+                "description": .string("Manage MCP servers"),
+                "source": .string("extension"),
+            ]))),
+            ComposerSuggestion(command: PiCommand(json: .object([
+                "name": .string("tasks"),
+                "description": .string("Background tasks"),
+                "source": .string("extension"),
+            ]))),
+        ]
+        let twoGroupsTwoRows = [
+            ComposerSuggestion(command: PiCommand(json: .object([
+                "name": .string("mcp"),
+                "description": .string("Manage MCP servers"),
+                "source": .string("extension"),
+            ]))),
+            ComposerSuggestion(command: PiCommand(json: .object([
+                "name": .string("skill:argos"),
+                "description": .string("Argos monitoring"),
+                "source": .string("skill"),
+            ]))),
+        ]
+
+        panelCtrl.update(
+            suggestions: singleGroupTwoRows,
+            selectedIndex: 0,
+            caretScreenRect: caretRect,
+            parentWindow: window,
+            onSelect: { _ in },
+            onHover: { _ in }
+        )
+        let singleGroupHeight = try XCTUnwrap(window.childWindows?.first).frame.height
+
+        panelCtrl.update(
+            suggestions: twoGroupsTwoRows,
+            selectedIndex: 0,
+            caretScreenRect: caretRect,
+            parentWindow: window,
+            onSelect: { _ in },
+            onHover: { _ in }
+        )
+        let twoGroupHeight = try XCTUnwrap(window.childWindows?.first).frame.height
+        XCTAssertGreaterThan(
+            twoGroupHeight,
+            singleGroupHeight,
+            "Multi-group suggestion list should include additional height for the second header and divider"
+        )
+
+        // Hover selection must not trigger scrollTo or re-measure height, while keyboard navigation does scroll.
+        let passesBeforeSelection = panelCtrl.measurementPassCount
+        let scrollsBeforeHover = panelCtrl.scrollRequestCount
+        panelCtrl.select(index: 1, scrollIntoView: false)
+        XCTAssertEqual(panelCtrl.selectedIndex, 1)
+        XCTAssertEqual(panelCtrl.selectedSuggestion?.title, "/skill:argos")
+        XCTAssertEqual(panelCtrl.scrollRequestCount, scrollsBeforeHover, "Mouse hover must not invoke scrollTo")
+        XCTAssertEqual(panelCtrl.measurementPassCount, passesBeforeSelection, "Hover selection must not re-measure layout")
+
+        panelCtrl.select(index: 0, scrollIntoView: true)
+        XCTAssertEqual(panelCtrl.selectedIndex, 0)
+        XCTAssertEqual(panelCtrl.scrollRequestCount, scrollsBeforeHover + 1, "Keyboard navigation must request scrollIntoView")
+
+        // Calling update() with the same suggestions and only a different selectedIndex reuses cached height.
+        panelCtrl.update(
+            suggestions: twoGroupsTwoRows,
+            selectedIndex: 1,
+            caretScreenRect: caretRect,
+            parentWindow: window,
+            onSelect: { _ in },
+            onHover: { _ in }
+        )
+        XCTAssertEqual(panelCtrl.measurementPassCount, passesBeforeSelection, "Selection-only update must hit height cache")
+
+        // Large lists short-circuit offscreen measurement and clamp directly to maxHeight.
+        let largeList = (0..<60).map { i in
+            ComposerSuggestion(command: PiCommand(json: .object([
+                "name": .string("skill:item-\(i)"),
+                "description": .string("Skill \(i)"),
+                "source": .string("skill"),
+            ])))
+        }
+        panelCtrl.update(
+            suggestions: largeList,
+            selectedIndex: 0,
+            caretScreenRect: caretRect,
+            parentWindow: window,
+            onSelect: { _ in },
+            onHover: { _ in }
+        )
+        XCTAssertEqual(panelCtrl.measurementPassCount, passesBeforeSelection, "Large lists must skip offscreen SwiftUI measurement")
+        XCTAssertEqual(try XCTUnwrap(window.childWindows?.first).frame.height, ComposerCompletionPanelController.maxHeight, accuracy: 0.5)
+
+        panelCtrl.hide()
+    }
+
     // MARK: - Helpers
 
     private final class KeyTestWindow: NSWindow {
@@ -846,6 +1069,324 @@ final class ComposerTests: XCTestCase {
         window.makeFirstResponder(nil)
         scrollView.mouseDown(with: event)
         XCTAssertFalse(window.firstResponder === textView)
+    }
+
+    // MARK: - 7. macOS 27 Model Picker Layout & Context Budget Segmented Bar
+
+    func testModelPickerLayoutHeightsAdaptToLevelsAndReasoningStops() {
+        let singleHarnessNoReasoning = ComposerModelPickerLayout.height(
+            for: .root,
+            harnessCount: 1,
+            providerCount: 3,
+            reasoningCount: 0,
+            modelCount: 10,
+            modelGroupCount: 3
+        )
+        let singleHarnessWithSlider = ComposerModelPickerLayout.height(
+            for: .root,
+            harnessCount: 1,
+            providerCount: 3,
+            reasoningCount: 5,
+            modelCount: 10,
+            modelGroupCount: 3
+        )
+        let multiHarnessWithSlider = ComposerModelPickerLayout.height(
+            for: .root,
+            harnessCount: 2,
+            providerCount: 3,
+            reasoningCount: 5,
+            modelCount: 10,
+            modelGroupCount: 3
+        )
+        XCTAssertGreaterThan(singleHarnessWithSlider, singleHarnessNoReasoning)
+        XCTAssertGreaterThan(multiHarnessWithSlider, singleHarnessWithSlider)
+        XCTAssertLessThanOrEqual(multiHarnessWithSlider, ComposerModelPickerLayout.maximumHeight)
+
+        let singleProviderModels = ComposerModelPickerLayout.height(
+            for: .model,
+            harnessCount: 1,
+            providerCount: 1,
+            reasoningCount: 4,
+            modelCount: 3,
+            modelGroupCount: 1
+        )
+        let multiProviderModels = ComposerModelPickerLayout.height(
+            for: .model,
+            harnessCount: 1,
+            providerCount: 3,
+            reasoningCount: 4,
+            modelCount: 3,
+            modelGroupCount: 3
+        )
+        XCTAssertGreaterThan(
+            multiProviderModels,
+            singleProviderModels,
+            "Multi-provider model list should allocate vertical room for provider headers"
+        )
+
+        let hugeModelList = ComposerModelPickerLayout.height(
+            for: .model,
+            harnessCount: 1,
+            providerCount: 5,
+            reasoningCount: 4,
+            modelCount: 100,
+            modelGroupCount: 5
+        )
+        XCTAssertEqual(hugeModelList, ComposerModelPickerLayout.maximumHeight)
+    }
+
+    func testContextBudgetBarLayoutPartitionsUsedFreeAndTrailingReserve() {
+        let window = 922_000
+        let segments: [ContextBudgetSegment] = [
+            ContextBudgetSegment(kind: .systemPrompt, tokens: 15_000, percent: 1.7),
+            ContextBudgetSegment(kind: .tools, tokens: 4_200, percent: 0.5),
+            ContextBudgetSegment(kind: .skills, tokens: 12_000, percent: 1.3),
+            ContextBudgetSegment(kind: .messages, tokens: 111_000, percent: 12.0),
+            ContextBudgetSegment(kind: .reserve, tokens: 16_000, percent: 1.8),
+            ContextBudgetSegment(kind: .freeSpace, tokens: 763_800, percent: 82.8),
+        ]
+        let snapshot = ContextBudgetSnapshot(
+            usedTokens: 142_200,
+            contextWindow: window,
+            percent: 15.5,
+            hasCategoryBreakdown: true,
+            undeclaredMcpToolCount: 0,
+            segments: segments,
+            gridCells: [],
+            sessionSummary: nil
+        )
+
+        let totalWidth: CGFloat = 292
+        let layout = ContextBudgetBarLayout.compute(snapshot: snapshot, totalWidth: totalWidth, barHeight: 11)
+        XCTAssertEqual(layout.usedSlices.map(\.kind), [.systemPrompt, .tools, .skills, .messages])
+        // Every non-zero used category (even tiny 0.5% Tools) stays visibly legible (>= 4pt).
+        for slice in layout.usedSlices {
+            XCTAssertGreaterThanOrEqual(slice.width, 4.0)
+        }
+        // Trailing reserve cap stays separate from used slices with free track in between.
+        XCTAssertGreaterThanOrEqual(layout.reserveWidth, 4.0)
+        XCTAssertGreaterThan(layout.freeWidth, 180.0)
+        let usedGapTotal = CGFloat(layout.usedSlices.count - 1) * layout.gap
+        let totalOccupiedAndFree = layout.usedSlices.reduce(0) { $0 + $1.width }
+            + layout.reserveWidth
+            + layout.freeWidth
+            + usedGapTotal
+        XCTAssertEqual(totalOccupiedAndFree, totalWidth, accuracy: 0.5)
+
+        // Full / oversubscribed window fills cleanly without overflowing totalWidth.
+        let fullSnapshot = ContextBudgetSnapshot(
+            usedTokens: 116_000,
+            contextWindow: 100_000,
+            percent: 100,
+            hasCategoryBreakdown: true,
+            undeclaredMcpToolCount: 0,
+            segments: [
+                ContextBudgetSegment(kind: .systemPrompt, tokens: 4_000, percent: 4.0),
+                ContextBudgetSegment(kind: .messages, tokens: 100_000, percent: 90.0),
+                ContextBudgetSegment(kind: .reserve, tokens: 12_000, percent: 12.0),
+                ContextBudgetSegment(kind: .freeSpace, tokens: 0, percent: 0),
+            ],
+            gridCells: [],
+            sessionSummary: nil
+        )
+        let fullLayout = ContextBudgetBarLayout.compute(snapshot: fullSnapshot, totalWidth: totalWidth, barHeight: 11)
+        XCTAssertEqual(fullLayout.freeWidth, 0, accuracy: 0.5)
+        XCTAssertGreaterThan(fullLayout.reserveWidth, 0)
+        let fullGapTotal = CGFloat(fullLayout.usedSlices.count) * fullLayout.gap
+        let fullRendered = fullLayout.usedSlices.reduce(0) { $0 + $1.width } + fullLayout.reserveWidth + fullGapTotal
+        XCTAssertEqual(fullRendered, totalWidth, accuracy: 0.5)
+
+        // Empty session leaves the entire bar as free track.
+        let emptySnapshot = ContextBudgetSnapshot(
+            usedTokens: 0,
+            contextWindow: 200_000,
+            percent: 0,
+            hasCategoryBreakdown: false,
+            undeclaredMcpToolCount: 0,
+            segments: [ContextBudgetSegment(kind: .freeSpace, tokens: 200_000, percent: 100)],
+            gridCells: [],
+            sessionSummary: nil
+        )
+        let emptyLayout = ContextBudgetBarLayout.compute(snapshot: emptySnapshot, totalWidth: totalWidth, barHeight: 11)
+        XCTAssertTrue(emptyLayout.usedSlices.isEmpty)
+        XCTAssertEqual(emptyLayout.reserveWidth, 0)
+        XCTAssertEqual(emptyLayout.freeWidth, totalWidth, accuracy: 0.5)
+    }
+
+    func testModelPickerAndContextBudgetViewsFitCleanly() throws {
+        let suiteName = "app.picode.composertests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        defaults.removePersistentDomain(forName: suiteName)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("picode-composer-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let preferences = PreferencesStore(defaults: defaults)
+        preferences.language = .simplifiedChinese
+        let drafts = DraftStore(fileURL: tempDir.appendingPathComponent("drafts.json"))
+        let catalog = SessionCatalogDatabase(url: tempDir.appendingPathComponent("sessions.db"))
+        let state = AppState(preferences: preferences, drafts: drafts, catalog: catalog)
+        let installation = HarnessInstallation(
+            harnessID: .pi,
+            executableURL: URL(fileURLWithPath: "/usr/local/bin/pi"),
+            version: "0.42.0",
+            origin: "test"
+        )
+        state.harnesses.installPreviewInstallations([.pi: installation])
+
+        let activeModel = PiModel(json: .object([
+            "provider": .string("Magpie"),
+            "id": .string("gpt-6.2-sol-7.5x-ark"),
+            "name": .string("gpt-6.2-sol 7.5x · Ark Agent Plan"),
+            "reasoning": .bool(true),
+            "input": .array([.string("text"), .string("image")]),
+            "contextWindow": .number(922_000),
+        ]))
+        let secondModel = PiModel(json: .object([
+            "provider": .string("anthropic"),
+            "id": .string("claude-sonnet-4-5"),
+            "name": .string("Claude Sonnet 4.5"),
+            "reasoning": .bool(true),
+            "input": .array([.string("text"), .string("image")]),
+            "contextWindow": .number(200_000),
+        ]))
+        let controller = PiSessionController(
+            projectPath: tempDir.path,
+            sessionFile: nil,
+            isSidecar: false,
+            installation: installation,
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        controller.configureForPreview(
+            sessionName: "Preview",
+            sessionId: "composer-preview",
+            connection: .connected,
+            model: activeModel,
+            availableModels: [activeModel, secondModel].compactMap { $0 },
+            thinkingLevel: "xhigh",
+            thinkingLevels: ["low", "medium", "high", "xhigh", "max"]
+        )
+
+        let snapshot = ContextBudgetSnapshot(
+            usedTokens: 143_000,
+            contextWindow: 922_000,
+            percent: 15.5,
+            hasCategoryBreakdown: true,
+            undeclaredMcpToolCount: 0,
+            segments: [
+                ContextBudgetSegment(kind: .systemPrompt, tokens: 15_000, percent: 1.7),
+                ContextBudgetSegment(kind: .tools, tokens: 4_200, percent: 0.5),
+                ContextBudgetSegment(kind: .skills, tokens: 12_000, percent: 1.3),
+                ContextBudgetSegment(kind: .messages, tokens: 111_000, percent: 12.0),
+                ContextBudgetSegment(kind: .reserve, tokens: 16_000, percent: 1.8),
+                ContextBudgetSegment(kind: .freeSpace, tokens: 763_000, percent: 82.8),
+            ],
+            gridCells: [],
+            sessionSummary: ContextBudgetSessionSummary(
+                tokens: PiUsage(json: .object([
+                    "input": .number(882_000),
+                    "cacheRead": .number(8_918_000),
+                    "output": .number(59_000),
+                ])),
+                cost: 3.62
+            )
+        )
+
+        let zhLocale = Locale(identifier: "zh-Hans")
+
+        func render<V: View>(
+            _ view: V,
+            size: CGSize,
+            appearance: NSAppearance.Name
+        ) -> CGSize {
+            let host = NSHostingView(rootView: view.environment(\.locale, zhLocale))
+            host.appearance = NSAppearance(named: appearance)
+            let window = KeyTestWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: appearance)
+            window.contentView = host
+            host.frame = NSRect(origin: .zero, size: size)
+            host.layoutSubtreeIfNeeded()
+            let fit = host.fittingSize
+            window.close()
+            return fit
+        }
+
+        let pickerFitLight = render(
+            ComposerModelPicker(controller: controller, state: state, onDismiss: {}),
+            size: CGSize(width: ComposerModelPickerLayout.width, height: 100),
+            appearance: .aqua
+        )
+        let pickerFitDark = render(
+            ComposerModelPicker(controller: controller, state: state, onDismiss: {}),
+            size: CGSize(width: ComposerModelPickerLayout.width, height: 100),
+            appearance: .darkAqua
+        )
+        XCTAssertEqual(pickerFitLight.width, ComposerModelPickerLayout.width, accuracy: 1.0)
+        XCTAssertEqual(pickerFitDark.width, ComposerModelPickerLayout.width, accuracy: 1.0)
+        XCTAssertGreaterThan(pickerFitLight.height, 180)
+        XCTAssertLessThanOrEqual(pickerFitLight.height, ComposerModelPickerLayout.maximumHeight)
+
+        let contextFitLight = render(
+            ComposerContextBudgetPopover(
+                snapshot: snapshot,
+                modelName: activeModel?.displayName,
+                spendBudgetStatus: nil,
+                onOpenContext: {},
+                onOpenBudgetSettings: {}
+            ),
+            size: CGSize(width: 344, height: 100),
+            appearance: .aqua
+        )
+        let contextFitDark = render(
+            ComposerContextBudgetPopover(
+                snapshot: snapshot,
+                modelName: activeModel?.displayName,
+                spendBudgetStatus: nil,
+                onOpenContext: {},
+                onOpenBudgetSettings: {}
+            ),
+            size: CGSize(width: 344, height: 100),
+            appearance: .darkAqua
+        )
+        XCTAssertEqual(contextFitLight.width, 344, accuracy: 1.0)
+        XCTAssertEqual(contextFitDark.width, 344, accuracy: 1.0)
+        XCTAssertGreaterThan(contextFitLight.height, 220)
+
+        let regularChipFit = render(
+            ComposerContextBudgetChip(
+                snapshot: snapshot,
+                modelName: activeModel?.displayName,
+                onOpenContext: {}
+            )
+            .environment(\.composerLayoutTier, .regular),
+            size: CGSize(width: 160, height: 28),
+            appearance: .aqua
+        )
+        let compactChipFit = render(
+            ComposerContextBudgetChip(
+                snapshot: snapshot,
+                modelName: activeModel?.displayName,
+                onOpenContext: {}
+            )
+            .environment(\.composerLayoutTier, .compact),
+            size: CGSize(width: 120, height: 28),
+            appearance: .aqua
+        )
+        XCTAssertGreaterThan(regularChipFit.width, compactChipFit.width)
+        XCTAssertLessThanOrEqual(regularChipFit.height, ComposerMetrics.controlRowHeight)
+        XCTAssertLessThanOrEqual(compactChipFit.height, ComposerMetrics.controlRowHeight)
     }
 
     private func makeHostedTextView() -> (NSScrollView, ComposerSTTextView, NSWindow) {

@@ -14,6 +14,7 @@
 //
 
 import AppKit
+import ImageIO
 import SwiftUI
 import WebKit
 
@@ -322,6 +323,11 @@ private struct SVGFilePreviewView: View {
     var isCompact: Bool
 
     @State private var backdrop: FileVisualBackdrop = .checker
+    @State private var renderedHTML: String?
+
+    private var renderKey: String {
+        "\(backdrop.rawValue)::\(svgMarkup.utf8.count)::\(svgMarkup.hashValue)"
+    }
 
     var body: some View {
         if svgMarkup.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -347,12 +353,25 @@ private struct SVGFilePreviewView: View {
                     .fill(AppTheme.cardStroke)
                     .frame(height: 1)
 
-                SandboxedStaticWebView(
-                    html: FileHTMLPreviewDocument.svgDocument(svgMarkup: svgMarkup, backdrop: backdrop)
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let renderedHTML {
+                    SandboxedStaticWebView(html: renderedHTML)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
             .background(AppTheme.background)
+            .task(id: renderKey) {
+                let markup = svgMarkup
+                let bg = backdrop
+                let html = await Task.detached(priority: .userInitiated) {
+                    FileHTMLPreviewDocument.svgDocument(svgMarkup: markup, backdrop: bg)
+                }.value
+                guard !Task.isCancelled else { return }
+                renderedHTML = html
+            }
         }
     }
 }
@@ -362,6 +381,12 @@ private struct SVGFilePreviewView: View {
 private struct HTMLFilePreviewView: View {
     var filePath: String
     var rawHTML: String
+
+    @State private var renderedHTML: String?
+
+    private var renderKey: String {
+        "\(rawHTML.utf8.count)::\(rawHTML.hashValue)"
+    }
 
     var body: some View {
         if rawHTML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -395,12 +420,24 @@ private struct HTMLFilePreviewView: View {
                     .fill(AppTheme.cardStroke)
                     .frame(height: 1)
 
-                SandboxedStaticWebView(
-                    html: FileHTMLPreviewDocument.staticHTMLDocument(rawHTML: rawHTML)
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let renderedHTML {
+                    SandboxedStaticWebView(html: renderedHTML)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
             .background(AppTheme.background)
+            .task(id: renderKey) {
+                let raw = rawHTML
+                let html = await Task.detached(priority: .userInitiated) {
+                    FileHTMLPreviewDocument.staticHTMLDocument(rawHTML: raw)
+                }.value
+                guard !Task.isCancelled else { return }
+                renderedHTML = html
+            }
         }
     }
 }
@@ -428,6 +465,12 @@ private struct SandboxedStaticWebView: NSViewRepresentable {
 
     func updateNSView(_ nsView: WKWebView, context: Context) {
         context.coordinator.load(html: html, into: nsView)
+    }
+
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.stopLoading()
+        nsView.navigationDelegate = nil
+        nsView.loadHTMLString("", baseURL: nil)
     }
 
     @MainActor
@@ -477,12 +520,15 @@ private struct JSONTreePreviewView: View {
     var onSwitchToRaw: () -> Void
 
     @State private var parsedRoot: FileJSONNode?
+    @State private var cachedAllContainerIDs: Set<String> = []
     @State private var totalNodeCount = 0
     @State private var wasTruncated = false
     @State private var parseError: String?
     @State private var isParsing = true
     @State private var expandedIDs: Set<String> = []
     @State private var searchQuery = ""
+    @State private var cachedVisibleRows: [FileJSONFlatRow] = []
+    @State private var filterTask: Task<Void, Never>?
 
     private var parseTaskKey: String {
         "\(isJSONLines)::\(text.hashValue)::\(text.utf8.count)"
@@ -492,19 +538,31 @@ private struct JSONTreePreviewView: View {
         searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var displayedRoot: FileJSONNode? {
-        guard let parsedRoot else { return nil }
-        guard !trimmedQuery.isEmpty else { return parsedRoot }
-        return FileJSONParser.filter(parsedRoot, query: trimmedQuery)
-    }
-
-    private var visibleRows: [FileJSONFlatRow] {
-        guard let displayedRoot else { return [] }
-        return FileJSONParser.flatten(
-            root: displayedRoot,
-            expandedIDs: expandedIDs,
-            forceExpandAll: !trimmedQuery.isEmpty
-        )
+    private func scheduleRowsRebuild(immediate: Bool) {
+        filterTask?.cancel()
+        guard let root = parsedRoot else {
+            cachedVisibleRows = []
+            return
+        }
+        let query = trimmedQuery
+        let expanded = expandedIDs
+        if query.isEmpty {
+            // Unfiltered flatten is fast and needs instant expand/collapse responsiveness.
+            cachedVisibleRows = FileJSONParser.flatten(root: root, expandedIDs: expanded, forceExpandAll: false)
+            return
+        }
+        filterTask = Task {
+            if !immediate {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled else { return }
+            }
+            let rows = await Task.detached(priority: .userInitiated) { () -> [FileJSONFlatRow] in
+                guard let filtered = FileJSONParser.filter(root, query: query) else { return [] }
+                return FileJSONParser.flatten(root: filtered, expandedIDs: expanded, forceExpandAll: true)
+            }.value
+            guard !Task.isCancelled, trimmedQuery == query else { return }
+            cachedVisibleRows = rows
+        }
     }
 
     var body: some View {
@@ -546,7 +604,7 @@ private struct JSONTreePreviewView: View {
                             .frame(height: 1)
                     }
 
-                    let rows = visibleRows
+                    let rows = cachedVisibleRows
                     if rows.isEmpty {
                         EmptyStateView(
                             systemImage: "search-01",
@@ -576,23 +634,41 @@ private struct JSONTreePreviewView: View {
             let source = text
             let jsonl = isJSONLines
             let result = await Task.detached(priority: .userInitiated) {
-                FileJSONParser.parse(source, isJSONLines: jsonl)
+                () -> Result<(root: FileJSONNode, totalNodes: Int, truncated: Bool, allContainers: Set<String>, defaultExpanded: Set<String>), FileJSONParseError> in
+                switch FileJSONParser.parse(source, isJSONLines: jsonl) {
+                case .success(let payload):
+                    let allContainers = FileJSONParser.allContainerIDs(in: payload.root)
+                    let defaultExpanded = FileJSONParser.defaultExpandedIDs(for: payload.root, maxDepth: 1)
+                    return .success((payload.root, payload.totalNodes, payload.truncated, allContainers, defaultExpanded))
+                case .failure(let error):
+                    return .failure(error)
+                }
             }.value
             guard !Task.isCancelled else { return }
             switch result {
             case .success(let payload):
                 parsedRoot = payload.root
+                cachedAllContainerIDs = payload.allContainers
                 totalNodeCount = payload.totalNodes
                 wasTruncated = payload.truncated
                 parseError = nil
-                expandedIDs = FileJSONParser.defaultExpandedIDs(for: payload.root, maxDepth: 1)
+                expandedIDs = payload.defaultExpanded
+                scheduleRowsRebuild(immediate: true)
             case .failure(let error):
                 parsedRoot = nil
+                cachedAllContainerIDs = []
+                cachedVisibleRows = []
                 totalNodeCount = 0
                 wasTruncated = false
                 parseError = error.message
             }
             isParsing = false
+        }
+        .onChange(of: searchQuery) { _, _ in
+            scheduleRowsRebuild(immediate: false)
+        }
+        .onChange(of: expandedIDs) { _, _ in
+            scheduleRowsRebuild(immediate: true)
         }
     }
 
@@ -607,7 +683,7 @@ private struct JSONTreePreviewView: View {
                 .fixedSize()
 
             if trimmedQuery.isEmpty {
-                let allIDs = FileJSONParser.allContainerIDs(in: root)
+                let allIDs = cachedAllContainerIDs
                 if !allIDs.isEmpty {
                     let allExpanded = allIDs.isSubset(of: expandedIDs)
                     DiffCircularIconButton(
@@ -753,10 +829,18 @@ private struct CSVTablePreviewView: View {
     var isCompact: Bool
     var onSwitchToRaw: () -> Void
 
+    private struct IndexedCSVRow: Identifiable, Sendable {
+        var id: Int { index }
+        let index: Int
+        let cells: [String]
+    }
+
     @State private var table: FileCSVTable?
     @State private var columnWidths: [CGFloat] = []
     @State private var isParsing = true
     @State private var searchQuery = ""
+    @State private var cachedFilteredRows: [IndexedCSVRow] = []
+    @State private var filterTask: Task<Void, Never>?
 
     private var parseTaskKey: String {
         "\(delimiter)::\(text.hashValue)::\(text.utf8.count)"
@@ -766,13 +850,35 @@ private struct CSVTablePreviewView: View {
         searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private var filteredRows: [(index: Int, cells: [String])] {
-        guard let table else { return [] }
-        let indexed = table.rows.enumerated().map { (index: $0.offset + 1, cells: $0.element) }
-        guard !trimmedQuery.isEmpty else { return indexed }
+    private func scheduleCSVFilter(immediate: Bool) {
+        filterTask?.cancel()
+        guard let currentTable = table else {
+            cachedFilteredRows = []
+            return
+        }
         let needle = trimmedQuery
-        return indexed.filter { row in
-            row.cells.contains { $0.lowercased().contains(needle) }
+        let rows = currentTable.rows
+        if needle.isEmpty {
+            cachedFilteredRows = rows.enumerated().map { IndexedCSVRow(index: $0.offset + 1, cells: $0.element) }
+            return
+        }
+        filterTask = Task {
+            if !immediate {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled else { return }
+            }
+            let filtered = await Task.detached(priority: .userInitiated) { () -> [IndexedCSVRow] in
+                var matched: [IndexedCSVRow] = []
+                for (offset, cells) in rows.enumerated() {
+                    if Task.isCancelled { return [] }
+                    if cells.contains(where: { $0.lowercased().contains(needle) }) {
+                        matched.append(IndexedCSVRow(index: offset + 1, cells: cells))
+                    }
+                }
+                return matched
+            }.value
+            guard !Task.isCancelled, trimmedQuery == needle else { return }
+            cachedFilteredRows = filtered
         }
     }
 
@@ -803,7 +909,7 @@ private struct CSVTablePreviewView: View {
                             .frame(height: 1)
                     }
 
-                    let rows = filteredRows
+                    let rows = cachedFilteredRows
                     if rows.isEmpty && !trimmedQuery.isEmpty {
                         EmptyStateView(
                             systemImage: "search-01",
@@ -895,7 +1001,11 @@ private struct CSVTablePreviewView: View {
             guard !Task.isCancelled else { return }
             table = result.0
             columnWidths = result.1
+            scheduleCSVFilter(immediate: true)
             isParsing = false
+        }
+        .onChange(of: searchQuery) { _, _ in
+            scheduleCSVFilter(immediate: false)
         }
     }
 
@@ -941,9 +1051,12 @@ struct RasterImageFilePreviewView: View {
     var isCompact: Bool = false
 
     @State private var loadedImage: NSImage?
+    @State private var loadedPixelSize: CGSize?
     @State private var loadedByteSize: Int = 0
     @State private var isLoading = false
     @State private var backdrop: FileVisualBackdrop = .checker
+
+    private static let maxPreviewPixelDimension: CGFloat = 2_400
 
     private var activeImage: NSImage? {
         preloadedImage ?? loadedImage
@@ -953,11 +1066,17 @@ struct RasterImageFilePreviewView: View {
         preloadedByteSize ?? loadedByteSize
     }
 
+    private var displayPixelSize: CGSize {
+        if let loadedPixelSize { return loadedPixelSize }
+        return activeImage?.size ?? .zero
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if let image = activeImage {
+                let dims = displayPixelSize
                 HStack(spacing: 8) {
-                    Text(verbatim: "\(Int(image.size.width))×\(Int(image.size.height))")
+                    Text(verbatim: "\(Int(dims.width))×\(Int(dims.height))")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                     if activeByteSize > 0 {
@@ -1002,15 +1121,39 @@ struct RasterImageFilePreviewView: View {
             guard preloadedImage == nil else { return }
             isLoading = true
             let path = filePath
-            let result = await Task.detached(priority: .userInitiated) { () -> (Data?, Int) in
+            let maxPx = Self.maxPreviewPixelDimension
+            let result = await Task.detached(priority: .userInitiated) { () -> (cgImage: CGImage?, pixelSize: CGSize?, byteSize: Int) in
+                let url = URL(fileURLWithPath: path)
                 let attrs = try? FileManager.default.attributesOfItem(atPath: path)
                 let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
-                let data = try? Data(contentsOf: URL(fileURLWithPath: path))
-                return (data, size)
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+                    return (nil, nil, size)
+                }
+                let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+                let pw = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
+                let ph = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
+                let originalSize = (pw > 0 && ph > 0) ? CGSize(width: pw, height: ph) : nil
+
+                // Decode & downsample off `@MainActor` so multi-megapixel photos never
+                // materialize a 100+ MB uncompressed bitmap or stall the main thread.
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxPx,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true
+                ]
+                let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+                    ?? CGImageSourceCreateImageAtIndex(source, 0, nil)
+                return (cgImage, originalSize, size)
             }.value
             guard !Task.isCancelled else { return }
-            loadedByteSize = result.1
-            loadedImage = result.0.flatMap(NSImage.init(data:))
+            loadedByteSize = result.byteSize
+            loadedPixelSize = result.pixelSize
+            if let cgImage = result.cgImage {
+                loadedImage = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+            } else {
+                loadedImage = NSImage(contentsOfFile: path)
+            }
             isLoading = false
         }
     }
@@ -1056,12 +1199,18 @@ private struct CheckerboardBackground: View {
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(light))
             let cols = Int(ceil(size.width / tile))
             let rows = Int(ceil(size.height / tile))
+            // Batch all dark squares into a single Path draw call instead of O(rows*cols) fill calls.
+            var darkPath = Path()
             for row in 0..<rows {
-                for col in 0..<cols where (row + col).isMultiple(of: 2) {
-                    let rect = CGRect(x: CGFloat(col) * tile, y: CGFloat(row) * tile, width: tile, height: tile)
-                    context.fill(Path(rect), with: .color(dark))
+                let y = CGFloat(row) * tile
+                let startCol = row.isMultiple(of: 2) ? 0 : 1
+                var col = startCol
+                while col < cols {
+                    darkPath.addRect(CGRect(x: CGFloat(col) * tile, y: y, width: tile, height: tile))
+                    col += 2
                 }
             }
+            context.fill(darkPath, with: .color(dark))
         }
     }
 }

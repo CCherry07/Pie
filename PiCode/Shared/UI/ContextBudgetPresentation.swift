@@ -2,9 +2,10 @@
 //  ContextBudgetPresentation.swift
 //  PiCode
 //
-//  Shared visual tokens, segmented progress bar, and category breakdown table
-//  used by both the Composer hover popover and the Context inspector pane so
-//  both surfaces stay 100% consistent in metrics, colors, icons, and thresholds.
+//  Shared visual tokens, macOS 27 segmented progress bar (with trailing hatched
+//  autocompact reserve zone and bidirectional hover linking), and category
+//  breakdown table used by both the Composer hover popover and the Context
+//  inspector pane so both surfaces stay 100% consistent.
 //
 
 import AppKit
@@ -26,7 +27,17 @@ enum ContextBudgetPalette {
     })
     static let barTrack = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(white: 1, alpha: 0.09)
+            ? NSColor(white: 1, alpha: 0.10)
+            : NSColor(white: 0, alpha: 0.085)
+    })
+    static let barTrackHighlighted = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.18)
+            : NSColor(white: 0, alpha: 0.15)
+    })
+    static let barStroke = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.10)
             : NSColor(white: 0, alpha: 0.08)
     })
 
@@ -102,19 +113,26 @@ struct ContextBudgetBreakdownList: View {
     var showItemCounts: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             ForEach(segments) { segment in
-                HStack(spacing: 6) {
+                let isHovered = hoveredKind == segment.kind
+                let isDimmed = hoveredKind != nil && !isHovered
+
+                HStack(spacing: 7) {
                     ContextBudgetSegmentGlyph(
                         kind: segment.kind,
                         size: segment.kind == .freeSpace ? 10 : 10.5
                     )
-                    .frame(width: 12, height: 12)
+                    .frame(width: 13, height: 13)
 
                     HStack(spacing: 4) {
                         Text(segment.kind.localizedLabel)
-                            .font(.system(size: 11.5, weight: segment.kind == .freeSpace ? .regular : .medium))
-                            .foregroundStyle(segment.kind == .freeSpace || segment.kind == .reserve ? .secondary : .primary)
+                            .font(.system(size: 12, weight: isHovered ? .semibold : (segment.kind == .freeSpace ? .regular : .medium)))
+                            .foregroundStyle(
+                                isHovered
+                                    ? .primary
+                                    : (segment.kind == .freeSpace || segment.kind == .reserve ? .secondary : .primary)
+                            )
                             .lineLimit(1)
 
                         if showItemCounts, segment.itemCount > 1,
@@ -126,26 +144,27 @@ struct ContextBudgetBreakdownList: View {
                         }
                     }
 
-                    Spacer(minLength: 6)
+                    Spacer(minLength: 8)
 
                     Text(verbatim: ContextBudgetSnapshot.formatCompactTokens(segment.tokens))
                         .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(segment.kind == .freeSpace ? .secondary : .primary)
+                        .foregroundStyle(segment.kind == .freeSpace && !isHovered ? .secondary : .primary)
                         .lineLimit(1)
 
                     Text(verbatim: ContextBudgetSnapshot.formatPercent(segment.percent))
                         .font(.system(size: 11, weight: .regular, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 40, alignment: .trailing)
+                        .foregroundStyle(isHovered ? .primary : .secondary)
+                        .frame(width: 42, alignment: .trailing)
                         .lineLimit(1)
                 }
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2.5)
+                .opacity(isDimmed ? 0.55 : 1)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
                 .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(hoveredKind == segment.kind ? AppTheme.sidebarRowHighlight : .clear)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isHovered ? AppTheme.popoverRowHover : .clear)
                 )
-                .contentShape(Rectangle())
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .onHover { hovering in
                     if hovering {
                         hoveredKind = segment.kind
@@ -156,52 +175,180 @@ struct ContextBudgetBreakdownList: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(.easeOut(duration: 0.12), value: hoveredKind)
     }
 }
 
-/// Multi-segment colored progress bar for narrow inspector surfaces.
-/// Each non-zero occupied category receives a minimum visible sliver so tiny
-/// slices (such as a 0.1% System prompt) remain legible and hover-linkable.
+/// Pure geometry layout computed for `ContextBudgetSegmentedBar`.
+/// Used segments stack from the leading edge while the autocompact reserve
+/// zone anchors to the trailing ceiling, leaving the remaining free-space
+/// track visually clear in between.
+struct ContextBudgetBarLayout: Equatable, Sendable {
+    struct Slice: Equatable, Sendable {
+        var kind: ContextBudgetSegmentKind
+        var width: CGFloat
+    }
+
+    var usedSlices: [Slice]
+    var reserveWidth: CGFloat
+    var freeWidth: CGFloat
+    var gap: CGFloat
+
+    static func compute(
+        snapshot: ContextBudgetSnapshot,
+        totalWidth: CGFloat,
+        barHeight: CGFloat
+    ) -> ContextBudgetBarLayout {
+        let gap: CGFloat = barHeight >= 9 ? 1.5 : 1.0
+        guard totalWidth > 0, snapshot.contextWindow > 0 else {
+            return ContextBudgetBarLayout(usedSlices: [], reserveWidth: 0, freeWidth: max(0, totalWidth), gap: gap)
+        }
+
+        let usedSegments = snapshot.segments.filter { $0.kind.isOccupied && $0.kind != .reserve && $0.tokens > 0 }
+        let reserveSegment = snapshot.segments.first(where: { $0.kind == .reserve && $0.tokens > 0 })
+        guard !usedSegments.isEmpty || reserveSegment != nil else {
+            return ContextBudgetBarLayout(usedSlices: [], reserveWidth: 0, freeWidth: totalWidth, gap: gap)
+        }
+
+        let freeTokens = snapshot.segments.first(where: { $0.kind == .freeSpace })?.tokens ?? 0
+        let minSliver: CGFloat = barHeight >= 9 ? 4.0 : 3.0
+        let minFreeGap: CGFloat = barHeight >= 9 ? 6.0 : 3.0
+
+        let usedGapCount = max(0, usedSegments.count - 1)
+        let boundaryGapCount = (freeTokens == 0 && !usedSegments.isEmpty && reserveSegment != nil) ? 1 : 0
+        let gapTotal = CGFloat(usedGapCount + boundaryGapCount) * gap
+        let usableWidth = max(0, totalWidth - gapTotal)
+        let window = CGFloat(snapshot.contextWindow)
+
+        var usedWidths = usedSegments.map { segment -> CGFloat in
+            max(minSliver, CGFloat(segment.tokens) / window * usableWidth)
+        }
+        var reserveWidth: CGFloat = reserveSegment.map {
+            max(minSliver, CGFloat($0.tokens) / window * usableWidth)
+        } ?? 0
+
+        let occupiedSum = usedWidths.reduce(0, +) + reserveWidth
+        let maxOccupiedWidth = freeTokens > 0 ? max(0, usableWidth - minFreeGap) : usableWidth
+
+        if occupiedSum > maxOccupiedWidth, occupiedSum > 0 {
+            let scale = maxOccupiedWidth / occupiedSum
+            usedWidths = usedWidths.map { $0 * scale }
+            reserveWidth *= scale
+        } else if freeTokens == 0, occupiedSum < usableWidth, occupiedSum > 0 {
+            let scale = usableWidth / occupiedSum
+            usedWidths = usedWidths.map { $0 * scale }
+            reserveWidth *= scale
+        }
+
+        let slices = zip(usedSegments, usedWidths).map { Slice(kind: $0.kind, width: $1) }
+        let consumed = usedWidths.reduce(0, +) + reserveWidth + gapTotal
+        let freeWidth = max(0, totalWidth - consumed)
+        return ContextBudgetBarLayout(
+            usedSlices: slices,
+            reserveWidth: reserveWidth,
+            freeWidth: freeWidth,
+            gap: gap
+        )
+    }
+}
+
+/// Multi-segment colored progress bar for macOS 27 context surfaces.
+/// Used categories stack from the leading edge, free space occupies the open
+/// track in the middle, and the autocompact reserve cap anchors to the
+/// trailing ceiling with a subtle diagonal hatch.
 struct ContextBudgetSegmentedBar: View {
     var snapshot: ContextBudgetSnapshot
     var hoveredKind: ContextBudgetSegmentKind?
+    var barHeight: CGFloat = 7
+    var onHoverKind: ((ContextBudgetSegmentKind?) -> Void)? = nil
 
-    private var occupiedSegments: [ContextBudgetSegment] {
-        snapshot.segments.filter { $0.kind.isOccupied && $0.tokens > 0 }
+    private var hasFreeSpace: Bool {
+        (snapshot.segments.first(where: { $0.kind == .freeSpace })?.tokens ?? 0) > 0
     }
 
     var body: some View {
         GeometryReader { proxy in
             let totalWidth = max(0, proxy.size.width)
-            let widths = segmentWidths(totalWidth: totalWidth)
+            let layout = ContextBudgetBarLayout.compute(
+                snapshot: snapshot,
+                totalWidth: totalWidth,
+                barHeight: barHeight
+            )
+            let isHoveringFree = hoveredKind == .freeSpace
 
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
-                    .fill(ContextBudgetPalette.barTrack)
+                    .fill(isHoveringFree ? ContextBudgetPalette.barTrackHighlighted : ContextBudgetPalette.barTrack)
 
-                if !occupiedSegments.isEmpty {
-                    HStack(spacing: 1) {
-                        ForEach(Array(zip(occupiedSegments, widths)), id: \.0.id) { segment, width in
-                            Rectangle()
-                                .fill(barFill(for: segment.kind))
-                                .frame(width: width)
-                                .opacity(barOpacity(for: segment.kind))
+                HStack(spacing: 0) {
+                    if !layout.usedSlices.isEmpty {
+                        HStack(spacing: layout.gap) {
+                            ForEach(Array(layout.usedSlices.enumerated()), id: \.element.kind) { _, slice in
+                                Rectangle()
+                                    .fill(slice.kind.tintColor)
+                                    .overlay(
+                                        LinearGradient(
+                                            colors: [Color.white.opacity(0.22), Color.clear],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+                                    .frame(width: slice.width)
+                                    .opacity(barOpacity(for: slice.kind))
+                                    .contentShape(Rectangle())
+                                    .onHover { hovering in
+                                        updateHover(slice.kind, hovering: hovering)
+                                    }
+                            }
                         }
                     }
-                    .clipShape(Capsule(style: .continuous))
+
+                    if layout.freeWidth > 0 {
+                        Color.clear
+                            .frame(width: layout.freeWidth)
+                            .contentShape(Rectangle())
+                            .onHover { hovering in
+                                if hasFreeSpace {
+                                    updateHover(.freeSpace, hovering: hovering)
+                                }
+                            }
+                    } else if !layout.usedSlices.isEmpty && layout.reserveWidth > 0 {
+                        Color.clear
+                            .frame(width: layout.gap)
+                    }
+
+                    if layout.reserveWidth > 0 {
+                        ContextBudgetReserveHatch(tint: ContextBudgetPalette.reserve)
+                            .frame(width: layout.reserveWidth)
+                            .opacity(barOpacity(for: .reserve))
+                            .contentShape(Rectangle())
+                            .onHover { hovering in
+                                updateHover(.reserve, hovering: hovering)
+                            }
+                    }
                 }
+                .clipShape(Capsule(style: .continuous))
+
+                Capsule(style: .continuous)
+                    .stroke(
+                        isHoveringFree ? Color.primary.opacity(0.22) : ContextBudgetPalette.barStroke,
+                        lineWidth: 0.5
+                    )
+                    .allowsHitTesting(false)
             }
         }
-        .frame(height: 7)
-        .animation(.easeOut(duration: 0.12), value: hoveredKind)
+        .frame(height: barHeight)
+        .animation(.easeOut(duration: 0.14), value: hoveredKind)
         .accessibilityHidden(true)
     }
 
-    private func barFill(for kind: ContextBudgetSegmentKind) -> Color {
-        if kind == .reserve {
-            return kind.tintColor.opacity(0.65)
+    private func updateHover(_ kind: ContextBudgetSegmentKind, hovering: Bool) {
+        guard let onHoverKind else { return }
+        if hovering {
+            onHoverKind(kind)
+        } else if hoveredKind == kind {
+            onHoverKind(nil)
         }
-        return kind.tintColor
     }
 
     private func barOpacity(for kind: ContextBudgetSegmentKind) -> Double {
@@ -209,29 +356,28 @@ struct ContextBudgetSegmentedBar: View {
         if hoveredKind == .freeSpace { return 0.28 }
         return hoveredKind == kind ? 1 : 0.24
     }
+}
 
-    private func segmentWidths(totalWidth: CGFloat) -> [CGFloat] {
-        let occupied = occupiedSegments
-        guard totalWidth > 0, !occupied.isEmpty, snapshot.contextWindow > 0 else { return [] }
+/// Diagonal hatched fill representing the reserved autocompact buffer at the
+/// trailing end of the context window bar.
+private struct ContextBudgetReserveHatch: View {
+    var tint: Color
 
-        let gapTotal = CGFloat(max(0, occupied.count - 1))
-        let usableWidth = max(0, totalWidth - gapTotal)
-        let minSliver: CGFloat = 3
-
-        var widths = occupied.map { segment -> CGFloat in
-            let ratio = CGFloat(segment.tokens) / CGFloat(snapshot.contextWindow)
-            return max(minSliver, ratio * usableWidth)
+    var body: some View {
+        ZStack {
+            tint.opacity(0.32)
+            Canvas { context, size in
+                let step: CGFloat = 5
+                var path = Path()
+                var x = -size.height
+                while x < size.width + size.height {
+                    path.move(to: CGPoint(x: x, y: size.height))
+                    path.addLine(to: CGPoint(x: x + size.height, y: 0))
+                    x += step
+                }
+                context.stroke(path, with: .color(tint.opacity(0.72)), lineWidth: 1.35)
+            }
         }
-
-        let sum = widths.reduce(0, +)
-        let freeTokens = snapshot.segments.first(where: { $0.kind == .freeSpace })?.tokens ?? 0
-        let maxOccupiedWidth = freeTokens > 0 ? max(0, usableWidth - minSliver) : usableWidth
-
-        if sum > maxOccupiedWidth, sum > 0 {
-            let scale = maxOccupiedWidth / sum
-            widths = widths.map { $0 * scale }
-        }
-        return widths
     }
 }
 
@@ -274,14 +420,19 @@ struct ContextBudgetInspectorView: View {
                 .lineLimit(1)
             }
 
-            ContextBudgetSegmentedBar(snapshot: snapshot, hoveredKind: hoveredKind)
+            ContextBudgetSegmentedBar(
+                snapshot: snapshot,
+                hoveredKind: hoveredKind,
+                barHeight: 7,
+                onHoverKind: { hoveredKind = $0 }
+            )
 
             ContextBudgetBreakdownList(
                 segments: snapshot.segments,
                 hoveredKind: $hoveredKind,
                 showItemCounts: true
             )
-            .padding(.horizontal, -5)
+            .padding(.horizontal, -7)
 
             if !snapshot.hasCategoryBreakdown {
                 Text(snapshot.usedTokens == 0

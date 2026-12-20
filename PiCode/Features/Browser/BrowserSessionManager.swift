@@ -13,7 +13,9 @@
 
 import AppKit
 import Foundation
+import ImageIO
 import Observation
+import UniformTypeIdentifiers
 import WebKit
 
 // MARK: - Phase 3 forward seam
@@ -71,7 +73,13 @@ final class ManagedBrowserTab: Identifiable {
     // View & tool controls
     var pageZoom: CGFloat = 1.0
     var viewportPreset: BrowserViewportPreset = .responsive
-    var isDiagnosticsDrawerVisible: Bool = false
+    var isDiagnosticsDrawerVisible: Bool = false {
+        didSet {
+            if isDiagnosticsDrawerVisible && !webView.isInspectable {
+                webView.isInspectable = true
+            }
+        }
+    }
     var diagnosticsDrawerHeight: CGFloat = 190
     private(set) var isElementPickerActive: Bool = false
     var lastPickedElement: BrowserPickedElement?
@@ -87,10 +95,12 @@ final class ManagedBrowserTab: Identifiable {
     static let maxConsoleEntries = 500
     static let maxNetworkEntries = 300
 
-    var errorCount: Int {
-        consoleLogs.reduce(0) { $0 + ($1.level == .error ? 1 : 0) }
-            + networkEntries.reduce(0) { $0 + ($1.isFailure ? 1 : 0) }
-    }
+    /// Maintained incrementally on append/evict/clear so tab bars and toolbars
+    /// observing `errorCount` do not re-render on non-error console/network spam.
+    private(set) var errorCount: Int = 0
+    /// Monotonic counter bumped whenever `consoleLogs` or `networkEntries` changes,
+    /// allowing `BrowserDiagnosticsDrawer` to refresh its cached filter list cleanly.
+    private(set) var diagnosticsRevision: Int = 0
 
     var displayTabTitle: String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,6 +128,11 @@ final class ManagedBrowserTab: Identifiable {
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var trustedLoopbackHosts: Set<String> = []
     @ObservationIgnored private var isTornDown = false
+    /// When a background browser tab is hibernated to reclaim WebContent RAM,
+    /// its URL and title are preserved here and reloaded transparently on re-focus.
+    @ObservationIgnored private(set) var isHibernated = false
+    @ObservationIgnored private var hibernatedURL: URL?
+    @ObservationIgnored private var hibernatedTitle: String?
 
     init(
         id: UUID = UUID(),
@@ -180,51 +195,66 @@ final class ManagedBrowserTab: Identifiable {
         return config
     }
 
+    private nonisolated static func dispatchOnMain(_ body: @escaping @MainActor @Sendable () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { body() }
+        } else {
+            Task { @MainActor in body() }
+        }
+    }
+
     private func installKVOObservations() {
         observations = [
             webView.observe(\.url, options: [.new]) { [weak self] view, _ in
-                Task { @MainActor [weak self] in
-                    guard let self, !self.isTornDown else { return }
-                    self.currentURL = view.url
-                    if let url = view.url, url.absoluteString != "about:blank" {
+                Self.dispatchOnMain { [weak self] in
+                    guard let self, !self.isTornDown, !self.isHibernated else { return }
+                    if self.currentURL != view.url {
+                        self.currentURL = view.url
+                    }
+                    if let url = view.url, url.absoluteString != "about:blank", self.addressText != url.absoluteString {
                         self.addressText = url.absoluteString
                     }
                 }
             },
             webView.observe(\.title, options: [.new]) { [weak self] view, _ in
-                Task { @MainActor [weak self] in
-                    guard let self, !self.isTornDown else { return }
-                    self.title = view.title ?? ""
+                Self.dispatchOnMain { [weak self] in
+                    guard let self, !self.isTornDown, !self.isHibernated else { return }
+                    let next = view.title ?? ""
+                    if self.title != next { self.title = next }
                 }
             },
             webView.observe(\.isLoading, options: [.new]) { [weak self] view, _ in
-                Task { @MainActor [weak self] in
+                Self.dispatchOnMain { [weak self] in
                     guard let self, !self.isTornDown else { return }
-                    self.isLoading = view.isLoading
+                    if self.isLoading != view.isLoading { self.isLoading = view.isLoading }
                 }
             },
             webView.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
-                Task { @MainActor [weak self] in
+                Self.dispatchOnMain { [weak self] in
                     guard let self, !self.isTornDown else { return }
-                    self.estimatedProgress = view.estimatedProgress
+                    if self.estimatedProgress != view.estimatedProgress {
+                        self.estimatedProgress = view.estimatedProgress
+                    }
                 }
             },
             webView.observe(\.canGoBack, options: [.new]) { [weak self] view, _ in
-                Task { @MainActor [weak self] in
+                Self.dispatchOnMain { [weak self] in
                     guard let self, !self.isTornDown else { return }
-                    self.canGoBack = view.canGoBack
+                    if self.canGoBack != view.canGoBack { self.canGoBack = view.canGoBack }
                 }
             },
             webView.observe(\.canGoForward, options: [.new]) { [weak self] view, _ in
-                Task { @MainActor [weak self] in
+                Self.dispatchOnMain { [weak self] in
                     guard let self, !self.isTornDown else { return }
-                    self.canGoForward = view.canGoForward
+                    if self.canGoForward != view.canGoForward { self.canGoForward = view.canGoForward }
                 }
             },
             webView.observe(\.hasOnlySecureContent, options: [.new]) { [weak self] view, _ in
-                Task { @MainActor [weak self] in
+                Self.dispatchOnMain { [weak self] in
                     guard let self, !self.isTornDown else { return }
-                    self.hasOnlySecureContent = view.hasOnlySecureContent
+                    if self.hasOnlySecureContent != view.hasOnlySecureContent {
+                        self.hasOnlySecureContent = view.hasOnlySecureContent
+                    }
                 }
             }
         ]
@@ -238,10 +268,44 @@ final class ManagedBrowserTab: Identifiable {
 
     func load(_ url: URL) {
         guard BrowserURLNormalizer.isAllowedScheme(url.scheme) else { return }
+        isHibernated = false
+        hibernatedURL = nil
+        hibernatedTitle = nil
         lastLoadError = nil
         currentURL = url
         addressText = url.absoluteString == "about:blank" ? "" : url.absoluteString
         webView.load(URLRequest(url: url))
+    }
+
+    func pauseMediaIfPlaying() {
+        guard !isTornDown else { return }
+        webView.pauseAllMediaPlayback()
+    }
+
+    /// Releases heavy WebContent page memory for an off-screen background tab
+    /// while preserving its URL and title for seamless reload when revisited.
+    func hibernate() {
+        guard !isTornDown, !isHibernated else { return }
+        let savedURL = currentURL ?? webView.url
+        guard let savedURL, savedURL.absoluteString != "about:blank" else { return }
+        hibernatedURL = savedURL
+        hibernatedTitle = title
+        isHibernated = true
+        webView.pauseAllMediaPlayback()
+        webView.stopLoading()
+        webView.loadHTMLString("", baseURL: nil)
+    }
+
+    /// Restores a previously hibernated tab back to its saved URL.
+    func wakeIfHibernated() {
+        guard !isTornDown, isHibernated else { return }
+        let targetURL = hibernatedURL ?? currentURL
+        isHibernated = false
+        hibernatedURL = nil
+        hibernatedTitle = nil
+        if let targetURL, targetURL.absoluteString != "about:blank" {
+            webView.load(URLRequest(url: targetURL))
+        }
     }
 
     @discardableResult
@@ -356,9 +420,29 @@ final class ManagedBrowserTab: Identifiable {
         }
 
         let image = try await webView.takeSnapshot(configuration: config)
-        guard let tiff = image.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiff),
-              let png = bitmap.representation(using: .png, properties: [:]) else {
+        var rect = NSRect(origin: .zero, size: image.size)
+        guard let cgImage = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else {
+            throw BrowserAutomationError.snapshotEncodingFailed
+        }
+        // Encode CGImage directly to PNG off `@MainActor` via ImageIO (avoids
+        // 30 MB intermediate TIFF serialization + main-thread PNG compression stall).
+        let png = await Task.detached(priority: .userInitiated) { () -> Data? in
+            let output = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(
+                output as CFMutableData,
+                UTType.png.identifier as CFString,
+                1,
+                nil
+            ) else {
+                return nil
+            }
+            CGImageDestinationAddImage(destination, cgImage, nil)
+            guard CGImageDestinationFinalize(destination) else {
+                return nil
+            }
+            return output as Data
+        }.value
+        guard let png else {
             throw BrowserAutomationError.snapshotEncodingFailed
         }
         return png
@@ -402,24 +486,40 @@ final class ManagedBrowserTab: Identifiable {
     func clearDiagnostics() {
         consoleLogs.removeAll()
         networkEntries.removeAll()
+        if errorCount != 0 { errorCount = 0 }
+        diagnosticsRevision &+= 1
     }
 
     // MARK: - Internal bridge & delegate receivers
 
     fileprivate func handleBridgeEvents(_ events: [BrowserBridgeEvent]) {
         guard !isTornDown else { return }
+        var errorDelta = 0
+        var diagnosticsChanged = false
         for event in events {
             switch event {
             case .console(let entry):
                 consoleLogs.append(entry)
+                if entry.level == .error { errorDelta += 1 }
                 if consoleLogs.count > Self.maxConsoleEntries {
-                    consoleLogs.removeFirst(consoleLogs.count - Self.maxConsoleEntries)
+                    let overflow = consoleLogs.count - Self.maxConsoleEntries
+                    for evicted in consoleLogs.prefix(overflow) where evicted.level == .error {
+                        errorDelta -= 1
+                    }
+                    consoleLogs.removeFirst(overflow)
                 }
+                diagnosticsChanged = true
             case .network(let entry):
                 networkEntries.append(entry)
+                if entry.isFailure { errorDelta += 1 }
                 if networkEntries.count > Self.maxNetworkEntries {
-                    networkEntries.removeFirst(networkEntries.count - Self.maxNetworkEntries)
+                    let overflow = networkEntries.count - Self.maxNetworkEntries
+                    for evicted in networkEntries.prefix(overflow) where evicted.isFailure {
+                        errorDelta -= 1
+                    }
+                    networkEntries.removeFirst(overflow)
                 }
+                diagnosticsChanged = true
             case .elementPicked(let element):
                 isElementPickerActive = false
                 webView.isElementPickerActive = false
@@ -433,6 +533,12 @@ final class ManagedBrowserTab: Identifiable {
             case .selectionChanged(let hasSelection):
                 webView.cachedHasSelection = hasSelection
             }
+        }
+        if errorDelta != 0 {
+            errorCount = max(0, errorCount + errorDelta)
+        }
+        if diagnosticsChanged {
+            diagnosticsRevision &+= 1
         }
     }
 
@@ -715,6 +821,7 @@ private final class TabWebViewCoordinator: NSObject, WKNavigationDelegate, WKUID
 final class BrowserSessionManager: BrowserAutomationHost {
     private var tabsByID: [UUID: ManagedBrowserTab] = [:]
     private var tabOrder: [UUID] = []
+    @ObservationIgnored private var lastAccessByID: [UUID: Date] = [:]
     private var detectedDevURLsBySession: [String: [URL]] = [:]
     private var recentURLsByProject: [String: [String]] = [:]
 
@@ -772,10 +879,35 @@ final class BrowserSessionManager: BrowserAutomationHost {
         wireCallbacks(for: tab)
         tabsByID[tab.id] = tab
         tabOrder.append(tab.id)
+        lastAccessByID[tab.id] = Date()
         if let initialURL, initialURL.absoluteString != "about:blank" {
             recordRecentURL(initialURL, forProjectPath: projectPath)
         }
         return tab
+    }
+
+    func markActive(tabID: UUID) {
+        lastAccessByID[tabID] = Date()
+        tabsByID[tabID]?.wakeIfHibernated()
+    }
+
+    /// Hibernates least-recently-used background browser tabs beyond `maxLiveWebViews`
+    /// so opening many pages across sessions does not accumulate gigabytes of WebContent RAM.
+    func hibernateBackgroundTabs(keepingTabIDs protected: Set<UUID>, maxLiveWebViews: Int = 4) {
+        let liveTabs = tabsByID.values.filter { !$0.isHibernated }
+        guard liveTabs.count > maxLiveWebViews else { return }
+        let ordered = liveTabs.sorted {
+            (lastAccessByID[$0.id] ?? .distantPast) < (lastAccessByID[$1.id] ?? .distantPast)
+        }
+        var remainingLive = liveTabs.count
+        for tab in ordered {
+            if remainingLive <= maxLiveWebViews { break }
+            if protected.contains(tab.id) { continue }
+            tab.hibernate()
+            if tab.isHibernated {
+                remainingLive -= 1
+            }
+        }
     }
 
     private func wireCallbacks(for tab: ManagedBrowserTab) {
@@ -822,6 +954,7 @@ final class BrowserSessionManager: BrowserAutomationHost {
     }
 
     func closeTab(id: UUID) {
+        lastAccessByID.removeValue(forKey: id)
         guard let removed = tabsByID.removeValue(forKey: id) else { return }
         tabOrder.removeAll { $0 == id }
         removed.tearDown()
@@ -856,6 +989,7 @@ final class BrowserSessionManager: BrowserAutomationHost {
         let active = Array(tabsByID.values)
         tabsByID.removeAll()
         tabOrder.removeAll()
+        lastAccessByID.removeAll()
         detectedDevURLsBySession.removeAll()
         for tab in active {
             tab.tearDown()

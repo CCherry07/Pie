@@ -25,31 +25,42 @@ struct BrowserDiagnosticsDrawer: View {
     @State private var filterText = ""
     @State private var heightAtDragStart: CGFloat?
     @State private var isHoveringHandle = false
+    @State private var cachedReversedConsole: [BrowserConsoleEntry] = []
+    @State private var cachedReversedNetwork: [BrowserNetworkEntry] = []
 
     private static let minHeight: CGFloat = 120
     private static let maxHeight: CGFloat = 320
 
-    private var filteredConsole: [BrowserConsoleEntry] {
-        let needle = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return tab.consoleLogs.filter { entry in
-            if errorsOnly && entry.level != .error && entry.level != .warn { return false }
-            if !needle.isEmpty {
-                let hay = "\(entry.message) \(entry.stack ?? "") \(entry.sourceURL ?? "")".lowercased()
-                return hay.contains(needle)
-            }
-            return true
-        }
+    private var filterKey: String {
+        "\(tab.id.uuidString)::\(tab.diagnosticsRevision)::\(activeSection.rawValue)::\(errorsOnly)::\(filterText)"
     }
 
-    private var filteredNetwork: [BrowserNetworkEntry] {
+    private func rebuildFilteredLists() {
         let needle = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return tab.networkEntries.filter { entry in
-            if errorsOnly && !entry.isFailure { return false }
-            if !needle.isEmpty {
-                let hay = "\(entry.method) \(entry.url) \(entry.errorText ?? "") \(entry.status.map(String.init) ?? "")".lowercased()
-                return hay.contains(needle)
+        switch activeSection {
+        case .console:
+            cachedReversedConsole = tab.consoleLogs.reversed().filter { entry in
+                if errorsOnly && entry.level != .error && entry.level != .warn { return false }
+                if !needle.isEmpty {
+                    if entry.message.lowercased().contains(needle) { return true }
+                    if let stack = entry.stack, stack.lowercased().contains(needle) { return true }
+                    if let url = entry.sourceURL, url.lowercased().contains(needle) { return true }
+                    return false
+                }
+                return true
             }
-            return true
+        case .network:
+            cachedReversedNetwork = tab.networkEntries.reversed().filter { entry in
+                if errorsOnly && !entry.isFailure { return false }
+                if !needle.isEmpty {
+                    if entry.url.lowercased().contains(needle) { return true }
+                    if entry.method.lowercased().contains(needle) { return true }
+                    if let err = entry.errorText, err.lowercased().contains(needle) { return true }
+                    if let status = entry.status, String(status).contains(needle) { return true }
+                    return false
+                }
+                return true
+            }
         }
     }
 
@@ -69,6 +80,9 @@ struct BrowserDiagnosticsDrawer: View {
         }
         .frame(height: tab.diagnosticsDrawerHeight)
         .background(AppTheme.background)
+        .task(id: filterKey) {
+            rebuildFilteredLists()
+        }
         .onDisappear {
             if isHoveringHandle {
                 isHoveringHandle = false
@@ -183,14 +197,14 @@ struct BrowserDiagnosticsDrawer: View {
     private var contentList: some View {
         switch activeSection {
         case .console:
-            if filteredConsole.isEmpty {
+            if cachedReversedConsole.isEmpty {
                 emptyRow(message: tab.consoleLogs.isEmpty
                          ? L10n.string("No console messages captured yet.")
                          : L10n.string("No console messages match the current filter."))
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(filteredConsole.reversed()) { entry in
+                        ForEach(cachedReversedConsole) { entry in
                             ConsoleEntryRow(
                                 entry: entry,
                                 onSendMain: {
@@ -215,14 +229,14 @@ struct BrowserDiagnosticsDrawer: View {
             }
 
         case .network:
-            if filteredNetwork.isEmpty {
+            if cachedReversedNetwork.isEmpty {
                 emptyRow(message: tab.networkEntries.isEmpty
                          ? L10n.string("No fetch or XHR requests captured yet.")
                          : L10n.string("No network requests match the current filter."))
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(filteredNetwork.reversed()) { entry in
+                        ForEach(cachedReversedNetwork) { entry in
                             NetworkEntryRow(
                                 entry: entry,
                                 onSendMain: {

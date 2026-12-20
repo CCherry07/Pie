@@ -156,7 +156,7 @@ struct SessionView: View {
         let waitingForOpen = role == .main
             && state.sessionOpeningKey == state.selectedSessionKey
             && state.sessionOpenRevision != state.sessionOpenCompletedRevision
-        return controller.items.isEmpty
+        return !controller.hasTranscriptItems
             && !controller.isLoadingTranscriptHistory
             && !waitingForOpen
     }
@@ -177,7 +177,12 @@ struct SessionView: View {
 
         if sent, controller.items.count == 1,
            let first = controller.items.first, first.kind == .user {
-            let flight = FlyingPrompt(text: first.text, from: composerTop + 8)
+            let parsed = PromptContextCodec.parse(first.text)
+            let flight = FlyingPrompt(
+                text: parsed.userText,
+                contexts: parsed.contexts,
+                from: composerTop + 8
+            )
             flyingPrompt = flight
             withAnimation(Self.landingAnimation) { showsLanding = false }
             Task { @MainActor in
@@ -373,7 +378,7 @@ struct SessionView: View {
                 .foregroundStyle(.tertiary)
                 .frame(width: 16, alignment: .trailing)
             VStack(alignment: .leading, spacing: 1) {
-                Text(message.text)
+                Text(PromptContextCodec.cleanPromptSummary(from: message.text, limit: 160) ?? message.text)
                     .font(Typography.notice)
                     .lineLimit(2)
                     .truncationMode(.tail)
@@ -495,6 +500,7 @@ struct SessionView: View {
 struct FlyingPrompt: Equatable {
     let id = UUID()
     var text: String
+    var contexts: [PromptContext] = []
     /// The composer's text line, in the pane's coordinates.
     var from: CGFloat
 }
@@ -513,22 +519,60 @@ private struct FlyingPromptBubble: View {
 
     var body: some View {
         ConversationColumn {
-            Text(prompt.text)
-                .font(TranscriptStyle.text)
-                .lineSpacing(TranscriptStyle.lineSpacing)
-                .fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.leading)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(TranscriptStyle.userBubbleFill(colorScheme).opacity(landed ? 1 : 0),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .frame(maxWidth: 520, alignment: .trailing)
-                .frame(maxWidth: .infinity, alignment: landed ? .trailing : .leading)
+            VStack(alignment: .leading, spacing: 6) {
+                if !prompt.contexts.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(prompt.contexts) { ctx in
+                            let isQuote = ctx.kind == .quote || ctx.kind == .annotations || ctx.kind == .browserContext
+                            HStack(spacing: 6) {
+                                Image(systemName: isQuote ? "quote.opening" : "arrow.turn.up.left")
+                                    .font(.system(size: 10, weight: isQuote ? .bold : .medium))
+                                    .foregroundStyle(isQuote ? AppTheme.promptContextQuoteTint : .secondary)
+                                Text(verbatim: flyingPillText(for: ctx))
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(isQuote ? AppTheme.promptContextQuoteTint : .primary.opacity(0.85))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 4)
+                                Text(L10n.string("Show"))
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.primary.opacity(0.75))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(AppTheme.promptContextPillFill, in: Capsule())
+                        }
+                    }
+                }
+                if !prompt.text.isEmpty {
+                    Text(prompt.text)
+                        .font(TranscriptStyle.text)
+                        .lineSpacing(TranscriptStyle.lineSpacing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(TranscriptStyle.userBubbleFill(colorScheme).opacity(landed ? 1 : 0),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .frame(maxWidth: 520, alignment: .trailing)
+            .frame(maxWidth: .infinity, alignment: landed ? .trailing : .leading)
         }
         .offset(y: landed ? to : prompt.from)
         .onAppear {
             withAnimation(animation) { landed = true }
         }
+    }
+
+    private func flyingPillText(for ctx: PromptContext) -> String {
+        if let prefix = ctx.pillPrefixText, !prefix.isEmpty {
+            if !ctx.preview.isEmpty && ctx.preview != prefix {
+                return ctx.kind == .sidecarLinked ? "\(prefix) “\(ctx.preview)”" : "\(prefix) · \(ctx.preview)"
+            }
+            return prefix
+        }
+        return ctx.preview
     }
 }
 

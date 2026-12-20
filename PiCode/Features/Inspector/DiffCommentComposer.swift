@@ -2,9 +2,10 @@
 //  DiffCommentComposer.swift
 //  PiCode
 //
-//  Inline multiline composer and compact card for line-level diff review
-//  comments. Supports ⌘Return to submit and Esc to cancel while respecting
-//  active IME marked text.
+//  Sleek single-surface inline composer and compact card for line-level diff
+//  review comments. Supports ⌘Return to submit, Esc to cancel, and ⌘C to copy
+//  the selected diff snippet when the comment editor has no text selected,
+//  while respecting active IME marked text.
 //
 
 import AppKit
@@ -85,26 +86,39 @@ struct DiffCommentComposer: View {
     var onSubmit: () -> Void
     var onCancel: () -> Void
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var didCopySnippet = false
-    @State private var isSnippetHovered = false
+    @State private var isSnippetExpanded = false
+    @State private var isSnippetToggleHovered = false
+    @State private var isSidecarHovered = false
     @State private var isEditorFocused = false
-    @State private var editorHeight: CGFloat = 52
+    @State private var editorHeight: CGFloat = 34
 
     private var resolvedEndLine: Int {
         max(lineNumber, endLineNumber ?? lineNumber)
     }
 
-    private var displayedLineCount: Int {
-        let snippetCount = codeSnippet?
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .count ?? 0
-        return max(resolvedEndLine - lineNumber + 1, snippetCount)
+    private var singleSideSpan: Int {
+        max(1, resolvedEndLine - lineNumber + 1)
     }
 
-    private var isMultiLine: Bool {
-        resolvedEndLine > lineNumber
+    private var snippetLines: [Substring] {
+        guard let codeSnippet, !codeSnippet.isEmpty else { return [] }
+        return codeSnippet.split(separator: "\n", omittingEmptySubsequences: false)
+    }
+
+    private var displayedLineCount: Int {
+        max(singleSideSpan, snippetLines.count)
+    }
+
+    private var singleLineSnippetSummary: String? {
+        guard !snippetLines.isEmpty else { return nil }
+        let firstNonEmpty = snippetLines
+            .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+            ?? snippetLines[0]
+        let trimmed = firstNonEmpty.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private var canSubmit: Bool {
@@ -112,96 +126,16 @@ struct DiffCommentComposer: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 6) {
-                DiffCommentAnchorPill(
-                    side: side,
-                    lineNumber: lineNumber,
-                    endLineNumber: resolvedEndLine
-                )
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
 
-                if displayedLineCount > 1 {
-                    Text(L10n.string("\(displayedLineCount) lines"))
-                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(AppTheme.sidebarRowHighlight.opacity(0.8), in: Capsule())
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            headerBar
 
-                if isEditing {
-                    Text("Editing")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
-                }
-
-                Spacer(minLength: 4)
-            }
-
-            if let snippet = codeSnippet, !snippet.isEmpty {
-                let previewLines = snippet.split(separator: "\n", omittingEmptySubsequences: false)
-                let shownLines = previewLines.prefix(3).joined(separator: "\n")
-                let overflowCount = max(0, previewLines.count - 3)
-                ZStack(alignment: .topTrailing) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: shownLines)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(2)
-                            .lineLimit(3)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if overflowCount > 0 {
-                            Text(L10n.string("+\(overflowCount) more lines"))
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .padding(.leading, 11)
-                    .padding(.trailing, onCopySnippet == nil ? 10 : 30)
-                    .padding(.vertical, 7)
-
-                    if let onCopySnippet {
-                        DiffCircularIconButton(
-                            iconName: didCopySnippet ? "checkmark-circle-01" : "copy-01",
-                            iconSize: 11,
-                            diameter: 22,
-                            isActive: didCopySnippet,
-                            activeColor: AppTheme.diffAddedAccent,
-                            help: didCopySnippet ? "Copied" : "Copy"
-                        ) {
-                            onCopySnippet()
-                            didCopySnippet = true
-                            Task {
-                                try? await Task.sleep(nanoseconds: 1_300_000_000)
-                                didCopySnippet = false
-                            }
-                        }
-                        .padding(4)
-                        .opacity(isSnippetHovered || didCopySnippet ? 1 : 0.45)
-                    }
-                }
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(reduceTransparency ? AppTheme.background.opacity(0.85) : Color.primary.opacity(0.045))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(
-                            reduceTransparency ? AppTheme.cardStroke.opacity(0.6) : Color.primary.opacity(0.07),
-                            lineWidth: 0.5
-                        )
-                )
-                .overlay(alignment: .leading) {
-                    Capsule()
-                        .fill(sideAccentColor.opacity(0.75))
-                        .frame(width: 2)
-                        .padding(.vertical, 5)
-                        .padding(.leading, 3.5)
-                }
-                .onHover { isSnippetHovered = $0 }
+            if isSnippetExpanded, !snippetLines.isEmpty {
+                expandedSnippetPreview
+                    .padding(.horizontal, 11)
+                    .padding(.bottom, 6)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
             DiffCommentTextView(
@@ -209,101 +143,208 @@ struct DiffCommentComposer: View {
                 measuredHeight: $editorHeight,
                 isFocused: $isEditorFocused,
                 placeholder: L10n.string("Write a review comment…"),
+                minHeight: 34,
+                onCopyFallback: onCopySnippet != nil ? {
+                    triggerCopySnippet()
+                    return true
+                } : nil,
                 onSubmit: {
                     if canSubmit { onSubmit() }
                 },
                 onCancel: onCancel
             )
             .frame(height: editorHeight)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(reduceTransparency ? AppTheme.background : AppTheme.background.opacity(0.58))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(
-                        isEditorFocused
-                            ? sideAccentColor.opacity(0.55)
-                            : (reduceTransparency ? AppTheme.cardStroke.opacity(0.8) : Color.primary.opacity(0.09)),
-                        lineWidth: isEditorFocused ? 1 : 0.65
-                    )
-            )
-            .animation(.easeOut(duration: 0.14), value: isEditorFocused)
+            .padding(.horizontal, 9)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
 
-            HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    DiffKeycapBadge(label: "⌘↩")
-                    DiffKeycapBadge(label: "Esc")
-                }
+            Rectangle()
+                .fill(AppTheme.cardStroke.opacity(colorScheme == .dark ? 0.55 : 0.48))
+                .frame(height: 0.5)
 
-                Spacer(minLength: 4)
-
-                DiffCommentSecondaryPill(title: "Cancel", action: onCancel)
-
-                if let onAskSidecar, !isEditing {
-                    Button {
-                        onAskSidecar()
-                    } label: {
-                        HStack(spacing: 4) {
-                            HugeIcon(name: "message-multiple-01", size: 11)
-                            Text("Sidecar")
-                                .font(.caption.weight(.medium))
-                        }
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
-                        .overlay(
-                            Capsule()
-                                .stroke(Color.accentColor.opacity(0.28), lineWidth: 0.5)
-                        )
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Send this selection and note to Sidecar Chat")
-                }
-
-                DiffCommentPrimaryPill(
-                    title: isEditing ? "Save comment" : "Add comment",
-                    isEnabled: canSubmit
-                ) {
-                    if canSubmit { onSubmit() }
-                }
-            }
+            footerBar
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 12)
-        .padding(.vertical, 12)
-        .overlay(alignment: .leading) {
-            Capsule()
-                .fill(sideAccentColor.opacity(isEditorFocused ? 0.95 : 0.75))
-                .frame(width: 2.5)
-                .padding(.vertical, 11)
-                .padding(.leading, 4.5)
-        }
-        .piGlassSurface(
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous),
-            interactive: false,
-            tint: isEditorFocused ? sideAccentColor.opacity(0.05) : nil,
-            fallbackFill: AppTheme.elevated,
-            fallbackStroke: isEditorFocused ? sideAccentColor.opacity(0.38) : AppTheme.cardStroke,
-            fallbackShadow: AppTheme.composerShadow
-        )
+        .background(AppTheme.composerFill, in: shape)
         .overlay {
-            if !reduceTransparency && isEditorFocused {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(sideAccentColor.opacity(0.34), lineWidth: 0.75)
-                    .allowsHitTesting(false)
-            }
+            shape.strokeBorder(
+                isEditorFocused
+                    ? Color.accentColor.opacity(colorScheme == .dark ? 0.50 : 0.42)
+                    : AppTheme.cardStroke.opacity(colorScheme == .dark ? 0.95 : 0.90),
+                lineWidth: isEditorFocused ? 1 : 0.75
+            )
+        }
+        .shadow(
+            color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.055),
+            radius: 6,
+            y: 2
+        )
+        .animation(.easeOut(duration: 0.14), value: isEditorFocused)
+        .animation(.easeOut(duration: 0.14), value: isSnippetExpanded)
+        .onChange(of: codeSnippet) { _, _ in
+            isSnippetExpanded = false
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 
-    private var sideAccentColor: Color {
-        DiffCommentVisuals.accentColor(for: side)
+    private var headerBar: some View {
+        HStack(spacing: 6) {
+            DiffCommentAnchorPill(
+                side: side,
+                lineNumber: lineNumber,
+                endLineNumber: resolvedEndLine
+            )
+
+            if displayedLineCount > singleSideSpan {
+                Text(L10n.string("\(displayedLineCount) lines"))
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+            }
+
+            if isEditing {
+                Text("Editing")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+            }
+
+            if let summary = singleLineSnippetSummary {
+                let canExpand = snippetLines.count > 1
+                Button {
+                    if canExpand {
+                        isSnippetExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(verbatim: summary)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(isSnippetToggleHovered && canExpand ? .secondary : .tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        if canExpand {
+                            HugeIcon(
+                                name: isSnippetExpanded ? "arrow-down-01" : "arrow-right-01",
+                                size: 9
+                            )
+                            .foregroundStyle(.quaternary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canExpand)
+                .onHover { isSnippetToggleHovered = $0 }
+            }
+
+            Spacer(minLength: 4)
+
+            if onCopySnippet != nil {
+                DiffCircularIconButton(
+                    iconName: didCopySnippet ? "checkmark-circle-01" : "copy-01",
+                    iconSize: 11,
+                    diameter: 22,
+                    isActive: didCopySnippet,
+                    activeColor: AppTheme.diffAddedAccent,
+                    help: didCopySnippet ? "Copied" : "Copy"
+                ) {
+                    triggerCopySnippet()
+                }
+            }
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 8)
+        .padding(.top, 7)
+        .padding(.bottom, 3)
+    }
+
+    private var expandedSnippetPreview: some View {
+        let shownLines = snippetLines.prefix(6).joined(separator: "\n")
+        let overflowCount = max(0, snippetLines.count - 6)
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: shownLines)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineSpacing(2)
+                .lineLimit(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+
+            if overflowCount > 0 {
+                Text(L10n.string("+\(overflowCount) more lines"))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(
+            Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.032),
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+        )
+    }
+
+    private var footerBar: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 5) {
+                Text(verbatim: "⌘↩")
+                Text(verbatim: "·")
+                Text(verbatim: "Esc")
+            }
+            .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .foregroundStyle(.quaternary)
+            .fixedSize()
+
+            Spacer(minLength: 4)
+
+            DiffCommentSecondaryPill(title: "Cancel", action: onCancel)
+
+            if let onAskSidecar, !isEditing {
+                Button {
+                    onAskSidecar()
+                } label: {
+                    HStack(spacing: 4) {
+                        HugeIcon(name: "message-multiple-01", size: 11)
+                        Text("Sidecar")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        Color.accentColor.opacity(isSidecarHovered ? 0.15 : 0.085),
+                        in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { isSidecarHovered = $0 }
+                .animation(.easeOut(duration: 0.12), value: isSidecarHovered)
+                .help("Send this selection and note to Sidecar Chat")
+            }
+
+            DiffCommentPrimaryPill(
+                title: isEditing ? "Save comment" : "Add comment",
+                isEnabled: canSubmit,
+                usesCapsuleShape: false
+            ) {
+                if canSubmit { onSubmit() }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+
+    private func triggerCopySnippet() {
+        guard let onCopySnippet else { return }
+        onCopySnippet()
+        didCopySnippet = true
+        Task {
+            try? await Task.sleep(nanoseconds: 1_300_000_000)
+            didCopySnippet = false
+        }
     }
 }
 
@@ -314,11 +355,17 @@ struct DiffCommentCard: View {
     var onDelete: () -> Void
     var onHoverChange: ((Bool) -> Void)? = nil
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
 
+    private var singleSideSpan: Int {
+        max(1, comment.endLineNumber - comment.lineNumber + 1)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 DiffCommentAnchorPill(
                     side: comment.side,
@@ -327,26 +374,32 @@ struct DiffCommentCard: View {
                     tintOverride: isStale ? .orange : nil
                 )
 
-                if comment.isMultiLine {
+                if comment.selectedLineCount > singleSideSpan {
                     Text(L10n.string("\(comment.selectedLineCount) lines"))
                         .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(AppTheme.sidebarRowHighlight.opacity(0.8), in: Capsule())
+                        .foregroundStyle(.tertiary)
+                        .fixedSize()
                 }
 
                 if isStale {
                     Text("Unanchored")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.orange)
-                        .padding(.horizontal, 7)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.13), in: Capsule())
-                        .overlay(
-                            Capsule()
-                                .stroke(Color.orange.opacity(0.28), lineWidth: 0.5)
+                        .background(
+                            Color.orange.opacity(colorScheme == .dark ? 0.18 : 0.11),
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                         )
+                        .fixedSize()
+                }
+
+                if let quote = inlineQuotePreview {
+                    Text(verbatim: quote)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
 
                 Spacer(minLength: 4)
@@ -354,7 +407,7 @@ struct DiffCommentCard: View {
                 HStack(spacing: 2) {
                     DiffCircularIconButton(
                         iconName: "edit-02",
-                        iconSize: 12,
+                        iconSize: 11.5,
                         diameter: 22,
                         help: "Edit",
                         accessibilityLabel: "Edit comment",
@@ -363,7 +416,7 @@ struct DiffCommentCard: View {
 
                     DiffCircularIconButton(
                         iconName: "delete-01",
-                        iconSize: 12,
+                        iconSize: 11.5,
                         diameter: 22,
                         hoverTint: AppTheme.diffRemovedAccent,
                         help: "Delete",
@@ -371,83 +424,36 @@ struct DiffCommentCard: View {
                         action: onDelete
                     )
                 }
-                .opacity(isHovering ? 1 : 0.38)
+                .opacity(isHovering ? 1 : 0.30)
                 .animation(.easeOut(duration: 0.14), value: isHovering)
             }
 
-            if let quote = displayedQuote {
-                Text(verbatim: quote)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(isStale ? .tertiary : .secondary)
-                    .lineSpacing(1.5)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 10)
-                    .padding(.trailing, 8)
-                    .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(reduceTransparency ? AppTheme.background.opacity(0.8) : Color.primary.opacity(0.045))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .stroke(
-                                reduceTransparency ? AppTheme.cardStroke.opacity(0.5) : Color.primary.opacity(0.07),
-                                lineWidth: 0.5
-                            )
-                    )
-                    .overlay(alignment: .leading) {
-                        Capsule()
-                            .fill(accentColor.opacity(0.68))
-                            .frame(width: 2)
-                            .padding(.vertical, 4)
-                            .padding(.leading, 3)
-                    }
-            }
-
             Text(verbatim: comment.body)
-                .font(.callout)
+                .font(.system(size: 12.5))
                 .foregroundStyle(.primary)
                 .lineSpacing(2.5)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .leading) {
-            Capsule()
-                .fill(accentColor.opacity(isHovering ? 0.95 : 0.68))
-                .frame(width: 2.5)
-                .padding(.vertical, 10)
-                .padding(.leading, 4.5)
-        }
-        .piGlassSurface(
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous),
-            interactive: true,
-            tint: isStale
-                ? Color.orange.opacity(0.08)
-                : (isHovering ? accentColor.opacity(0.04) : nil),
-            fallbackFill: AppTheme.elevated,
-            fallbackStroke: isStale
-                ? Color.orange.opacity(isHovering ? 0.5 : 0.35)
-                : (isHovering ? accentColor.opacity(0.36) : AppTheme.cardStroke),
-            fallbackShadow: AppTheme.composerShadow
-        )
+        .background(AppTheme.composerFill, in: shape)
         .overlay {
-            if !reduceTransparency && (isHovering || isStale) {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(
-                        isStale ? Color.orange.opacity(0.32) : accentColor.opacity(0.32),
-                        lineWidth: 0.75
-                    )
-                    .allowsHitTesting(false)
-            }
+            shape.strokeBorder(
+                isStale
+                    ? Color.orange.opacity(isHovering ? 0.48 : 0.32)
+                    : (isHovering ? AppTheme.cardStroke : AppTheme.cardStroke.opacity(0.75)),
+                lineWidth: 0.75
+            )
         }
+        .shadow(
+            color: Color.black.opacity(colorScheme == .dark ? 0.16 : 0.035),
+            radius: 4,
+            y: 1
+        )
         .padding(.horizontal, 12)
-        .padding(.vertical, 3)
+        .padding(.vertical, 2)
         .animation(.easeOut(duration: 0.14), value: isHovering)
         .onHover { hovering in
             isHovering = hovering
@@ -455,24 +461,17 @@ struct DiffCommentCard: View {
         }
     }
 
-    private var accentColor: Color {
-        isStale ? .orange : DiffCommentVisuals.accentColor(for: comment.side)
-    }
-
-    private var displayedQuote: String? {
-        if isStale {
-            let trimmed = comment.linePreview.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+    private var inlineQuotePreview: String? {
+        let sourceText: String? = if isStale {
+            comment.linePreview
+        } else {
+            comment.codeSnippet
         }
-        if let snippet = comment.codeSnippet {
-            let lines = snippet
-                .split(separator: "\n", omittingEmptySubsequences: false)
-                .prefix(2)
-                .joined(separator: "\n")
-                .trimmingCharacters(in: .newlines)
-            return lines.isEmpty ? nil : lines
-        }
-        return nil
+        guard let sourceText else { return nil }
+        let lines = sourceText.split(separator: "\n", omittingEmptySubsequences: false)
+        let firstNonEmpty = lines.first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ?? lines.first
+        let trimmed = firstNonEmpty?.trimmingCharacters(in: .whitespaces) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
 
@@ -520,25 +519,27 @@ struct DiffCommentAnchorPill: View {
     var endLineNumber: Int
     var tintOverride: Color? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
+
     private var tint: Color {
         tintOverride ?? DiffCommentVisuals.accentColor(for: side)
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             Text(verbatim: DiffCommentVisuals.sideSymbol(for: side))
                 .font(.system(size: 10.5, weight: .bold, design: .monospaced))
             Text(verbatim: DiffCommentVisuals.compactLineLabel(lineNumber: lineNumber, endLineNumber: endLineNumber))
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
         }
         .foregroundStyle(tint)
-        .padding(.horizontal, 7.5)
-        .padding(.vertical, 2.5)
-        .background(tint.opacity(0.12), in: Capsule())
-        .overlay(
-            Capsule()
-                .stroke(tint.opacity(0.28), lineWidth: 0.5)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(
+            tint.opacity(colorScheme == .dark ? 0.16 : 0.10),
+            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
         )
+        .fixedSize()
         .accessibilityLabel(
             DiffCommentVisuals.accessibleHeaderLabel(
                 side: side,
@@ -575,19 +576,15 @@ struct DiffCommentSecondaryPill: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.caption.weight(.medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(isHovered ? Color.primary : Color.secondary)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4.5)
                 .background(
-                    Capsule()
-                        .fill(AppTheme.sidebarRowHighlight.opacity(isHovered ? 0.95 : 0.65))
+                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                        .fill(isHovered ? AppTheme.sidebarRowHighlight.opacity(0.85) : Color.clear)
                 )
-                .overlay(
-                    Capsule()
-                        .stroke(AppTheme.cardStroke.opacity(isHovered ? 0.8 : 0.5), lineWidth: 0.5)
-                )
-                .contentShape(Capsule())
+                .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
@@ -598,23 +595,39 @@ struct DiffCommentSecondaryPill: View {
 struct DiffCommentPrimaryPill: View {
     var title: LocalizedStringKey
     var isEnabled: Bool
+    var usesCapsuleShape: Bool = true
     var action: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
     var body: some View {
+        let cornerRadius: CGFloat = usesCapsuleShape ? 999 : 6.5
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
         Button(action: action) {
             Text(title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(AppTheme.prominentPillText)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 5)
-                .background(
-                    Capsule()
-                        .fill(AppTheme.prominentPillFill)
-                        .opacity(isEnabled ? (isHovered ? 0.9 : 1) : 0.42)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(
+                    isEnabled
+                        ? AppTheme.prominentPillText
+                        : Color.secondary.opacity(colorScheme == .dark ? 0.55 : 0.60)
                 )
-                .contentShape(Capsule())
+                .padding(.horizontal, usesCapsuleShape ? 13 : 11)
+                .padding(.vertical, usesCapsuleShape ? 5 : 4.5)
+                .background(
+                    shape.fill(
+                        isEnabled
+                            ? AppTheme.prominentPillFill.opacity(isHovered ? 0.88 : 1)
+                            : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055)
+                    )
+                )
+                .overlay {
+                    if !isEnabled {
+                        shape.strokeBorder(AppTheme.cardStroke.opacity(0.65), lineWidth: 0.5)
+                    }
+                }
+                .contentShape(shape)
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
@@ -623,13 +636,15 @@ struct DiffCommentPrimaryPill: View {
     }
 }
 
-// MARK: - AppKit multiline editor with auto-grow, focus tracking, and IME-safe shortcuts
+// MARK: - AppKit multiline editor with auto-grow, focus tracking, copy fallback, and IME-safe shortcuts
 
 struct DiffCommentTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var measuredHeight: CGFloat
     @Binding var isFocused: Bool
     var placeholder: String
+    var minHeight: CGFloat = 52
+    var onCopyFallback: (() -> Bool)? = nil
     var onSubmit: () -> Void
     var onCancel: () -> Void
 
@@ -654,7 +669,7 @@ struct DiffCommentTextView: NSViewRepresentable {
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
-        textView.textContainerInset = NSSize(width: 3, height: 4)
+        textView.textContainerInset = NSSize(width: 2, height: 3)
         textView.drawsBackground = false
         textView.font = NSFont.systemFont(ofSize: 12.5)
         textView.textColor = .labelColor
@@ -662,6 +677,9 @@ struct DiffCommentTextView: NSViewRepresentable {
         textView.placeholder = placeholder
         textView.string = text
         textView.setAccessibilityLabel(placeholder)
+        textView.onCopyFallback = onCopyFallback != nil
+            ? { context.coordinator.parent.onCopyFallback?() ?? false }
+            : nil
         textView.onSubmit = { context.coordinator.parent.onSubmit() }
         textView.onCancel = { context.coordinator.parent.onCancel() }
         textView.onFocusChange = { focused in
@@ -683,6 +701,9 @@ struct DiffCommentTextView: NSViewRepresentable {
         guard let textView = scrollView.documentView as? DiffCommentNSTextView else { return }
         textView.placeholder = placeholder
         textView.setAccessibilityLabel(placeholder)
+        textView.onCopyFallback = onCopyFallback != nil
+            ? { context.coordinator.parent.onCopyFallback?() ?? false }
+            : nil
         textView.onSubmit = { context.coordinator.parent.onSubmit() }
         textView.onCancel = { context.coordinator.parent.onCancel() }
         textView.onFocusChange = { focused in
@@ -727,7 +748,8 @@ struct DiffCommentTextView: NSViewRepresentable {
         }
 
         func updateHeight(_ height: CGFloat) {
-            let clamped = min(136, max(52, height))
+            let floorHeight = parent.minHeight
+            let clamped = min(136, max(floorHeight, height))
             guard abs(parent.measuredHeight - clamped) > 1.0 else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self, abs(self.parent.measuredHeight - clamped) > 1.0 else { return }
@@ -743,6 +765,7 @@ private final class DiffCommentNSTextView: NSTextView {
             if oldValue != placeholder { needsDisplay = true }
         }
     }
+    var onCopyFallback: (() -> Bool)?
     var onSubmit: (() -> Void)?
     var onCancel: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
@@ -787,6 +810,22 @@ private final class DiffCommentNSTextView: NSTextView {
         let lineHeight = font.map { ceil($0.ascender - $0.descender + $0.leading) } ?? 16
         let contentHeight = max(used.height, lineHeight) + textContainerInset.height * 2 + 4
         onHeightNeeded?(ceil(contentHeight))
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(NSText.copy(_:)),
+           selectedRange().length == 0,
+           onCopyFallback != nil {
+            return true
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    override func copy(_ sender: Any?) {
+        if selectedRange().length == 0, let onCopyFallback, onCopyFallback() {
+            return
+        }
+        super.copy(sender)
     }
 
     override func keyDown(with event: NSEvent) {

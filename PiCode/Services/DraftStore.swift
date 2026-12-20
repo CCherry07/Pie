@@ -18,6 +18,32 @@ final class DraftStore {
         /// Attachment descriptors. Image bytes are intentionally not persisted;
         /// images are re-attached by the user after a relaunch.
         var attachmentNames: [String] = []
+        /// Carried prompt contexts (selection quotes, annotations, conclusions) attached to the composer.
+        var contexts: [PromptContext] = []
+
+        enum CodingKeys: String, CodingKey {
+            case text, updatedAt, attachmentNames, contexts
+        }
+
+        init(
+            text: String,
+            updatedAt: Date,
+            attachmentNames: [String] = [],
+            contexts: [PromptContext] = []
+        ) {
+            self.text = text
+            self.updatedAt = updatedAt
+            self.attachmentNames = attachmentNames
+            self.contexts = contexts
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.text = try container.decode(String.self, forKey: .text)
+            self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+            self.attachmentNames = try container.decodeIfPresent([String].self, forKey: .attachmentNames) ?? []
+            self.contexts = try container.decodeIfPresent([PromptContext].self, forKey: .contexts) ?? []
+        }
     }
 
     private var drafts: [String: Draft] = [:]
@@ -45,14 +71,25 @@ final class DraftStore {
         drafts[key]?.text ?? ""
     }
 
-    func setText(_ text: String, for key: String, attachments: [Attachment] = []) {
-        if text.isEmpty, attachments.isEmpty {
+    func contexts(for key: String) -> [PromptContext] {
+        drafts[key]?.contexts ?? []
+    }
+
+    func setText(
+        _ text: String,
+        for key: String,
+        attachments: [Attachment] = [],
+        contexts: [PromptContext]? = nil
+    ) {
+        let resolvedContexts = contexts ?? drafts[key]?.contexts ?? []
+        if text.isEmpty, attachments.isEmpty, resolvedContexts.isEmpty {
             drafts.removeValue(forKey: key)
         } else {
             drafts[key] = Draft(
                 text: text,
                 updatedAt: Date(),
-                attachmentNames: attachments.map(\.fileName)
+                attachmentNames: attachments.map(\.fileName),
+                contexts: resolvedContexts
             )
         }
         scheduleSave()
@@ -60,13 +97,35 @@ final class DraftStore {
 
     func setTextPreservingAttachments(_ text: String, for key: String) {
         let existingAttachments = drafts[key]?.attachmentNames ?? []
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, existingAttachments.isEmpty {
+        let existingContexts = drafts[key]?.contexts ?? []
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           existingAttachments.isEmpty,
+           existingContexts.isEmpty {
             drafts.removeValue(forKey: key)
         } else {
             drafts[key] = Draft(
                 text: text,
                 updatedAt: Date(),
-                attachmentNames: existingAttachments
+                attachmentNames: existingAttachments,
+                contexts: existingContexts
+            )
+        }
+        scheduleSave()
+    }
+
+    func setContexts(_ contexts: [PromptContext], for key: String) {
+        let existingText = drafts[key]?.text ?? ""
+        let existingAttachments = drafts[key]?.attachmentNames ?? []
+        if existingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           existingAttachments.isEmpty,
+           contexts.isEmpty {
+            drafts.removeValue(forKey: key)
+        } else {
+            drafts[key] = Draft(
+                text: existingText,
+                updatedAt: Date(),
+                attachmentNames: existingAttachments,
+                contexts: contexts
             )
         }
         scheduleSave()
@@ -93,16 +152,20 @@ final class DraftStore {
         }
     }
 
+    private static let persistenceQueue = DispatchQueue(label: "dev.picode.draft-store", qos: .utility)
+
     func saveNow() {
         let snapshot = drafts
         let url = fileURL
-        DispatchQueue.global(qos: .utility).async {
+        Self.persistenceQueue.async {
             do {
                 try FileManager.default.createDirectory(
                     at: url.deletingLastPathComponent(),
                     withIntermediateDirectories: true
                 )
-                let data = try JSONEncoder.piCode.encode(snapshot)
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                let data = try encoder.encode(snapshot)
                 try data.write(to: url, options: .atomic)
             } catch {
                 // Draft persistence is best effort; the draft stays in memory.

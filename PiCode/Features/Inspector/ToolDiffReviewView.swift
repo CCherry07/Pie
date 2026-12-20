@@ -32,6 +32,7 @@ struct ToolDiffReviewView: View {
     @State private var parsedTaskKey: ParseTaskKey?
     @State private var isParsing = false
     @State private var displayItems: [DiffDisplayItem] = []
+    @State private var visibleLines: [GitDiffLine] = []
     @State private var splitRows: [EnhancedSplitDiffRow] = []
     @State private var hunks: [DiffHunk] = []
     @State private var hunksByID: [Int: DiffHunk] = [:]
@@ -47,6 +48,16 @@ struct ToolDiffReviewView: View {
     @State private var currentHunkIndex = 0
     @State private var scrollTarget: DiffScrollTarget?
     @State private var scrollTargetNonce = 0
+
+    @State private var activeComposerAnchor: DiffCommentAnchor?
+    @State private var composerDraft = ""
+    @State private var editingCommentID: UUID?
+    @State private var editingDraft = ""
+    @State private var dragSelection: DiffDragSelection?
+    @State private var lastAnchorLineID: Int?
+    @State private var lastAnchorSide: DiffReviewComment.Side?
+    @State private var hoveredComment: DiffReviewComment?
+    @State private var rowFrameTracker = DiffRowFrameTracker()
 
     // MARK: - Derived Data
 
@@ -65,11 +76,17 @@ struct ToolDiffReviewView: View {
 
     private var normalizedPath: String? {
         guard let rawFilePath else { return nil }
-        if rawFilePath.isAbsolutePath {
-            let relative = InspectorPathHelper.relativePath(of: rawFilePath, from: controller.projectPath)
-            return relative.hasPrefix("~") ? rawFilePath : relative
-        }
-        return rawFilePath
+        return InspectorPathHelper.normalizedDiffPath(for: rawFilePath, projectPath: controller.projectPath)
+    }
+
+    private var anchoredComments: [DiffReviewComment] {
+        guard let normalizedPath, !controller.diffComments.isEmpty else { return [] }
+        return DiffCommentFormatter.partition(
+            comments: controller.diffComments,
+            diffLines: visibleLines,
+            filePath: normalizedPath,
+            source: .sessionWrite
+        ).anchored
     }
 
     private var fileName: String {
@@ -150,12 +167,28 @@ struct ToolDiffReviewView: View {
                         scoped: scoped,
                         availableWidth: availableWidth,
                         effectiveLayout: effectiveLayout,
+                        anchoredComments: anchoredComments,
                         activeMatch: activeMatch
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .safeAreaBar(edge: .bottom, spacing: 0) {
+                    if !controller.reviewAnnotations.isEmpty {
+                        commentPoolArea(effectiveLayout: effectiveLayout)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
                 .animation(.easeOut(duration: 0.14), value: isFindVisible)
+                .animation(.easeInOut(duration: 0.16), value: controller.reviewAnnotations.count)
+                .onChange(of: activeComposerAnchor) { _, anchor in
+                    syncActiveDiffSelection(anchor: anchor)
+                }
+                .onDisappear {
+                    state.annotationSurfaces.activeDiffSelection = nil
+                }
                 .onChange(of: findQuery) { _, _ in
                     currentMatchIndex = 0
                     rebuildSearchIndex()
@@ -166,16 +199,24 @@ struct ToolDiffReviewView: View {
                 .onChange(of: isFindVisible) { _, _ in
                     rebuildSearchIndex()
                 }
+                .onChange(of: effectiveLayout) { _, _ in
+                    rowFrameTracker.reset()
+                }
                 .background(
                     DiffFindShortcutMonitor(
                         isFindVisible: isFindVisible,
                         onTriggerFind: { toggleFind() },
                         onNextMatch: { stepSearchMatch(by: 1, layout: effectiveLayout) },
-                        onPreviousMatch: { stepSearchMatch(by: -1, layout: effectiveLayout) }
+                        onPreviousMatch: { stepSearchMatch(by: -1, layout: effectiveLayout) },
+                        onCopySelection: { copyActiveSelectionIfAvailable() },
+                        onEscape: { dismissSelectionOrEmptyComposer() }
                     )
                 )
             }
             .background(AppTheme.background)
+            .onChange(of: wrapsText) { _, _ in
+                rowFrameTracker.reset()
+            }
             .task(id: parseTaskKey) {
                 await parseDiffIfNeeded(for: parseTaskKey)
             }
@@ -412,6 +453,7 @@ struct ToolDiffReviewView: View {
         scoped: ToolScopedDiff,
         availableWidth: CGFloat,
         effectiveLayout: DiffLayoutMode,
+        anchoredComments: [DiffReviewComment],
         activeMatch: DiffSearchMatch?
     ) -> some View {
         if isParsing && displayItems.isEmpty {
@@ -441,11 +483,13 @@ struct ToolDiffReviewView: View {
                     case .unified:
                         unifiedDiffView(
                             availableWidth: availableWidth,
+                            anchoredComments: anchoredComments,
                             activeMatch: activeMatch
                         )
                     case .split:
                         splitDiffView(
                             availableWidth: availableWidth,
+                            anchoredComments: anchoredComments,
                             activeMatch: activeMatch
                         )
                     }
@@ -462,10 +506,13 @@ struct ToolDiffReviewView: View {
 
     private func unifiedDiffView(
         availableWidth: CGFloat,
+        anchoredComments: [DiffReviewComment],
         activeMatch: DiffSearchMatch?
     ) -> some View {
         let viewportWidth = max(0, availableWidth)
         let language = syntaxLanguage
+        let selectionSnapshot = resolvedSelectionSnapshot(for: nil)
+        let canComment = normalizedPath != nil
 
         return ScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -501,37 +548,111 @@ struct ToolDiffReviewView: View {
                         .id(item.id)
 
                     case .line(let line):
+                        let isCommentable = DiffCommentAttachment.commentAnchor(for: line) != nil
+                        let lineComments = anchoredComments.isEmpty
+                            ? []
+                            : DiffCommentAttachment.commentsAttachedTo(line: line, in: anchoredComments)
+                        let showComposer = canComment && (activeComposerAnchor.map {
+                            DiffCommentAttachment.composerMatchesLine($0, line: line, forcedSide: nil)
+                        } ?? false)
+                        let lineSelectionRange = selectionSnapshot.charRange(for: line)
+                        let isRowSelected = selectionSnapshot.isRowHighlighted(lineID: line.id)
+                        let hasAccentSelection = isRowSelected || lineSelectionRange != nil
                         let lineMatches = cachedSearchMatchesByLine[line.id] ?? []
                         let lineActive = (activeMatch?.lineID == line.id) ? activeMatch : nil
-                        FlatUnifiedDiffLineRow(
+
+                        InteractiveUnifiedDiffRowView(
                             line: line,
                             language: language,
                             wordRanges: wordHighlights[line.id] ?? [],
                             searchMatches: lineMatches,
                             activeSearchMatch: lineActive,
+                            selectionRange: lineSelectionRange,
+                            isCommentable: isCommentable,
+                            isRowSelected: isRowSelected,
+                            hasAccentSelection: hasAccentSelection,
                             wrapsText: wrapsText,
-                            minWidth: viewportWidth,
-                            appearanceRevision: state.preferences.appearanceRevision
+                            appearanceRevision: state.preferences.appearanceRevision,
+                            onTextRectChanged: { rect in
+                                rowFrameTracker.setUnifiedTextRect(lineID: line.id, rect: rect)
+                            },
+                            onGutterDragChanged: { locationY in
+                                handleGutterDragChanged(startLineID: line.id, locationY: locationY, forcedSide: nil)
+                            },
+                            onGutterDragEnded: { locationY in
+                                handleGutterDragEnded(startLineID: line.id, locationY: locationY, forcedSide: nil)
+                            },
+                            onCodeDragChanged: { startLocation, currentLocation in
+                                handleCodeAreaDragChanged(
+                                    startLineID: line.id,
+                                    startLocation: startLocation,
+                                    currentLocation: currentLocation,
+                                    forcedSide: nil
+                                )
+                            },
+                            onCodeDragEnded: { startLocation, endLocation in
+                                handleCodeAreaDragEnded(
+                                    startLineID: line.id,
+                                    startLocation: startLocation,
+                                    endLocation: endLocation,
+                                    forcedSide: nil
+                                )
+                            },
+                            onCodeDoubleTap: { tapLocation in
+                                handleCodeDoubleTap(line: line, tapLocation: tapLocation, forcedSide: nil)
+                            },
+                            onCodeSingleTap: {
+                                dismissEmptyComposerIfActive()
+                            },
+                            onQuickComment: canComment ? {
+                                handleGutterDragEnded(startLineID: line.id, locationY: 0, forcedSide: nil, forceSingleLine: true)
+                            } : nil,
+                            onAskSidecar: canComment ? {
+                                askSidecarForLine(line, forcedSide: nil)
+                            } : nil,
+                            onCopyLine: {
+                                copySelectionOrLine(line, isSelected: hasAccentSelection)
+                            }
                         )
                         .equatable()
+                        .frame(minWidth: viewportWidth, alignment: .leading)
+                        .onGeometryChange(for: ClosedRange<CGFloat>.self) { proxy in
+                            let rect = proxy.frame(in: .named(DiffInteractiveCanvas.coordinateSpaceName))
+                            return rect.minY...max(rect.minY, rect.maxY)
+                        } action: { yRange in
+                            rowFrameTracker.setUnified(lineID: line.id, yRange: yRange)
+                        }
                         .id(item.id)
+
+                        if !lineComments.isEmpty || showComposer {
+                            commentThreadLane(
+                                comments: lineComments,
+                                composerAnchor: showComposer ? activeComposerAnchor : nil,
+                                width: viewportWidth
+                            )
+                        }
                     }
                 }
             }
+            .coordinateSpace(name: DiffInteractiveCanvas.coordinateSpaceName)
             .padding(.bottom, 16)
             .frame(minWidth: viewportWidth, alignment: .leading)
-            .textSelection(.enabled)
         }
+        .scrollEdgeEffectStyle(.soft, for: [.bottom])
         .background(AppTheme.background)
     }
 
     private func splitDiffView(
         availableWidth: CGFloat,
+        anchoredComments: [DiffReviewComment],
         activeMatch: DiffSearchMatch?
     ) -> some View {
         let viewportWidth = max(0, availableWidth)
         let columnWidth = max(0, (viewportWidth - 1) / 2)
         let language = syntaxLanguage
+        let oldSelectionSnapshot = resolvedSelectionSnapshot(for: .old)
+        let newSelectionSnapshot = resolvedSelectionSnapshot(for: .new)
+        let canComment = normalizedPath != nil
 
         return ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -566,41 +687,601 @@ struct ToolDiffReviewView: View {
                         .id(row.id)
 
                     case .pair(let oldLine, let newLine):
+                        let rowComments = anchoredComments.isEmpty
+                            ? []
+                            : DiffCommentAttachment.splitRowComments(oldLine: oldLine, newLine: newLine, in: anchoredComments)
+                        let showComposer = canComment && (activeComposerAnchor.map { anchor in
+                            let oldMatch = oldLine.map { DiffCommentAttachment.composerMatchesLine(anchor, line: $0, forcedSide: .old) } ?? false
+                            let newMatch = newLine.map { DiffCommentAttachment.composerMatchesLine(anchor, line: $0, forcedSide: .new) } ?? false
+                            return oldMatch || newMatch
+                        } ?? false)
+                        let oldCharRange = oldLine.flatMap { oldSelectionSnapshot.charRange(for: $0) }
+                        let oldRowSelected = oldLine.map { oldSelectionSnapshot.isRowHighlighted(lineID: $0.id) } ?? false
+                        let newCharRange = newLine.flatMap { newSelectionSnapshot.charRange(for: $0) }
+                        let newRowSelected = newLine.map { newSelectionSnapshot.isRowHighlighted(lineID: $0.id) } ?? false
                         let oldMatches = oldLine.flatMap { cachedSearchMatchesByLine[$0.id] } ?? []
                         let newMatches = newLine.flatMap { cachedSearchMatchesByLine[$0.id] } ?? []
                         let oldActive = (oldLine != nil && activeMatch?.lineID == oldLine?.id) ? activeMatch : nil
                         let newActive = (newLine != nil && activeMatch?.lineID == newLine?.id) ? activeMatch : nil
-                        FlatSplitDiffPairRow(
-                            oldLine: oldLine,
-                            newLine: newLine,
-                            language: language,
-                            oldWordRanges: oldLine.flatMap { wordHighlights[$0.id] } ?? [],
-                            newWordRanges: newLine.flatMap { wordHighlights[$0.id] } ?? [],
-                            oldMatches: oldMatches,
-                            newMatches: newMatches,
-                            oldActiveMatch: oldActive,
-                            newActiveMatch: newActive,
-                            availableWidth: viewportWidth,
-                            columnWidth: columnWidth,
-                            wrapsText: wrapsText,
-                            appearanceRevision: state.preferences.appearanceRevision
-                        )
-                        .equatable()
+
+                        HStack(alignment: .top, spacing: 0) {
+                            splitCell(
+                                line: oldLine,
+                                language: language,
+                                searchMatches: oldMatches,
+                                activeSearchMatch: oldActive,
+                                selectionRange: oldCharRange,
+                                isRowSelected: oldRowSelected,
+                                forcedSide: .old,
+                                columnWidth: columnWidth,
+                                canComment: canComment
+                            )
+                            Rectangle()
+                                .fill(AppTheme.cardStroke.opacity(0.55))
+                                .frame(width: 1)
+                            splitCell(
+                                line: newLine,
+                                language: language,
+                                searchMatches: newMatches,
+                                activeSearchMatch: newActive,
+                                selectionRange: newCharRange,
+                                isRowSelected: newRowSelected,
+                                forcedSide: .new,
+                                columnWidth: columnWidth,
+                                canComment: canComment
+                            )
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(width: viewportWidth, alignment: .leading)
+                        .onGeometryChange(for: ClosedRange<CGFloat>.self) { proxy in
+                            let rect = proxy.frame(in: .named(DiffInteractiveCanvas.coordinateSpaceName))
+                            return rect.minY...max(rect.minY, rect.maxY)
+                        } action: { yRange in
+                            if let oldLine { rowFrameTracker.setSplitOld(lineID: oldLine.id, yRange: yRange) }
+                            if let newLine { rowFrameTracker.setSplitNew(lineID: newLine.id, yRange: yRange) }
+                        }
                         .id(row.id)
+
+                        if !rowComments.isEmpty || showComposer {
+                            commentThreadLane(
+                                comments: rowComments,
+                                composerAnchor: showComposer ? activeComposerAnchor : nil,
+                                width: viewportWidth
+                            )
+                        }
                     }
                 }
             }
+            .coordinateSpace(name: DiffInteractiveCanvas.coordinateSpaceName)
             .padding(.bottom, 16)
             .frame(width: viewportWidth, alignment: .leading)
-            .textSelection(.enabled)
         }
+        .scrollEdgeEffectStyle(.soft, for: [.bottom])
         .background(AppTheme.background)
+    }
+
+    private func splitCell(
+        line: GitDiffLine?,
+        language: SyntaxLanguage,
+        searchMatches: [DiffSearchMatch],
+        activeSearchMatch: DiffSearchMatch?,
+        selectionRange: DiffUTF16Range?,
+        isRowSelected: Bool,
+        forcedSide: DiffReviewComment.Side,
+        columnWidth: CGFloat,
+        canComment: Bool
+    ) -> some View {
+        let isNewSide = forcedSide == .new
+        let hasAccent = isRowSelected || selectionRange != nil
+        return InteractiveSplitDiffCellView(
+            line: line,
+            language: language,
+            wordRanges: line.flatMap { wordHighlights[$0.id] } ?? [],
+            searchMatches: searchMatches,
+            activeSearchMatch: activeSearchMatch,
+            selectionRange: selectionRange,
+            isCommentable: isNewSide ? (line?.newLine != nil) : (line?.oldLine != nil),
+            isRowSelected: isRowSelected,
+            hasAccentSelection: hasAccent,
+            isNewSide: isNewSide,
+            wrapsText: wrapsText,
+            width: columnWidth,
+            appearanceRevision: state.preferences.appearanceRevision,
+            onTextRectChanged: { rect in
+                guard let line else { return }
+                if isNewSide {
+                    rowFrameTracker.setSplitNewTextRect(lineID: line.id, rect: rect)
+                } else {
+                    rowFrameTracker.setSplitOldTextRect(lineID: line.id, rect: rect)
+                }
+            },
+            onGutterDragChanged: { locationY in
+                if let line { handleGutterDragChanged(startLineID: line.id, locationY: locationY, forcedSide: forcedSide) }
+            },
+            onGutterDragEnded: { locationY in
+                if let line { handleGutterDragEnded(startLineID: line.id, locationY: locationY, forcedSide: forcedSide) }
+            },
+            onCodeDragChanged: { startLocation, currentLocation in
+                if let line {
+                    handleCodeAreaDragChanged(
+                        startLineID: line.id,
+                        startLocation: startLocation,
+                        currentLocation: currentLocation,
+                        forcedSide: forcedSide
+                    )
+                }
+            },
+            onCodeDragEnded: { startLocation, endLocation in
+                if let line {
+                    handleCodeAreaDragEnded(
+                        startLineID: line.id,
+                        startLocation: startLocation,
+                        endLocation: endLocation,
+                        forcedSide: forcedSide
+                    )
+                }
+            },
+            onCodeDoubleTap: { tapLocation in
+                if let line { handleCodeDoubleTap(line: line, tapLocation: tapLocation, forcedSide: forcedSide) }
+            },
+            onCodeSingleTap: { dismissEmptyComposerIfActive() },
+            onQuickComment: canComment ? {
+                if let line { handleGutterDragEnded(startLineID: line.id, locationY: 0, forcedSide: forcedSide, forceSingleLine: true) }
+            } : nil,
+            onAskSidecar: canComment ? {
+                if let line { askSidecarForLine(line, forcedSide: forcedSide) }
+            } : nil,
+            onCopyLine: {
+                if let line { copySelectionOrLine(line, isSelected: hasAccent) }
+            }
+        )
+        .equatable()
+    }
+
+    // MARK: - Selection & Inline Review Comments
+
+    private func commentThreadLane(
+        comments: [DiffReviewComment],
+        composerAnchor: DiffCommentAnchor?,
+        width: CGFloat
+    ) -> some View {
+        DiffCommentThreadLane(width: width) {
+            ForEach(comments) { comment in
+                commentCardOrEditor(comment)
+            }
+            if let composerAnchor, let normalizedPath {
+                inlineAddComposer(for: composerAnchor, filePath: normalizedPath)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func commentCardOrEditor(_ comment: DiffReviewComment) -> some View {
+        if editingCommentID == comment.id {
+            DiffCommentComposer(
+                side: comment.side,
+                lineNumber: comment.lineNumber,
+                endLineNumber: comment.endLineNumber,
+                codeSnippet: comment.codeSnippet,
+                isEditing: true,
+                text: $editingDraft,
+                onCopySnippet: comment.codeSnippet.map { snippet in
+                    { state.copyToPasteboard(snippet) }
+                },
+                onSubmit: {
+                    let trimmed = editingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    controller.updateDiffComment(id: comment.id, body: trimmed)
+                    editingCommentID = nil
+                    editingDraft = ""
+                },
+                onCancel: {
+                    editingCommentID = nil
+                    editingDraft = ""
+                }
+            )
+        } else {
+            DiffCommentCard(
+                comment: comment,
+                isStale: false,
+                onEdit: {
+                    activeComposerAnchor = nil
+                    composerDraft = ""
+                    editingCommentID = comment.id
+                    editingDraft = comment.body
+                },
+                onDelete: {
+                    if editingCommentID == comment.id {
+                        editingCommentID = nil
+                        editingDraft = ""
+                    }
+                    if hoveredComment?.id == comment.id {
+                        hoveredComment = nil
+                    }
+                    controller.deleteDiffComment(id: comment.id)
+                },
+                onHoverChange: { hovering in
+                    if hovering {
+                        hoveredComment = comment
+                    } else if hoveredComment?.id == comment.id {
+                        hoveredComment = nil
+                    }
+                }
+            )
+        }
+    }
+
+    private func inlineAddComposer(for anchor: DiffCommentAnchor, filePath: String) -> some View {
+        DiffCommentComposer(
+            side: anchor.side,
+            lineNumber: anchor.lineNumber,
+            endLineNumber: anchor.endLineNumber,
+            codeSnippet: anchor.codeSnippet,
+            isEditing: false,
+            text: $composerDraft,
+            onCopySnippet: {
+                let text = anchor.codeSnippet ?? anchor.linePreview
+                if !text.isEmpty {
+                    state.copyToPasteboard(text)
+                }
+            },
+            onAskSidecar: {
+                let text = anchor.codeSnippet ?? anchor.linePreview
+                let draftNote = composerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                let snap = TextSelectionSnapshot(
+                    source: .diff(
+                        filePath: filePath,
+                        diffSource: .sessionWrite,
+                        side: anchor.side,
+                        startLine: anchor.lineNumber,
+                        endLine: anchor.endLineNumber
+                    ),
+                    selectedText: text,
+                    screenRect: .zero,
+                    windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+                )
+                activeComposerAnchor = nil
+                composerDraft = ""
+                Task {
+                    await state.sendSelection(
+                        snap,
+                        note: draftNote.isEmpty ? nil : draftNote,
+                        to: .sidecar
+                    )
+                }
+            },
+            onSubmit: {
+                let trimmed = composerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                controller.addDiffComment(
+                    filePath: filePath,
+                    source: .sessionWrite,
+                    side: anchor.side,
+                    lineNumber: anchor.lineNumber,
+                    endLineNumber: anchor.endLineNumber,
+                    linePreview: anchor.linePreview,
+                    codeSnippet: anchor.codeSnippet,
+                    body: trimmed
+                )
+                activeComposerAnchor = nil
+                composerDraft = ""
+            },
+            onCancel: {
+                activeComposerAnchor = nil
+                composerDraft = ""
+            }
+        )
+    }
+
+    private func openAddComposer(for anchor: DiffCommentAnchor) {
+        editingCommentID = nil
+        editingDraft = ""
+        if activeComposerAnchor != anchor {
+            composerDraft = ""
+        }
+        activeComposerAnchor = anchor
+    }
+
+    private func dismissEmptyComposerIfActive() {
+        guard activeComposerAnchor != nil,
+              composerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        activeComposerAnchor = nil
+        composerDraft = ""
+    }
+
+    private func dismissSelectionOrEmptyComposer() -> Bool {
+        if activeComposerAnchor != nil,
+           composerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            activeComposerAnchor = nil
+            composerDraft = ""
+            return true
+        }
+        return false
+    }
+
+    private func copyActiveSelectionIfAvailable() -> Bool {
+        guard let anchor = activeComposerAnchor else { return false }
+        let text = anchor.codeSnippet ?? anchor.linePreview
+        guard !text.isEmpty else { return false }
+        state.copyToPasteboard(text)
+        return true
+    }
+
+    private func copySelectionOrLine(_ line: GitDiffLine, isSelected: Bool) {
+        if isSelected, copyActiveSelectionIfAvailable() {
+            return
+        }
+        state.copyToPasteboard(line.text)
+    }
+
+    private func dismissInlineEditors() {
+        activeComposerAnchor = nil
+        composerDraft = ""
+        editingCommentID = nil
+        editingDraft = ""
+        dragSelection = nil
+        lastAnchorLineID = nil
+        lastAnchorSide = nil
+        hoveredComment = nil
+    }
+
+    private func orderedCodeLines(forcedSide: DiffReviewComment.Side?) -> [GitDiffLine] {
+        DiffSelectionController.orderedCodeLines(
+            visibleLines: visibleLines,
+            splitRows: splitRows,
+            forcedSide: forcedSide
+        )
+    }
+
+    private func resolvedSelectionSnapshot(for splitSide: DiffReviewComment.Side?) -> DiffResolvedSelectionSnapshot {
+        DiffSelectionController.resolvedSnapshot(
+            scopeID: "",
+            splitSide: splitSide,
+            dragSelection: dragSelection,
+            activeComposerScopeID: activeComposerAnchor != nil ? "" : nil,
+            activeComposerAnchor: activeComposerAnchor,
+            hoveredCommentScopeID: hoveredComment != nil ? "" : nil,
+            hoveredComment: hoveredComment,
+            orderedLines: orderedCodeLines(forcedSide: splitSide),
+            visibleLines: visibleLines
+        )
+    }
+
+    private func handleGutterDragChanged(
+        startLineID: Int,
+        locationY: CGFloat,
+        forcedSide: DiffReviewComment.Side?
+    ) {
+        let hitID = rowFrameTracker.lineID(atY: locationY, forcedSide: forcedSide) ?? startLineID
+        let next = DiffDragSelection(
+            scopeID: "",
+            startLineID: startLineID,
+            currentLineID: hitID,
+            startUTF16Offset: nil,
+            currentUTF16Offset: nil,
+            forcedSide: forcedSide
+        )
+        if dragSelection != next {
+            dragSelection = next
+        }
+    }
+
+    private func handleGutterDragEnded(
+        startLineID: Int,
+        locationY: CGFloat,
+        forcedSide: DiffReviewComment.Side?,
+        forceSingleLine: Bool = false
+    ) {
+        let resolvedEndID: Int
+        if forceSingleLine {
+            resolvedEndID = startLineID
+        } else {
+            resolvedEndID = dragSelection?.currentLineID
+                ?? rowFrameTracker.lineID(atY: locationY, forcedSide: forcedSide)
+                ?? startLineID
+        }
+        dragSelection = nil
+
+        let ordered = orderedCodeLines(forcedSide: forcedSide)
+        let isShiftHeld = !forceSingleLine && NSEvent.modifierFlags.contains(.shift)
+        guard let result = DiffSelectionController.resolveGutterDragEnd(
+            ordered: ordered,
+            startLineID: startLineID,
+            resolvedEndID: resolvedEndID,
+            lastAnchorLineID: lastAnchorLineID,
+            lastAnchorSide: lastAnchorSide,
+            forcedSide: forcedSide,
+            isShiftHeld: isShiftHeld,
+            forceSingleLine: forceSingleLine
+        ) else {
+            return
+        }
+        lastAnchorLineID = result.updatedLastAnchorLineID
+        lastAnchorSide = forcedSide
+        openAddComposer(for: result.anchor)
+    }
+
+    private func handleCodeAreaDragChanged(
+        startLineID: Int,
+        startLocation: CGPoint,
+        currentLocation: CGPoint,
+        forcedSide: DiffReviewComment.Side?
+    ) {
+        let ordered = orderedCodeLines(forcedSide: forcedSide)
+        let startOffset: Int
+        if let existing = dragSelection,
+           existing.startLineID == startLineID,
+           existing.forcedSide == forcedSide,
+           let cachedStart = existing.startUTF16Offset {
+            startOffset = cachedStart
+        } else {
+            startOffset = DiffSelectionController.utf16Offset(
+                at: startLocation,
+                lineID: startLineID,
+                orderedLines: ordered,
+                tracker: rowFrameTracker,
+                forcedSide: forcedSide,
+                wrapsText: wrapsText
+            )
+        }
+
+        let hitID = rowFrameTracker.lineID(atY: currentLocation.y, forcedSide: forcedSide) ?? startLineID
+        let currentOffset = DiffSelectionController.utf16Offset(
+            at: currentLocation,
+            lineID: hitID,
+            orderedLines: ordered,
+            tracker: rowFrameTracker,
+            forcedSide: forcedSide,
+            wrapsText: wrapsText
+        )
+
+        let next = DiffDragSelection(
+            scopeID: "",
+            startLineID: startLineID,
+            currentLineID: hitID,
+            startUTF16Offset: startOffset,
+            currentUTF16Offset: currentOffset,
+            forcedSide: forcedSide
+        )
+        if dragSelection != next {
+            dragSelection = next
+        }
+    }
+
+    private func handleCodeAreaDragEnded(
+        startLineID: Int,
+        startLocation: CGPoint,
+        endLocation: CGPoint,
+        forcedSide: DiffReviewComment.Side?
+    ) {
+        let active = dragSelection
+        dragSelection = nil
+
+        let ordered = orderedCodeLines(forcedSide: forcedSide)
+        let startOffset = active?.startUTF16Offset
+            ?? DiffSelectionController.utf16Offset(
+                at: startLocation,
+                lineID: startLineID,
+                orderedLines: ordered,
+                tracker: rowFrameTracker,
+                forcedSide: forcedSide,
+                wrapsText: wrapsText
+            )
+        let endLineID = active?.currentLineID
+            ?? rowFrameTracker.lineID(atY: endLocation.y, forcedSide: forcedSide)
+            ?? startLineID
+        let endOffset = active?.currentUTF16Offset
+            ?? DiffSelectionController.utf16Offset(
+                at: endLocation,
+                lineID: endLineID,
+                orderedLines: ordered,
+                tracker: rowFrameTracker,
+                forcedSide: forcedSide,
+                wrapsText: wrapsText
+            )
+
+        guard let result = DiffSelectionController.resolveCodeDragEnd(
+            ordered: ordered,
+            startLineID: startLineID,
+            endLineID: endLineID,
+            startOffset: startOffset,
+            endOffset: endOffset,
+            forcedSide: forcedSide
+        ) else {
+            return
+        }
+        lastAnchorLineID = result.firstLineID
+        lastAnchorSide = forcedSide
+        openAddComposer(for: result.anchor)
+    }
+
+    private func handleCodeDoubleTap(
+        line: GitDiffLine,
+        tapLocation: CGPoint,
+        forcedSide: DiffReviewComment.Side?
+    ) {
+        let ordered = orderedCodeLines(forcedSide: forcedSide)
+        guard let anchor = DiffSelectionController.resolveDoubleTap(
+            line: line,
+            tapLocation: tapLocation,
+            orderedLines: ordered,
+            tracker: rowFrameTracker,
+            forcedSide: forcedSide,
+            wrapsText: wrapsText
+        ) else {
+            return
+        }
+        lastAnchorLineID = line.id
+        lastAnchorSide = forcedSide
+        openAddComposer(for: anchor)
+    }
+
+    private func askSidecarForLine(_ line: GitDiffLine, forcedSide: DiffReviewComment.Side?) {
+        guard let normalizedPath,
+              let snap = DiffSelectionController.sidecarSnapshot(
+                for: line,
+                filePath: normalizedPath,
+                source: .sessionWrite,
+                forcedSide: forcedSide
+              ) else { return }
+        Task {
+            await state.sendSelection(snap, note: nil, to: .sidecar)
+        }
+    }
+
+    private func syncActiveDiffSelection(anchor: DiffCommentAnchor?) {
+        guard let normalizedPath else {
+            state.annotationSurfaces.activeDiffSelection = nil
+            return
+        }
+        state.annotationSurfaces.activeDiffSelection = DiffSelectionController.activeDiffSnapshot(
+            for: anchor,
+            filePath: normalizedPath,
+            source: .sessionWrite
+        )
+    }
+
+    private func commentPoolArea(effectiveLayout: DiffLayoutMode) -> some View {
+        PendingAnnotationsTrayView(
+            state: state,
+            controller: controller,
+            origin: .inspectorTab,
+            usesFloatingGlassChrome: true,
+            onSelectAnnotation: { annotation in
+                if let comment = annotation.asDiffComment,
+                   let normalizedPath,
+                   comment.filePath == normalizedPath && comment.source == .sessionWrite,
+                   let matchingLine = visibleLines.first(where: {
+                       DiffCommentAttachment.commentAttachesToLine(comment, line: $0, forcedSide: nil)
+                   }) {
+                    scrollToLine(matchingLine.id, layout: effectiveLayout)
+                    return
+                }
+                state.jumpToAnnotation(annotation)
+            },
+            onDeleteAnnotation: { annotation in
+                if editingCommentID == annotation.id {
+                    editingCommentID = nil
+                    editingDraft = ""
+                }
+                if hoveredComment?.id == annotation.id {
+                    hoveredComment = nil
+                }
+                controller.deleteAnnotation(id: annotation.id)
+            },
+            onBeforeRouteOrClear: {
+                dismissInlineEditors()
+            }
+        )
     }
 
     // MARK: - Background Parsing & Search
 
     private struct ParsedToolDiffPayload: Sendable {
         let displayItems: [DiffDisplayItem]
+        let visibleLines: [GitDiffLine]
         let splitRows: [EnhancedSplitDiffRow]
         let hunks: [DiffHunk]
         let hunksByID: [Int: DiffHunk]
@@ -615,7 +1296,10 @@ struct ToolDiffReviewView: View {
         guard let rawDiff = key.diffText, !rawDiff.isEmpty else {
             parsedTaskKey = key
             isParsing = false
+            rowFrameTracker.reset()
+            dismissInlineEditors()
             displayItems = []
+            visibleLines = []
             splitRows = []
             hunks = []
             hunksByID = [:]
@@ -641,6 +1325,10 @@ struct ToolDiffReviewView: View {
                 expanded: DiffExpandedRanges(),
                 showRawHeaders: false
             )
+            let visibleLines: [GitDiffLine] = displayItems.compactMap { item in
+                guard case .line(let line) = item else { return nil }
+                return line
+            }
             let splitRows = EnhancedSplitDiffRow.build(from: displayItems)
 
             var additions = 0
@@ -655,6 +1343,7 @@ struct ToolDiffReviewView: View {
 
             return ParsedToolDiffPayload(
                 displayItems: displayItems,
+                visibleLines: visibleLines,
                 splitRows: splitRows,
                 hunks: hunks,
                 hunksByID: hunksByID,
@@ -665,8 +1354,10 @@ struct ToolDiffReviewView: View {
         }.value
 
         guard !Task.isCancelled else { return }
+        rowFrameTracker.reset()
         parsedTaskKey = key
         displayItems = payload.displayItems
+        visibleLines = payload.visibleLines
         splitRows = payload.splitRows
         hunks = payload.hunks
         hunksByID = payload.hunksByID

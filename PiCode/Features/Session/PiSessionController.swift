@@ -85,11 +85,25 @@ final class PiSessionController {
     /// Per-controller text insertion channel (e.g. `@path` or selection quote) so
     /// Main and Sidecar composers never cross-talk.
     var composerInsertion: String?
-    /// One-shot linked main-session context summary prepended on a fresh Sidecar's
-    /// first outgoing prompt, then cleared.
-    var pendingSidecarContextPrefix: String?
+    /// Structured one-shot linked main-session context carried on a fresh Sidecar's
+    /// next outgoing prompt, rendered as a compact pill in the composer and cleared on send.
+    var pendingSidecarContext: PromptContext?
+    /// Legacy string view of `pendingSidecarContext` kept for compatibility.
+    var pendingSidecarContextPrefix: String? {
+        get { pendingSidecarContext?.content }
+        set {
+            if let newValue, !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                pendingSidecarContext = PromptContext.sidecarLinked(fromRawSummary: newValue)
+            } else {
+                pendingSidecarContext = nil
+            }
+        }
+    }
     /// Tracks whether linked main context has already been sent in this Sidecar turn history.
     var didInjectSidecarContext = false
+    /// Carried prompt contexts (selection quotes, routed annotations, conclusions, browser captures)
+    /// rendered as compact pills at the top of this controller's composer.
+    private(set) var composerContexts: [PromptContext] = []
 
     /// The background title run and the one-shot latch that keeps it to the first
     /// message. Nothing is retried: a chat that failed to earn a name is not worth
@@ -123,23 +137,25 @@ final class PiSessionController {
     private(set) var protocolWarnings: [String] = []
     private var client: (any AgentRuntime)?
     private var exitReason: String?
-    private var stderrBuffer = ""
+    @ObservationIgnored private var stderrBuffer = ""
     private var stderrDiagnostic: String?
 
     // MARK: - Transcript
 
     let transcript = TranscriptStore()
-    private var baseMessages: [PiMessage] = []
-    private var localHistoryTask: Task<Void, Never>?
+    @ObservationIgnored private var baseMessages: [PiMessage] = []
+    @ObservationIgnored private var localHistoryTask: Task<Void, Never>?
     /// The session file whose entries the local reader last filled `entries`
     /// from, so a resume reads it once — at init — instead of again once Pi
     /// has finished booting. A failed read clears it so the next start retries.
-    private var localHistoryFile: String?
-    private var optimisticUserItems: [TranscriptItem] = []
+    @ObservationIgnored private var localHistoryFile: String?
+    @ObservationIgnored private var optimisticUserItems: [TranscriptItem] = []
 
     var items: [TranscriptItem] { transcript.items }
     var turns: [ConversationTurn] { transcript.turns }
     var renderEntries: [TranscriptRenderEntry] { transcript.renderEntries }
+    var hasTranscriptItems: Bool { transcript.hasItems }
+    var firstUserMessageText: String? { transcript.firstUserMessageText }
     var hasEarlierTranscript: Bool { transcript.hasEarlierTranscript }
     var isLoadingTranscriptHistory: Bool {
         get { transcript.isLoadingTranscriptHistory }
@@ -175,7 +191,7 @@ final class PiSessionController {
         var provider: String?
     }
 
-    private var liveTurn: LiveTurn?
+    @ObservationIgnored private var liveTurn: LiveTurn?
     @ObservationIgnored private var decodedToolArgCache: [String: (utf8Count: Int, value: JSONValue?)] = [:]
 
     /// Streaming text, bash output and partial tool results arrive many times a
@@ -185,8 +201,8 @@ final class PiSessionController {
     /// a frame; structural changes — a message boundary, a tool's status, an
     /// optimistic row — still recompose immediately, so nothing that changes what
     /// the transcript *is* waits a frame to appear.
-    private var pendingRecompose = false
-    private var recomposeTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingRecompose = false
+    @ObservationIgnored private var recomposeTask: Task<Void, Never>?
 
     private struct ToolRuntime {
         var status: ToolStatus = .pending
@@ -209,10 +225,12 @@ final class PiSessionController {
         var finished = false
     }
 
-    private var toolRuntime: [String: ToolRuntime] = [:]
-    private var bashRuntime: [String: BashRuntime] = [:]
-    private var liveCompaction = false
-    private var optimisticCounter = 0
+    @ObservationIgnored private var toolRuntime: [String: ToolRuntime] = [:]
+    @ObservationIgnored private var bashRuntime: [String: BashRuntime] = [:]
+    @ObservationIgnored private var bashURLScanOffsetByToolID: [String: Int] = [:]
+    @ObservationIgnored private var turnMayHaveModifiedWorkspace = false
+    @ObservationIgnored private var liveCompaction = false
+    @ObservationIgnored private var optimisticCounter = 0
 
     // MARK: - Session data
 
@@ -220,12 +238,13 @@ final class PiSessionController {
     private(set) var entries: [PiSessionEntry] = []
     private(set) var leafId: String?
     /// Last entry id PiCode has seen; the cursor for cheap incremental refreshes.
-    private var lastEntryId: String?
+    @ObservationIgnored private var lastEntryId: String?
     /// True while Pi is walking a long session history.
     private(set) var isLoadingEntries = false
-    private var entriesRefreshTask: Task<Void, Never>?
-    private var needsAnotherEntriesRefresh = false
-    private var entriesRefreshGeneration = 0
+    @ObservationIgnored private var entriesRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var entriesGapRepairTask: Task<Void, Never>?
+    @ObservationIgnored private var needsAnotherEntriesRefresh = false
+    @ObservationIgnored private var entriesRefreshGeneration = 0
     private(set) var stats: PiSessionStats?
     private(set) var availableModels: [PiModel] = []
     private(set) var modelCatalogError: String?
@@ -260,9 +279,7 @@ final class PiSessionController {
         var annotations: [ReviewAnnotation]
         weak var targetController: PiSessionController?
         var targetDraftKey: String
-        var previousDraftText: String
-        var previousPrefill: String?
-        var appliedText: String
+        var addedContextID: UUID
     }
 
     private var lastConsumedAnnotationsSnapshot: ConsumedAnnotationsSnapshot?
@@ -495,6 +512,14 @@ final class PiSessionController {
 
     /// Loads or refreshes a zero-process read-only subagent transcript directly from
     /// its isolated `.jsonl` session file, falling back cleanly to parent-side task &
+    /// Incremental tail state for read-only subagent `.jsonl` files so live file-watcher
+    /// updates only read newly appended bytes instead of re-parsing the whole file.
+    @ObservationIgnored private var subagentTailPath: String?
+    @ObservationIgnored private var subagentTailOffset: UInt64 = 0
+    @ObservationIgnored private var subagentTailFormat: SessionFormatVersion = .unknown
+
+    /// Populates a read-only subagent tab from its persisted child `.jsonl` file
+    /// without launching any `pi` subprocess. Falls back to the parent's subagent
     /// event metadata before the child file exists on disk.
     func loadReadOnlySubagentSession(
         summary: SubagentSessionSummary,
@@ -510,17 +535,47 @@ final class PiSessionController {
 
         var loadedItems: [TranscriptItem] = []
         if let path = summary.childPath, FileManager.default.fileExists(atPath: path) {
-            let rawValues = await PiSessionJSONLDecoder.readEntries(at: path)
-            let loadedEntries = await Task.detached(priority: .userInitiated) {
-                rawValues.map(PiSessionEntry.init(json:))
-            }.value
-            if !loadedEntries.isEmpty {
-                entries = loadedEntries
-                leafId = loadedEntries.last?.id
-                lastEntryId = loadedEntries.last?.id
+            if subagentTailPath != path {
+                subagentTailPath = path
+                subagentTailOffset = 0
+                subagentTailFormat = .unknown
+                entries = []
+            }
+            let delta = await PiSessionJSONLDecoder.readEntriesIncremental(
+                at: path,
+                fromOffset: subagentTailOffset,
+                existingFormat: subagentTailFormat
+            )
+            guard !Task.isCancelled else { return }
+            subagentTailFormat = delta.format
+            subagentTailOffset = delta.nextOffset
+
+            let newEntries: [PiSessionEntry]
+            if delta.entries.isEmpty {
+                newEntries = []
+            } else {
+                let rawNew = delta.entries
+                newEntries = await Task.detached(priority: .userInitiated) {
+                    rawNew.map(PiSessionEntry.init(json:))
+                }.value
+                guard !Task.isCancelled else { return }
+            }
+
+            if delta.didReset {
+                entries = newEntries
+            } else if !newEntries.isEmpty {
+                entries.append(contentsOf: newEntries)
+            } else if !entries.isEmpty && !transcript.allBaseItems.isEmpty {
+                // No new complete JSONL lines since last read; skip rebuilding items.
+                return
+            }
+
+            if !entries.isEmpty {
+                leafId = entries.last?.id
+                lastEntryId = entries.last?.id
                 let messages = TranscriptHistory.messages(
-                    entries: loadedEntries,
-                    leafId: loadedEntries.last?.id,
+                    entries: entries,
+                    leafId: entries.last?.id,
                     context: []
                 ).filter { $0.role != "system" }
                 loadedItems = TranscriptBuilder.items(messages: messages)
@@ -601,14 +656,19 @@ final class PiSessionController {
         if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return }
         #endif
         guard !connection.isConnected else { return }
-        if harness.id == .pi,
-           let sessionFile,
-           PiSessionJSONLDecoder.detectFormat(fileURL: URL(fileURLWithPath: sessionFile)) == .legacyV3 {
-            record(kind: .sessionChange,
-                   title: L10n.string("Skipped opening a legacy v3 session"),
-                   detail: L10n.string("Session format v3 is unsupported by pi-rs"))
-            onLegacyV3Blocked?(sessionFile)
-            return
+        let startSignpost = PiPerfSignpost.begin("session.start")
+        defer { PiPerfSignpost.end("session.start", startSignpost) }
+        if harness.id == .pi, let sessionFile {
+            let format = await Task.detached(priority: .userInitiated) {
+                PiSessionJSONLDecoder.detectFormat(fileURL: URL(fileURLWithPath: sessionFile))
+            }.value
+            if format == .legacyV3 {
+                record(kind: .sessionChange,
+                       title: L10n.string("Skipped opening a legacy v3 session"),
+                       detail: L10n.string("Session format v3 is unsupported by pi-rs"))
+                onLegacyV3Blocked?(sessionFile)
+                return
+            }
         }
         connection = .starting
         runtime = .starting
@@ -676,9 +736,13 @@ final class PiSessionController {
         runtime = .idle
         record(kind: .connection, title: L10n.string("Connected to \(harness.displayName) \(piVersion)"))
         beginLocalHistoryLoad()
+        // Fire git status concurrently off the critical open path so slow repos
+        // never delay first paint or `sessionOpenCompletedRevision`.
+        Task { [weak self] in
+            await self?.refreshGit(immediately: true)
+        }
         await refreshAll()
         if isNewSession { await applyDefaultThinkingLevel() }
-        await refreshGit(immediately: true)
     }
 
     /// `--model` restores the last model, but no launch flag carries the
@@ -694,9 +758,19 @@ final class PiSessionController {
 
     func stop() {
         localHistoryTask?.cancel()
+        localHistoryTask = nil
+        recomposeTask?.cancel()
+        recomposeTask = nil
+        pendingRecompose = false
+        titleTask?.cancel()
+        titleTask = nil
+        for task in dialogTimeouts.values { task.cancel() }
+        dialogTimeouts = [:]
         entriesRefreshGeneration += 1
         entriesRefreshTask?.cancel()
         entriesRefreshTask = nil
+        entriesGapRepairTask?.cancel()
+        entriesGapRepairTask = nil
         needsAnotherEntriesRefresh = false
         isLoadingEntries = false
         gitRefreshTask?.cancel()
@@ -782,23 +856,42 @@ final class PiSessionController {
     }
 
     @discardableResult
-    func send(text: String, attachments: [Attachment] = [], delivery: PromptDelivery = .automatic) async -> Bool {
+    func send(
+        text: String,
+        attachments: [Attachment] = [],
+        contexts: [PromptContext]? = nil,
+        delivery: PromptDelivery = .automatic
+    ) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let textParts = attachments.compactMap(\.promptSnippet)
-        var body = trimmed
+        var userBody = trimmed
         if !textParts.isEmpty {
             let header = textParts.joined(separator: "\n\n")
-            body = body.isEmpty ? header : body + "\n\n" + header
+            userBody = userBody.isEmpty ? header : userBody + "\n\n" + header
         }
         let images = attachments.compactMap(\.imagePayload)
-        guard !body.isEmpty || !images.isEmpty else { return false }
+        let explicitContexts = contexts ?? composerContexts
+        guard !userBody.isEmpty || !images.isEmpty || !explicitContexts.isEmpty else { return false }
 
-        let injectedContext = isSidecar ? pendingSidecarContextPrefix : nil
-        if let injectedContext, !injectedContext.isEmpty {
-            body = SidecarContextBuilder.decoratePrompt(body, contextPrefix: injectedContext)
-            pendingSidecarContextPrefix = nil
+        let shouldInjectLinked = isSidecar
+            && pendingSidecarContext != nil
+            && !(explicitContexts.isEmpty && PromptContextCodec.isBareNonSkillSlashCommand(userBody))
+        let injectedLinkedContext = shouldInjectLinked ? pendingSidecarContext : nil
+        let previousComposerContexts = composerContexts
+
+        var allContexts: [PromptContext] = []
+        if let injectedLinkedContext {
+            allContexts.append(injectedLinkedContext)
+            pendingSidecarContext = nil
             didInjectSidecarContext = true
         }
+        allContexts.append(contentsOf: explicitContexts)
+        if !composerContexts.isEmpty {
+            composerContexts.removeAll()
+        }
+
+        let body = PromptContextCodec.compose(userText: userBody, contexts: allContexts)
+        guard !body.isEmpty || !images.isEmpty else { return false }
 
         let busy = runtime.isBusy
         // A message that goes into the queue is *not* part of the conversation
@@ -827,13 +920,20 @@ final class PiSessionController {
             }
             drafts.clear(for: draftKey)
             if !isSidecar {
-                scheduleTitleGeneration(from: body)
+                let titleSource = PromptContextCodec.cleanPromptSummary(from: body, limit: 240) ?? userBody
+                if !titleSource.isEmpty {
+                    scheduleTitleGeneration(from: titleSource)
+                }
             }
             return true
         } catch {
-            if let injectedContext {
-                pendingSidecarContextPrefix = injectedContext
+            if let injectedLinkedContext {
+                pendingSidecarContext = injectedLinkedContext
                 didInjectSidecarContext = false
+            }
+            if !previousComposerContexts.isEmpty, composerContexts.isEmpty {
+                composerContexts = previousComposerContexts
+                drafts.setContexts(composerContexts, for: draftKey)
             }
             removeOptimisticUserItem(matching: body)
             report(error, context: "Sending the prompt failed")
@@ -953,12 +1053,38 @@ final class PiSessionController {
         guard found else { return }
 
         if action == .edit {
-            let existing = drafts.text(for: draftKey)
-            let combined = [existing, message]
-                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                .joined(separator: "\n\n")
-            drafts.setText(combined, for: draftKey)
+            restoreRawPromptsIntoComposer([message])
         }
+    }
+
+    private func restoreRawPromptsIntoComposer(_ rawMessages: [String]) {
+        var textParts: [String] = []
+        let existing = drafts.text(for: draftKey)
+        if !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            textParts.append(existing)
+        }
+        var restoredContexts = composerContexts
+        for raw in rawMessages {
+            let parsed = PromptContextCodec.parse(raw)
+            for ctx in parsed.contexts {
+                if ctx.kind == .sidecarLinked, isSidecar {
+                    if pendingSidecarContext == nil {
+                        pendingSidecarContext = ctx
+                        didInjectSidecarContext = false
+                    }
+                } else {
+                    restoredContexts.append(ctx)
+                }
+            }
+            if !parsed.userText.isEmpty {
+                textParts.append(parsed.userText)
+            }
+        }
+        composerContexts = restoredContexts
+        let combined = textParts.joined(separator: "\n\n")
+        drafts.setText(combined, for: draftKey, contexts: composerContexts)
+        composerPrefill = combined
+        composerSyncTick += 1
     }
 
     private func removeFirst(_ text: String, from list: inout [String]) -> Bool {
@@ -977,11 +1103,7 @@ final class PiSessionController {
             restored = steering + followUp
         }
         if !restored.isEmpty {
-            let existing = drafts.text(for: draftKey)
-            let combined = ([existing] + restored)
-                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                .joined(separator: "\n\n")
-            drafts.setText(combined, for: draftKey)
+            restoreRawPromptsIntoComposer(restored)
             queue = QueueSnapshot()
         }
         await abort()
@@ -1063,14 +1185,17 @@ final class PiSessionController {
             await refreshState()
             onSessionForked?()
             if let text = editedText ?? (prefill ? forkedText : nil), !text.isEmpty {
-                drafts.setText(text, for: draftKey)
-                if editedText == nil { composerPrefill = text }
+                if editedText == nil {
+                    restoreRawPromptsIntoComposer([text])
+                } else {
+                    drafts.setText(text, for: draftKey)
+                }
             }
             record(kind: .sessionChange, title: L10n.string("Forked from an earlier message"))
             if let editedText {
                 await refreshMessages()
-                let sent = await send(text: editedText)
-                if !sent { composerPrefill = editedText }
+                let sent = await send(text: editedText, contexts: [])
+                if !sent { restoreRawPromptsIntoComposer([editedText]) }
                 Task { await self.refreshAll() }
                 return sent
             }
@@ -1402,22 +1527,28 @@ final class PiSessionController {
     private var catalogFollowUpTask: Task<Void, Never>?
 
     /// Refreshes everything the UI needs after a launch, a session switch, or a
-    /// fork. Ordering matters: the cheap calls that fill the transcript come
-    /// first, and the session history walk (which can take tens of seconds on a
-    /// long session) happens last so the conversation is readable immediately.
+    /// fork using two pipelined concurrent waves:
+    ///   Wave 1: `get_state`, `get_messages`, `get_available_models` (needed for first paint & thinking levels)
+    ///   Wave 2: `get_available_thinking_levels`, `get_commands`, `get_session_stats`, `get_fork_messages`, `get_entries`
     func refreshAll() async {
         guard connection.isConnected, client != nil else { return }
+        let sp = PiPerfSignpost.begin("session.refreshAll")
+        defer { PiPerfSignpost.end("session.refreshAll", sp) }
         refreshTask?.cancel()
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.refreshState()
-            await self.refreshMessages()
-            await self.refreshModels()
-            await self.refreshThinkingLevels()
-            await self.refreshCommands()
-            await self.refreshStats()
-            await self.refreshForkPoints()
-            await self.refreshEntries()
+            async let stateTask: Void = self.refreshState()
+            async let messagesTask: Void = self.refreshMessages()
+            async let modelsTask: Void = self.refreshModels()
+            _ = await (stateTask, messagesTask, modelsTask)
+
+            guard !Task.isCancelled else { return }
+            async let thinkingTask: Void = self.refreshThinkingLevels()
+            async let commandsTask: Void = self.refreshCommands()
+            async let statsTask: Void = self.refreshStats()
+            async let forkTask: Void = self.refreshForkPoints()
+            async let entriesTask: Void = self.refreshEntries()
+            _ = await (thinkingTask, commandsTask, statsTask, forkTask, entriesTask)
         }
         refreshTask = task
         await task.value
@@ -1475,7 +1606,32 @@ final class PiSessionController {
         if messagesUnchanged && !optimisticChanged && !transcript.allBaseItems.isEmpty {
             return
         }
+        pruneSettledToolRuntimePayloads(from: messages)
         rebuildBaseItems()
+    }
+
+    /// Releases bulky transient `output`, `details`, `images`, and `arguments` from
+    /// `toolRuntime` once a tool's durable `toolResult` message has been folded into
+    /// `baseMessages`, retaining only lightweight timing/status fields.
+    private func pruneSettledToolRuntimePayloads(from messages: [PiMessage]) {
+        guard !toolRuntime.isEmpty else { return }
+        var settledIDs = Set<String>()
+        for message in messages where message.role == "toolResult" {
+            if let callId = message.toolCallId {
+                settledIDs.insert(callId)
+            }
+        }
+        guard !settledIDs.isEmpty else { return }
+        for id in settledIDs {
+            guard var rt = toolRuntime[id], rt.status.isTerminal else { continue }
+            if rt.output != nil || rt.details != nil || !rt.images.isEmpty || rt.arguments != nil {
+                rt.output = nil
+                rt.details = nil
+                rt.images = []
+                rt.arguments = nil
+                toolRuntime[id] = rt
+            }
+        }
     }
 
     /// Optimistic rows exist only until Pi echoes the same user message back.
@@ -1581,14 +1737,20 @@ final class PiSessionController {
                 let nextLeafId = data.string("leafId") ?? leafId
                 let leafChanged = nextLeafId != leafId
                 if !newEntries.isEmpty {
+                    let incomingIDs = Set(newEntries.map(\.id))
+                    entries.removeAll { incomingIDs.contains($0.id) }
                     entries.append(contentsOf: newEntries)
                     lastEntryId = newEntries.last?.id
                 }
                 leafId = nextLeafId
-                if !newEntries.isEmpty || leafChanged || transcript.allBaseItems.isEmpty {
-                    rebuildBaseItems()
+                if TranscriptBuilder.hasCompleteActiveBranch(entries: entries, leafId: leafId) {
+                    if !newEntries.isEmpty || leafChanged || transcript.allBaseItems.isEmpty {
+                        rebuildBaseItems()
+                    }
+                    return
                 }
-                return
+                // Active branch has a missing ancestor (e.g. out-of-order events or
+                // compacted history); fall through to a full reload to self-heal.
             }
             // The cursor failed (for example Pi restarted with a different
             // session); fall through to a full reload.
@@ -1644,11 +1806,26 @@ final class PiSessionController {
             }
             let state = await service.repositoryState(for: path)
             if Task.isCancelled { return }
-            self?.git = state
-            self?.checkExternalChangesForProjectBuffers()
+            guard let self else { return }
+            let changesDiffer = self.git.changes != state.changes || self.git.branch != state.branch
+            self.git = state
+            if changesDiffer {
+                let rootToInvalidate = state.root ?? path
+                Task { await ProjectFileIndex.shared.invalidate(root: rootToInvalidate) }
+            }
+            self.checkExternalChangesForProjectBuffers()
         }
         gitRefreshTask = task
         await task.value
+    }
+
+    /// Applies an already-fetched repository snapshot (e.g., deduplicated across sibling
+    /// sessions sharing the same git root) without spawning redundant `git` processes.
+    func applyExternalGitState(_ state: GitRepositoryState) {
+        gitRefreshTask?.cancel()
+        gitRefreshTask = nil
+        git = state
+        checkExternalChangesForProjectBuffers()
     }
 
     private static let fileModifyingToolNames: Set<String> = [
@@ -1656,19 +1833,22 @@ final class PiSessionController {
     ]
 
     /// Re-checks open `SharedDocumentStore` buffers belonging to this project
-    /// (plus an optional explicit `touchedPath`, which may lie outside cwd).
+    /// (plus optional explicit `touchedPaths`, which may lie outside cwd).
     private func checkExternalChangesForProjectBuffers(touchedPath: String? = nil) {
-        guard let sharedDocuments else { return }
+        checkExternalChangesForProjectBuffers(touchedPaths: touchedPath.map { [$0] } ?? [])
+    }
+
+    private func checkExternalChangesForProjectBuffers(touchedPaths: [String]) {
+        guard let sharedDocuments, !sharedDocuments.buffers.isEmpty else { return }
         var checked: Set<String> = []
-        if let touchedPath, !touchedPath.isEmpty {
+        for touchedPath in touchedPaths where !touchedPath.isEmpty {
             let expanded = touchedPath.expandedTildePath
             let absolute = expanded.isAbsolutePath
                 ? expanded
                 : (projectPath as NSString).appendingPathComponent(expanded)
             let canonical = CanonicalPath.of(absolute)
-            if sharedDocuments.buffer(for: canonical) != nil {
+            if checked.insert(canonical).inserted, sharedDocuments.buffer(for: canonical) != nil {
                 sharedDocuments.checkExternalChange(path: canonical)
-                checked.insert(canonical)
             }
         }
 
@@ -1891,50 +2071,75 @@ final class PiSessionController {
         }
     }
 
-    /// Formats all pending review annotations and appends them into `target`'s composer
-    /// draft (defaulting to `self`) without overwriting existing input or calling `send`.
-    /// Stores a snapshot so Undo restores both the annotations and the target's draft.
+    /// Appends a structured carried context pill to this controller's composer
+    /// (plus an optional user note into the editor), returning an Undo closure.
+    @discardableResult
+    func appendComposerContext(_ context: PromptContext, note: String? = nil) -> (() -> Void) {
+        let targetDraftKey = draftKey
+        composerContexts.append(context)
+        drafts.setContexts(composerContexts, for: targetDraftKey)
+
+        let trimmedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let undoNote: (() -> Void)? = (trimmedNote?.isEmpty == false)
+            ? appendBlockToComposerDraft(trimmedNote!)
+            : nil
+
+        let contextID = context.id
+        return { [weak self] in
+            guard let self else { return }
+            self.composerContexts.removeAll { $0.id == contextID }
+            self.drafts.setContexts(self.composerContexts, for: targetDraftKey)
+            undoNote?()
+        }
+    }
+
+    func removeComposerContext(id: UUID) {
+        composerContexts.removeAll { $0.id == id }
+        drafts.setContexts(composerContexts, for: draftKey)
+    }
+
+    func dismissPendingSidecarContext() {
+        pendingSidecarContext = nil
+    }
+
+    /// Removes a context pill and returns its full Markdown payload so the user
+    /// can expand and edit it directly in the composer text view if desired.
+    func takeComposerContextContentForExpansion(id: UUID) -> String? {
+        guard let idx = composerContexts.firstIndex(where: { $0.id == id }) else { return nil }
+        let removed = composerContexts.remove(at: idx)
+        drafts.setContexts(composerContexts, for: draftKey)
+        return removed.content
+    }
+
+    func restoreComposerContextsFromDraftIfNeeded() {
+        guard composerContexts.isEmpty else { return }
+        let saved = drafts.contexts(for: draftKey)
+        if !saved.isEmpty {
+            composerContexts = saved
+        }
+    }
+
+    /// Formats all pending review annotations into a carried context chip on `target`'s
+    /// composer (defaulting to `self`) without overwriting existing input or calling `send`.
+    /// Stores a snapshot so Undo restores both the annotations pool and removes the chip.
     @discardableResult
     func consumeAnnotations(to target: PiSessionController? = nil) -> Int {
-        guard !reviewAnnotations.isEmpty else { return 0 }
-        let formatted = ReviewAnnotationFormatter.format(reviewAnnotations)
-        guard !formatted.isEmpty else { return 0 }
+        guard !reviewAnnotations.isEmpty,
+              let context = PromptContext.annotations(reviewAnnotations) else { return 0 }
 
         let destination = target ?? self
         let targetDraftKey = destination.draftKey
-        let existingDraft = destination.drafts.text(for: targetDraftKey)
-        let existingPrefill = destination.composerPrefill
-        let base: String
-        if let existingPrefill, !existingPrefill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            base = existingPrefill
-        } else {
-            base = existingDraft
-        }
-
-        let combined: String
-        if base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            combined = formatted
-        } else {
-            var trimmedBase = base
-            while trimmedBase.hasSuffix("\n") || trimmedBase.hasSuffix("\r") {
-                trimmedBase.removeLast()
-            }
-            combined = trimmedBase + "\n\n" + formatted
-        }
-
         let consumed = reviewAnnotations
+
         lastConsumedAnnotationsSnapshot = ConsumedAnnotationsSnapshot(
             annotations: consumed,
             targetController: destination,
             targetDraftKey: targetDraftKey,
-            previousDraftText: existingDraft,
-            previousPrefill: existingPrefill,
-            appliedText: combined
+            addedContextID: context.id
         )
         reviewAnnotations.removeAll()
-        destination.drafts.setTextPreservingAttachments(combined, for: targetDraftKey)
-        destination.composerPrefill = combined
-        destination.composerSyncTick += 1
+        destination.composerContexts.append(context)
+        destination.drafts.setContexts(destination.composerContexts, for: targetDraftKey)
         return consumed.count
     }
 
@@ -1946,12 +2151,9 @@ final class PiSessionController {
         let restored = snapshot.annotations.filter { !existingIds.contains($0.id) }
         reviewAnnotations = restored + reviewAnnotations
 
-        if let destination = snapshot.targetController,
-           destination.drafts.text(for: snapshot.targetDraftKey) == snapshot.appliedText
-            || destination.composerPrefill == snapshot.appliedText {
-            destination.drafts.setTextPreservingAttachments(snapshot.previousDraftText, for: snapshot.targetDraftKey)
-            destination.composerPrefill = snapshot.previousPrefill
-            destination.composerSyncTick += 1
+        if let destination = snapshot.targetController {
+            destination.composerContexts.removeAll { $0.id == snapshot.addedContextID }
+            destination.drafts.setContexts(destination.composerContexts, for: snapshot.targetDraftKey)
         }
     }
 
@@ -2037,6 +2239,9 @@ final class PiSessionController {
         lastError = message
         record(kind: .error, title: localizedContext, detail: message, isError: true)
         notifications.append(ExtensionNotification(message: "\(localizedContext): \(message)", level: .error))
+        if notifications.count > 200 {
+            notifications.removeFirst(notifications.count - 200)
+        }
         onAgentFailed?(message)
     }
 
@@ -2047,6 +2252,8 @@ final class PiSessionController {
         case .agentStart:
             runtime = .working
             isStreaming = true
+            turnMayHaveModifiedWorkspace = false
+            bashURLScanOffsetByToolID.removeAll(keepingCapacity: true)
             currentTurnStartedAt = Date()
             beginLiveTurn()
             record(kind: .agentStart, title: L10n.string("Agent started"))
@@ -2058,8 +2265,7 @@ final class PiSessionController {
                 isStreaming = false
             }
             if !messages.isEmpty {
-                baseMessages = messages
-                rebuildBaseItems()
+                mergeAgentEndMessages(messages)
             }
             record(kind: .agentEnd, title: L10n.string("Agent finished"),
                    detail: willRetry ? L10n.string("A retry will follow") : nil)
@@ -2080,17 +2286,27 @@ final class PiSessionController {
             isCompacting = false
             retryDescription = nil
             summarizationNote = nil
+            bashURLScanOffsetByToolID.removeAll(keepingCapacity: true)
+            let shouldRefreshGit = turnMayHaveModifiedWorkspace || git.lastUpdated == nil
+            turnMayHaveModifiedWorkspace = false
             record(kind: .settled, title: L10n.string("Session settled"))
             recomposeItems()
             Task { [weak self] in
                 guard let self else { return }
-                await self.refreshMessages()
-                await self.refreshState()
-                await self.refreshStats()
-                await self.refreshEntries()
-                await self.refreshForkPoints()
-                await self.refreshLastAssistantText()
-                await self.refreshGit()
+                // Pipeline post-turn metadata refreshes concurrently instead of 6 sequential RPCs,
+                // derive `lastAssistantText` locally, and only spawn git when workspace tools ran.
+                async let messagesTask: Void = self.refreshMessages()
+                async let stateTask: Void = self.refreshState()
+                async let statsTask: Void = self.refreshStats()
+                async let entriesTask: Void = self.refreshEntries()
+                async let forkTask: Void = self.refreshForkPoints()
+                _ = await (messagesTask, stateTask, statsTask, entriesTask, forkTask)
+                if let latest = self.baseMessages.last(where: { $0.isAssistant })?.textContent, !latest.isEmpty {
+                    self.lastAssistantText = latest
+                }
+                if shouldRefreshGit {
+                    await self.refreshGit()
+                }
             }
 
         case .turnStart:
@@ -2116,15 +2332,21 @@ final class PiSessionController {
             fold(message: message)
 
         case .bashExecutionUpdate(let id, let delta):
-            guard let id, var runtime = bashRuntime[id] else { break }
-            runtime.output += delta
-            bashRuntime[id] = runtime
+            // Mutate in-place to keep unique CoW ownership of `output`.
+            guard let id, bashRuntime[id] != nil else { break }
+            bashRuntime[id]?.output.append(delta)
             scheduleRecompose()
 
         case .toolExecutionStart(let toolCallId, let toolName, let args):
             toolCallCount += 1
-            if toolName.lowercased().contains("agent") || toolName.lowercased() == "task" {
+            let lowerTool = toolName.lowercased()
+            if lowerTool.contains("agent") || lowerTool == "task" {
                 subagentCount += 1
+            }
+            if lowerTool == "bash"
+                || Self.fileModifyingToolNames.contains(lowerTool)
+                || CodemodeNestedParser.isProgramTool(toolName) {
+                turnMayHaveModifiedWorkspace = true
             }
             var runtime = toolRuntime[toolCallId] ?? ToolRuntime()
             runtime.status = .running
@@ -2154,9 +2376,19 @@ final class PiSessionController {
             toolRuntime[toolCallId] = runtime
             ensureLiveToolCall(id: toolCallId, name: toolName, arguments: nil)
             if toolName.lowercased() == "bash", let output = runtime.output, !output.isEmpty {
-                let detected = LocalDevURLDetector.extractURLs(from: output)
-                if !detected.isEmpty {
-                    onDetectedLocalURLs?(detected)
+                // Scan only the newly appended suffix (+256 B overlap for split URLs)
+                // instead of re-running two full-buffer regexes on every chunk.
+                let utf8Count = output.utf8.count
+                let prevScanned = bashURLScanOffsetByToolID[toolCallId] ?? 0
+                if utf8Count > prevScanned {
+                    let scanStartByte = max(0, prevScanned - 256)
+                    let startIdx = output.utf8.index(output.utf8.startIndex, offsetBy: scanStartByte)
+                    let slice = String(output[startIdx...])
+                    bashURLScanOffsetByToolID[toolCallId] = utf8Count
+                    let detected = LocalDevURLDetector.extractURLs(from: slice)
+                    if !detected.isEmpty {
+                        onDetectedLocalURLs?(detected)
+                    }
                 }
             }
             scheduleRecompose()
@@ -2184,27 +2416,41 @@ final class PiSessionController {
             }
             toolRuntime[toolCallId] = runtime
             ensureLiveToolCall(id: toolCallId, name: toolName, arguments: nil)
-            if toolName.lowercased() == "bash", let output = runtime.output, !output.isEmpty {
-                let detected = LocalDevURLDetector.extractURLs(from: output)
-                if !detected.isEmpty {
-                    onDetectedLocalURLs?(detected)
+            let lowerEndedTool = toolName.lowercased()
+            if lowerEndedTool == "bash", let output = runtime.output, !output.isEmpty {
+                let prevScanned = bashURLScanOffsetByToolID.removeValue(forKey: toolCallId) ?? 0
+                let utf8Count = output.utf8.count
+                if utf8Count > prevScanned {
+                    let scanStartByte = max(0, prevScanned - 256)
+                    let startIdx = output.utf8.index(output.utf8.startIndex, offsetBy: scanStartByte)
+                    let slice = String(output[startIdx...])
+                    let detected = LocalDevURLDetector.extractURLs(from: slice)
+                    if !detected.isEmpty {
+                        onDetectedLocalURLs?(detected)
+                    }
                 }
+            } else {
+                bashURLScanOffsetByToolID.removeValue(forKey: toolCallId)
             }
             recomposeItems()
-            if Self.fileModifyingToolNames.contains(toolName.lowercased()) {
+            if Self.fileModifyingToolNames.contains(lowerEndedTool) {
+                turnMayHaveModifiedWorkspace = true
                 checkExternalChangesForProjectBuffers(touchedPath: toolFilePath(for: toolCallId))
             } else if CodemodeNestedParser.isProgramTool(toolName),
                       let nested = CodemodeNestedParser.parse(details: runtime.details) {
+                turnMayHaveModifiedWorkspace = true
                 let mutatedPaths = nested.calls.compactMap { call -> String? in
                     guard Self.fileModifyingToolNames.contains(call.name.lowercased()) else { return nil }
                     return call.filePath
                 }
-                for path in mutatedPaths {
-                    checkExternalChangesForProjectBuffers(touchedPath: path)
+                if !mutatedPaths.isEmpty {
+                    checkExternalChangesForProjectBuffers(touchedPaths: mutatedPaths)
                 }
                 if nested.calls.contains(where: { SubagentSessionParser.isSubagentToolName($0.name) }) {
                     recomputeSubagents()
                 }
+            } else if lowerEndedTool == "bash" {
+                turnMayHaveModifiedWorkspace = true
             }
             if SubagentSessionParser.isSubagentToolName(toolName) {
                 recomputeSubagents()
@@ -2305,16 +2551,7 @@ final class PiSessionController {
             handleExtensionRequest(request)
 
         case .entryAppended(let entry):
-            if !entries.contains(where: { $0.id == entry.id }) {
-                entries.append(entry)
-            }
-            lastEntryId = entry.id
-            leafId = entry.id
-            if entry.type == "custom_message" {
-                rebuildBaseItems()
-            } else {
-                recomputeSubagents()
-            }
+            ingestAppendedEntry(entry)
 
         case .unknown(let type):
             protocolWarnings.append("Unhandled event type `\(type)`")
@@ -2332,33 +2569,34 @@ final class PiSessionController {
 
     private func apply(delta: AssistantDelta, usage: PiUsage?) {
         beginLiveTurn()
-        guard var turn = liveTurn else { return }
+        guard liveTurn != nil else { return }
 
+        // Mutate `liveTurn` strictly in-place so dictionaries and accumulated
+        // strings maintain unique CoW ownership (O(1) amortized append instead of O(N^2)).
         switch delta {
         case .textStart:
             break
         case .textDelta(let index, let text):
-            turn.textByIndex[index, default: ""] += text
+            liveTurn?.textByIndex[index, default: ""].append(text)
         case .textEnd(let index, let content):
-            if !content.isEmpty { turn.textByIndex[index] = content }
+            if !content.isEmpty { liveTurn?.textByIndex[index] = content }
         case .thinkingStart:
             break
         case .thinkingDelta(let index, let text):
-            turn.thinkingByIndex[index, default: ""] += text
+            liveTurn?.thinkingByIndex[index, default: ""].append(text)
         case .thinkingEnd(let index, let content):
-            if !content.isEmpty { turn.thinkingByIndex[index] = content }
+            if !content.isEmpty { liveTurn?.thinkingByIndex[index] = content }
         case .toolCallStart(let index, let id, let name):
-            turn.toolCallsByIndex[index] = LiveToolCall(id: id, name: name)
+            liveTurn?.toolCallsByIndex[index] = LiveToolCall(id: id, name: name)
         case .toolCallDelta(let index, let fragment):
-            guard var call = turn.toolCallsByIndex[index] else { break }
-            call.argumentJSON += fragment
-            turn.toolCallsByIndex[index] = call
+            liveTurn?.toolCallsByIndex[index]?.argumentJSON.append(fragment)
         case .toolCallEnd(let index, let block):
             if let id = block.toolCallId {
-                turn.toolCallsByIndex[index] = LiveToolCall(
+                let existing = liveTurn?.toolCallsByIndex[index]
+                liveTurn?.toolCallsByIndex[index] = LiveToolCall(
                     id: id,
-                    name: block.toolName ?? turn.toolCallsByIndex[index]?.name ?? "tool",
-                    argumentJSON: turn.toolCallsByIndex[index]?.argumentJSON ?? ""
+                    name: block.toolName ?? existing?.name ?? "tool",
+                    argumentJSON: existing?.argumentJSON ?? ""
                 )
             }
         case .other:
@@ -2371,7 +2609,6 @@ final class PiSessionController {
             _ = usage
         }
 
-        liveTurn = turn
         if isStreaming == false { isStreaming = true }
         scheduleRecompose()
     }
@@ -2422,6 +2659,116 @@ final class PiSessionController {
         }
         baseMessages.append(message)
         rebuildBaseItems()
+    }
+
+    /// Merges the messages reported by `agent_end` into `baseMessages` without
+    /// discarding earlier session history (`pi-rs` emits only the current run's
+    /// new messages in `agent_end`, not the full conversation context).
+    private func mergeAgentEndMessages(_ incoming: [PiMessage]) {
+        var toolResultIndexByID: [String: Int] = [:]
+        var byIdentity: [TranscriptMessageIdentity: [Int]] = [:]
+        var withoutTimestamp: [JSONValue: [Int]] = [:]
+        for index in baseMessages.indices.reversed() {
+            let existing = baseMessages[index]
+            if existing.isToolResult, let toolCallId = existing.toolCallId {
+                toolResultIndexByID[toolCallId] = index
+            } else if existing.timestamp != nil {
+                let key = TranscriptMessageIdentity(
+                    role: existing.role,
+                    timestamp: existing.timestamp,
+                    text: existing.textContent
+                )
+                byIdentity[key, default: []].append(index)
+            } else {
+                withoutTimestamp[existing.raw, default: []].append(index)
+            }
+        }
+
+        for message in incoming {
+            let matchedIndex: Int?
+            if message.isToolResult, let toolCallId = message.toolCallId {
+                matchedIndex = toolResultIndexByID[toolCallId]
+            } else if message.timestamp != nil {
+                let key = TranscriptMessageIdentity(
+                    role: message.role,
+                    timestamp: message.timestamp,
+                    text: message.textContent
+                )
+                matchedIndex = byIdentity[key]?.popLast()
+            } else {
+                matchedIndex = withoutTimestamp[message.raw]?.popLast()
+            }
+
+            if let matchedIndex {
+                baseMessages[matchedIndex] = message
+            } else {
+                baseMessages.append(message)
+            }
+        }
+        dropSatisfiedOptimisticItems()
+        rebuildBaseItems()
+    }
+
+    /// Ingests an unsolicited `entry_appended` event without allowing `lastEntryId`
+    /// or `leafId` to leap over unfetched ancestors (such as intervening agent-origin
+    /// entries or a still-running initial local history load).
+    private func ingestAppendedEntry(_ entry: PiSessionEntry) {
+        let alreadyHasEntry = entries.contains(where: { $0.id == entry.id })
+        if alreadyHasEntry && lastEntryId == entry.id {
+            leafId = entry.id
+            return
+        }
+        if !alreadyHasEntry {
+            entries.append(entry)
+        }
+
+        let parentPresent: Bool
+        if let parentId = entry.parentId {
+            parentPresent = entries.contains(where: { $0.id == parentId })
+        } else {
+            parentPresent = true
+        }
+
+        let contiguousWithCursor: Bool
+        if let parentId = entry.parentId {
+            contiguousWithCursor = parentPresent && lastEntryId == parentId
+        } else {
+            contiguousWithCursor = lastEntryId == nil
+        }
+
+        if contiguousWithCursor {
+            lastEntryId = entry.id
+            leafId = entry.id
+        } else if parentPresent,
+                  TranscriptBuilder.hasCompleteActiveBranch(entries: entries, leafId: entry.id) {
+            leafId = entry.id
+            scheduleEntriesGapRepair()
+        } else {
+            scheduleEntriesGapRepair()
+        }
+
+        if entry.type == "custom_message" {
+            rebuildBaseItems()
+        } else {
+            recomputeSubagents()
+        }
+    }
+
+    private func scheduleEntriesGapRepair() {
+        if entriesRefreshTask != nil {
+            needsAnotherEntriesRefresh = true
+        }
+        guard connection.isConnected, client != nil, entriesGapRepairTask == nil else { return }
+        let generation = entriesRefreshGeneration
+        entriesGapRepairTask = Task { [weak self] in
+            defer {
+                if let self, self.entriesRefreshGeneration == generation {
+                    self.entriesGapRepairTask = nil
+                }
+            }
+            guard let self, self.entriesRefreshGeneration == generation else { return }
+            await self.refreshEntries()
+        }
     }
 
     // MARK: - Extension UI requests
@@ -2491,7 +2838,7 @@ final class PiSessionController {
 
     // MARK: - Transcript composition
 
-    private var transcriptMessageOffset = 0
+    @ObservationIgnored private var transcriptMessageOffset = 0
 
     private func rebuildBaseItems() {
         let activeBranch = TranscriptBuilder.activeBranchEntries(entries: entries, leafId: leafId)
@@ -2595,22 +2942,49 @@ final class PiSessionController {
                 self.localHistoryFile = nil
                 return
             }
-            self.entries = prepared.entries
-            self.leafId = prepared.leafId
-            self.lastEntryId = prepared.leafId
-            self.transcriptMessageOffset = prepared.messageOffset
-            var built = prepared.items
-            self.applyToolRuntime(to: &built)
-            self.transcript.updateBaseItems(
-                built,
-                optimisticUserItems: self.optimisticUserItems,
-                liveItems: self.composedLiveItems(),
-                isStreaming: self.isStreaming
-            )
-            self.recentFileChanges = prepared.fileChanges
-            if !isSubagent, prepared.subagents != self.subagentsByID {
-                self.subagentsByID = prepared.subagents
-                self.onSubagentRegistryUpdated?()
+            let diskIDs = Set(prepared.entries.map(\.id))
+            let liveTail = self.entries.filter { !diskIDs.contains($0.id) }
+            var mergedEntries = prepared.entries
+            mergedEntries.append(contentsOf: liveTail)
+            self.entries = mergedEntries
+
+            var resolvedCursor = prepared.leafId
+            var resolvedLeafId = prepared.leafId
+            var hasUnlinkedLiveTail = false
+            for liveEntry in liveTail {
+                if liveEntry.parentId == resolvedCursor {
+                    resolvedCursor = liveEntry.id
+                    resolvedLeafId = liveEntry.id
+                } else {
+                    hasUnlinkedLiveTail = true
+                }
+            }
+            self.leafId = resolvedLeafId
+            self.lastEntryId = resolvedCursor
+
+            let stateChangedDuringLoad = !liveTail.isEmpty
+                || self.baseMessages != snapshotBaseMessages
+                || self.forkPoints != snapshotForkPoints
+            if stateChangedDuringLoad {
+                self.rebuildBaseItems()
+            } else {
+                self.transcriptMessageOffset = prepared.messageOffset
+                var built = prepared.items
+                self.applyToolRuntime(to: &built)
+                self.transcript.updateBaseItems(
+                    built,
+                    optimisticUserItems: self.optimisticUserItems,
+                    liveItems: self.composedLiveItems(),
+                    isStreaming: self.isStreaming
+                )
+                self.recentFileChanges = prepared.fileChanges
+                if !isSubagent, prepared.subagents != self.subagentsByID {
+                    self.subagentsByID = prepared.subagents
+                    self.onSubagentRegistryUpdated?()
+                }
+            }
+            if hasUnlinkedLiveTail {
+                self.scheduleEntriesGapRepair()
             }
         }
     }
@@ -2802,6 +3176,8 @@ final class PiSessionController {
         entriesRefreshGeneration += 1
         entriesRefreshTask?.cancel()
         entriesRefreshTask = nil
+        entriesGapRepairTask?.cancel()
+        entriesGapRepairTask = nil
         needsAnotherEntriesRefresh = false
         isLoadingEntries = false
         optimisticUserItems = []
@@ -2836,7 +3212,7 @@ final class PiSessionController {
         recentFileChanges = []
         reviewAnnotations = []
         lastConsumedAnnotationsSnapshot = nil
-        pendingSidecarContextPrefix = nil
+        pendingSidecarContext = nil
         didInjectSidecarContext = false
         storedAttention = .none
         subagentsByID = [:]
@@ -2870,6 +3246,36 @@ final class PiSessionController {
 
 #if DEBUG
 extension PiSessionController {
+    /// Attaches a mock runtime for unit tests without spawning a child process.
+    func debugAttachMockRuntime(_ runtime: any AgentRuntime) {
+        self.client = runtime
+        self.connection = .connected
+        self.runtime = .idle
+    }
+
+    /// Drives the production event handler directly in unit tests.
+    func debugHandleEvent(_ event: PiEvent, raw: JSONValue = .null) {
+        handle(event: event, raw: raw)
+    }
+
+    /// Awaits any in-flight `beginLocalHistoryLoad()` task so tests can assert
+    /// deterministic post-load state.
+    func debugWaitForLocalHistoryLoad() async {
+        await localHistoryTask?.value
+    }
+
+    /// Exposes the incremental `get_entries(since:)` cursor for regression tests.
+    var debugLastEntryId: String? { lastEntryId }
+
+    /// Seeds `entries`, `leafId`, and `lastEntryId` directly to test self-healing
+    /// refresh behavior on corrupted/gapped entry caches.
+    func debugSeedEntries(_ seededEntries: [PiSessionEntry], leafId: String?, lastEntryId: String?) {
+        self.entries = seededEntries
+        self.leafId = leafId
+        self.lastEntryId = lastEntryId
+        rebuildBaseItems()
+    }
+
     /// Grows the last reply as a stream would, through the same recompose path a
     /// live delta takes. Used by the streaming benchmark only.
     func debugGrowLastAssistant(by chunk: String) {

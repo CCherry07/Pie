@@ -39,60 +39,73 @@ enum ComposerTriggerScanner {
     ///   `atUTF16Offset..<caretUTF16Offset` so earlier `@path` tokens on previous lines
     ///   never interfere with the current trigger.
     static func activeTrigger(in text: String, caretUTF16Offset: Int) -> ComposerActiveTrigger? {
-        let units = Array(text.utf16)
-        let caret = max(0, min(caretUTF16Offset, units.count))
+        let ns = text as NSString
+        let length = ns.length
+        let caret = max(0, min(caretUTF16Offset, length))
         guard caret > 0 else { return nil }
 
-        if units[0] == slash && !units[1..<caret].contains(where: isWhitespaceOrNewline) {
-            let query = String(decoding: units[1..<caret], as: UTF16.self)
-            return .command(query: query, replaceRange: NSRange(location: 0, length: caret))
-        }
-
+        // Scan backwards from the caret to the nearest whitespace/start-of-text in O(tokenLength).
         var tokenStart = caret
-        while tokenStart > 0 && !isWhitespaceOrNewline(units[tokenStart - 1]) {
+        while tokenStart > 0 && !isWhitespaceOrNewline(ns.character(at: tokenStart - 1)) {
             tokenStart -= 1
         }
 
-        guard tokenStart < caret, units[tokenStart] == atSign else { return nil }
-        let query = String(decoding: units[(tokenStart + 1)..<caret], as: UTF16.self)
+        if tokenStart == 0 && ns.character(at: 0) == slash {
+            let query = caret > 1 ? ns.substring(with: NSRange(location: 1, length: caret - 1)) : ""
+            return .command(query: query, replaceRange: NSRange(location: 0, length: caret))
+        }
+
+        guard tokenStart < caret, ns.character(at: tokenStart) == atSign else { return nil }
+        let queryLength = caret - tokenStart - 1
+        let query = queryLength > 0 ? ns.substring(with: NSRange(location: tokenStart + 1, length: queryLength)) : ""
         return .file(query: query, replaceRange: NSRange(location: tokenStart, length: caret - tokenStart))
     }
 
     /// Scans `text` for non-empty leading `/command` and whitespace/start-delimited
     /// `@path` tokens. Bare `/` or `@` and email-like strings (`foo@bar.com`) are excluded.
     static func highlightTokens(in text: String) -> [ComposerTokenMatch] {
-        let units = Array(text.utf16)
-        guard !units.isEmpty else { return [] }
+        guard !text.isEmpty else { return [] }
+        // Fast bail-out: if text neither starts with `/` nor contains `@`, there can be zero tokens.
+        let utf8 = text.utf8
+        if utf8.first != UInt8(ascii: "/") && !utf8.contains(UInt8(ascii: "@")) {
+            return []
+        }
 
+        let ns = text as NSString
+        let length = ns.length
         var matches: [ComposerTokenMatch] = []
         var index = 0
 
-        while index < units.count {
-            while index < units.count && isWhitespaceOrNewline(units[index]) {
+        while index < length {
+            while index < length && isWhitespaceOrNewline(ns.character(at: index)) {
                 index += 1
             }
-            guard index < units.count else { break }
+            guard index < length else { break }
 
             let start = index
-            while index < units.count && !isWhitespaceOrNewline(units[index]) {
+            while index < length && !isWhitespaceOrNewline(ns.character(at: index)) {
                 index += 1
             }
 
-            let length = index - start
-            guard length > 1 else { continue }
+            let tokenLength = index - start
+            guard tokenLength > 1 else { continue }
 
-            let first = units[start]
+            let first = ns.character(at: start)
             if start == 0 && first == slash {
-                matches.append(ComposerTokenMatch(kind: .command, utf16Range: NSRange(location: start, length: length)))
+                matches.append(ComposerTokenMatch(kind: .command, utf16Range: NSRange(location: start, length: tokenLength)))
             } else if first == atSign {
-                matches.append(ComposerTokenMatch(kind: .fileMention, utf16Range: NSRange(location: start, length: length)))
+                matches.append(ComposerTokenMatch(kind: .fileMention, utf16Range: NSRange(location: start, length: tokenLength)))
             }
         }
 
         return matches
     }
 
+    @inline(__always)
     private static func isWhitespaceOrNewline(_ unit: UTF16.CodeUnit) -> Bool {
+        if unit < 0x80 {
+            return unit == 0x20 || unit == 0x09 || unit == 0x0A || unit == 0x0D || unit == 0x0B || unit == 0x0C
+        }
         guard let scalar = Unicode.Scalar(unit) else { return false }
         return CharacterSet.whitespacesAndNewlines.contains(scalar)
     }

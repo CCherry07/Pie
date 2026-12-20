@@ -49,7 +49,7 @@ struct RootView: View {
                 .overlay {
                     if state.phase == .ready,
                        state.activeController != nil,
-                       state.showsMainPaneSidecarOverlay {
+                       state.sidecarOverlayPresentation(for: .mainPane) != .hidden {
                         SidecarFloatingPanelView(state: state, host: .mainPane)
                     }
                 }
@@ -70,7 +70,6 @@ struct RootView: View {
                         }
                     )
                 )
-                .animation(.spring(response: 0.28, dampingFraction: 0.88), value: state.sidecarPresentation)
                 .overlay {
                     if let snapshot = state.activeQuickAnnotation {
                         QuickAnnotationOverlayView(state: state, snapshot: snapshot)
@@ -90,9 +89,7 @@ struct RootView: View {
                 .background(
                     InspectorSplitWidthSync(
                         expandRevision: state.splitDiffExpandRevision,
-                        targetWidth: state.isBrowserTabActiveInInspector
-                            ? AppState.idealBrowserInspectorWidth
-                            : AppState.minSplitDiffInspectorWidth + 4
+                        targetWidth: state.inspectorExpandTargetWidth
                     )
                 )
                 .inspectorColumnWidth(

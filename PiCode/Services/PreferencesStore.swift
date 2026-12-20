@@ -271,6 +271,65 @@ final class PreferencesStore {
 
     private let defaults: UserDefaults
 
+    /// Snapshot of values last synchronized with `UserDefaults` so `persist()`
+    /// only writes modified keys and avoids re-encoding `projectSettingsByPath`
+    /// JSON on every unrelated sidebar fold or toggle.
+    private struct PersistedSnapshot: Equatable {
+        var appearance: Appearance
+        var readingFontSize: Int
+        var codeFontFamily: CodeFontFamily
+        var syntaxPalette: SyntaxPalette
+        var editorTabWidth: Int
+        var reduceTransparencyOverride: Bool
+        var transcriptDensity: TranscriptDensity
+        var thinkingDisplayMode: ThinkingDisplayMode
+        var showTurnMetadata: Bool
+        var diffLayoutMode: String
+        var diffIgnoreWhitespace: Bool
+        var diffShowRawHeaders: Bool
+        var inspectorTextWrap: Bool
+        var gitExecutablePath: String
+        var gitMaxDiffKB: Int
+        var confirmBeforeRevertHunk: Bool
+        var language: AppLanguage
+        var sendKey: SendKey
+        var showInspector: Bool
+        var showSidebar: Bool
+        var showTerminal: Bool
+        var defaultThinkingLevel: String?
+        var defaultModelQualifiedID: String?
+        var defaultModelByHarness: [String: String]
+        var defaultHarnessID: HarnessID
+        var confirmBeforeDeletingSessions: Bool
+        var notificationsEnabled: Bool
+        var showMenuBarExtra: Bool
+        var showSelectionActionPill: Bool
+        var sidecarLinkMainContext: Bool
+        var sidecarMainDefaultPresentation: SidecarDefaultPresentation
+        var sidecarTabDefaultPresentation: SidecarDefaultPresentation
+        var sidecarAlwaysOnTop: Bool
+        var browserLinkRoutingPolicy: BrowserLinkRoutingPolicy
+        var browserDefaultProfileMode: BrowserProfileMode
+        var browserAlwaysOnTop: Bool
+        var detectTerminalDevServerURLs: Bool
+        var recordRPCPayloads: Bool
+        var extraLaunchArguments: String
+        var pinnedProjects: Set<String>
+        var pinnedSessions: Set<String>
+        var hiddenSessions: Set<String>
+        var hiddenProjects: Set<String>
+        var expandedProjects: Set<String>
+        var lastProjectPath: String?
+        var addedProjectDates: [String: Date]
+        var defaultNewProjectParentPath: String?
+        var transcriptOffscreenScreens: Int
+        var reducedMotionOverride: Bool?
+        var projectSettingsByPath: [String: ProjectSettings]
+    }
+
+    @ObservationIgnored private var lastPersisted: PersistedSnapshot?
+    @ObservationIgnored internal private(set) var lastPersistWriteCount: Int = 0
+
     var effectiveLocale: Locale {
         _ = language
         return AppLocalization.effectiveLocale
@@ -372,6 +431,62 @@ final class PreferencesStore {
         if defaults === UserDefaults.standard {
             applyAppearanceSettings(bumpRevision: false)
         }
+        lastPersisted = currentSnapshot()
+    }
+
+    private func currentSnapshot() -> PersistedSnapshot {
+        PersistedSnapshot(
+            appearance: appearance,
+            readingFontSize: readingFontSize,
+            codeFontFamily: codeFontFamily,
+            syntaxPalette: syntaxPalette,
+            editorTabWidth: editorTabWidth,
+            reduceTransparencyOverride: reduceTransparencyOverride,
+            transcriptDensity: transcriptDensity,
+            thinkingDisplayMode: thinkingDisplayMode,
+            showTurnMetadata: showTurnMetadata,
+            diffLayoutMode: diffLayoutMode,
+            diffIgnoreWhitespace: diffIgnoreWhitespace,
+            diffShowRawHeaders: diffShowRawHeaders,
+            inspectorTextWrap: inspectorTextWrap,
+            gitExecutablePath: gitExecutablePath,
+            gitMaxDiffKB: gitMaxDiffKB,
+            confirmBeforeRevertHunk: confirmBeforeRevertHunk,
+            language: language,
+            sendKey: sendKey,
+            showInspector: showInspector,
+            showSidebar: showSidebar,
+            showTerminal: showTerminal,
+            defaultThinkingLevel: defaultThinkingLevel,
+            defaultModelQualifiedID: defaultModelQualifiedID,
+            defaultModelByHarness: defaultModelByHarness,
+            defaultHarnessID: defaultHarnessID,
+            confirmBeforeDeletingSessions: confirmBeforeDeletingSessions,
+            notificationsEnabled: notificationsEnabled,
+            showMenuBarExtra: showMenuBarExtra,
+            showSelectionActionPill: showSelectionActionPill,
+            sidecarLinkMainContext: sidecarLinkMainContext,
+            sidecarMainDefaultPresentation: sidecarMainDefaultPresentation,
+            sidecarTabDefaultPresentation: sidecarTabDefaultPresentation,
+            sidecarAlwaysOnTop: sidecarAlwaysOnTop,
+            browserLinkRoutingPolicy: browserLinkRoutingPolicy,
+            browserDefaultProfileMode: browserDefaultProfileMode,
+            browserAlwaysOnTop: browserAlwaysOnTop,
+            detectTerminalDevServerURLs: detectTerminalDevServerURLs,
+            recordRPCPayloads: recordRPCPayloads,
+            extraLaunchArguments: extraLaunchArguments,
+            pinnedProjects: pinnedProjects,
+            pinnedSessions: pinnedSessions,
+            hiddenSessions: hiddenSessions,
+            hiddenProjects: hiddenProjects,
+            expandedProjects: expandedProjects,
+            lastProjectPath: lastProjectPath,
+            addedProjectDates: addedProjectDates,
+            defaultNewProjectParentPath: defaultNewProjectParentPath,
+            transcriptOffscreenScreens: transcriptOffscreenScreens,
+            reducedMotionOverride: reducedMotionOverride,
+            projectSettingsByPath: projectSettingsByPath
+        )
     }
 
     /// Synchronizes `Typography` and `SyntaxTheme` with this store's visual settings.
@@ -387,68 +502,84 @@ final class PreferencesStore {
     }
 
     func persist() {
-        defaults.set(appearance.rawValue, forKey: Keys.appearance)
-        defaults.set(readingFontSize, forKey: Keys.readingFontSize)
-        defaults.set(codeFontFamily.rawValue, forKey: Keys.codeFontFamily)
-        defaults.set(syntaxPalette.rawValue, forKey: Keys.syntaxPalette)
-        defaults.set(editorTabWidth, forKey: Keys.editorTabWidth)
-        defaults.set(reduceTransparencyOverride, forKey: Keys.reduceTransparencyOverride)
-        defaults.set(transcriptDensity.rawValue, forKey: Keys.transcriptDensity)
-        defaults.set(thinkingDisplayMode.rawValue, forKey: Keys.thinkingDisplayMode)
-        defaults.set(showTurnMetadata, forKey: Keys.showTurnMetadata)
-        defaults.set(diffLayoutMode, forKey: Keys.diffLayoutMode)
-        defaults.set(diffIgnoreWhitespace, forKey: Keys.diffIgnoreWhitespace)
-        defaults.set(diffShowRawHeaders, forKey: Keys.diffShowRawHeaders)
-        defaults.set(inspectorTextWrap, forKey: Keys.inspectorTextWrap)
-        defaults.set(gitExecutablePath, forKey: Keys.gitExecutablePath)
-        defaults.set(gitMaxDiffKB, forKey: Keys.gitMaxDiffKB)
-        defaults.set(confirmBeforeRevertHunk, forKey: Keys.confirmBeforeRevertHunk)
-        AppLocalization.apply(language, to: defaults)
-        defaults.set(sendKey.rawValue, forKey: Keys.sendKey)
-        defaults.set(showInspector, forKey: Keys.showInspector)
-        defaults.set(showSidebar, forKey: Keys.showSidebar)
-        defaults.set(showTerminal, forKey: Keys.showTerminal)
-        defaults.set(defaultThinkingLevel, forKey: Keys.defaultThinkingLevel)
-        defaults.set(defaultModelQualifiedID, forKey: Keys.defaultModel)
-        defaults.set(defaultModelByHarness, forKey: Keys.defaultModelsByHarness)
-        defaults.set(defaultHarnessID.rawValue, forKey: Keys.defaultHarness)
-        defaults.set(confirmBeforeDeletingSessions, forKey: Keys.confirmDelete)
-        defaults.set(notificationsEnabled, forKey: Keys.notifications)
-        defaults.set(showMenuBarExtra, forKey: Keys.showMenuBarExtra)
-        defaults.set(showSelectionActionPill, forKey: Keys.showSelectionActionPill)
-        defaults.set(sidecarLinkMainContext, forKey: Keys.sidecarLinkMainContext)
-        defaults.set(sidecarMainDefaultPresentation.rawValue, forKey: Keys.sidecarMainDefaultPresentation)
-        defaults.set(sidecarTabDefaultPresentation.rawValue, forKey: Keys.sidecarTabDefaultPresentation)
-        defaults.set(sidecarAlwaysOnTop, forKey: Keys.sidecarAlwaysOnTop)
-        defaults.set(browserLinkRoutingPolicy.rawValue, forKey: Keys.browserLinkRoutingPolicy)
-        defaults.set(browserDefaultProfileMode.rawValue, forKey: Keys.browserDefaultProfileMode)
-        defaults.set(browserAlwaysOnTop, forKey: Keys.browserAlwaysOnTop)
-        defaults.set(detectTerminalDevServerURLs, forKey: Keys.detectTerminalDevServerURLs)
-        defaults.set(recordRPCPayloads, forKey: Keys.recordPayloads)
-        defaults.set(extraLaunchArguments, forKey: Keys.extraArguments)
-        defaults.set(Array(pinnedProjects), forKey: Keys.pinnedProjects)
-        defaults.set(Array(pinnedSessions), forKey: Keys.pinnedSessions)
-        defaults.set(Array(hiddenSessions), forKey: Keys.hiddenSessions)
-        if hiddenProjects.isEmpty {
-            defaults.removeObject(forKey: Keys.hiddenProjects)
-        } else {
-            defaults.set(Array(hiddenProjects), forKey: Keys.hiddenProjects)
+        let next = currentSnapshot()
+        let prev = lastPersisted
+        var writes = 0
+
+        if prev?.appearance != next.appearance { defaults.set(next.appearance.rawValue, forKey: Keys.appearance); writes += 1 }
+        if prev?.readingFontSize != next.readingFontSize { defaults.set(next.readingFontSize, forKey: Keys.readingFontSize); writes += 1 }
+        if prev?.codeFontFamily != next.codeFontFamily { defaults.set(next.codeFontFamily.rawValue, forKey: Keys.codeFontFamily); writes += 1 }
+        if prev?.syntaxPalette != next.syntaxPalette { defaults.set(next.syntaxPalette.rawValue, forKey: Keys.syntaxPalette); writes += 1 }
+        if prev?.editorTabWidth != next.editorTabWidth { defaults.set(next.editorTabWidth, forKey: Keys.editorTabWidth); writes += 1 }
+        if prev?.reduceTransparencyOverride != next.reduceTransparencyOverride { defaults.set(next.reduceTransparencyOverride, forKey: Keys.reduceTransparencyOverride); writes += 1 }
+        if prev?.transcriptDensity != next.transcriptDensity { defaults.set(next.transcriptDensity.rawValue, forKey: Keys.transcriptDensity); writes += 1 }
+        if prev?.thinkingDisplayMode != next.thinkingDisplayMode { defaults.set(next.thinkingDisplayMode.rawValue, forKey: Keys.thinkingDisplayMode); writes += 1 }
+        if prev?.showTurnMetadata != next.showTurnMetadata { defaults.set(next.showTurnMetadata, forKey: Keys.showTurnMetadata); writes += 1 }
+        if prev?.diffLayoutMode != next.diffLayoutMode { defaults.set(next.diffLayoutMode, forKey: Keys.diffLayoutMode); writes += 1 }
+        if prev?.diffIgnoreWhitespace != next.diffIgnoreWhitespace { defaults.set(next.diffIgnoreWhitespace, forKey: Keys.diffIgnoreWhitespace); writes += 1 }
+        if prev?.diffShowRawHeaders != next.diffShowRawHeaders { defaults.set(next.diffShowRawHeaders, forKey: Keys.diffShowRawHeaders); writes += 1 }
+        if prev?.inspectorTextWrap != next.inspectorTextWrap { defaults.set(next.inspectorTextWrap, forKey: Keys.inspectorTextWrap); writes += 1 }
+        if prev?.gitExecutablePath != next.gitExecutablePath { defaults.set(next.gitExecutablePath, forKey: Keys.gitExecutablePath); writes += 1 }
+        if prev?.gitMaxDiffKB != next.gitMaxDiffKB { defaults.set(next.gitMaxDiffKB, forKey: Keys.gitMaxDiffKB); writes += 1 }
+        if prev?.confirmBeforeRevertHunk != next.confirmBeforeRevertHunk { defaults.set(next.confirmBeforeRevertHunk, forKey: Keys.confirmBeforeRevertHunk); writes += 1 }
+        if prev?.language != next.language { AppLocalization.apply(next.language, to: defaults); writes += 1 }
+        if prev?.sendKey != next.sendKey { defaults.set(next.sendKey.rawValue, forKey: Keys.sendKey); writes += 1 }
+        if prev?.showInspector != next.showInspector { defaults.set(next.showInspector, forKey: Keys.showInspector); writes += 1 }
+        if prev?.showSidebar != next.showSidebar { defaults.set(next.showSidebar, forKey: Keys.showSidebar); writes += 1 }
+        if prev?.showTerminal != next.showTerminal { defaults.set(next.showTerminal, forKey: Keys.showTerminal); writes += 1 }
+        if prev?.defaultThinkingLevel != next.defaultThinkingLevel { defaults.set(next.defaultThinkingLevel, forKey: Keys.defaultThinkingLevel); writes += 1 }
+        if prev?.defaultModelQualifiedID != next.defaultModelQualifiedID { defaults.set(next.defaultModelQualifiedID, forKey: Keys.defaultModel); writes += 1 }
+        if prev?.defaultModelByHarness != next.defaultModelByHarness { defaults.set(next.defaultModelByHarness, forKey: Keys.defaultModelsByHarness); writes += 1 }
+        if prev?.defaultHarnessID != next.defaultHarnessID { defaults.set(next.defaultHarnessID.rawValue, forKey: Keys.defaultHarness); writes += 1 }
+        if prev?.confirmBeforeDeletingSessions != next.confirmBeforeDeletingSessions { defaults.set(next.confirmBeforeDeletingSessions, forKey: Keys.confirmDelete); writes += 1 }
+        if prev?.notificationsEnabled != next.notificationsEnabled { defaults.set(next.notificationsEnabled, forKey: Keys.notifications); writes += 1 }
+        if prev?.showMenuBarExtra != next.showMenuBarExtra { defaults.set(next.showMenuBarExtra, forKey: Keys.showMenuBarExtra); writes += 1 }
+        if prev?.showSelectionActionPill != next.showSelectionActionPill { defaults.set(next.showSelectionActionPill, forKey: Keys.showSelectionActionPill); writes += 1 }
+        if prev?.sidecarLinkMainContext != next.sidecarLinkMainContext { defaults.set(next.sidecarLinkMainContext, forKey: Keys.sidecarLinkMainContext); writes += 1 }
+        if prev?.sidecarMainDefaultPresentation != next.sidecarMainDefaultPresentation { defaults.set(next.sidecarMainDefaultPresentation.rawValue, forKey: Keys.sidecarMainDefaultPresentation); writes += 1 }
+        if prev?.sidecarTabDefaultPresentation != next.sidecarTabDefaultPresentation { defaults.set(next.sidecarTabDefaultPresentation.rawValue, forKey: Keys.sidecarTabDefaultPresentation); writes += 1 }
+        if prev?.sidecarAlwaysOnTop != next.sidecarAlwaysOnTop { defaults.set(next.sidecarAlwaysOnTop, forKey: Keys.sidecarAlwaysOnTop); writes += 1 }
+        if prev?.browserLinkRoutingPolicy != next.browserLinkRoutingPolicy { defaults.set(next.browserLinkRoutingPolicy.rawValue, forKey: Keys.browserLinkRoutingPolicy); writes += 1 }
+        if prev?.browserDefaultProfileMode != next.browserDefaultProfileMode { defaults.set(next.browserDefaultProfileMode.rawValue, forKey: Keys.browserDefaultProfileMode); writes += 1 }
+        if prev?.browserAlwaysOnTop != next.browserAlwaysOnTop { defaults.set(next.browserAlwaysOnTop, forKey: Keys.browserAlwaysOnTop); writes += 1 }
+        if prev?.detectTerminalDevServerURLs != next.detectTerminalDevServerURLs { defaults.set(next.detectTerminalDevServerURLs, forKey: Keys.detectTerminalDevServerURLs); writes += 1 }
+        if prev?.recordRPCPayloads != next.recordRPCPayloads { defaults.set(next.recordRPCPayloads, forKey: Keys.recordPayloads); writes += 1 }
+        if prev?.extraLaunchArguments != next.extraLaunchArguments { defaults.set(next.extraLaunchArguments, forKey: Keys.extraArguments); writes += 1 }
+        if prev?.pinnedProjects != next.pinnedProjects { defaults.set(Array(next.pinnedProjects), forKey: Keys.pinnedProjects); writes += 1 }
+        if prev?.pinnedSessions != next.pinnedSessions { defaults.set(Array(next.pinnedSessions), forKey: Keys.pinnedSessions); writes += 1 }
+        if prev?.hiddenSessions != next.hiddenSessions { defaults.set(Array(next.hiddenSessions), forKey: Keys.hiddenSessions); writes += 1 }
+        if prev?.hiddenProjects != next.hiddenProjects {
+            if next.hiddenProjects.isEmpty {
+                defaults.removeObject(forKey: Keys.hiddenProjects)
+            } else {
+                defaults.set(Array(next.hiddenProjects), forKey: Keys.hiddenProjects)
+            }
+            writes += 1
         }
-        defaults.set(Array(expandedProjects), forKey: Keys.expandedProjects)
-        defaults.set(lastProjectPath, forKey: Keys.lastProject)
-        if addedProjectDates.isEmpty {
-            defaults.removeObject(forKey: Keys.addedProjectDates)
-        } else {
-            defaults.set(addedProjectDates.mapValues(\.timeIntervalSince1970), forKey: Keys.addedProjectDates)
+        if prev?.expandedProjects != next.expandedProjects { defaults.set(Array(next.expandedProjects), forKey: Keys.expandedProjects); writes += 1 }
+        if prev?.lastProjectPath != next.lastProjectPath { defaults.set(next.lastProjectPath, forKey: Keys.lastProject); writes += 1 }
+        if prev?.addedProjectDates != next.addedProjectDates {
+            if next.addedProjectDates.isEmpty {
+                defaults.removeObject(forKey: Keys.addedProjectDates)
+            } else {
+                defaults.set(next.addedProjectDates.mapValues(\.timeIntervalSince1970), forKey: Keys.addedProjectDates)
+            }
+            writes += 1
         }
-        defaults.set(defaultNewProjectParentPath, forKey: Keys.defaultNewProjectParent)
-        defaults.set(transcriptOffscreenScreens, forKey: Keys.transcriptOffscreenScreens)
-        defaults.set(reducedMotionOverride, forKey: Keys.reducedMotion)
-        if projectSettingsByPath.isEmpty {
-            defaults.removeObject(forKey: Keys.projectSettings)
-        } else if let data = try? JSONEncoder.piCode.encode(projectSettingsByPath) {
-            defaults.set(data, forKey: Keys.projectSettings)
+        if prev?.defaultNewProjectParentPath != next.defaultNewProjectParentPath { defaults.set(next.defaultNewProjectParentPath, forKey: Keys.defaultNewProjectParent); writes += 1 }
+        if prev?.transcriptOffscreenScreens != next.transcriptOffscreenScreens { defaults.set(next.transcriptOffscreenScreens, forKey: Keys.transcriptOffscreenScreens); writes += 1 }
+        if prev?.reducedMotionOverride != next.reducedMotionOverride { defaults.set(next.reducedMotionOverride, forKey: Keys.reducedMotion); writes += 1 }
+        if prev?.projectSettingsByPath != next.projectSettingsByPath {
+            if next.projectSettingsByPath.isEmpty {
+                defaults.removeObject(forKey: Keys.projectSettings)
+            } else if let data = try? JSONEncoder.piCode.encode(next.projectSettingsByPath) {
+                defaults.set(data, forKey: Keys.projectSettings)
+            }
+            writes += 1
         }
+
+        lastPersisted = next
+        lastPersistWriteCount = writes
     }
 
     // MARK: - Per-project settings

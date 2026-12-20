@@ -21,6 +21,7 @@ enum TranscriptBuilder {
     static func activeBranchEntries(entries: [PiSessionEntry], leafId: String?) -> [PiSessionEntry] {
         guard let leafId else { return [] }
         var byId: [String: PiSessionEntry] = [:]
+        byId.reserveCapacity(entries.count)
         for entry in entries { byId[entry.id] = entry }
 
         var branch: [PiSessionEntry] = []
@@ -32,6 +33,26 @@ enum TranscriptBuilder {
             cursor = entry.parentId
         }
         return branch.reversed()
+    }
+
+    /// Returns `true` when `leafId` is present in `entries` and walking `parentId`
+    /// links from `leafId` reaches a root entry (`parentId == nil`) without hitting
+    /// any missing ancestor or cycle.
+    static func hasCompleteActiveBranch(entries: [PiSessionEntry], leafId: String?) -> Bool {
+        guard let leafId else { return entries.isEmpty }
+        var byId: [String: PiSessionEntry] = [:]
+        byId.reserveCapacity(entries.count)
+        for entry in entries { byId[entry.id] = entry }
+
+        var visited = Set<String>()
+        var cursor: String? = leafId
+        while let id = cursor {
+            guard let entry = byId[id], visited.insert(id).inserted else {
+                return false
+            }
+            cursor = entry.parentId
+        }
+        return !visited.isEmpty
     }
 
     /// User message entry ids on the active branch, in message order. Used so the

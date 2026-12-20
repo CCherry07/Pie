@@ -95,12 +95,17 @@ enum ProviderConfigurationStore {
     }
 
     /// Atomically writes `0600` JSON via a sibling temporary file inside a `0700` directory.
+    /// Skips writing when on-disk bytes already match identically (avoids needless disk I/O on every launch).
     static func write(_ value: JSONValue, to url: URL) throws {
+        let newData = Data(JSONScanner.serialize(value, pretty: true).utf8)
+        if let existing = try? Data(contentsOf: url), existing == newData {
+            return
+        }
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).picode-\(UUID().uuidString)")
-        try Data(JSONScanner.serialize(value, pretty: true).utf8).write(to: temporary, options: .atomic)
+        try newData.write(to: temporary, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
         do {
             if FileManager.default.fileExists(atPath: url.path) {

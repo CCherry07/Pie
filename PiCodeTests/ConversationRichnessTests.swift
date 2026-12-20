@@ -1091,17 +1091,17 @@ final class ConversationRichnessTests: XCTestCase {
 
         // Full-file diff stays separate and does not overwrite any .toolDiff tab
         state.openInChanges(path: "src/index.css")
-        // Non-write tool (bash) still routes to .tool
+        // Non-write tool (bash) unfolds inline in the conversation and must NOT open a .tool Inspector tab
         state.openInInspector(toolId: "bash-3")
-        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .tool(itemId: "bash-3"))
+        XCTAssertNotEqual(state.activeInspectorWorkspace.activeTab, .tool(itemId: "bash-3"))
 
         let openTabs = state.activeInspectorWorkspace.openTabs
-        XCTAssertEqual(openTabs.count, 6, "Each tool diff, full-file diff, and bash tool must remain an independent tab")
+        XCTAssertEqual(openTabs.count, 5, "Only tool diffs and full-file diff should open as Inspector tabs (no .tool tabs)")
         XCTAssertTrue(openTabs.contains(.toolDiff(itemId: "write-1", nestedCallId: nil)))
         XCTAssertTrue(openTabs.contains(.toolDiff(itemId: "edit-2", nestedCallId: nil)))
         XCTAssertTrue(openTabs.contains(.toolDiff(itemId: "cm-4", nestedCallId: "nested-edit-1")))
         XCTAssertTrue(openTabs.contains(.toolDiff(itemId: "cm-4", nestedCallId: "nested-edit-2")))
-        XCTAssertTrue(openTabs.contains(.tool(itemId: "bash-3")))
+        XCTAssertFalse(openTabs.contains(.tool(itemId: "bash-3")))
     }
 
     func testTurnDiffFlattenedRowsMatchScrollAnchorsAndActiveSearchHighlightDiffers() {
@@ -1205,6 +1205,120 @@ final class ConversationRichnessTests: XCTestCase {
             DiffFindShortcutMatcher.action(charactersIgnoringModifiers: "g", modifierFlags: [.command, .shift], isInsideDiffView: true, isFindVisible: true),
             .previousMatch
         )
+    }
+
+    func testSharedDiffInteractiveSelectionScopingAndCommentComposerMounting() {
+        let tracker = DiffRowFrameTracker()
+        tracker.setUnified(lineID: 1, scopeID: "Sources/A.swift", yRange: 0...20)
+        tracker.setUnified(lineID: 2, scopeID: "Sources/A.swift", yRange: 20...40)
+        tracker.setUnified(lineID: 1, scopeID: "Sources/B.swift", yRange: 100...120)
+        tracker.setUnified(lineID: 2, scopeID: "Sources/B.swift", yRange: 120...140)
+
+        // Dragging past file A's bottom clamps to file A's last line rather than jumping to file B.
+        XCTAssertEqual(tracker.lineID(atY: 115, scopeID: "Sources/A.swift", forcedSide: nil), 2)
+        XCTAssertEqual(tracker.lineID(atY: 115, scopeID: "Sources/B.swift", forcedSide: nil), 1)
+
+        // Scoped reset clears only file A's cached frames.
+        tracker.reset(scopeID: "Sources/A.swift")
+        XCTAssertNil(tracker.lineID(atY: 10, scopeID: "Sources/A.swift", forcedSide: nil))
+        XCTAssertEqual(tracker.lineID(atY: 130, scopeID: "Sources/B.swift", forcedSide: nil), 2)
+
+        // Multi-line character selection handles both forward and reverse drags accurately.
+        let lines = [
+            GitDiffLine(id: 10, kind: .addition, text: "<svg viewBox=\"0 0 32 32\">", oldLine: nil, newLine: 1),
+            GitDiffLine(id: 11, kind: .addition, text: "  <rect width=\"32\" height=\"32\"/>", oldLine: nil, newLine: 2),
+            GitDiffLine(id: 12, kind: .addition, text: "</svg>", oldLine: nil, newLine: 3),
+        ]
+        let reversed = DiffSelectionController.resolveCodeDragEnd(
+            ordered: lines,
+            startLineID: 12,
+            endLineID: 10,
+            startOffset: 6,
+            endOffset: 5,
+            forcedSide: nil
+        )
+        XCTAssertNotNil(reversed)
+        XCTAssertEqual(reversed?.anchor.lineNumber, 1)
+        XCTAssertEqual(reversed?.anchor.endLineNumber, 3)
+        XCTAssertEqual(reversed?.anchor.firstLineID, 10)
+        XCTAssertEqual(reversed?.anchor.lastLineID, 12)
+        XCTAssertEqual(
+            reversed?.anchor.codeSnippet,
+            "viewBox=\"0 0 32 32\">\n  <rect width=\"32\" height=\"32\"/>\n</svg>"
+        )
+
+        // Snapshot isolates active selection to its owning scope path.
+        let snapshotA = DiffSelectionController.resolvedSnapshot(
+            scopeID: "Sources/A.swift",
+            splitSide: nil,
+            dragSelection: nil,
+            activeComposerScopeID: "Sources/A.swift",
+            activeComposerAnchor: reversed?.anchor,
+            hoveredCommentScopeID: nil,
+            hoveredComment: nil,
+            orderedLines: lines,
+            visibleLines: lines
+        )
+        let snapshotB = DiffSelectionController.resolvedSnapshot(
+            scopeID: "Sources/B.swift",
+            splitSide: nil,
+            dragSelection: nil,
+            activeComposerScopeID: "Sources/A.swift",
+            activeComposerAnchor: reversed?.anchor,
+            hoveredCommentScopeID: nil,
+            hoveredComment: nil,
+            orderedLines: lines,
+            visibleLines: lines
+        )
+        XCTAssertEqual(snapshotA.charRange(for: lines[0]), DiffUTF16Range(location: 5, length: 20))
+        XCTAssertEqual(snapshotB, .empty)
+
+        // Exact lastLineID disambiguates duplicate line numbers across multi-step session diffs.
+        let duplicateLine3 = GitDiffLine(id: 99, kind: .addition, text: "</svg>", oldLine: nil, newLine: 3)
+        if let anchor = reversed?.anchor {
+            XCTAssertTrue(DiffCommentAttachment.composerMatchesLine(anchor, line: lines[2], forcedSide: nil))
+            XCTAssertFalse(DiffCommentAttachment.composerMatchesLine(anchor, line: duplicateLine3, forcedSide: nil))
+        }
+
+        // Mount redesigned DiffCommentComposer & DiffCommentCard to verify clean layout.
+        var draft = ""
+        let composerHost = NSHostingView(
+            rootView: DiffCommentComposer(
+                side: .new,
+                lineNumber: 1,
+                endLineNumber: 3,
+                codeSnippet: reversed?.anchor.codeSnippet,
+                text: Binding(get: { draft }, set: { draft = $0 }),
+                onCopySnippet: {},
+                onAskSidecar: {},
+                onSubmit: {},
+                onCancel: {}
+            )
+            .frame(width: 520)
+        )
+        composerHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(composerHost.fittingSize.height, 60)
+
+        let card = DiffReviewComment(
+            filePath: "Sources/A.swift",
+            source: .workingTree,
+            side: .new,
+            lineNumber: 1,
+            endLineNumber: 3,
+            linePreview: "<svg>",
+            codeSnippet: reversed?.anchor.codeSnippet,
+            body: "Check fill color contrast"
+        )
+        let cardHost = NSHostingView(
+            rootView: DiffCommentCard(
+                comment: card,
+                onEdit: {},
+                onDelete: {}
+            )
+            .frame(width: 520)
+        )
+        cardHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(cardHost.fittingSize.height, 40)
     }
 
     func testProcessFocusNarratorGeneratesDynamicLiveAndSettledHeadlines() {
@@ -1825,7 +1939,9 @@ final class ConversationRichnessTests: XCTestCase {
             thinkingIndicatorStartedAt: nil
         )
         XCTAssertEqual(builtRows.map(\.kind), ["userPrompt", "activityGroup", "assistantProse", "turnFooter"])
-        XCTAssertEqual(builtRows[1].activityGroup?.singleAction?.opensToolDiff, true)
+        XCTAssertNil(builtRows[1].activityGroup?.singleAction, "Regular tool calls unfold inline instead of navigating via singleAction")
+        XCTAssertEqual(builtRows[1].activityGroup?.steps.first?.opensToolDiff, true)
+        XCTAssertEqual(builtRows[1].activityGroup?.steps.first?.toolDetail?.kind, "diff")
         let encoded = try JSONEncoder().encode(builtRows)
         XCTAssertGreaterThan(encoded.count, 100)
 
@@ -1850,5 +1966,410 @@ final class ConversationRichnessTests: XCTestCase {
 
         let webView = findWebView(in: host)
         XCTAssertNotNil(webView, "ConversationView must host a GPU-composited WKWebView")
+    }
+
+    func testHybridToolIconsAndMaterialFileIconAssetPipeline() {
+        let suiteName = "picode-hybrid-icons-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName, isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let preferences = PreferencesStore(defaults: defaults)
+        let drafts = DraftStore(fileURL: tempDir.appendingPathComponent("drafts.json"))
+        let controller = PiSessionController(
+            projectPath: tempDir.path,
+            sessionFile: nil,
+            isSidecar: false,
+            installation: HarnessInstallation(
+                harnessID: .pi,
+                executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+                version: "1.0.0",
+                origin: "test"
+            ),
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        controller.configureForPreview(
+            sessionName: "Hybrid Icons Test",
+            sessionId: "hi-1",
+            connection: .connected,
+            items: [
+                TranscriptItem(id: "u1", kind: .user, text: "Check files"),
+                TranscriptItem(
+                    id: "r1",
+                    kind: .toolCall,
+                    text: "read",
+                    toolCallId: "r1",
+                    toolName: "read",
+                    toolArguments: .object(["path": .string("Dockerfile")]),
+                    toolStatus: .success
+                ),
+                TranscriptItem(
+                    id: "e1",
+                    kind: .toolCall,
+                    text: "edit",
+                    toolCallId: "e1",
+                    toolName: "edit",
+                    toolArguments: .object(["path": .string("Sources/App.swift"), "oldText": .string("a"), "newText": .string("b")]),
+                    toolStatus: .success
+                ),
+                TranscriptItem(id: "a1", kind: .assistant, text: "Done.")
+            ]
+        )
+
+        let rows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 20,
+            thinkingIndicatorStartedAt: nil
+        )
+        let group = rows.compactMap(\.activityGroup).first
+        XCTAssertEqual(group?.steps.count, 2)
+        XCTAssertEqual(group?.steps[0].fileIcon, "docker")
+        XCTAssertEqual(group?.steps[1].fileIcon, "swift")
+
+        let footer = rows.compactMap(\.turnFooter).first
+        XCTAssertEqual(footer?.modifiedFiles.first?.fileIcon, "swift")
+
+        // Verify Retina PNG rasterization from bundled Material FileIcons + traversal sanitization
+        let swiftPNG = TranscriptFileIconAssetStore.shared.pngData(forStem: "swift")
+        XCTAssertNotNil(swiftPNG)
+        XCTAssertGreaterThan(swiftPNG?.count ?? 0, 100)
+        XCTAssertEqual(Array((swiftPNG ?? Data()).prefix(4)), [0x89, 0x50, 0x4E, 0x47])
+
+        XCTAssertEqual(TranscriptFileIconAssetStore.sanitizeStem("../../etc/passwd"), FileIconResolver.fallbackIcon)
+        let fallbackPNG = TranscriptFileIconAssetStore.shared.pngData(forStem: "nonexistent-stem-xyz")
+        XCTAssertNotNil(fallbackPNG)
+        XCTAssertEqual(Array((fallbackPNG ?? Data()).prefix(4)), [0x89, 0x50, 0x4E, 0x47])
+
+        // Verify Hybrid Duotone template hooks
+        XCTAssertTrue(TranscriptWebTemplate.html.contains("tool-badge"))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains("tool-glyph"))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains("pie-asset://file-icon/"))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains("TOOL_TONES"))
+
+        // Verify full-width clickable files-head and smooth tool collapse fade-in hooks
+        XCTAssertTrue(TranscriptWebTemplate.html.contains(#"<div class="files-head" data-action="toggle-files""#))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains(".files-head:hover:not(:has(.files-review-btn:hover))"))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains("function animateCollapseToggle"))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains(".pie-collapse"))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains("pie-stagger"))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains("pie-row-enter"))
+    }
+
+    func testCodemodeRichPresentationParsingPayloadAndTemplateHooks() throws {
+        // 1. Clipped JSON numeric recovery (offset/limit) distinguishes paginated reads of the same file
+        let details: JSONValue = .object([
+            "calls": .array([
+                .object([
+                    "id": .string("c1"),
+                    "name": .string("read"),
+                    "status": .string("ok"),
+                    "durationMs": .number(4.0),
+                    "args": .string("{\"path\":\"src/components/App.tsx\",\"offset\":1,\"limit\":120,\"hashl")
+                ]),
+                .object([
+                    "id": .string("c2"),
+                    "name": .string("read"),
+                    "status": .string("ok"),
+                    "durationMs": .number(3.0),
+                    "args": .string("{\"path\":\"src/components/App.tsx\",\"offset\":121,\"limit\":120,\"hashl")
+                ]),
+                .object([
+                    "id": .string("c3"),
+                    "name": .string("edit"),
+                    "status": .string("ok"),
+                    "durationMs": .number(15.0),
+                    "args": .object([
+                        "path": .string("src/hooks/todos.ts"),
+                        "edits": .array([
+                            .object(["oldText": .string("a"), "newText": .string("b")]),
+                            .object(["oldText": .string("c"), "newText": .string("d")])
+                        ])
+                    ]),
+                    "diff": .string("@@ -1,2 +1,3 @@\n-old\n+new1\n+new2")
+                ]),
+                .object([
+                    "id": .string("c4"),
+                    "name": .string("bash"),
+                    "status": .string("error"),
+                    "durationMs": .number(85.0),
+                    "args": .string("{\"command\":\"npm test\"}"),
+                    "error": .string("Assertion failed\nCommand exited with code 1")
+                ]),
+                .object([
+                    "id": .string("c5"),
+                    "name": .string("models.classify"),
+                    "status": .string("ok"),
+                    "durationMs": .number(140.0),
+                    "cost": .number(0.0012),
+                    "args": .string("{\"model\":\"fast\"}")
+                ])
+            ])
+        ])
+
+        let run = try XCTUnwrap(CodemodeNestedParser.parse(details: details))
+        XCTAssertEqual(run.calls.count, 5)
+        XCTAssertEqual(run.calls[0].lineRangeBadge, "L1–120")
+        XCTAssertEqual(run.calls[0].startLine, 1)
+        XCTAssertEqual(run.calls[0].directoryHint, "src/components/")
+        XCTAssertEqual(run.calls[1].lineRangeBadge, "L121–240")
+        XCTAssertEqual(run.calls[1].startLine, 121)
+        XCTAssertEqual(run.calls[2].editBlockCount, 2)
+        XCTAssertEqual(run.calls[2].directoryHint, "src/hooks/")
+        XCTAssertEqual(run.calls[3].isCommandTool, true)
+        XCTAssertEqual(run.calls[4].cost, 0.0012)
+
+        // 2. CodemodeOutputParser strips pi-rs envelope, extracts console + error + spill path
+        let rawOut = """
+        Script failed
+        Wall time 0.4 seconds
+        Output:
+        Found 3 files
+        <console_output>
+        [debug] scanning src/
+        </console_output>
+        Script error:
+        ReferenceError: foo is not defined
+
+        [Full output: /tmp/pi-codemode-out.txt (read with offset/limit)]
+        """
+        let parsed = try XCTUnwrap(CodemodeOutputParser.parse(rawOutput: rawOut))
+        XCTAssertEqual(parsed.wallTimeSeconds, 0.4)
+        XCTAssertEqual(parsed.body, "Found 3 files")
+        XCTAssertEqual(parsed.consoleOutput, "[debug] scanning src/")
+        XCTAssertEqual(parsed.scriptError, "ReferenceError: foo is not defined")
+        XCTAssertEqual(parsed.fullOutputPath, "/tmp/pi-codemode-out.txt")
+        XCTAssertTrue(parsed.hasVisibleContent)
+
+        // Empty body after boilerplate envelope reports hasVisibleContent == false
+        let emptyEnvelope = "Script completed\nWall time 0.2 seconds\nOutput:\n"
+        let parsedEmpty = try XCTUnwrap(CodemodeOutputParser.parse(rawOutput: emptyEnvelope))
+        XCTAssertFalse(parsedEmpty.hasVisibleContent)
+        XCTAssertEqual(parsedEmpty.wallTimeSeconds, 0.2)
+
+        // 3. TranscriptWebPayloadBuilder projects rich codemode payload + pure-JS codemode (0 nested calls)
+        let richItem = TranscriptItem(
+            id: "cm-rich",
+            kind: .toolCall,
+            text: "codemode",
+            toolCallId: "cm-rich",
+            toolName: "codemode",
+            toolArguments: .object(["code": .string("const a = await tools.read({ path: 'src/components/App.tsx', offset: 1, limit: 120 });\nconsole.log(a);")]),
+            toolOutput: rawOut,
+            toolStatus: .failure,
+            toolDetails: details
+        )
+        let pureJSItem = TranscriptItem(
+            id: "cm-pure",
+            kind: .toolCall,
+            text: "codemode",
+            toolCallId: "cm-pure",
+            toolName: "codemode",
+            toolArguments: .object(["code": .string("const sum = [1, 2, 3].reduce((a, b) => a + b, 0);\nreturn sum;")]),
+            toolOutput: "Script completed\nWall time 0.1 seconds\nOutput:\n6",
+            toolStatus: .success,
+            toolDetails: .object(["calls": .array([])])
+        )
+
+        let controller = makePreviewController(items: [
+            TranscriptItem(id: "u1", kind: .user, text: "Inspect files"),
+            richItem,
+            TranscriptItem(id: "a1", kind: .assistant, text: "Checked."),
+            TranscriptItem(id: "u2", kind: .user, text: "Compute sum"),
+            pureJSItem,
+            TranscriptItem(id: "a2", kind: .assistant, text: "Sum is 6.")
+        ])
+        let webRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        let groups = webRows.compactMap(\.activityGroup)
+        XCTAssertEqual(groups.count, 2)
+
+        let richStep = try XCTUnwrap(groups[0].steps.first)
+        XCTAssertEqual(richStep.kind, "codemode")
+        XCTAssertEqual(richStep.durationText, "400ms")
+        XCTAssertEqual(richStep.diffPaths, ["src/hooks/todos.ts"])
+        XCTAssertEqual(richStep.nestedCalls.count, 5)
+        XCTAssertEqual(richStep.nestedCalls[0].metaBadge, "L1–120")
+        XCTAssertEqual(richStep.nestedCalls[0].directoryHint, "src/components/")
+        XCTAssertEqual(richStep.nestedCalls[0].filePath, "src/components/App.tsx")
+        XCTAssertEqual(richStep.nestedCalls[0].startLine, 1)
+        XCTAssertEqual(richStep.nestedCalls[0].durationText, "4ms")
+        XCTAssertEqual(richStep.nestedCalls[1].metaBadge, "L121–240")
+        XCTAssertEqual(richStep.nestedCalls[1].startLine, 121)
+        XCTAssertEqual(richStep.nestedCalls[2].opensToolDiff, true)
+        XCTAssertTrue(richStep.nestedCalls[2].diffPreview?.contains("+new1") == true)
+        XCTAssertEqual(richStep.nestedCalls[3].isCommand, true)
+        XCTAssertEqual(richStep.nestedCalls[3].error, "Assertion failed")
+        XCTAssertEqual(richStep.nestedCalls[4].costText, "$0.0012")
+
+        // Multi-file codemode edit without raw `call.diff` reconstructs nested `diffPreview` & aggregates `diffPaths`
+        let multiEditItem = TranscriptItem(
+            id: "cm-multi-edit",
+            kind: .toolCall,
+            text: "codemode",
+            toolCallId: "cm-multi-edit",
+            toolName: "codemode",
+            toolArguments: .object(["code": .string("await Promise.all([tools.edit({path:'src/index.css'}), tools.edit({path:'src/App.css'})]);")]),
+            toolStatus: .success,
+            toolDetails: .object([
+                "calls": .array([
+                    .object([
+                        "id": .string("e1"),
+                        "name": .string("edit"),
+                        "status": .string("ok"),
+                        "durationMs": .number(5.0),
+                        "args": .object([
+                            "path": .string("src/index.css"),
+                            "oldText": .string("color: red;"),
+                            "newText": .string("color: blue;")
+                        ])
+                    ]),
+                    .object([
+                        "id": .string("e2"),
+                        "name": .string("edit"),
+                        "status": .string("ok"),
+                        "durationMs": .number(5.0),
+                        "args": .object([
+                            "path": .string("src/App.css"),
+                            "oldText": .string("gap: 4px;"),
+                            "newText": .string("gap: 8px;")
+                        ])
+                    ])
+                ])
+            ])
+        )
+        let multiController = makePreviewController(items: [
+            TranscriptItem(id: "u-me", kind: .user, text: "Adjust CSS"),
+            multiEditItem,
+            TranscriptItem(id: "a-me", kind: .assistant, text: "Updated CSS.")
+        ])
+        let multiStep = try XCTUnwrap(
+            TranscriptWebPayloadBuilder.buildRows(
+                controller: multiController,
+                thinkingDisplayMode: .summary,
+                showTurnMetadata: true,
+                rowSpacing: 16,
+                thinkingIndicatorStartedAt: nil
+            ).compactMap(\.activityGroup).first?.steps.first
+        )
+        XCTAssertEqual(multiStep.diffPaths, ["src/index.css", "src/App.css"])
+        XCTAssertEqual(multiStep.nestedCalls.count, 2)
+        XCTAssertTrue(multiStep.nestedCalls[0].diffPreview?.contains("-color: red;") == true)
+        XCTAssertTrue(multiStep.nestedCalls[0].diffPreview?.contains("+color: blue;") == true)
+        XCTAssertTrue(multiStep.nestedCalls[1].diffPreview?.contains("+gap: 8px;") == true)
+
+        let cmPayload = try XCTUnwrap(richStep.codemode)
+        XCTAssertEqual(cmPayload.codeLineCount, 2)
+        XCTAssertEqual(cmPayload.totalCalls, 5)
+        XCTAssertEqual(cmPayload.failedCalls, 1)
+        XCTAssertEqual(cmPayload.output, "Found 3 files")
+        XCTAssertEqual(cmPayload.consoleOutput, "[debug] scanning src/")
+        XCTAssertEqual(cmPayload.scriptError, "ReferenceError: foo is not defined")
+
+        // Pure-JS codemode (0 nested calls) still unfolds inline rather than opening a tab
+        XCTAssertNil(groups[1].singleAction)
+        let pureStep = try XCTUnwrap(groups[1].steps.first)
+        XCTAssertEqual(pureStep.kind, "codemode")
+        XCTAssertEqual(pureStep.codemode?.output, "6")
+        XCTAssertEqual(pureStep.codemode?.codeLineCount, 2)
+
+        // 4. Verify standalone tools project unified inline toolDetail payloads (terminal / code / diff / generic)
+        let standaloneController = makePreviewController(items: [
+            TranscriptItem(id: "u3", kind: .user, text: "Run checks"),
+            TranscriptItem(
+                id: "t-bash",
+                kind: .toolCall,
+                text: "bash",
+                toolCallId: "t-bash",
+                toolName: "bash",
+                toolArguments: .object(["command": .string("npm test")]),
+                toolOutput: "\u{001B}[32mPASS\u{001B}[0m 12 tests",
+                toolStatus: .success,
+                toolDurationMs: 420
+            ),
+            TranscriptItem(
+                id: "t-read",
+                kind: .toolCall,
+                text: "read",
+                toolCallId: "t-read",
+                toolName: "read",
+                toolArguments: .object(["path": .string("src/App.tsx"), "offset": .number(10), "limit": .number(20)]),
+                toolOutput: "export function App() { return null; }",
+                toolStatus: .success,
+                toolDurationMs: 5
+            ),
+            TranscriptItem(
+                id: "t-grep",
+                kind: .toolCall,
+                text: "grep",
+                toolCallId: "t-grep",
+                toolName: "grep",
+                toolArguments: .object(["pattern": .string("useTodos"), "path": .string("src")]),
+                toolOutput: "src/App.tsx:12: const todos = useTodos();",
+                toolStatus: .success,
+                toolDurationMs: 8
+            ),
+            TranscriptItem(id: "a3", kind: .assistant, text: "All good.")
+        ])
+        let standaloneRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: standaloneController,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        let standaloneSteps = try XCTUnwrap(standaloneRows.compactMap(\.activityGroup).first?.steps)
+        XCTAssertEqual(standaloneSteps.count, 3)
+        XCTAssertEqual(standaloneSteps[0].toolDetail?.kind, "terminal")
+        XCTAssertEqual(standaloneSteps[0].toolDetail?.command, "npm test")
+        XCTAssertEqual(standaloneSteps[0].toolDetail?.output, "PASS 12 tests")
+        XCTAssertEqual(standaloneSteps[0].isCommand, true)
+        XCTAssertEqual(standaloneSteps[1].toolDetail?.kind, "code")
+        XCTAssertEqual(standaloneSteps[1].toolDetail?.language, "tsx")
+        XCTAssertEqual(standaloneSteps[1].toolDetail?.startLine, 10)
+        XCTAssertEqual(standaloneSteps[1].directoryHint, "src/")
+        XCTAssertEqual(standaloneSteps[1].metaBadge, "L10–29")
+        XCTAssertEqual(standaloneSteps[2].toolDetail?.kind, "generic")
+        XCTAssertEqual(standaloneSteps[2].toolDetail?.output, "src/App.tsx:12: const todos = useTodos();")
+
+        // 5. Verify unified minimalist inline collapsible hooks and absence of Inspector tool-tab opens
+        for hook in [
+            "step-rail",
+            "tool-well",
+            "cm-sub-btn",
+            "step-meta",
+            "nested-error",
+            "toggle-cm-script",
+            "toggle-cm-output",
+            "toggle-cm-all-calls",
+            "toggle-nested-detail",
+            "copy-tool-detail",
+            "copy-nested-detail",
+            "copy-cm-script",
+            "copy-cm-output",
+            "resolveStepDiffAction",
+            "resolveGroupDiffAction",
+            "open-step-review",
+            "groupHasDirectThinkingDetail",
+            "startBottomAnchor",
+            "grid-template-columns: minmax(0, 1fr);",
+            ".pie-collapse.open:not(.is-animating) > .pie-collapse-inner"
+        ] {
+            XCTAssertTrue(TranscriptWebTemplate.html.contains(hook), "Missing unified collapsible template hook: \(hook)")
+        }
+        XCTAssertFalse(TranscriptWebTemplate.html.contains("data-action=\"open-tool\""), "Transcript must not open tool details in an Inspector tab")
+        XCTAssertFalse(TranscriptWebTemplate.html.contains("post('openTool'"), "Transcript must not post openTool to open a tab")
     }
 }

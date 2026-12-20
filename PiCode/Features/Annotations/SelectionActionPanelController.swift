@@ -151,6 +151,7 @@ final class SelectionActionPanelController {
     }
 
     func hide() {
+        guard isPresented || currentSnapshot != nil || panel?.isVisible == true else { return }
         isPresented = false
         currentSnapshot = nil
         lastOnAnnotate = nil

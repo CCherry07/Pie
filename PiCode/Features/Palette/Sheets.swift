@@ -420,6 +420,9 @@ struct ProjectSettingsSheet: View {
     @State private var provider = ""
     @State private var model = ""
     @State private var isSaving = false
+    @State private var cachedProviderOptions: [String] = []
+    @State private var cachedCustomModelsByProvider: [String: [String]] = [:]
+    @State private var hasAppendSystemPromptFile = false
 
     var body: some View {
         SheetScaffold(
@@ -516,7 +519,7 @@ struct ProjectSettingsSheet: View {
                                 .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(.secondary)
                             Spacer(minLength: 0)
-                            if FileManager.default.fileExists(atPath: appendSystemPromptFile.path) {
+                            if hasAppendSystemPromptFile {
                                 Button("Reveal in Finder") {
                                     WorkspaceLauncher.reveal(appendSystemPromptFile.path)
                                 }
@@ -538,6 +541,24 @@ struct ProjectSettingsSheet: View {
                 provider = settings.providerID ?? ""
                 model = settings.modelID ?? ""
             }
+            .task(id: project.path) {
+                let appendPromptPath = appendSystemPromptFile.path
+                let activeProviders = Set(state.activeController?.availableModels.map(\.provider) ?? [])
+                let loaded = await Task.detached(priority: .userInitiated) {
+                    var ids = Set(PiProviderService.credentials().map(\.provider))
+                    var customModels: [String: [String]] = [:]
+                    for custom in PiProviderService.customProviders() {
+                        ids.insert(custom.id)
+                        customModels[custom.id] = custom.models.map(\.id)
+                    }
+                    ids.formUnion(activeProviders)
+                    let exists = FileManager.default.fileExists(atPath: appendPromptPath)
+                    return (ids.sorted(), customModels, exists)
+                }.value
+                cachedProviderOptions = loaded.0
+                cachedCustomModelsByProvider = loaded.1
+                hasAppendSystemPromptFile = loaded.2
+            }
         }
     }
 
@@ -552,20 +573,12 @@ struct ProjectSettingsSheet: View {
     }
 
     private var providerOptions: [String] {
-        var ids = Set(PiProviderService.credentials().map(\.provider))
-        for provider in PiProviderService.customProviders() { ids.insert(provider.id) }
-        if let controller = state.activeController {
-            for entry in controller.availableModels { ids.insert(entry.provider) }
-        }
-        return ids.sorted()
+        cachedProviderOptions
     }
 
     private var modelOptions: [String] {
         guard !provider.isEmpty else { return [] }
-        var ids: [String] = []
-        if let custom = PiProviderService.customProviders().first(where: { $0.id == provider }) {
-            ids.append(contentsOf: custom.models.map(\.id))
-        }
+        var ids = cachedCustomModelsByProvider[provider] ?? []
         if let controller = state.activeController {
             ids.append(contentsOf: controller.availableModels.filter { $0.provider == provider }.map(\.id))
         }

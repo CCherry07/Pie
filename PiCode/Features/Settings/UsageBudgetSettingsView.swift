@@ -20,7 +20,10 @@ final class UsageBudgetModel {
     private(set) var ledgerError: String?
     private(set) var snapshot = UsageBudgetSnapshot.empty(range: .currentCycle)
     private(set) var oauthSubscriptionProviders: Set<String> = []
+    private(set) var availableProviderSuggestions: [String] = []
     private(set) var isSyncing = false
+
+    @ObservationIgnored private var reloadGeneration: UInt64 = 0
 
     var selectedRange: UsageBudgetRange = .currentCycle {
         didSet { rebuildSnapshot() }
@@ -115,6 +118,55 @@ final class UsageBudgetModel {
         rebuildSnapshot()
     }
 
+    /// Loads `budget.json`, OAuth provider state, `budget.db`, and aggregates
+    /// the initial snapshot off `@MainActor` so opening Settings → Usage never
+    /// blocks the UI thread on SQLite scans.
+    func reloadAsync() async {
+        reloadGeneration &+= 1
+        let expectedGen = reloadGeneration
+        let configStore = self.configStore
+        let ledgerReader = self.ledgerReader
+        let authFileURL = self.authFileURL
+        let range = self.selectedRange
+        let nowMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
+
+        let loaded = await Task.detached(priority: .userInitiated) {
+            let configState = configStore.loadState()
+            let oauthProviders = UsageBudgetSubscriptionDetector.oauthProviders(authFileURL: authFileURL)
+            let ledgerData: UsageBudgetLedgerData
+            let ledgerError: String?
+            do {
+                ledgerData = try ledgerReader.readAll()
+                ledgerError = nil
+            } catch {
+                ledgerData = UsageBudgetLedgerData()
+                ledgerError = error.localizedDescription
+            }
+            let snapshot = UsageBudgetSnapshot.build(
+                config: configState.config,
+                events: ledgerData.events,
+                calibrations: ledgerData.calibrations,
+                alertLatches: ledgerData.alertLatches,
+                range: range,
+                nowMs: nowMs
+            )
+            let suggestions = Self.computeProviderSuggestions(
+                knownProviders: snapshot.knownProviders,
+                configuredProviders: configState.config?.providers.keys.map { $0 } ?? [],
+                oauthProviders: oauthProviders
+            )
+            return (configState, oauthProviders, ledgerData, ledgerError, snapshot, suggestions)
+        }.value
+
+        guard reloadGeneration == expectedGen else { return }
+        configState = loaded.0
+        oauthSubscriptionProviders = loaded.1
+        ledgerData = loaded.2
+        ledgerError = loaded.3
+        snapshot = loaded.4
+        availableProviderSuggestions = loaded.5
+    }
+
     func rebuildSnapshot(nowMs: Int64 = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())) {
         snapshot = UsageBudgetSnapshot.build(
             config: config,
@@ -124,18 +176,25 @@ final class UsageBudgetModel {
             range: selectedRange,
             nowMs: nowMs
         )
+        availableProviderSuggestions = Self.computeProviderSuggestions(
+            knownProviders: snapshot.knownProviders,
+            configuredProviders: config?.providers.keys.map { $0 } ?? [],
+            oauthProviders: oauthSubscriptionProviders
+        )
     }
 
-    var availableProviderSuggestions: [String] {
-        var ids = Set(snapshot.knownProviders)
+    private nonisolated static func computeProviderSuggestions(
+        knownProviders: [String],
+        configuredProviders: [String],
+        oauthProviders: Set<String>
+    ) -> [String] {
+        var ids = Set(knownProviders)
         for p in ProviderRegistry.providers() where !p.id.isEmpty {
             ids.insert(p.id)
         }
-        if let configured = config?.providers.keys {
-            ids.formUnion(configured)
-        }
+        ids.formUnion(configuredProviders)
         ids.formUnion(UsageBudgetSubscriptionDetector.staticProviders)
-        ids.formUnion(oauthSubscriptionProviders)
+        ids.formUnion(oauthProviders)
         return ids.sorted()
     }
 
@@ -265,7 +324,7 @@ final class UsageBudgetModel {
                 installation: installation
             )
             statusMessage = message
-            reload()
+            await reloadAsync()
             return true
         } catch {
             lastError = error.localizedDescription
@@ -310,8 +369,8 @@ struct UsageBudgetSettingsView: View {
             rulesSection
             policyAndStorageSection
         }
-        .onAppear {
-            model.reload()
+        .task {
+            await model.reloadAsync()
         }
         .sheet(item: $editingRuleTarget) { target in
             BudgetRuleSheet(
@@ -397,7 +456,7 @@ struct UsageBudgetSettingsView: View {
             )
 
             Button {
-                model.reload()
+                Task { await model.reloadAsync() }
             } label: {
                 HugeIcon(name: "refresh")
                     .font(.system(size: 13, weight: .medium))

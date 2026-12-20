@@ -25,6 +25,7 @@ struct CodemodeNestedCall: Identifiable, Equatable, Hashable {
     var args: JSONValue?
     var rawArgs: String?
     var durationMs: Double?
+    var cost: Double? = nil
     var error: String?
     var output: String?
     var diff: String?
@@ -42,9 +43,133 @@ struct CodemodeNestedCall: Identifiable, Equatable, Hashable {
         return (path as NSString).lastPathComponent
     }
 
+    /// Compact parent directory hint for `filePath` (e.g. `"src/App.tsx"` -> `"src/"`,
+    /// `"Pie/PiCode/Features/Conversation/File.swift"` -> `"…/Features/Conversation/"`).
+    var directoryHint: String? {
+        guard let rawPath = filePath, !rawPath.isEmpty else { return nil }
+        var normalized = rawPath
+        while normalized.hasPrefix("./") { normalized.removeFirst(2) }
+        let dir = (normalized as NSString).deletingLastPathComponent
+        guard !dir.isEmpty, dir != ".", dir != "/" else { return nil }
+        let parts = dir.split(separator: "/").map(String.init)
+        guard !parts.isEmpty else { return nil }
+        if parts.count <= 2 {
+            return parts.joined(separator: "/") + "/"
+        }
+        return "…/" + parts.suffix(2).joined(separator: "/") + "/"
+    }
+
+    /// 1-based starting line requested by a `read` or line-addressed call.
+    var startLine: Int? {
+        for key in ["offset", "start_line", "line"] {
+            if let value = args?.int(key), value > 0 {
+                return value
+            }
+        }
+        return nil
+    }
+
+    /// Compact line range badge (e.g. `"L1–120"`, `"L178–289"`, `"L45+"`) for
+    /// paginated file reads so multiple reads of the same file stay distinct.
+    var lineRangeBadge: String? {
+        let lower = name.lowercased()
+        guard lower == "read" || lower == "view" else { return nil }
+        let offset = args?.int("offset").flatMap { $0 > 0 ? $0 : nil }
+        let limit = args?.int("limit").flatMap { $0 > 0 ? $0 : nil }
+        if let offset, let limit {
+            let end = offset + limit - 1
+            return end <= offset ? "L\(offset)" : "L\(offset)–\(end)"
+        }
+        if let start = args?.int("start_line"), start > 0,
+           let end = args?.int("end_line"), end >= start {
+            return end == start ? "L\(start)" : "L\(start)–\(end)"
+        }
+        if let offset {
+            return "L\(offset)+"
+        }
+        if let limit {
+            return "L1–\(limit)"
+        }
+        return nil
+    }
+
+    /// Number of edit hunks when an `edit`/`hashline_edit` call batched multiple edits.
+    var editBlockCount: Int? {
+        let lower = name.lowercased()
+        guard ["edit", "hashline_edit", "multiedit", "patch", "apply_patch"].contains(lower) else {
+            return nil
+        }
+        guard let count = args?.array("edits")?.count, count > 1 else { return nil }
+        return count
+    }
+
+    var isCommandTool: Bool {
+        ["bash", "powershell", "shell", "terminal"].contains(name.lowercased())
+    }
+
+    var isFileReadTool: Bool {
+        ["read", "view"].contains(name.lowercased())
+    }
+
     var commandText: String? {
         guard let command = args?.string("command"), !command.isEmpty else { return nil }
         return command
+    }
+
+    /// Primary display target without trailing directory/scope annotations, paired
+    /// with `secondaryPathHint` and `lineRangeBadge` for rich multi-column rows.
+    var primaryTarget: String {
+        let lower = name.lowercased()
+        if let command = commandText {
+            return command.oneLinePreview(limit: 120)
+        }
+        if lower == "grep" || lower == "search" || lower == "ripgrep" {
+            let pattern = args?.string("pattern") ?? args?.string("query") ?? ""
+            if !pattern.isEmpty { return "\"\(pattern.oneLinePreview(limit: 64))\"" }
+        }
+        if lower == "find" || lower == "glob" {
+            let pattern = args?.string("pattern") ?? args?.string("glob") ?? ""
+            if !pattern.isEmpty { return pattern.oneLinePreview(limit: 64) }
+        }
+        if lower == "ls" {
+            if let path = filePath, !path.isEmpty { return path.oneLinePreview(limit: 80) }
+            return "."
+        }
+        if let file = fileDisplayName {
+            return file
+        }
+        return targetSummary
+    }
+
+    /// Secondary path/scope hint displayed beside `primaryTarget` (parent directory
+    /// for file reads/edits, or search scope directory for grep/find).
+    var secondaryPathHint: String? {
+        let lower = name.lowercased()
+        if lower == "grep" || lower == "search" || lower == "ripgrep" || lower == "find" || lower == "glob" {
+            guard let raw = filePath, !raw.isEmpty, raw != "." else { return nil }
+            var cleaned = raw
+            while cleaned.hasPrefix("./") { cleaned.removeFirst(2) }
+            guard !cleaned.isEmpty, cleaned != "." else { return nil }
+            let parts = cleaned.split(separator: "/").map(String.init)
+            if parts.count > 2 {
+                return "…/" + parts.suffix(2).joined(separator: "/")
+            }
+            return cleaned
+        }
+        if lower == "ls" { return nil }
+        return directoryHint
+    }
+
+    /// Compact non-localized metadata badge (line range for `read`, glob filter for `grep`).
+    var technicalMetaBadge: String? {
+        if let range = lineRangeBadge { return range }
+        let lower = name.lowercased()
+        if lower == "grep" || lower == "search" || lower == "ripgrep" {
+            if let glob = args?.string("glob") ?? args?.string("include"), !glob.isEmpty {
+                return glob.oneLinePreview(limit: 28)
+            }
+        }
+        return nil
     }
 
     /// Compact one-line summary of the nested call's target (filename, command,
@@ -173,6 +298,7 @@ enum CodemodeNestedParser {
             let id = obj["id"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? "nested-\(index)-\(name)"
             let (args, rawArgs) = parseArgs(obj["args"])
             let durationMs = obj["durationMs"]?.doubleValue.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+            let cost = obj["cost"]?.doubleValue.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
             let error = obj["error"]?.stringValue.flatMap { $0.isEmpty ? nil : stripBashTrailer(name: name, error: $0) }
             let output = obj["output"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
             let diff = obj["diff"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
@@ -183,6 +309,7 @@ enum CodemodeNestedParser {
                 args: args,
                 rawArgs: rawArgs,
                 durationMs: durationMs,
+                cost: cost,
                 error: error,
                 output: output,
                 diff: diff
@@ -275,7 +402,7 @@ enum CodemodeNestedParser {
 
         let candidateKeys = [
             "command", "file_path", "filePath", "path", "pattern",
-            "url", "query", "agent", "target", "task", "glob", "message",
+            "url", "query", "agent", "target", "task", "glob", "include", "message",
             "content", "oldText", "newText", "old_string", "new_string"
         ]
         var recovered: [String: JSONValue] = [:]
@@ -284,7 +411,55 @@ enum CodemodeNestedParser {
                 recovered[key] = .string(value)
             }
         }
+        let numericKeys = [
+            "offset", "limit", "line", "start_line", "end_line", "max_results", "depth"
+        ]
+        for key in numericKeys {
+            if let value = extractClippedNumberField(key: key, from: raw) {
+                recovered[key] = .number(value)
+            }
+        }
         return recovered.isEmpty ? nil : .object(recovered)
+    }
+
+    private static func extractClippedNumberField(key: String, from raw: String) -> Double? {
+        let needle = "\"\(key)\""
+        guard let keyRange = raw.range(of: needle) else { return nil }
+        var cursor = keyRange.upperBound
+        while cursor < raw.endIndex, raw[cursor].isWhitespace {
+            cursor = raw.index(after: cursor)
+        }
+        guard cursor < raw.endIndex, raw[cursor] == ":" else { return nil }
+        cursor = raw.index(after: cursor)
+        while cursor < raw.endIndex, raw[cursor].isWhitespace {
+            cursor = raw.index(after: cursor)
+        }
+        guard cursor < raw.endIndex else { return nil }
+
+        var end = cursor
+        if raw[end] == "-" {
+            end = raw.index(after: end)
+        }
+        let digitsStart = end
+        while end < raw.endIndex, raw[end].isNumber {
+            end = raw.index(after: end)
+        }
+        if end < raw.endIndex, raw[end] == "." {
+            // Avoid consuming a trailing truncation ellipsis `...`.
+            let next = raw.index(after: end)
+            if next < raw.endIndex, raw[next].isNumber {
+                end = next
+                while end < raw.endIndex, raw[end].isNumber {
+                    end = raw.index(after: end)
+                }
+            }
+        }
+        guard end > digitsStart else { return nil }
+        // If immediately followed by "..." or "…" the numeric literal itself may be truncated.
+        if raw[end...].hasPrefix("...") || raw[end...].hasPrefix("…") {
+            return nil
+        }
+        return Double(raw[cursor..<end])
     }
 
     private static func extractClippedStringField(key: String, from raw: String) -> String? {
@@ -592,5 +767,140 @@ enum CodemodeScriptSummary {
             cursor = code.index(after: cursor)
         }
         return nil
+    }
+}
+
+/// Structured result extracted from raw `codemode` tool output, separating the
+/// host envelope (`Script completed / Wall time / Output:`), console logs,
+/// script errors, and truncation spill paths.
+struct CodemodeParsedOutput: Equatable, Sendable {
+    var body: String?
+    var consoleOutput: String?
+    var scriptError: String?
+    var wallTimeSeconds: Double?
+    var isTruncated: Bool
+    var fullOutputPath: String?
+
+    var hasVisibleContent: Bool {
+        body != nil || consoleOutput != nil || scriptError != nil
+    }
+
+    var totalLineCount: Int {
+        var total = 0
+        if let body { total += TranscriptItem.lineCount(body) }
+        if let consoleOutput { total += TranscriptItem.lineCount(consoleOutput) }
+        if let scriptError { total += TranscriptItem.lineCount(scriptError) }
+        return total
+    }
+
+    var previewLine: String? {
+        let primary = scriptError ?? body ?? consoleOutput
+        guard let primary else { return nil }
+        for rawLine in primary.split(separator: "\n", omittingEmptySubsequences: true) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed.oneLinePreview(limit: 96)
+            }
+        }
+        return nil
+    }
+}
+
+enum CodemodeOutputParser {
+    private static let wallTimeRegex = try? NSRegularExpression(
+        pattern: #"^Wall time\s+([0-9]+(?:\.[0-9]+)?)\s+seconds?$"#
+    )
+    private static let fullOutputRegex = try? NSRegularExpression(
+        pattern: #"\n*\[Full output:\s*([^\]]+?)(?:\s*\([^)]*\))?\]\s*$"#
+    )
+
+    static func parse(rawOutput: String?, details: JSONValue? = nil) -> CodemodeParsedOutput? {
+        let detailPath = details?.string("fullOutputPath") ?? details?.string("outputPath")
+        guard let rawOutput else {
+            guard let detailPath, !detailPath.isEmpty else { return nil }
+            return CodemodeParsedOutput(
+                body: nil,
+                consoleOutput: nil,
+                scriptError: nil,
+                wallTimeSeconds: nil,
+                isTruncated: false,
+                fullOutputPath: detailPath
+            )
+        }
+
+        var text = rawOutput.replacingOccurrences(of: "\r\n", with: "\n")
+        var wallTimeSeconds: Double?
+        var isTruncated = false
+        var fullOutputPath = detailPath
+
+        // 1. Strip standard pi-rs host envelope:
+        //    "Script completed\nWall time 0.3 seconds\nOutput:\n..."
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if lines.count >= 3,
+           (lines[0] == "Script completed" || lines[0] == "Script failed"),
+           lines[2] == "Output:" {
+            if let regex = wallTimeRegex,
+               let match = regex.firstMatch(in: lines[1], range: NSRange(lines[1].startIndex..., in: lines[1])),
+               let range = Range(match.range(at: 1), in: lines[1]) {
+                wallTimeSeconds = Double(lines[1][range])
+            }
+            text = lines.dropFirst(3).joined(separator: "\n")
+        }
+
+        // 2. Detect truncation header & spill path trailer.
+        if text.hasPrefix("Warning: truncated output (") {
+            isTruncated = true
+        }
+        if let regex = fullOutputRegex,
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let fullRange = Range(match.range, in: text) {
+            if let pathRange = Range(match.range(at: 1), in: text) {
+                let extracted = String(text[pathRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !extracted.isEmpty { fullOutputPath = extracted }
+            }
+            text.removeSubrange(fullRange)
+        }
+
+        // 3. Extract `<console_output>...</console_output>` blocks.
+        var consoleParts: [String] = []
+        while let openRange = text.range(of: "<console_output>"),
+              let closeRange = text.range(of: "</console_output>", range: openRange.upperBound..<text.endIndex) {
+            let inner = String(text[openRange.upperBound..<closeRange.lowerBound])
+                .trimmingCharacters(in: .newlines)
+            if !inner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                consoleParts.append(inner)
+            }
+            text.removeSubrange(openRange.lowerBound..<closeRange.upperBound)
+        }
+        let consoleOutput = consoleParts.isEmpty ? nil : consoleParts.joined(separator: "\n")
+
+        // 4. Extract `Script error:\n...` block.
+        var scriptError: String?
+        if let errRange = text.range(of: "\nScript error:\n") {
+            let errText = String(text[errRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !errText.isEmpty { scriptError = errText }
+            text = String(text[..<errRange.lowerBound])
+        } else if text.hasPrefix("Script error:\n") {
+            let errText = String(text.dropFirst("Script error:\n".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !errText.isEmpty { scriptError = errText }
+            text = ""
+        }
+
+        let trimmedBody = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = trimmedBody.isEmpty ? nil : text.trimmingCharacters(in: .newlines)
+
+        guard body != nil || consoleOutput != nil || scriptError != nil || wallTimeSeconds != nil || isTruncated || (fullOutputPath?.isEmpty == false) else {
+            return nil
+        }
+
+        return CodemodeParsedOutput(
+            body: body,
+            consoleOutput: consoleOutput,
+            scriptError: scriptError,
+            wallTimeSeconds: wallTimeSeconds,
+            isTruncated: isTruncated,
+            fullOutputPath: fullOutputPath
+        )
     }
 }

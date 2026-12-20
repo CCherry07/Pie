@@ -25,14 +25,11 @@ struct InspectorToolArtifactView: View {
         case .code(let text, let language):
             CodeViewer(text: text, language: language, highlightLine: nil, wrapsText: wrapsText)
         case .diff(let diff):
-            ScrollView {
-                InlineUnifiedDiffRows(
-                    lines: InspectorArtifactRendering.parseDiff(diff),
-                    wrapsText: wrapsText,
-                    language: item.toolFilePath.map(SyntaxLanguage.init(path:)) ?? .plain
-                )
-            }
-            .background(AppTheme.background)
+            AsyncInlineDiffArtifactView(
+                diff: diff,
+                wrapsText: wrapsText,
+                language: item.toolFilePath.map(SyntaxLanguage.init(path:)) ?? .plain
+            )
         case .codemode(let code, let run, let output):
             InspectorCodemodeView(
                 code: code,
@@ -59,6 +56,55 @@ struct InspectorToolArtifactView: View {
                 .foregroundStyle(isFailure ? Color.red : Color.secondary)
                 .padding(12)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+}
+
+/// Parses raw tool diffs and computes Myers intra-line highlights off `@MainActor`
+/// so opening a large tool diff artifact never blocks the UI thread.
+private struct AsyncInlineDiffArtifactView: View {
+    var diff: String
+    var wrapsText: Bool
+    var language: SyntaxLanguage
+
+    @State private var displayItems: [DiffDisplayItem] = []
+    @State private var wordHighlights: [Int: [DiffUTF16Range]] = [:]
+    @State private var isLoading = true
+
+    private var taskKey: String {
+        "\(diff.utf8.count)::\(diff.hashValue)::\(language.family.rawValue)"
+    }
+
+    var body: some View {
+        Group {
+            if isLoading {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    InlineUnifiedDiffRows(
+                        displayItems: displayItems,
+                        language: language,
+                        wordHighlights: wordHighlights,
+                        wrapsText: wrapsText
+                    )
+                }
+            }
+        }
+        .background(AppTheme.background)
+        .task(id: taskKey) {
+            isLoading = true
+            let raw = diff
+            let result = await Task.detached(priority: .userInitiated) { () -> ([DiffDisplayItem], [Int: [DiffUTF16Range]]) in
+                let lines = InspectorArtifactRendering.parseDiff(raw)
+                let highlights = DiffWordHighlighter.highlights(for: lines)
+                return (lines.map(DiffDisplayItem.line), highlights)
+            }.value
+            guard !Task.isCancelled else { return }
+            displayItems = result.0
+            wordHighlights = result.1
+            isLoading = false
         }
     }
 }

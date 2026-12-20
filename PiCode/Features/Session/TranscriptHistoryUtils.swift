@@ -10,6 +10,14 @@ enum TranscriptHistory {
 
     static func messages(activeBranch branch: [PiSessionEntry], context: [PiMessage]) -> [PiMessage] {
         guard !branch.isEmpty else { return context }
+        // A disconnected branch tail (whose oldest walked entry still references
+        // a missing parent) cannot anchor the start of the conversation: placing
+        // it ahead of `context` would reorder the newest turns before older history
+        // and clip them off the top of the visible transcript window. Fall back to
+        // `context` until the full entry chain is repaired.
+        if branch.first?.parentId != nil, !context.isEmpty {
+            return context
+        }
         var history = branch.compactMap { entry -> PiMessage? in
             if let message = entry.message { return message }
             switch entry.type {

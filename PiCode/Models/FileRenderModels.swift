@@ -283,7 +283,7 @@ enum FileJSONParser {
             return FileJSONNode(id: path, key: key, index: index, value: .null)
         }
         if let dict = raw as? [String: Any] {
-            let sortedKeys = dict.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            let sortedKeys = dict.keys.sorted()
             var children: [FileJSONNode] = []
             children.reserveCapacity(min(sortedKeys.count, max(0, maxNodes - count)))
             for childKey in sortedKeys {
@@ -461,20 +461,23 @@ enum FileCSVParser {
         }
 
         var parsedRecords: [[String]] = []
+        parsedRecords.reserveCapacity(min(maxRows + 1, 256))
         var totalRecords = 0
         var truncated = false
 
         var currentRow: [String] = []
-        var currentField = ""
+        var fieldBytes: [UInt8] = []
+        fieldBytes.reserveCapacity(64)
         var inQuotes = false
 
-        let chars = Array(source)
+        let delimByte: UInt8 = delimiter == "\t" ? 0x09 : (delimiter.utf8.first ?? 0x2C)
+        let bytes = Array(source.utf8)
+        let count = bytes.count
         var i = 0
-        let count = chars.count
 
         func finishRow() {
-            currentRow.append(currentField)
-            currentField = ""
+            currentRow.append(String(decoding: fieldBytes, as: UTF8.self))
+            fieldBytes.removeAll(keepingCapacity: true)
             totalRecords += 1
             // Record 0 is header; data rows start from record 1.
             if parsedRecords.count <= maxRows {
@@ -486,35 +489,77 @@ enum FileCSVParser {
         }
 
         while i < count {
-            let ch = chars[i]
+            let b = bytes[i]
             if inQuotes {
-                if ch == "\"" {
-                    if i + 1 < count && chars[i + 1] == "\"" {
-                        currentField.append("\"")
+                if b == 0x22 { // '"'
+                    if i + 1 < count && bytes[i + 1] == 0x22 {
+                        fieldBytes.append(0x22)
                         i += 2
                         continue
                     } else {
                         inQuotes = false
                     }
                 } else {
-                    currentField.append(ch)
+                    fieldBytes.append(b)
                 }
             } else {
-                if ch == "\"" && currentField.isEmpty {
+                if b == 0x22 && fieldBytes.isEmpty {
                     inQuotes = true
-                } else if ch == delimiter {
-                    currentRow.append(currentField)
-                    currentField = ""
-                } else if ch == "\r\n" || ch == "\n" || ch == "\r" {
+                } else if b == delimByte {
+                    currentRow.append(String(decoding: fieldBytes, as: UTF8.self))
+                    fieldBytes.removeAll(keepingCapacity: true)
+                } else if b == 0x0D || b == 0x0A { // '\r' or '\n'
+                    if b == 0x0D && i + 1 < count && bytes[i + 1] == 0x0A {
+                        i += 1
+                    }
                     finishRow()
+                    if parsedRecords.count > maxRows {
+                        // Fast-count remaining logical rows without allocating field Strings.
+                        i += 1
+                        var tailHasContent = false
+                        var tailInQuotes = false
+                        while i < count {
+                            let tb = bytes[i]
+                            if tailInQuotes {
+                                if tb == 0x22 {
+                                    if i + 1 < count && bytes[i + 1] == 0x22 {
+                                        i += 2
+                                        continue
+                                    }
+                                    tailInQuotes = false
+                                }
+                                tailHasContent = true
+                            } else if tb == 0x22 {
+                                tailInQuotes = true
+                                tailHasContent = true
+                            } else if tb == 0x0D || tb == 0x0A {
+                                if tb == 0x0D && i + 1 < count && bytes[i + 1] == 0x0A {
+                                    i += 1
+                                }
+                                if tailHasContent {
+                                    totalRecords += 1
+                                    truncated = true
+                                    tailHasContent = false
+                                }
+                            } else {
+                                tailHasContent = true
+                            }
+                            i += 1
+                        }
+                        if tailHasContent {
+                            totalRecords += 1
+                            truncated = true
+                        }
+                        break
+                    }
                 } else {
-                    currentField.append(ch)
+                    fieldBytes.append(b)
                 }
             }
             i += 1
         }
 
-        if !currentField.isEmpty || !currentRow.isEmpty {
+        if !fieldBytes.isEmpty || !currentRow.isEmpty {
             finishRow()
         }
 
@@ -569,15 +614,23 @@ enum FileHTMLPreviewDocument {
     static let staticCSP =
         "default-src 'none'; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data:;"
 
+    private static let scriptTagRegex = try? NSRegularExpression(
+        pattern: "<script\\b[^>]*>[\\s\\S]*?</script\\s*>|<script\\b[^>]*/>",
+        options: [.caseInsensitive]
+    )
+    private static let headTagRegex = try? NSRegularExpression(
+        pattern: "<head[^>]*>",
+        options: [.caseInsensitive]
+    )
+    private static let htmlTagRegex = try? NSRegularExpression(
+        pattern: "<html[^>]*>",
+        options: [.caseInsensitive]
+    )
+
     /// Strips `<script>...</script>` elements defensively (in addition to WebKit
     /// disabling JavaScript execution at the engine level).
     static func stripScriptTags(from markup: String) -> String {
-        guard let regex = try? NSRegularExpression(
-            pattern: "<script\\b[^>]*>[\\s\\S]*?</script\\s*>|<script\\b[^>]*/>",
-            options: [.caseInsensitive]
-        ) else {
-            return markup
-        }
+        guard let regex = scriptTagRegex else { return markup }
         let range = NSRange(markup.startIndex..., in: markup)
         return regex.stringByReplacingMatches(in: markup, options: [], range: range, withTemplate: "")
     }
@@ -645,13 +698,16 @@ enum FileHTMLPreviewDocument {
     static func staticHTMLDocument(rawHTML: String) -> String {
         let safeHTML = stripScriptTags(from: rawHTML)
         let cspTag = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(staticCSP)\">"
+        let fullNSRange = NSRange(safeHTML.startIndex..., in: safeHTML)
 
-        if let headRange = safeHTML.range(of: "<head[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+        if let headMatch = headTagRegex?.firstMatch(in: safeHTML, options: [], range: fullNSRange),
+           let headRange = Range(headMatch.range, in: safeHTML) {
             var result = safeHTML
             result.insert(contentsOf: "\n\(cspTag)\n", at: headRange.upperBound)
             return result
         }
-        if let htmlRange = safeHTML.range(of: "<html[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+        if let htmlMatch = htmlTagRegex?.firstMatch(in: safeHTML, options: [], range: fullNSRange),
+           let htmlRange = Range(htmlMatch.range, in: safeHTML) {
             var result = safeHTML
             result.insert(contentsOf: "\n<head>\(cspTag)</head>\n", at: htmlRange.upperBound)
             return result
@@ -800,7 +856,6 @@ enum FileHTMLPreviewDocument {
           font-size: var(--font-size);
           line-height: 1.62;
           -webkit-font-smoothing: antialiased;
-          text-rendering: optimizeLegibility;
         }
         .ico {
           display: inline-flex;

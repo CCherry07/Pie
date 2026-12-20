@@ -20,6 +20,8 @@ final class SubagentCoordinator {
     @ObservationIgnored private var fileWatchers: [String: DispatchSourceFileSystemObject] = [:]
     /// Coalesced reload tasks per open subagent tab.
     @ObservationIgnored private var reloadTasks: [String: Task<Void, Never>] = [:]
+    /// Last access timestamps per subagent cache key for idle LRU pruning.
+    @ObservationIgnored private var lastAccessByKey: [String: Date] = [:]
 
     private func cacheKey(mainKey: String, agentID: String) -> String {
         "\(mainKey)::\(agentID)"
@@ -92,6 +94,7 @@ final class SubagentCoordinator {
             controllersByKey[key] = readOnly
         }
 
+        lastAccessByKey[key] = Date()
         app.inspector.openTab(.subagent(id: agentID), line: nil)
         scheduleReload(agentID: agentID, mainKey: mainKey, mainController: mainController)
     }
@@ -114,9 +117,9 @@ final class SubagentCoordinator {
         guard !trimmed.isEmpty else { return }
 
         let displayTitle = summary?.displayTitle ?? L10n.string("Subagent")
-        let formatted = "Subagent (`\(displayTitle)`) findings:\n\n\(trimmed)"
-        app.insertBlockIntoMainComposer(
-            formatted,
+        guard let context = PromptContext.subagentReport(trimmed, title: displayTitle) else { return }
+        app.insertContextIntoMainComposer(
+            context,
             in: mainController,
             toastMessage: L10n.string("Inserted subagent report into main composer")
         )
@@ -136,10 +139,12 @@ final class SubagentCoordinator {
     private func scheduleReload(
         agentID: String,
         mainKey: String,
-        mainController: PiSessionController
+        mainController: PiSessionController,
+        debounceMs: UInt64 = 0
     ) {
         let key = cacheKey(mainKey: mainKey, agentID: agentID)
         guard let readOnly = controllersByKey[key] else { return }
+        lastAccessByKey[key] = Date()
         let summary = mainController.subagentsByID[agentID] ?? SubagentSessionSummary(
             id: agentID,
             profileName: "",
@@ -160,6 +165,10 @@ final class SubagentCoordinator {
 
         reloadTasks[key]?.cancel()
         reloadTasks[key] = Task { [weak self, weak readOnly] in
+            if debounceMs > 0 {
+                try? await Task.sleep(nanoseconds: debounceMs * 1_000_000)
+                guard !Task.isCancelled else { return }
+            }
             guard let self, let readOnly else { return }
             await readOnly.loadReadOnlySubagentSession(summary: summary, fallbackEvents: fallbackEvents)
             guard !Task.isCancelled else { return }
@@ -199,7 +208,8 @@ final class SubagentCoordinator {
         )
         source.setEventHandler { [weak self, weak mainController] in
             guard let self, let mainController else { return }
-            self.scheduleReload(agentID: agentID, mainKey: mainKey, mainController: mainController)
+            // Debounce rapid `.jsonl` write bursts from streaming subagents (200 ms).
+            self.scheduleReload(agentID: agentID, mainKey: mainKey, mainController: mainController, debounceMs: 200)
         }
         source.setCancelHandler {
             Darwin.close(fd)
@@ -208,11 +218,32 @@ final class SubagentCoordinator {
         source.resume()
     }
 
+    /// Prunes idle read-only subagent controllers and file descriptors from background
+    /// sessions when total cached subagent tabs exceed `limit`. Never evicts subagents
+    /// belonging to `keepingMainKey`.
+    func pruneIdleControllers(keepingMainKey activeMainKey: String?, limit: Int = 4) {
+        guard controllersByKey.count > limit else { return }
+        let activePrefix = activeMainKey.map { "\($0)::" }
+        let ordered = controllersByKey.keys.sorted {
+            (lastAccessByKey[$0] ?? .distantPast) < (lastAccessByKey[$1] ?? .distantPast)
+        }
+        for key in ordered {
+            if controllersByKey.count <= limit { break }
+            if let activePrefix, key.hasPrefix(activePrefix) { continue }
+            if controllersByKey[key]?.isStreaming == true { continue }
+            reloadTasks.removeValue(forKey: key)?.cancel()
+            fileWatchers.removeValue(forKey: key)?.cancel()
+            controllersByKey.removeValue(forKey: key)?.stop()
+            lastAccessByKey.removeValue(forKey: key)
+        }
+    }
+
     func teardownTab(agentID: String, in mainKey: String) {
         let key = cacheKey(mainKey: mainKey, agentID: agentID)
         reloadTasks.removeValue(forKey: key)?.cancel()
         fileWatchers.removeValue(forKey: key)?.cancel()
         controllersByKey.removeValue(forKey: key)?.stop()
+        lastAccessByKey.removeValue(forKey: key)
     }
 
     func teardownAll(for mainKey: String) {
@@ -225,6 +256,7 @@ final class SubagentCoordinator {
         }
         for key in Array(controllersByKey.keys) where key.hasPrefix(prefix) {
             controllersByKey.removeValue(forKey: key)?.stop()
+            lastAccessByKey.removeValue(forKey: key)
         }
     }
 
@@ -235,5 +267,6 @@ final class SubagentCoordinator {
         reloadTasks.removeAll()
         for sub in controllersByKey.values { sub.stop() }
         controllersByKey.removeAll()
+        lastAccessByKey.removeAll()
     }
 }

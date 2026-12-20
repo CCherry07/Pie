@@ -50,6 +50,7 @@ final class ComposerTokenHighlightPlugin: STPlugin {
         private weak var textView: STTextView?
         private var appearanceObservation: NSKeyValueObservation?
         private var lastAppliedText: String?
+        private var lastAppliedMatches: [ComposerTokenMatch] = []
         private var lastAppliedAppearance: NSAppearance.Name?
         private var isApplying = false
 
@@ -68,18 +69,19 @@ final class ComposerTokenHighlightPlugin: STPlugin {
             appearanceObservation?.invalidate()
             appearanceObservation = nil
 
-            if let textView {
+            if let textView, !lastAppliedMatches.isEmpty {
                 let tlm = textView.textLayoutManager
                 let docRange = tlm.documentRange
                 if !docRange.isEmpty {
                     tlm.removeRenderingAttribute(.foregroundColor, for: docRange)
                     tlm.removeRenderingAttribute(.backgroundColor, for: docRange)
-                    textView.needsLayout = true
+                    textView.setNeedsDisplay(textView.visibleRect)
                 }
             }
 
             textView = nil
             lastAppliedText = nil
+            lastAppliedMatches = []
             lastAppliedAppearance = nil
         }
 
@@ -94,10 +96,27 @@ final class ComposerTokenHighlightPlugin: STPlugin {
                 return
             }
 
+            let matches = ComposerTriggerScanner.highlightTokens(in: text)
+
+            // Fast no-op path: normal prose typing without leading `/` or `@` tokens
+            // avoids touching TextKit 2 rendering attributes or invalidating layout/display.
+            if matches.isEmpty && lastAppliedMatches.isEmpty {
+                lastAppliedText = text
+                lastAppliedAppearance = appearanceName
+                return
+            }
+
+            if !force && matches == lastAppliedMatches && appearanceName == lastAppliedAppearance {
+                lastAppliedText = text
+                return
+            }
+
             isApplying = true
             defer { isApplying = false }
 
+            let hadPreviousHighlights = !lastAppliedMatches.isEmpty
             lastAppliedText = text
+            lastAppliedMatches = matches
             lastAppliedAppearance = appearanceName
 
             let tlm = textView.textLayoutManager
@@ -105,10 +124,11 @@ final class ComposerTokenHighlightPlugin: STPlugin {
             let docRange = tlm.documentRange
             guard !docRange.isEmpty else { return }
 
-            tlm.removeRenderingAttribute(.foregroundColor, for: docRange)
-            tlm.removeRenderingAttribute(.backgroundColor, for: docRange)
+            if hadPreviousHighlights {
+                tlm.removeRenderingAttribute(.foregroundColor, for: docRange)
+                tlm.removeRenderingAttribute(.backgroundColor, for: docRange)
+            }
 
-            let matches = ComposerTriggerScanner.highlightTokens(in: text)
             if !matches.isEmpty {
                 let palette = TokenPalette.resolve(for: appearance, isDark: appearanceName == .darkAqua)
                 let docLength = (text as NSString).length
@@ -134,7 +154,9 @@ final class ComposerTokenHighlightPlugin: STPlugin {
                 }
             }
 
-            textView.needsLayout = true
+            // Rendering attributes are display-only and never alter line metrics;
+            // request redraw of the visible rect instead of full text relayout.
+            textView.setNeedsDisplay(textView.visibleRect)
         }
     }
 }

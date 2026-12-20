@@ -128,6 +128,8 @@ struct ComposerTextView: NSViewRepresentable {
         var lastAppliedReplacementID: UUID?
         var pendingBaseText: String?
         var pendingTextSync: String?
+        var lastSyncedText: String?
+        var lastEmittedCaretContext: ComposerCaretContext?
         var isProgrammaticChange = false
 
         init(parent: ComposerTextView) {
@@ -142,6 +144,7 @@ struct ComposerTextView: NSViewRepresentable {
                 pendingBaseText = nil
                 pendingTextSync = nil
                 let updatedText = textView.text ?? ""
+                lastSyncedText = updatedText
                 if parent.text != updatedText {
                     parent.text = updatedText
                 }
@@ -212,6 +215,7 @@ struct ComposerTextView: NSViewRepresentable {
             textView.breakUndoCoalescing()
 
             let updatedText = textView.text ?? ""
+            lastSyncedText = updatedText
             let updatedLength = (updatedText as NSString).length
             let newCaret = min(clampedRange.location + (replacement.insertion as NSString).length, updatedLength)
             textView.textSelection = NSRange(location: newCaret, length: 0)
@@ -255,12 +259,17 @@ struct ComposerTextView: NSViewRepresentable {
             let rawOffset = selected.location == NSNotFound ? 0 : selected.location
             let clampedOffset = max(0, min(rawOffset, utf16Length))
             let rect = Self.caretScreenRect(for: textView, utf16Offset: clampedOffset, utf16Length: utf16Length)
-            callback(ComposerCaretContext(
+            let context = ComposerCaretContext(
                 text: currentText,
                 utf16Offset: clampedOffset,
                 caretScreenRect: rect,
                 window: textView.window
-            ))
+            )
+            // Deduplicate identical consecutive emissions (e.g. textViewDidChangeText +
+            // textViewDidChangeSelection firing back-to-back for the same keystroke).
+            guard lastEmittedCaretContext != context else { return }
+            lastEmittedCaretContext = context
+            callback(context)
         }
 
         private static func caretScreenRect(
@@ -313,26 +322,28 @@ struct ComposerTextView: NSViewRepresentable {
         let docRange = tlm.documentRange
         let utf16Count = ((textView.text ?? "") as NSString).length
 
+        let minHeight = Self.height(forLines: Self.minimumLines)
+        let maxHeight = Self.height(forLines: Self.maximumLines)
+        let maxUsedHeight = maxHeight - Self.textInset.height * 2
+
         var usedHeight: CGFloat = 0
         if utf16Count == 0 {
             usedHeight = Self.lineHeight
         } else if utf16Count <= 20_000 {
-            tlm.ensureLayout(for: docRange)
+            // Enumerate fragments incrementally and stop immediately once the composer's
+            // 6-line maximum height is reached so long pasted prompts don't lay out
+            // hundreds of offscreen lines on every keystroke.
             tlm.enumerateTextLayoutFragments(
                 from: docRange.location,
                 options: [.ensuresLayout, .ensuresExtraLineFragment]
             ) { fragment in
                 usedHeight = max(usedHeight, fragment.layoutFragmentFrame.maxY)
-                return true
+                return usedHeight < maxUsedHeight
             }
         } else {
-            let endRange = NSTextRange(location: docRange.endLocation)
-            tlm.ensureLayout(for: endRange)
-            usedHeight = tlm.usageBoundsForTextContainer.maxY
+            usedHeight = maxUsedHeight
         }
 
-        let minHeight = Self.height(forLines: Self.minimumLines)
-        let maxHeight = Self.height(forLines: Self.maximumLines)
         let height = min(max(usedHeight + Self.textInset.height * 2, minHeight), maxHeight)
         return CGSize(width: proposal.width ?? nsView.frame.width, height: height)
     }
@@ -390,6 +401,7 @@ struct ComposerTextView: NSViewRepresentable {
 
         context.coordinator.isProgrammaticChange = true
         textView.text = text
+        context.coordinator.lastSyncedText = text
         let initialLength = (text as NSString).length
         textView.textSelection = NSRange(location: initialLength, length: 0)
         textView.updatePlaceholderVisibility()
@@ -407,11 +419,18 @@ struct ComposerTextView: NSViewRepresentable {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? ComposerSTTextView else { return }
 
-        textView.placeholder = placeholder
-        textView.placeholderColor = Self.placeholderColor
-        textView.sendKey = sendKey
-        textView.isSuggestionsActive = suggestionsActive
-        textView.isEditable = isEnabled
+        if textView.placeholder != placeholder {
+            textView.placeholder = placeholder
+        }
+        if textView.sendKey != sendKey {
+            textView.sendKey = sendKey
+        }
+        if textView.isSuggestionsActive != suggestionsActive {
+            textView.isSuggestionsActive = suggestionsActive
+        }
+        if textView.isEditable != isEnabled {
+            textView.isEditable = isEnabled
+        }
 
         if let replacement = pendingReplacement.wrappedValue,
            replacement.id != context.coordinator.lastAppliedReplacementID {
@@ -432,7 +451,9 @@ struct ComposerTextView: NSViewRepresentable {
                 }
             }
 
-            if shouldSyncExternalText, (textView.text ?? "") != text {
+            if shouldSyncExternalText,
+               context.coordinator.lastSyncedText != text,
+               (textView.text ?? "") != text {
                 context.coordinator.isProgrammaticChange = true
                 if textView.hasMarkedText() {
                     textView.inputContext?.discardMarkedText()
@@ -441,6 +462,7 @@ struct ComposerTextView: NSViewRepresentable {
                 let selected = textView.selectedRange()
                 let previousLocation = selected.location == NSNotFound ? 0 : selected.location
                 textView.text = text
+                context.coordinator.lastSyncedText = text
                 let limit = (text as NSString).length
                 textView.textSelection = NSRange(location: min(previousLocation, limit), length: 0)
                 textView.updatePlaceholderVisibility()

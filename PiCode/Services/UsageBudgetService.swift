@@ -131,7 +131,9 @@ struct UsageBudgetLedgerReader: Sendable {
 
     /// Reads `budget.db` strictly read-only. Never creates or modifies the file.
     /// Returns an empty dataset if `budget.db` has not been created yet.
-    func readAll() throws -> UsageBudgetLedgerData {
+    /// When `sinceMs` is provided, pushes `WHERE timestamp_ms >= ?` to SQLite so
+    /// time-windowed queries avoid scanning historical rows outside the range.
+    func readAll(sinceMs: Int64? = nil) throws -> UsageBudgetLedgerData {
         guard FileManager.default.fileExists(atPath: url.path) else {
             return UsageBudgetLedgerData()
         }
@@ -150,26 +152,41 @@ struct UsageBudgetLedgerReader: Sendable {
         defer { sqlite3_close(handle) }
         sqlite3_busy_timeout(handle, 3_000)
 
-        let events = try readEvents(from: handle)
+        let events = try readEvents(from: handle, sinceMs: sinceMs)
         let calibrations = try readCalibrations(from: handle)
         let latches = try readAlertLatches(from: handle)
         return UsageBudgetLedgerData(events: events, calibrations: calibrations, alertLatches: latches)
     }
 
-    private func readEvents(from db: OpaquePointer) throws -> [UsageBudgetSpendEvent] {
+    private func readEvents(from db: OpaquePointer, sinceMs: Int64?) throws -> [UsageBudgetSpendEvent] {
         guard tableExists("spend_events", in: db) else { return [] }
-        let sql = """
-        SELECT timestamp_ms, provider_id, model_id, is_subscription, session_id, run_id,
-               origin, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-               cost_usd, cost_from_provider
-        FROM spend_events
-        ORDER BY timestamp_ms ASC;
-        """
+        let sql: String
+        if sinceMs != nil {
+            sql = """
+            SELECT timestamp_ms, provider_id, model_id, is_subscription, session_id, run_id,
+                   origin, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                   cost_usd, cost_from_provider
+            FROM spend_events
+            WHERE timestamp_ms >= ?
+            ORDER BY timestamp_ms ASC;
+            """
+        } else {
+            sql = """
+            SELECT timestamp_ms, provider_id, model_id, is_subscription, session_id, run_id,
+                   origin, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                   cost_usd, cost_from_provider
+            FROM spend_events
+            ORDER BY timestamp_ms ASC;
+            """
+        }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let statement = stmt else {
             throw sqliteError(from: db, fallback: "Failed to query spend_events.")
         }
         defer { sqlite3_finalize(statement) }
+        if let sinceMs {
+            sqlite3_bind_int64(statement, 1, sinceMs)
+        }
 
         var rows: [UsageBudgetSpendEvent] = []
         while true {

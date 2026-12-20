@@ -148,14 +148,13 @@ struct SubagentSessionView: View {
 
     @ViewBuilder
     private var transcriptBody: some View {
-        if let controller, !controller.items.isEmpty {
+        if let controller, controller.hasTranscriptItems {
             SessionView(
                 state: state,
                 controller: controller,
                 composerFocusTick: 0,
                 role: .subagentReadOnly
             )
-            .id(ObjectIdentifier(controller))
         } else if lifecycle.isLive {
             VStack(spacing: 8) {
                 ProgressView()

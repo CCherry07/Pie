@@ -13,25 +13,25 @@ struct MenuBarStatusLabel: View {
     @Bindable var state: AppState
 
     var body: some View {
-        let summary = state.menuBarSummary
-        let symbol = (summary.hasAttention || summary.hasRunning) ? "terminal.fill" : "terminal"
+        let indicator = state.menuBarStatusIndicator
+        let symbol = (indicator.hasAttention || indicator.hasRunning) ? "terminal.fill" : "terminal"
         HStack(spacing: 4) {
             Image(systemName: symbol)
                 .imageScale(.medium)
-            if let badge = summary.badgeText {
+            if let badge = indicator.badgeText {
                 Text(verbatim: badge)
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
             }
         }
-        .accessibilityLabel(accessibilityTitle(summary))
+        .accessibilityLabel(accessibilityTitle(indicator))
     }
 
-    private func accessibilityTitle(_ summary: MenuBarSummary) -> String {
-        if summary.attentionCount > 0 {
-            return L10n.string("PiCode, \(summary.attentionCount) session(s) need attention")
+    private func accessibilityTitle(_ indicator: AppState.MenuBarStatusIndicator) -> String {
+        if indicator.attentionCount > 0 {
+            return L10n.string("PiCode, \(indicator.attentionCount) session(s) need attention")
         }
-        if summary.runningCount > 0 {
-            return L10n.string("PiCode, \(summary.runningCount) running")
+        if indicator.runningCount > 0 {
+            return L10n.string("PiCode, \(indicator.runningCount) running")
         }
         return "PiCode"
     }
@@ -43,7 +43,6 @@ struct MenuBarPopoverView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openWindow) private var openWindow
     @Environment(\.locale) private var locale
-    @State private var hoveredRowKey: String?
 
     var body: some View {
         let _ = locale
@@ -133,78 +132,10 @@ struct MenuBarPopoverView: View {
                 .padding(.bottom, 2)
 
             ForEach(items) { item in
-                sessionRow(item)
-            }
-        }
-    }
-
-    private func sessionRow(_ item: MenuBarSessionItem) -> some View {
-        let isHovered = hoveredRowKey == item.controllerKey
-        return Button {
-            dismiss()
-            state.openSessionFromExternalTrigger(controllerKey: item.controllerKey)
-        } label: {
-            HStack(spacing: 8) {
-                leadingIndicator(for: item)
-                    .frame(width: 14, height: 14, alignment: .center)
-
-                Text(verbatim: item.title)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Text(verbatim: item.projectName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 96, alignment: .trailing)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isHovered ? AppTheme.sidebarRowHighlight : .clear)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            if hovering {
-                hoveredRowKey = item.controllerKey
-            } else if hoveredRowKey == item.controllerKey {
-                hoveredRowKey = nil
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func leadingIndicator(for item: MenuBarSessionItem) -> some View {
-        switch item.attention {
-        case .needsInput:
-            Circle()
-                .fill(Color.orange)
-                .frame(width: 7, height: 7)
-                .accessibilityLabel("Waiting for input")
-        case .failed:
-            Circle()
-                .fill(Color.red)
-                .frame(width: 7, height: 7)
-                .accessibilityLabel("Failed")
-        case .unreadDone:
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: 7, height: 7)
-                .accessibilityLabel("Completed")
-        case .none:
-            if item.isRunning {
-                ProgressView()
-                    .controlSize(.mini)
-                    .accessibilityLabel("Working")
-            } else {
-                Color.clear
+                MenuBarSessionRow(item: item) {
+                    dismiss()
+                    state.openSessionFromExternalTrigger(controllerKey: item.controllerKey)
+                }
             }
         }
     }
@@ -257,5 +188,79 @@ struct MenuBarPopoverView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+    }
+}
+
+/// Isolated row view so mouse hover does not invalidate `MenuBarPopoverView`
+/// and recompute `state.menuBarSummary`.
+private struct MenuBarSessionRow: View {
+    let item: MenuBarSessionItem
+    let onSelect: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 8) {
+                leadingIndicator
+                    .frame(width: 14, height: 14, alignment: .center)
+
+                Text(verbatim: item.title)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text(verbatim: item.projectName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 96, alignment: .trailing)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isHovered ? AppTheme.sidebarRowHighlight : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if isHovered != hovering {
+                isHovered = hovering
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var leadingIndicator: some View {
+        switch item.attention {
+        case .needsInput:
+            Circle()
+                .fill(Color.orange)
+                .frame(width: 7, height: 7)
+                .accessibilityLabel("Waiting for input")
+        case .failed:
+            Circle()
+                .fill(Color.red)
+                .frame(width: 7, height: 7)
+                .accessibilityLabel("Failed")
+        case .unreadDone:
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: 7, height: 7)
+                .accessibilityLabel("Completed")
+        case .none:
+            if item.isRunning {
+                ProgressView()
+                    .controlSize(.mini)
+                    .accessibilityLabel("Working")
+            } else {
+                Color.clear
+            }
+        }
     }
 }

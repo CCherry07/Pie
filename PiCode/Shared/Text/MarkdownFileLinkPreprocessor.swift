@@ -505,7 +505,7 @@ enum MarkdownFileLinkPreprocessor {
             output.append(contentsOf: slice)
             return
         }
-        output.append(MarkdownInline.linkingFileReferences(String(slice)))
+        output.append(MarkdownInline.linkingFileReferencesInPlainProse(String(slice)))
     }
 
     private static func isASCIILetter(_ byte: UInt8) -> Bool {

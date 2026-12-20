@@ -48,18 +48,12 @@ struct BrowserWindowView: View {
                     .id(tab.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay {
-                        if state.showsInspectorTabSidecarOverlay(for: browserTabID) {
-                            SidecarFloatingPanelView(
-                                state: state,
-                                host: .inspectorTab(tabID: browserTabID)
-                            )
-                            .id(browserTabID)
-                        }
+                        SidecarFloatingPanelView(
+                            state: state,
+                            host: .inspectorTab(tabID: browserTabID)
+                        )
+                        .id(browserTabID)
                     }
-                    .animation(
-                        .spring(response: 0.28, dampingFraction: 0.88),
-                        value: state.inspectorTabSidecarOverlayPresentation(for: browserTabID)
-                    )
             } else {
                 EmptyStateView(
                     systemImage: "globe",

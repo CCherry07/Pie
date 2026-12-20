@@ -123,6 +123,8 @@ final class PTYTerminalContainerView: NSView {
     private var onToggleTerminal: (() -> Void)?
     private var keyMonitor: Any?
     private var pendingFocus = false
+    private var appliedColorScheme: ColorScheme?
+    private var didRegisterAnnotationProvider = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -146,24 +148,30 @@ final class PTYTerminalContainerView: NSView {
         requestFocus: Bool
     ) {
         self.onToggleTerminal = onToggleTerminal
+        let registryChanged = self.annotationRegistry !== annotationRegistry
+        let originChanged = self.triggerOrigin != triggerOrigin
         self.annotationRegistry = annotationRegistry
         self.triggerOrigin = triggerOrigin
-        registerAnnotationProvider()
-        session.terminalView.onSelectionContextAction = { [weak self, weak session] target, text in
-            guard let self, let window = self.window else { return }
-            let screenRect = window.convertToScreen(self.convert(self.bounds, to: nil))
-            let snapshot = TextSelectionSnapshot(
-                source: .terminal(workingDirectory: session?.currentDirectory),
-                selectedText: text,
-                screenRect: CGRect(x: screenRect.midX - 16, y: screenRect.midY - 10, width: 32, height: 20),
-                windowNumber: window.windowNumber,
-                origin: self.triggerOrigin
-            )
-            onSelectionAction?(target, snapshot)
+        if !didRegisterAnnotationProvider || registryChanged || originChanged {
+            registerAnnotationProvider()
+            didRegisterAnnotationProvider = (annotationRegistry != nil)
         }
 
         let terminalView = session.terminalView
-        if attachedSession !== session || attachedTerminalView !== terminalView || terminalView.superview !== self {
+        let didReattach = attachedSession !== session || attachedTerminalView !== terminalView || terminalView.superview !== self
+        if didReattach {
+            session.terminalView.onSelectionContextAction = { [weak self, weak session] target, text in
+                guard let self, let window = self.window else { return }
+                let screenRect = window.convertToScreen(self.convert(self.bounds, to: nil))
+                let snapshot = TextSelectionSnapshot(
+                    source: .terminal(workingDirectory: session?.currentDirectory),
+                    selectedText: text,
+                    screenRect: CGRect(x: screenRect.midX - 16, y: screenRect.midY - 10, width: 32, height: 20),
+                    windowNumber: window.windowNumber,
+                    origin: self.triggerOrigin
+                )
+                onSelectionAction?(target, snapshot)
+            }
             detachCurrentTerminal(matchingCoordinator: coordinator)
             if terminalView.superview !== self {
                 terminalView.removeFromSuperview()
@@ -173,18 +181,25 @@ final class PTYTerminalContainerView: NSView {
             }
             attachedSession = session
             attachedTerminalView = terminalView
+            terminalView.onAppearanceChanged = { [weak self, weak terminalView] in
+                guard let self, let terminalView, self.window != nil else { return }
+                let resolved = PiTerminalView.effectiveColorScheme(for: terminalView.effectiveAppearance)
+                terminalView.applyTheme(colorScheme: resolved)
+                self.layer?.backgroundColor = PiTerminalView.backgroundNSColor(for: resolved).cgColor
+            }
         }
 
-        session.viewDelegate = coordinator
-        terminalView.onAppearanceChanged = { [weak self, weak terminalView] in
-            guard let self, let terminalView, self.window != nil else { return }
-            let resolved = PiTerminalView.effectiveColorScheme(for: terminalView.effectiveAppearance)
-            terminalView.applyTheme(colorScheme: resolved)
-            self.layer?.backgroundColor = PiTerminalView.backgroundNSColor(for: resolved).cgColor
+        if session.viewDelegate !== coordinator {
+            session.viewDelegate = coordinator
         }
 
-        applyTheme(colorScheme: colorScheme)
-        layoutAttachedTerminal()
+        if didReattach || appliedColorScheme != colorScheme {
+            appliedColorScheme = colorScheme
+            applyTheme(colorScheme: colorScheme)
+        }
+        if didReattach {
+            layoutAttachedTerminal()
+        }
 
         if window != nil {
             installKeyMonitorIfNeeded()
@@ -199,6 +214,8 @@ final class PTYTerminalContainerView: NSView {
         attachedTerminalView?.onSelectionContextAction = nil
         annotationRegistry?.unregisterStructuredProvider(id: annotationProviderID)
         annotationRegistry = nil
+        didRegisterAnnotationProvider = false
+        appliedColorScheme = nil
         removeKeyMonitor()
         onToggleTerminal = nil
         pendingFocus = false

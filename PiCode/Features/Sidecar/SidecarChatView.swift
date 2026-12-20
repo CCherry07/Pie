@@ -33,6 +33,20 @@ struct SidecarChatView: View {
     var onHeaderDragEnded: ((CGSize) -> Void)? = nil
 
     @State private var isMoreHovered = false
+    @State private var syncedFocusTick = 0
+
+    private var isCurrentActivePresentation: Bool {
+        switch mode {
+        case .dockedFloating:
+            return state.sidecarOverlayPresentation(for: overlayHost) == .dockedFloating
+        case .inspectorTab:
+            guard state.sidecarPresentation == .inspectorTab,
+                  let resolvedThreadID else { return false }
+            return state.activeInspectorWorkspace.activeTab == .sidecar(id: resolvedThreadID)
+        case .poppedOutWindow:
+            return state.sidecarPresentation == .poppedOutWindow
+        }
+    }
 
     private var resolvedThreadID: UUID? {
         if let threadID { return threadID }
@@ -77,7 +91,23 @@ struct SidecarChatView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(AppTheme.background)
         }
+        .onAppear {
+            if isCurrentActivePresentation {
+                syncedFocusTick = state.sidecarComposerFocusTick
+            }
+        }
+        .onChange(of: state.sidecarComposerFocusTick) { _, newValue in
+            if isCurrentActivePresentation {
+                syncedFocusTick = newValue
+            }
+        }
+        .onChange(of: isCurrentActivePresentation) { _, active in
+            if active {
+                syncedFocusTick = state.sidecarComposerFocusTick
+            }
+        }
         .task(id: sidecarAttachKey) {
+            guard isCurrentActivePresentation else { return }
             if state.activeController != nil {
                 _ = await state.ensureSidecarController(for: resolvedThreadID)
                 resolvedController?.markAttentionRead()
@@ -448,10 +478,9 @@ struct SidecarChatView: View {
             SessionView(
                 state: state,
                 controller: sidecar,
-                composerFocusTick: state.sidecarComposerFocusTick,
+                composerFocusTick: syncedFocusTick,
                 role: .sidecar
             )
-            .id(ObjectIdentifier(sidecar))
         } else if state.activeController != nil {
             VStack(spacing: 8) {
                 ProgressView()

@@ -93,7 +93,6 @@ struct PiContentBlock: Equatable {
     var raw: JSONValue = .null
 
     init(json: JSONValue) {
-        raw = json
         switch json.string("type") {
         case "text":
             kind = .text
@@ -112,6 +111,8 @@ struct PiContentBlock: Equatable {
             toolArguments = json.object("arguments") ?? json["arguments"]
         default:
             kind = .unknown(json.string("type") ?? "unknown")
+            // Only retain raw JSON on unknown block types so known blocks do not double RAM.
+            raw = json
         }
     }
 
@@ -413,7 +414,7 @@ struct PiCommand: Identifiable, Equatable, Hashable {
         case unknown
     }
 
-    var id: String { name }
+    var id: String { "\(source.rawValue):\(name)" }
     var name: String
     var description: String
     var source: Source
@@ -424,8 +425,9 @@ struct PiCommand: Identifiable, Equatable, Hashable {
         name = json.string("name") ?? ""
         description = json.string("description") ?? ""
         source = Source(rawValue: json.string("source") ?? "") ?? .unknown
-        location = json.string("location")
-        path = json.string("path")
+        let sourceInfo = json.object("sourceInfo")
+        location = json.string("location") ?? sourceInfo?.string("scope")
+        path = json.string("path") ?? sourceInfo?.string("path")
     }
 
     var invocation: String {
@@ -654,8 +656,12 @@ struct PiSessionEntry: Identifiable, Equatable {
         id = json.string("id") ?? UUID().uuidString
         parentId = json.string("parentId")
         type = json.string("type") ?? "unknown"
-        raw = json
-        if let iso = json.string("timestamp") {
+        // Message entries already store their parsed `PiMessage`; drop the duplicate
+        // outer `JSONValue` wrapper to cut long-session entry RAM roughly in half.
+        raw = (type == "message") ? .null : json
+        if let millis = json.double("timestamp") {
+            timestamp = Date(timeIntervalSince1970: millis / 1000.0)
+        } else if let iso = json.string("timestamp") {
             timestamp = PiCodeISO8601.date(from: iso)
         }
         if let messageJSON = json.object("message") { message = PiMessage(raw: messageJSON) }

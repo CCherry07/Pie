@@ -112,9 +112,11 @@ final class PiTerminalView: LocalProcessTerminalView {
     var onAppearanceChanged: (() -> Void)?
     var onOpenLink: ((URL) -> Void)?
     var onDetectedLocalURLs: (([URL]) -> Void)?
+    var shouldSniffLocalURLs: (() -> Bool)?
     private var appliedColorScheme: ColorScheme?
     private var oscCursorColorOverride: SwiftTerm.Color?
-    private var sniffTailBuffer: String = ""
+    private var sniffTailBytes: [UInt8] = []
+    private var sniffTailDirty = false
     private var sniffTask: Task<Void, Never>?
 
     override init(frame: CGRect) {
@@ -272,19 +274,36 @@ final class PiTerminalView: LocalProcessTerminalView {
     override func dataReceived(slice: ArraySlice<UInt8>) {
         super.dataReceived(slice: slice)
         guard onDetectedLocalURLs != nil, !slice.isEmpty else { return }
-        let chunk = String(decoding: slice, as: UTF8.self)
-        guard !chunk.isEmpty else { return }
-        sniffTailBuffer.append(chunk)
-        if sniffTailBuffer.count > 4_096 {
-            sniffTailBuffer = String(sniffTailBuffer.suffix(4_096))
+        if let shouldSniff = shouldSniffLocalURLs, !shouldSniff() {
+            if !sniffTailBytes.isEmpty { sniffTailBytes.removeAll(keepingCapacity: false) }
+            return
         }
-        guard sniffTask == nil else { return }
+        // Append raw UTF-8 bytes into a bounded 4 KB sliding tail without decoding on every chunk.
+        let maxTailBytes = 4_096
+        if slice.count >= maxTailBytes {
+            sniffTailBytes.replaceSubrange(sniffTailBytes.startIndex..<sniffTailBytes.endIndex, with: slice.suffix(maxTailBytes))
+        } else {
+            sniffTailBytes.append(contentsOf: slice)
+            if sniffTailBytes.count > maxTailBytes {
+                sniffTailBytes.removeFirst(sniffTailBytes.count - maxTailBytes)
+            }
+        }
+        // Only schedule regex scanning when a chunk actually contains `:` (required by http:// or host:port).
+        if slice.contains(0x3A) {
+            sniffTailDirty = true
+        }
+        guard sniffTailDirty, sniffTask == nil else { return }
         sniffTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard let self else { return }
             self.sniffTask = nil
-            let snapshot = self.sniffTailBuffer
-            let detected = LocalDevURLDetector.extractURLs(from: snapshot)
+            guard self.sniffTailDirty else { return }
+            self.sniffTailDirty = false
+            let bytesSnapshot = self.sniffTailBytes
+            let detected = await Task.detached(priority: .utility) { () -> [URL] in
+                let text = String(decoding: bytesSnapshot, as: UTF8.self)
+                return LocalDevURLDetector.extractURLs(from: text)
+            }.value
             if !detected.isEmpty {
                 self.onDetectedLocalURLs?(detected)
             }
@@ -496,6 +515,8 @@ final class ManagedPTYSession: Identifiable {
     @ObservationIgnored private var processBridge: ProcessDelegateBridge?
     @ObservationIgnored private var didStop = false
     @ObservationIgnored private(set) var launchedPID: pid_t = 0
+    @ObservationIgnored private var lastRawReportedDirectory: String?
+    @ObservationIgnored private var directoryVerifyTask: Task<Void, Never>?
 
     init(key: String, configuration: TerminalLaunchConfiguration) {
         self.key = key
@@ -646,13 +667,26 @@ final class ManagedPTYSession: Identifiable {
     }
 
     fileprivate func handleTitleChanged(source: LocalProcessTerminalView, title: String) {
-        self.title = title
+        if self.title != title {
+            self.title = title
+        }
         viewDelegate?.setTerminalTitle(source: source, title: title)
     }
 
     fileprivate func handleCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
-        if let normalized = Self.normalizeReportedDirectory(directory) {
-            self.currentDirectory = normalized
+        if directory != lastRawReportedDirectory {
+            lastRawReportedDirectory = directory
+            let raw = directory
+            directoryVerifyTask?.cancel()
+            directoryVerifyTask = Task { [weak self] in
+                let normalized = await Task.detached(priority: .utility) {
+                    Self.normalizeReportedDirectory(raw)
+                }.value
+                guard !Task.isCancelled, let self else { return }
+                if let normalized, self.currentDirectory != normalized {
+                    self.currentDirectory = normalized
+                }
+            }
         }
         viewDelegate?.hostCurrentDirectoryUpdate(source: source, directory: directory)
     }
@@ -790,9 +824,15 @@ final class TerminalSessionManager {
         return replacement
     }
 
+    /// Optional preference probe so PTY views skip URL sniffing when disabled.
+    var shouldDetectLocalURLs: (() -> Bool)?
+
     private func wireBrowserHooks(for session: ManagedPTYSession) {
         session.terminalView.onOpenLink = { [weak self] url in
             self?.onOpenWebURL?(url)
+        }
+        session.terminalView.shouldSniffLocalURLs = { [weak self] in
+            self?.shouldDetectLocalURLs?() ?? true
         }
         session.terminalView.onDetectedLocalURLs = { [weak self, weak session] urls in
             guard let self, let session else { return }

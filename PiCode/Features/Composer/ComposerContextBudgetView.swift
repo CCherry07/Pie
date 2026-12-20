@@ -2,9 +2,9 @@
 //  ComposerContextBudgetView.swift
 //  PiCode
 //
-//  Compact context usage chip in the composer control row and its hover
-//  context budget breakdown popover (10×8 visual allocation grid + per-category
-//  token table + session usage footer).
+//  Compact progress-bar context usage chip in the composer control row and its
+//  macOS 27 hover context budget popover (multi-segment category progress bar
+//  + hover-linked per-category token breakdown + session telemetry footer).
 //
 
 import AppKit
@@ -25,25 +25,33 @@ struct ComposerContextBudgetChip: View {
 
     var body: some View {
         let rounded = snapshot.roundedPercent
-        let progress = snapshot.percent / 100
+        let progress = min(max(snapshot.percent / 100, 0), 1)
         let tint = chipTint
+        let isActive = isHoveringChip || isPopoverPresented
         let isCompact = layoutTier != .regular
+        let barWidth: CGFloat = isCompact ? 22 : 28
+        let barHeight: CGFloat = isCompact ? 4 : 4.5
 
         Button {
             hoverTask?.cancel()
             isPopoverPresented = false
             onOpenContext?()
         } label: {
-            HStack(spacing: isCompact ? 4 : 5) {
-                ZStack {
-                    Circle()
-                        .stroke(tint.opacity(0.22), lineWidth: 1.75)
-                    Circle()
-                        .trim(from: 0, to: progress)
-                        .stroke(tint, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
+            HStack(spacing: isCompact ? 5 : 6) {
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(tint.opacity(0.18))
+                    if snapshot.usedTokens > 0 {
+                        Capsule(style: .continuous)
+                            .fill(isActive ? activeLabelTint : tint)
+                            .frame(width: max(barHeight + 1.5, barWidth * progress))
+                    }
                 }
-                .frame(width: 12, height: 12)
+                .overlay(
+                    Capsule(style: .continuous)
+                        .stroke(tint.opacity(0.14), lineWidth: 0.5)
+                )
+                .frame(width: barWidth, height: barHeight)
 
                 Group {
                     if isCompact {
@@ -53,19 +61,20 @@ struct ComposerContextBudgetChip: View {
                     }
                 }
                 .font(.system(size: 12, weight: .regular).monospacedDigit())
-                .foregroundStyle(isHoveringChip || isPopoverPresented ? activeLabelTint : tint)
+                .foregroundStyle(isActive ? activeLabelTint : tint)
                 .lineLimit(1)
             }
-            .padding(.horizontal, isCompact ? 3 : 5)
+            .padding(.horizontal, isCompact ? 5 : 7)
             .frame(height: 24)
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isHoveringChip || isPopoverPresented ? AppTheme.sidebarRowHighlight : .clear)
+                Capsule(style: .continuous)
+                    .fill(isActive ? AppTheme.sidebarRowHighlight : .clear)
             )
-            .contentShape(Rectangle())
+            .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
         .fixedSize()
+        .animation(.easeOut(duration: 0.12), value: isActive)
         .accessibilityLabel(L10n.string("Context window usage: \(rounded)%"))
         .onHover { hovering in
             isHoveringChip = hovering
@@ -143,7 +152,7 @@ struct ComposerContextBudgetChip: View {
 
 // MARK: - Popover Content
 
-private struct ComposerContextBudgetPopover: View {
+struct ComposerContextBudgetPopover: View {
     var snapshot: ContextBudgetSnapshot
     var modelName: String?
     var spendBudgetStatus: String? = nil
@@ -151,20 +160,109 @@ private struct ComposerContextBudgetPopover: View {
     var onOpenBudgetSettings: (() -> Void)? = nil
 
     @State private var hoveredKind: ContextBudgetSegmentKind?
-
-    private static let gridColumns = Array(
-        repeating: GridItem(.fixed(11), spacing: 3),
-        count: ContextBudgetSnapshot.gridColumns
-    )
+    @State private var isHoveringOpenContext = false
+    @State private var isHoveringBudgetButton = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             header
+            progressCard
+            footer
+        }
+        .padding(14)
+        .frame(width: 344)
+    }
 
-            HStack(alignment: .center, spacing: 16) {
-                waffleGrid
-                breakdownList
+    // MARK: Header
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Text("Context")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.primary)
+
+            Spacer(minLength: 8)
+
+            if let modelName, !modelName.isEmpty {
+                Text(verbatim: modelName)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
+
+            if let onOpenContext {
+                Button(action: onOpenContext) {
+                    HugeIcon(name: "arrow-up-right-01", size: 11.5)
+                        .foregroundStyle(isHoveringOpenContext ? .primary : .secondary)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            Circle()
+                                .fill(isHoveringOpenContext ? AppTheme.popoverRowHover : AppTheme.popoverControlFill)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .onHover { isHoveringOpenContext = $0 }
+                .animation(.easeOut(duration: 0.12), value: isHoveringOpenContext)
+                .accessibilityLabel(L10n.string("Open Session Settings"))
+            }
+        }
+    }
+
+    // MARK: Progress & Breakdown Card
+
+    private var progressCard: some View {
+        let usedText = ContextBudgetSnapshot.formatCompactTokens(snapshot.usedTokens)
+        let windowText = ContextBudgetSnapshot.formatCompactTokens(snapshot.contextWindow)
+        let pctText = ContextBudgetSnapshot.formatPercent(snapshot.percent)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(verbatim: L10n.string("\(usedText) of \(windowText)"))
+                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 6)
+
+                    Text(verbatim: pctText)
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(headerPercentTint)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(headerPercentTint.opacity(0.13))
+                        )
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+
+                ContextBudgetSegmentedBar(
+                    snapshot: snapshot,
+                    hoveredKind: hoveredKind,
+                    barHeight: 11,
+                    onHoverKind: { hoveredKind = $0 }
+                )
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 11)
+            .padding(.bottom, 11)
+
+            Rectangle()
+                .fill(AppTheme.popoverDivider)
+                .frame(height: 0.5)
+                .padding(.horizontal, 12)
+
+            ContextBudgetBreakdownList(
+                segments: snapshot.segments,
+                hoveredKind: $hoveredKind
+            )
+            .padding(.horizontal, 6)
+            .padding(.vertical, 7)
 
             if !snapshot.hasCategoryBreakdown {
                 Text(snapshot.usedTokens == 0
@@ -173,138 +271,86 @@ private struct ComposerContextBudgetPopover: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Divider()
-                .opacity(0.6)
-
-            footer
-        }
-        .padding(14)
-        .frame(width: 368)
-    }
-
-    // MARK: Header
-
-    private var header: some View {
-        HStack(alignment: .center, spacing: 6) {
-            HStack(spacing: 5) {
-                Text("Context")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-
-                Text(verbatim: "·")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.tertiary)
-
-                Text(verbatim: "\(snapshot.roundedPercent)%")
-                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(headerPercentTint)
-            }
-
-            Spacer(minLength: 8)
-
-            if let modelName, !modelName.isEmpty {
-                Text(verbatim: modelName)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            if let onOpenContext {
-                Button(action: onOpenContext) {
-                    HugeIcon(name: "arrow-up-right-01", size: 12)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusable(false)
-                .accessibilityLabel(L10n.string("Open Session Settings"))
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
             }
         }
-    }
-
-    // MARK: 10×8 Waffle Grid
-
-    private var waffleGrid: some View {
-        LazyVGrid(columns: Self.gridColumns, spacing: 3) {
-            ForEach(Array(snapshot.gridCells.enumerated()), id: \.offset) { _, kind in
-                ContextBudgetSegmentGlyph(kind: kind, size: kind == .freeSpace ? 9.5 : 10)
-                    .frame(width: 11, height: 11)
-                    .opacity(cellOpacity(for: kind))
-            }
-        }
-        .fixedSize()
-        .animation(.easeOut(duration: 0.12), value: hoveredKind)
-        .accessibilityHidden(true)
-    }
-
-    private func cellOpacity(for kind: ContextBudgetSegmentKind) -> Double {
-        guard let hoveredKind else { return 1 }
-        return hoveredKind == kind ? 1 : 0.24
-    }
-
-    // MARK: Breakdown Table
-
-    private var breakdownList: some View {
-        ContextBudgetBreakdownList(
-            segments: snapshot.segments,
-            hoveredKind: $hoveredKind
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(AppTheme.popoverCardFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(AppTheme.popoverCardStroke, lineWidth: 0.5)
         )
     }
 
     // MARK: Footer
 
+    @ViewBuilder
     private var footer: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                let usedText = ContextBudgetSnapshot.formatCompactTokens(snapshot.usedTokens)
-                let windowText = ContextBudgetSnapshot.formatCompactTokens(snapshot.contextWindow)
-                let pctText = ContextBudgetSnapshot.formatPercent(snapshot.percent)
+        let hasSessionRow = snapshot.sessionSummary != nil || snapshot.undeclaredMcpToolCount > 0
+        let hasBudgetRow = (spendBudgetStatus != nil && !(spendBudgetStatus?.isEmpty ?? true)) || onOpenBudgetSettings != nil
 
-                Text(verbatim: "\(L10n.string("\(usedText) of \(windowText)")) · \(pctText)")
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                if snapshot.undeclaredMcpToolCount > 0 {
-                    Text("+\(snapshot.undeclaredMcpToolCount) deferred MCP")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-            }
-
-            if let session = snapshot.sessionSummary {
-                Text(verbatim: sessionSummaryLine(session))
-                    .font(.system(size: 11, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-
-            if (spendBudgetStatus != nil && !(spendBudgetStatus?.isEmpty ?? true)) || onOpenBudgetSettings != nil {
-                Divider()
-                    .padding(.vertical, 2)
-                HStack(spacing: 6) {
-                    if let status = spendBudgetStatus, !status.isEmpty {
-                        Text(verbatim: status)
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(status.contains("[BLOCKED]") ? .red : (status.contains("[!]") ? .orange : .secondary))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer(minLength: 4)
-                    if let onOpenBudgetSettings {
-                        Button("Usage & Budget…") {
-                            onOpenBudgetSettings()
+        if hasSessionRow || hasBudgetRow {
+            VStack(alignment: .leading, spacing: 8) {
+                if hasSessionRow {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let session = snapshot.sessionSummary {
+                            Text(verbatim: sessionSummaryLine(session))
+                                .font(.system(size: 11, weight: .regular, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
-                        .buttonStyle(.link)
-                        .font(.system(size: 10.5, weight: .medium))
+
+                        Spacer(minLength: 4)
+
+                        if snapshot.undeclaredMcpToolCount > 0 {
+                            Text("+\(snapshot.undeclaredMcpToolCount) deferred MCP")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                }
+
+                if hasBudgetRow {
+                    if hasSessionRow {
+                        Rectangle()
+                            .fill(AppTheme.popoverDivider)
+                            .frame(height: 0.5)
+                    }
+
+                    HStack(spacing: 6) {
+                        if let status = spendBudgetStatus, !status.isEmpty {
+                            Text(verbatim: status)
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(status.contains("[BLOCKED]") ? .red : (status.contains("[!]") ? .orange : .secondary))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if let onOpenBudgetSettings {
+                            Button(action: onOpenBudgetSettings) {
+                                Text("Usage & Budget…")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(isHoveringBudgetButton ? Color.accentColor.opacity(0.12) : .clear)
+                                    )
+                                    .contentShape(Capsule(style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { isHoveringBudgetButton = $0 }
+                            .animation(.easeOut(duration: 0.12), value: isHoveringBudgetButton)
+                        }
                     }
                 }
             }

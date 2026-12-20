@@ -2,8 +2,9 @@
 //  ComposerReasoningSlider.swift
 //  PiCode
 //
-//  A compact stepped slider for the reasoning efforts exposed by the current
-//  model. The catalog order is preserved because it represents increasing effort.
+//  A macOS 27 Liquid Glass stepped reasoning-effort control backed by native
+//  `Slider` with `SliderTick` stops so the thumb, ticks, track fill, keyboard
+//  adjustment, and Reduce Transparency behavior follow the system directly.
 //
 
 import SwiftUI
@@ -13,122 +14,161 @@ struct ComposerReasoningSlider: View {
     let selectedLevel: String?
     let onSelect: (String) -> Void
 
-    @State private var displayedIndex = 0
+    @State private var displayedIndex: Int
+    @State private var isEditing = false
+
+    init(
+        levels: [String],
+        selectedLevel: String?,
+        onSelect: @escaping (String) -> Void
+    ) {
+        self.levels = levels
+        self.selectedLevel = selectedLevel
+        self.onSelect = onSelect
+        self._displayedIndex = State(initialValue: levels.firstIndex(of: selectedLevel ?? "") ?? 0)
+    }
+
+    private var activeLevel: String? {
+        if levels.indices.contains(displayedIndex) {
+            return levels[displayedIndex]
+        }
+        return selectedLevel
+    }
+
+    private var activeLevelLabel: String {
+        activeLevel?.localizedReasoningEffort ?? L10n.string("Default")
+    }
+
+    private var isEffortActive: Bool {
+        guard let raw = activeLevel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty else {
+            return false
+        }
+        return raw != "off" && raw != "none"
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Divider()
-
+        VStack(alignment: .leading, spacing: 10) {
             if levels.isEmpty {
-                HStack(spacing: 9) {
-                    HugeIcon(name: "bulb")
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 16)
+                HStack(spacing: 10) {
+                    iconBadge(isHighlighted: false, isUnavailable: true)
                     Text("Reasoning effort unavailable")
+                        .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
                 }
-                .padding(.vertical, 8)
             } else {
-                HStack(spacing: 9) {
-                    HugeIcon(name: "bulb")
-                        .foregroundStyle(.secondary)
-                        .frame(width: 16)
+                HStack(spacing: 10) {
+                    iconBadge(isHighlighted: isEffortActive, isUnavailable: false)
+
                     Text("Reasoning effort")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+
                     Spacer(minLength: 8)
-                    Text(selectedLevel?.localizedReasoningEffort ?? L10n.string("Default"))
-                        .foregroundStyle(.secondary)
+
+                    Text(verbatim: activeLevelLabel)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(isEffortActive ? Color.accentColor : Color.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(isEffortActive ? Color.accentColor.opacity(0.13) : AppTheme.popoverControlFill)
+                        )
+                        .lineLimit(1)
+                        .fixedSize()
+                        .animation(.easeOut(duration: 0.14), value: activeLevelLabel)
                 }
 
-                GeometryReader { geometry in
-                    let inset: CGFloat = 8
-                    let trackWidth = max(geometry.size.width - inset * 2, 1)
-                    let denominator = CGFloat(max(levels.count - 1, 1))
-                    let progress = levels.count == 1
-                        ? 0.5
-                        : CGFloat(displayedIndex) / denominator
-
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(.quaternary)
-                            .frame(width: trackWidth, height: 4)
-                            .offset(x: inset)
-
-                        Capsule()
-                            .fill(Color.accentColor.opacity(0.65))
-                            .frame(width: max(progress * trackWidth, 2), height: 4)
-                            .offset(x: inset)
-
-                        ForEach(levels.indices, id: \.self) { index in
-                            let stopProgress = levels.count == 1
-                                ? 0.5
-                                : CGFloat(index) / denominator
-                            Circle()
-                                .fill(index <= displayedIndex ? Color.accentColor : Color(nsColor: .separatorColor))
-                                .frame(width: 6, height: 6)
-                                .offset(x: inset + stopProgress * trackWidth - 3)
+                if levels.count >= 2 {
+                    Slider(
+                        value: sliderBinding,
+                        in: 0...Double(levels.count - 1),
+                        step: 1,
+                        label: { Text("Reasoning effort") },
+                        tick: { value in
+                            let index = Int(value.rounded())
+                            let isSelected = index == displayedIndex
+                            let label = levels.indices.contains(index)
+                                ? levels[index].localizedReasoningEffort
+                                : ""
+                            return SliderTick(value) {
+                                Text(verbatim: label)
+                                    .font(.system(
+                                        size: levels.count >= 6 ? 10 : 10.5,
+                                        weight: isSelected ? .semibold : .regular
+                                    ))
+                                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                                    .lineLimit(1)
+                            }
+                        },
+                        onEditingChanged: { editing in
+                            isEditing = editing
+                            if !editing {
+                                commitSelection(at: displayedIndex)
+                            }
                         }
-
-                        Circle()
-                            .fill(Color(nsColor: .controlBackgroundColor))
-                            .frame(width: 16, height: 16)
-                            .overlay(Circle().stroke(Color.accentColor, lineWidth: 2))
-                            .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
-                            .offset(x: inset + progress * trackWidth - 8)
-
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .gesture(
-                                DragGesture(minimumDistance: 0)
-                                    .onChanged { value in
-                                        displayedIndex = index(at: value.location.x,
-                                                               inset: inset,
-                                                               trackWidth: trackWidth)
-                                    }
-                                    .onEnded { value in
-                                        let index = index(at: value.location.x,
-                                                          inset: inset,
-                                                          trackWidth: trackWidth)
-                                        displayedIndex = index
-                                        onSelect(levels[index])
-                                    }
-                            )
-                    }
-                }
-                .frame(height: 18)
-                .animation(.easeOut(duration: 0.12), value: displayedIndex)
-
-                HStack(spacing: 0) {
-                    ForEach(levels.indices, id: \.self) { index in
-                        Text(levels[index].localizedReasoningEffort)
-                            .font(.caption2.weight(index == displayedIndex ? .semibold : .regular))
-                            .foregroundStyle(index == displayedIndex ? .primary : .tertiary)
-                            .frame(maxWidth: .infinity)
-                            .lineLimit(1)
-                    }
+                    )
+                    .labelsHidden()
+                    .accessibilityLabel("Reasoning effort")
+                    .accessibilityValue(activeLevelLabel)
                 }
             }
         }
         .padding(.horizontal, 12)
-        .padding(.bottom, 10)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(AppTheme.popoverCardFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(AppTheme.popoverCardStroke, lineWidth: 0.5)
+        )
         .onAppear(perform: synchronizeSelection)
         .onChange(of: levels) { _, _ in synchronizeSelection() }
-        .onChange(of: selectedLevel) { _, _ in synchronizeSelection() }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Reasoning effort")
-        .accessibilityValue(selectedLevel?.localizedReasoningEffort ?? L10n.string("Default"))
-        .accessibilityAdjustableAction { direction in
-            guard !levels.isEmpty else { return }
-            let delta = direction == .increment ? 1 : -1
-            let index = min(max(displayedIndex + delta, 0), levels.count - 1)
-            displayedIndex = index
-            onSelect(levels[index])
+        .onChange(of: selectedLevel) { _, _ in
+            if !isEditing {
+                synchronizeSelection()
+            }
         }
     }
 
-    private func index(at x: CGFloat, inset: CGFloat, trackWidth: CGFloat) -> Int {
-        guard levels.count > 1 else { return 0 }
-        let progress = min(max((x - inset) / trackWidth, 0), 1)
-        return Int((progress * CGFloat(levels.count - 1)).rounded())
+    private func iconBadge(isHighlighted: Bool, isUnavailable: Bool) -> some View {
+        HugeIcon(name: "bulb", size: 13)
+            .foregroundStyle(
+                isUnavailable
+                    ? AnyShapeStyle(.tertiary)
+                    : (isHighlighted ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+            )
+            .frame(width: 26, height: 26)
+            .background(
+                Circle()
+                    .fill(isHighlighted ? Color.accentColor.opacity(0.14) : AppTheme.popoverControlFill)
+            )
+    }
+
+    private var sliderBinding: Binding<Double> {
+        Binding(
+            get: { Double(displayedIndex) },
+            set: { newValue in
+                guard !levels.isEmpty else { return }
+                let clamped = min(max(Int(newValue.rounded()), 0), levels.count - 1)
+                displayedIndex = clamped
+                if !isEditing {
+                    commitSelection(at: clamped)
+                }
+            }
+        )
+    }
+
+    private func commitSelection(at index: Int) {
+        guard levels.indices.contains(index) else { return }
+        let level = levels[index]
+        guard level != selectedLevel else { return }
+        onSelect(level)
     }
 
     private func synchronizeSelection() {

@@ -10,7 +10,7 @@
 import Foundation
 
 /// A working directory that Pi sessions were created in.
-struct ProjectGroup: Identifiable, Equatable {
+struct ProjectGroup: Identifiable, Equatable, Sendable {
     var id: String
     /// Canonical (symlink-resolved) working directory. This is also the key the
     /// sidebar groups sessions by, and the key project settings are stored under.
@@ -36,7 +36,11 @@ struct ProjectGroup: Identifiable, Equatable {
     var displayPath: String { launchDirectory.abbreviatingHomeDirectory }
 
     var mostRecentActivity: Date {
-        max(sessions.map(\.updatedAt).max() ?? .distantPast, addedAt ?? .distantPast)
+        var latest = addedAt ?? .distantPast
+        for session in sessions where session.updatedAt > latest {
+            latest = session.updatedAt
+        }
+        return latest
     }
 }
 
@@ -79,7 +83,7 @@ enum SessionFormatVersion: String, Codable, Equatable, Sendable {
 }
 
 /// A Pi session file discovered on disk or created through the app.
-struct SessionRef: Identifiable, Equatable {
+struct SessionRef: Identifiable, Equatable, Sendable {
     var id: String
     var sessionId: String?
     var filePath: String?
@@ -95,6 +99,9 @@ struct SessionRef: Identifiable, Equatable {
     var isEphemeral: Bool = false
     var harnessID: HarnessID = .pi
     var formatVersion: SessionFormatVersion = .unknown
+    /// Disk file size in bytes when indexed, used alongside `updatedAt` (mtime)
+    /// to skip re-parsing unchanged `.jsonl` files during incremental refreshes.
+    var fileSize: Int64 = 0
 
     var resumeIdentifier: String? {
         harnessID == .pi ? filePath : sessionId
@@ -108,7 +115,8 @@ struct SessionRef: Identifiable, Equatable {
     var displayName: String {
         if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty { return name }
         if let firstUserMessage, !firstUserMessage.isEmpty {
-            return firstUserMessage.oneLinePreview(limit: 48)
+            return PromptContextCodec.cleanPromptSummary(from: firstUserMessage, limit: 48)
+                ?? firstUserMessage.oneLinePreview(limit: 48)
         }
         return L10n.string("New session")
     }
@@ -396,7 +404,7 @@ enum SessionAttention: Int, Comparable, Sendable {
 }
 
 /// Trust decision for a project directory, mirroring Pi's semantics.
-enum ProjectTrustState: Equatable {
+enum ProjectTrustState: Equatable, Sendable {
     /// Project has no trust-requiring resources; nothing to decide.
     case notRequired
     case unknown

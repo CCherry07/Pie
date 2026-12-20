@@ -73,11 +73,7 @@ struct GitStatusService {
 
         async let rootResult = git(["-C", directory, "rev-parse", "--show-toplevel"])
         async let branchResult = git(["-C", directory, "rev-parse", "--abbrev-ref", "HEAD"])
-        async let remoteResult = git(["-C", directory, "config", "--get", "remote.origin.url"])
-        async let effNameResult = git(["-C", directory, "config", "--get", "user.name"])
-        async let effEmailResult = git(["-C", directory, "config", "--get", "user.email"])
-        async let localNameResult = git(["-C", directory, "config", "--local", "--get", "user.name"])
-        async let localEmailResult = git(["-C", directory, "config", "--local", "--get", "user.email"])
+        async let configResult = git(["-C", directory, "config", "--list", "--show-scope", "-z"])
 
         let root = await rootResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         var branch = await branchResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,21 +83,60 @@ struct GitStatusService {
             branch = sha.isEmpty ? "(no commits)" : "detached @ \(sha)"
         }
 
-        func trimmedOrNil(_ result: HarnessDiscoveryService.CommandResult) -> String? {
-            guard result.exitCode == 0 else { return nil }
-            let trimmed = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        }
+        let parsedConfig = Self.parseConfigWithScope(await configResult.stdout)
 
         return GitRepositoryIdentity(
             root: root.isEmpty ? directory : root,
             branch: branch,
-            remoteURL: trimmedOrNil(await remoteResult),
-            effectiveUserName: trimmedOrNil(await effNameResult),
-            effectiveUserEmail: trimmedOrNil(await effEmailResult),
-            localUserName: trimmedOrNil(await localNameResult),
-            localUserEmail: trimmedOrNil(await localEmailResult)
+            remoteURL: parsedConfig.remoteURL,
+            effectiveUserName: parsedConfig.effectiveUserName,
+            effectiveUserEmail: parsedConfig.effectiveUserEmail,
+            localUserName: parsedConfig.localUserName,
+            localUserEmail: parsedConfig.localUserEmail
         )
+    }
+
+    private struct ParsedGitIdentityConfig {
+        var remoteURL: String?
+        var effectiveUserName: String?
+        var effectiveUserEmail: String?
+        var localUserName: String?
+        var localUserEmail: String?
+    }
+
+    /// Parses `git config --list --show-scope -z` into effective and local identity values
+    /// in a single process instead of 5 separate `git config --get` spawns.
+    private static func parseConfigWithScope(_ output: String) -> ParsedGitIdentityConfig {
+        var parsed = ParsedGitIdentityConfig()
+        var tokens = output.split(separator: "\0", omittingEmptySubsequences: false)
+        if tokens.last?.isEmpty == true {
+            tokens.removeLast()
+        }
+        var index = 0
+        while index + 1 < tokens.count {
+            let scope = tokens[index]
+            let entry = tokens[index + 1]
+            index += 2
+            guard let newlineIdx = entry.firstIndex(of: "\n") else { continue }
+            let key = entry[..<newlineIdx]
+            let rawValue = entry[entry.index(after: newlineIdx)...]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawValue.isEmpty else { continue }
+            let isLocal = (scope == "local" || scope == "worktree")
+            switch key {
+            case "remote.origin.url":
+                parsed.remoteURL = rawValue
+            case "user.name":
+                parsed.effectiveUserName = rawValue
+                if isLocal { parsed.localUserName = rawValue }
+            case "user.email":
+                parsed.effectiveUserEmail = rawValue
+                if isLocal { parsed.localUserEmail = rawValue }
+            default:
+                break
+            }
+        }
+        return parsed
     }
 
     /// Sets or unsets repository-local `user.name` and `user.email`.
@@ -145,15 +180,38 @@ struct GitStatusService {
 
         async let rootResult = git(["-C", directory, "rev-parse", "--show-toplevel"])
         async let branchResult = git(["-C", directory, "rev-parse", "--abbrev-ref", "HEAD"])
-        async let statusResult = git(["-C", directory, "status", "--porcelain=v1", "-z", "--untracked-files=all"])
-        async let unstaged = git(["-C", directory, "diff", "--numstat", "-z"])
-        async let staged = git(["-C", directory, "diff", "--cached", "--numstat", "-z"])
+        async let statusResult = git([
+            "-C", directory, "--no-optional-locks",
+            "status", "--porcelain=v1", "-z", "--untracked-files=all"
+        ])
 
         let root = await rootResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         var branch = await branchResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         let status = await statusResult
-        let unstagedStats = Self.parseNumstat(await unstaged.stdout)
-        let stagedStats = Self.parseNumstat(await staged.stdout)
+
+        var changes = Self.parsePorcelain(status.stdout)
+        let needsUnstagedStats = changes.contains { $0.hasUnstagedChanges && $0.status != .untracked }
+        let needsStagedStats = changes.contains { $0.hasStagedChanges }
+
+        let unstagedStats: [String: (additions: Int, deletions: Int)]
+        let stagedStats: [String: (additions: Int, deletions: Int)]
+        if needsUnstagedStats && needsStagedStats {
+            async let unstaged = git(["-C", directory, "--no-optional-locks", "diff", "--numstat", "-z"])
+            async let staged = git(["-C", directory, "--no-optional-locks", "diff", "--cached", "--numstat", "-z"])
+            unstagedStats = Self.parseNumstat(await unstaged.stdout)
+            stagedStats = Self.parseNumstat(await staged.stdout)
+        } else if needsUnstagedStats {
+            let unstaged = await git(["-C", directory, "--no-optional-locks", "diff", "--numstat", "-z"])
+            unstagedStats = Self.parseNumstat(unstaged.stdout)
+            stagedStats = [:]
+        } else if needsStagedStats {
+            let staged = await git(["-C", directory, "--no-optional-locks", "diff", "--cached", "--numstat", "-z"])
+            unstagedStats = [:]
+            stagedStats = Self.parseNumstat(staged.stdout)
+        } else {
+            unstagedStats = [:]
+            stagedStats = [:]
+        }
 
         if branch.isEmpty || branch == "HEAD" {
             let short = await git(["-C", directory, "rev-parse", "--short", "HEAD"])
@@ -161,7 +219,6 @@ struct GitStatusService {
             branch = sha.isEmpty ? "(no commits)" : "detached @ \(sha)"
         }
 
-        var changes = Self.parsePorcelain(status.stdout)
         for index in changes.indices {
             let path = changes[index].path
             let stagedStat = changes[index].hasStagedChanges ? stagedStats[path] : nil
@@ -209,15 +266,15 @@ struct GitStatusService {
         staged: Bool,
         ignoreWhitespace: Bool = false
     ) async -> String {
-        var arguments = ["-C", directory, "diff", "--no-color"]
+        var arguments = ["-C", directory, "--no-optional-locks", "diff", "--no-color"]
         if staged { arguments.append("--cached") }
         if ignoreWhitespace { arguments.append("-w") }
         arguments.append(contentsOf: ["--", path])
-        let result = await git(arguments)
+        let result = await git(arguments, timeout: 30, maxOutputBytes: maxDiffBytes + 4096)
         if result.exitCode != 0, !result.stderr.isEmpty {
             return L10n.string("Could not read the diff for \(path):\n\(result.stderr)")
         }
-        return truncate(result.stdout)
+        return truncate(result.stdout, wasProcessTruncated: result.wasTruncated)
     }
 
     func diff(
@@ -263,7 +320,7 @@ struct GitStatusService {
             guard values?.isRegularFile == true,
                   let size = values?.fileSize, size < maxDiffBytes,
                   let data = try? Data(contentsOf: resolvedURL),
-                  !data.contains(0),
+                  !data.prefix(8192).contains(0),
                   let text = String(data: data, encoding: .utf8) else {
                 return nil
             }
@@ -271,10 +328,15 @@ struct GitStatusService {
 
         case .staged:
             let relative = Self.relativePath(of: path, from: directory)
-            let result = await git(["-C", directory, "show", ":\(relative)"])
+            let result = await git(
+                ["-C", directory, "--no-optional-locks", "show", ":\(relative)"],
+                timeout: 15,
+                maxOutputBytes: maxDiffBytes + 1024
+            )
             guard result.exitCode == 0,
+                  !result.wasTruncated,
                   result.stdout.utf8.count < maxDiffBytes,
-                  !result.stdout.utf8.contains(0) else {
+                  !result.stdout.utf8.prefix(8192).contains(0) else {
                 return nil
             }
             return Self.splitFileLines(result.stdout)
@@ -344,7 +406,7 @@ struct GitStatusService {
         maxBytes: Int = 2 * 1024 * 1024
     ) -> String? {
         guard data.count < maxBytes else { return nil }
-        guard !data.contains(0) else { return nil }
+        guard !data.prefix(8192).contains(0) else { return nil }
         guard let text = String(data: data, encoding: .utf8) else { return nil }
 
         var header: [String] = [
@@ -394,11 +456,14 @@ struct GitStatusService {
     }
 
     func fullDiff(directory: String) async -> String {
-        async let unstaged = git(["-C", directory, "diff", "--no-color"])
-        async let staged = git(["-C", directory, "diff", "--cached", "--no-color"])
+        let cap = maxDiffBytes + 4096
+        async let unstaged = git(["-C", directory, "--no-optional-locks", "diff", "--no-color"], timeout: 30, maxOutputBytes: cap)
+        async let staged = git(["-C", directory, "--no-optional-locks", "diff", "--cached", "--no-color"], timeout: 30, maxOutputBytes: cap)
         var text = ""
-        let stagedText = await staged.stdout
-        let unstagedText = await unstaged.stdout
+        let stagedRes = await staged
+        let unstagedRes = await unstaged
+        let stagedText = stagedRes.stdout
+        let unstagedText = unstagedRes.stdout
         if !stagedText.isEmpty {
             text += "# \(L10n.string("Staged"))\n" + stagedText
         }
@@ -407,14 +472,17 @@ struct GitStatusService {
             text += "# \(L10n.string("Working tree"))\n" + unstagedText
         }
         if text.isEmpty {
-            let status = await git(["-C", directory, "status", "--porcelain=v1", "--untracked-files=all"])
+            let status = await git([
+                "-C", directory, "--no-optional-locks",
+                "status", "--porcelain=v1", "-z", "--untracked-files=all"
+            ])
             let untracked = Self.parsePorcelain(status.stdout).filter { $0.status == .untracked }
             if !untracked.isEmpty {
                 text = L10n.string("Untracked files are not part of the diff view:") + "\n"
                     + untracked.map { "  \($0.path)" }.joined(separator: "\n")
             }
         }
-        return truncate(text)
+        return truncate(text, wasProcessTruncated: stagedRes.wasTruncated || unstagedRes.wasTruncated)
     }
 
     // MARK: - Parsing
@@ -492,27 +560,53 @@ struct GitStatusService {
         }
     }
 
-    private func truncate(_ text: String) -> String {
-        guard text.utf8.count > maxDiffBytes else { return text }
-        let prefix = text.prefix(maxDiffBytes)
-        return prefix + "\n\n[Diff truncated at \(maxDiffBytes / 1024) KB. Use Open in Editor for the full file.]"
+    func truncate(_ text: String, wasProcessTruncated: Bool = false) -> String {
+        let utf8 = text.utf8
+        guard wasProcessTruncated || utf8.count > maxDiffBytes else { return text }
+        let slice: Substring
+        if utf8.count > maxDiffBytes {
+            var cut = utf8.index(utf8.startIndex, offsetBy: maxDiffBytes)
+            // Walk back to a valid Unicode scalar boundary so we never split a multi-byte character.
+            while cut > text.startIndex, cut.samePosition(in: text.unicodeScalars) == nil {
+                cut = utf8.index(before: cut)
+            }
+            slice = text[..<cut]
+        } else {
+            slice = text[...]
+        }
+        return String(slice) + "\n\n[Diff truncated at \(maxDiffBytes / 1024) KB. Use Open in Editor for the full file.]"
     }
 
     // MARK: - Process
 
-    private func git(_ arguments: [String], stdinData: Data? = nil) async -> HarnessDiscoveryService.CommandResult {
-        await Self.runProcess(executable: executable, arguments: arguments, stdinData: stdinData)
+    private func git(
+        _ arguments: [String],
+        stdinData: Data? = nil,
+        timeout: TimeInterval? = 30,
+        maxOutputBytes: Int? = nil
+    ) async -> HarnessDiscoveryService.CommandResult {
+        await Self.runProcess(
+            executable: executable,
+            arguments: arguments,
+            stdinData: stdinData,
+            timeout: timeout,
+            maxOutputBytes: maxOutputBytes
+        )
     }
 
     static func runProcess(
         executable: URL,
         arguments: [String],
-        stdinData: Data? = nil
+        stdinData: Data? = nil,
+        timeout: TimeInterval? = nil,
+        maxOutputBytes: Int? = nil
     ) async -> HarnessDiscoveryService.CommandResult {
         await HarnessDiscoveryService.runProcess(
             executable: executable,
             arguments: arguments,
-            stdinData: stdinData
+            stdinData: stdinData,
+            timeout: timeout,
+            maxOutputBytes: maxOutputBytes
         )
     }
 }

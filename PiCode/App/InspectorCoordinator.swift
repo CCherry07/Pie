@@ -72,11 +72,16 @@ final class InspectorCoordinator {
 
     static let minWidth: CGFloat = 300
     static let maxWidthCap: CGFloat = 720
+    static let maxReviewWidthCap: CGFloat = 1200
     static let maxBrowserWidthCap: CGFloat = 1400
     static let minCenterColumnWidth: CGFloat = 320
     static let minSplitDiffRenderWidth: CGFloat = 400
     static let minSplitDiffWidth: CGFloat = 560
     static let idealBrowserWidth: CGFloat = 560
+    static let idealReviewWidth: CGFloat = 680
+
+    /// Target width synchronized by `InspectorSplitWidthSync` whenever `splitDiffExpandRevision` bumps.
+    private(set) var expandTargetWidth: CGFloat = InspectorCoordinator.minSplitDiffWidth + 4
 
     var isBrowserTabActive: Bool {
         if case .browser = activeWorkspace.activeTab {
@@ -85,13 +90,26 @@ final class InspectorCoordinator {
         return false
     }
 
+    var isReviewTabActive: Bool {
+        guard isVisible && !isNotificationsVisible, let activeTab = activeWorkspace.activeTab else {
+            return false
+        }
+        switch activeTab {
+        case .changes, .turnReview, .diff, .toolDiff:
+            return true
+        default:
+            return false
+        }
+    }
+
     var currentMaxWidthCap: CGFloat {
         guard let app else { return Self.maxWidthCap }
         return Self.maxWidth(
             windowWidth: app.windowWidth,
             sidebarVisible: app.isSidebarVisible,
             sidebarWidth: app.sidebarWidth,
-            isBrowserActive: isBrowserTabActive
+            isBrowserActive: isBrowserTabActive,
+            isReviewActive: isReviewTabActive
         )
     }
 
@@ -99,10 +117,17 @@ final class InspectorCoordinator {
         windowWidth: CGFloat,
         sidebarVisible: Bool,
         sidebarWidth: CGFloat,
-        isBrowserActive: Bool = false
+        isBrowserActive: Bool = false,
+        isReviewActive: Bool = false
     ) -> CGFloat {
         let sidebarAllowance: CGFloat = sidebarVisible ? sidebarWidth : 0
-        let cap = isBrowserActive ? maxBrowserWidthCap : maxWidthCap
+        let cap: CGFloat = if isBrowserActive {
+            maxBrowserWidthCap
+        } else if isReviewActive {
+            maxReviewWidthCap
+        } else {
+            maxWidthCap
+        }
         return max(
             minWidth,
             min(cap, windowWidth - sidebarAllowance - minCenterColumnWidth)
@@ -117,7 +142,13 @@ final class InspectorCoordinator {
         guard newWidth.isFinite, newWidth > 0, abs(newWidth - width) > 0.5 else { return }
         width = newWidth
         if Date() >= splitDiffExpandLockUntil || newWidth >= Self.minSplitDiffWidth - 1 {
-            let upperBound = isBrowserTabActive ? Self.maxBrowserWidthCap : Self.maxWidthCap
+            let upperBound: CGFloat = if isBrowserTabActive {
+                Self.maxBrowserWidthCap
+            } else if isReviewTabActive {
+                Self.maxReviewWidthCap
+            } else {
+                Self.maxWidthCap
+            }
             preferredWidth = min(max(newWidth, Self.minWidth), upperBound)
         }
     }
@@ -128,7 +159,8 @@ final class InspectorCoordinator {
             windowWidth: app.windowWidth,
             sidebarVisible: app.isSidebarVisible,
             sidebarWidth: app.sidebarWidth,
-            isBrowserActive: isBrowserTabActive
+            isBrowserActive: isBrowserTabActive,
+            isReviewActive: isReviewTabActive
         )
         let clamped = min(max(width, Self.minWidth), maxAllowed)
         if clamped != width {
@@ -150,6 +182,7 @@ final class InspectorCoordinator {
         )
         if currentMax >= Self.minSplitDiffWidth {
             preferredWidth = max(preferredWidth, Self.minSplitDiffWidth)
+            expandTargetWidth = Self.minSplitDiffWidth + 4
             splitDiffExpandLockUntil = Date().addingTimeInterval(0.6)
             splitDiffExpandRevision += 1
             return true
@@ -163,6 +196,7 @@ final class InspectorCoordinator {
             if expandedMax >= Self.minSplitDiffWidth {
                 app.isSidebarVisible = false
                 preferredWidth = max(preferredWidth, Self.minSplitDiffWidth)
+                expandTargetWidth = Self.minSplitDiffWidth + 4
                 splitDiffExpandLockUntil = Date().addingTimeInterval(0.6)
                 splitDiffExpandRevision += 1
                 return true
@@ -182,6 +216,22 @@ final class InspectorCoordinator {
         let target = min(allowed, Self.idealBrowserWidth)
         guard target > width + 8 else { return }
         preferredWidth = max(preferredWidth, target)
+        expandTargetWidth = target
+        splitDiffExpandRevision += 1
+    }
+
+    func requestReviewRoom() {
+        guard let app, width < Self.idealReviewWidth else { return }
+        let allowed = Self.maxWidth(
+            windowWidth: app.windowWidth,
+            sidebarVisible: app.isSidebarVisible,
+            sidebarWidth: app.sidebarWidth,
+            isReviewActive: true
+        )
+        let target = min(allowed, Self.idealReviewWidth)
+        guard target > width + 8 else { return }
+        preferredWidth = max(preferredWidth, target)
+        expandTargetWidth = target
         splitDiffExpandRevision += 1
     }
 
@@ -243,7 +293,10 @@ final class InspectorCoordinator {
             let normalizedPath = normalizedChangePath(for: path)
             normalizedTab = .diff(path: normalizedPath, source: source)
             selectedChangePath = normalizedPath
-        case .changes, .files, .turnReview, .terminal, .tool, .toolDiff, .subagent, .browser:
+        case .tool:
+            // Tool details are expanded inline in the conversation; never open a tool detail tab.
+            return
+        case .changes, .files, .turnReview, .terminal, .toolDiff, .subagent, .browser:
             normalizedTab = tab
         case .sidecar(let threadID):
             normalizedTab = .sidecar(id: threadID)
@@ -253,6 +306,11 @@ final class InspectorCoordinator {
         workspaces[key] = ws
         isNotificationsVisible = false
         isVisible = true
+        if case .changes = normalizedTab {
+            requestReviewRoom()
+        } else if case .turnReview = normalizedTab {
+            requestReviewRoom()
+        }
         app.sidecar.markOverlayAttentionReadIfVisible(forTabID: normalizedTab.id)
     }
 
@@ -305,15 +363,39 @@ final class InspectorCoordinator {
         if matching.isEmpty, let active = app.activeController {
             matching.append(active)
         }
+        // Deduplicate git subprocesses by canonical repo root: if 4 sessions share one
+        // repo, query `GitStatusService` once and fan the snapshot out to all of them.
+        var groupedByRoot: [String: (queryDir: String, controllers: [PiSessionController])] = [:]
         for controller in matching {
-            Task { await controller.refreshGit(immediately: true) }
+            let repoDir = (controller.git.isRepository ? controller.git.root : nil) ?? controller.projectPath
+            let canonicalRoot = CanonicalPath.of(repoDir)
+            if var existing = groupedByRoot[canonicalRoot] {
+                existing.controllers.append(controller)
+                groupedByRoot[canonicalRoot] = existing
+            } else {
+                groupedByRoot[canonicalRoot] = (queryDir: repoDir, controllers: [controller])
+            }
+        }
+        for (canonicalRoot, group) in groupedByRoot {
+            let queryDir = group.queryDir
+            let controllers = group.controllers
+            Task {
+                await ProjectFileIndex.shared.invalidate(root: canonicalRoot)
+                let state = await GitStatusService().repositoryState(for: queryDir)
+                for controller in controllers {
+                    controller.applyExternalGitState(state)
+                }
+            }
         }
     }
 
     func checkExternalChangesForOpenDocuments() {
         guard let app else { return }
-        for path in Array(app.sharedDocuments.buffers.keys) {
-            app.sharedDocuments.checkExternalChange(path: path)
+        let openPaths = Array(app.sharedDocuments.buffers.keys)
+        guard !openPaths.isEmpty else { return }
+        let store = app.sharedDocuments
+        Task {
+            await store.checkExternalChangesAsync(paths: openPaths)
         }
     }
 
@@ -725,7 +807,7 @@ final class InspectorCoordinator {
                 return
             }
         }
-        openTab(.tool(itemId: toolId), line: nil)
+        // Regular tool details are folded inline in the conversation rather than opened in tabs.
     }
 
     func openToolDiff(itemId: String, nestedCallId: String? = nil) {

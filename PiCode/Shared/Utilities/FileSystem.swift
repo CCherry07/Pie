@@ -91,6 +91,8 @@ struct FilePreview: Equatable {
 enum FilePreviewLoader {
     /// Files above this size are truncated with an explicit "Show All" affordance.
     static let previewLimit = 512 * 1024
+    /// Hard safety cap for "Show All" so huge log/bundle files cannot OOM the app.
+    static let maxFullPreviewBytes = 24 * 1024 * 1024
 
     static func load(path: String, limit: Int = previewLimit) -> FilePreview {
         let url = URL(fileURLWithPath: path)
@@ -124,7 +126,7 @@ enum FilePreviewLoader {
             )
         }
 
-        if data.contains(0) {
+        if data.prefix(8192).contains(0) {
             return FilePreview(
                 path: path,
                 text: "",
@@ -135,10 +137,31 @@ enum FilePreviewLoader {
             )
         }
 
+        let isTruncated = size > limit
+        let decodedText: String
+        if let exact = String(data: data, encoding: .utf8) {
+            decodedText = exact
+        } else if isTruncated {
+            // Byte-capped reads can land mid-multi-byte UTF-8 sequence (e.g. CJK);
+            // trim up to 3 trailing bytes before falling back to lossy UTF-8 decoding.
+            var trimmed = data
+            var matched: String?
+            for _ in 0..<3 where !trimmed.isEmpty {
+                trimmed.removeLast()
+                if let valid = String(data: trimmed, encoding: .utf8) {
+                    matched = valid
+                    break
+                }
+            }
+            decodedText = matched ?? String(decoding: data, as: UTF8.self)
+        } else {
+            decodedText = String(decoding: data, as: UTF8.self)
+        }
+
         return FilePreview(
             path: path,
-            text: String(data: data, encoding: .utf8) ?? "",
-            truncated: size > limit,
+            text: decodedText,
+            truncated: isTruncated,
             byteSize: size,
             modifiedAt: modified,
             error: nil
@@ -148,12 +171,13 @@ enum FilePreviewLoader {
     static func loadFully(path: String) -> FilePreview {
         let attributes = try? FileManager.default.attributesOfItem(atPath: path)
         let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
-        return load(path: path, limit: max(size, 1))
+        let effectiveLimit = min(max(size, 1), maxFullPreviewBytes)
+        return load(path: path, limit: effectiveLimit)
     }
 }
 
 /// One node in the Files inspector tree.
-struct FileNode: Identifiable, Equatable, Hashable {
+struct FileNode: Identifiable, Equatable, Hashable, Sendable {
     var id: String { path }
     var path: String
     var name: String
@@ -172,7 +196,9 @@ enum ProjectFileTree {
     /// Directories that would swamp the tree and are never useful in review.
     static let skippedDirectories: Set<String> = [
         ".git", "node_modules", ".build", "build", "DerivedData", ".venv", "venv",
-        "__pycache__", ".next", ".turbo", "dist", ".cache", "Pods", ".idea", ".gradle"
+        "__pycache__", ".next", ".turbo", "dist", ".cache", "Pods", ".idea", ".gradle",
+        "target", "out", "coverage", "vendor", ".cargo", ".swiftpm", ".nuxt",
+        ".svelte-kit", ".zig-cache", "zig-out", ".pytest_cache"
     ]
 
     static func children(of directory: String, includeHidden: Bool = false) -> [FileNode] {
@@ -204,16 +230,20 @@ enum ProjectFileTree {
     }
 
     /// A flat, filtered view used when the user searches the tree.
-    static func search(root: String, query: String, limit: Int = 400) -> [FileNode] {
+    static func search(root: String, query: String, limit: Int = 400, maxVisitedEntries: Int = 50_000) -> [FileNode] {
         guard !root.isEmpty, limit > 0 else { return [] }
         let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
         var results: [FileNode] = []
         var queue = [root]
         var cursor = 0
-        while cursor < queue.count, results.count < limit {
+        var visitedEntries = 0
+        while cursor < queue.count, results.count < limit, visitedEntries < maxVisitedEntries {
+            if Task.isCancelled { return results }
             let directory = queue[cursor]
             cursor += 1
             for node in children(of: directory) {
+                visitedEntries += 1
+                if visitedEntries > maxVisitedEntries { break }
                 if node.isDirectory {
                     queue.append(node.path)
                 } else if needle.isEmpty {
@@ -253,5 +283,198 @@ enum ProjectFileTree {
 
     private static func stripLeadingSlash(_ path: String) -> String {
         path.hasPrefix("/") ? String(path.dropFirst()) : path
+    }
+}
+
+/// Cached per-project file index powering instant `@` file completion.
+/// Uses `git ls-files --cached --others --exclude-standard -z` (honoring `.gitignore`)
+/// with a bounded BFS fallback for non-git folders, cached for 30 s per canonical root.
+actor ProjectFileIndex {
+    static let shared = ProjectFileIndex()
+
+    struct IndexedFile: Sendable {
+        let path: String
+        let name: String
+        let lowerName: String
+        let lowerRelativePath: String
+    }
+
+    private struct CacheEntry {
+        let files: [IndexedFile]
+        let fetchedAt: ContinuousClock.Instant
+    }
+
+    private static let ttl: Duration = .seconds(30)
+    private static let maxIndexedFiles = 100_000
+    private static let maxCachedRoots = 12
+
+    private var cache: [String: CacheEntry] = [:]
+    private var inFlight: [String: Task<[IndexedFile], Never>] = [:]
+
+    func search(root: String, query: String, limit: Int = 60) async -> [FileNode] {
+        guard !root.isEmpty, limit > 0 else { return [] }
+        let canonicalRoot = CanonicalPath.of(root)
+        let files = await indexedFiles(for: canonicalRoot)
+        guard !Task.isCancelled else { return [] }
+
+        let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
+        if needle.isEmpty {
+            return files.prefix(limit).map {
+                FileNode(path: $0.path, name: $0.name, isDirectory: false, byteSize: 0, children: nil)
+            }
+        }
+
+        // Prioritize filename matches before deeper path-only matches.
+        var nameMatches: [FileNode] = []
+        var pathMatches: [FileNode] = []
+        nameMatches.reserveCapacity(min(limit, 32))
+        pathMatches.reserveCapacity(min(limit, 32))
+
+        for entry in files {
+            if entry.lowerName.contains(needle) {
+                nameMatches.append(FileNode(path: entry.path, name: entry.name, isDirectory: false, byteSize: 0, children: nil))
+                if nameMatches.count >= limit { break }
+            } else if nameMatches.count + pathMatches.count < limit,
+                      entry.lowerRelativePath.contains(needle) {
+                pathMatches.append(FileNode(path: entry.path, name: entry.name, isDirectory: false, byteSize: 0, children: nil))
+            }
+        }
+
+        if nameMatches.count >= limit {
+            return nameMatches
+        }
+        let remaining = limit - nameMatches.count
+        if remaining > 0, !pathMatches.isEmpty {
+            nameMatches.append(contentsOf: pathMatches.prefix(remaining))
+        }
+        return nameMatches
+    }
+
+    func invalidate(root: String) {
+        let canonicalRoot = CanonicalPath.of(root)
+        cache.removeValue(forKey: canonicalRoot)
+        inFlight[canonicalRoot]?.cancel()
+        inFlight.removeValue(forKey: canonicalRoot)
+    }
+
+    func invalidateAll() {
+        cache.removeAll()
+        for task in inFlight.values { task.cancel() }
+        inFlight.removeAll()
+    }
+
+    private func indexedFiles(for canonicalRoot: String) async -> [IndexedFile] {
+        let now = ContinuousClock.now
+        if let entry = cache[canonicalRoot], now - entry.fetchedAt < Self.ttl {
+            return entry.files
+        }
+        if let existingTask = inFlight[canonicalRoot] {
+            return await existingTask.value
+        }
+
+        let buildTask = Task.detached(priority: .userInitiated) {
+            await Self.buildIndex(canonicalRoot: canonicalRoot)
+        }
+        inFlight[canonicalRoot] = buildTask
+        let files = await buildTask.value
+        inFlight.removeValue(forKey: canonicalRoot)
+
+        if !Task.isCancelled {
+            if cache.count >= Self.maxCachedRoots, let oldestKey = cache.min(by: { $0.value.fetchedAt < $1.value.fetchedAt })?.key {
+                cache.removeValue(forKey: oldestKey)
+            }
+            cache[canonicalRoot] = CacheEntry(files: files, fetchedAt: ContinuousClock.now)
+        }
+        return files
+    }
+
+    private static func buildIndex(canonicalRoot: String) async -> [IndexedFile] {
+        let gitURL = URL(fileURLWithPath: "/usr/bin/git")
+        if FileManager.default.isExecutableFile(atPath: gitURL.path) {
+            let result = await HarnessDiscoveryService.runProcess(
+                executable: gitURL,
+                arguments: [
+                    "-C", canonicalRoot, "--no-optional-locks",
+                    "ls-files", "--cached", "--others", "--exclude-standard", "-z"
+                ],
+                timeout: 5,
+                maxOutputBytes: 16 * 1024 * 1024
+            )
+            if result.exitCode == 0, !result.stdout.isEmpty {
+                return parseGitLsFiles(result.stdout, canonicalRoot: canonicalRoot)
+            }
+        }
+        return buildFallbackBFSIndex(canonicalRoot: canonicalRoot)
+    }
+
+    private static func parseGitLsFiles(_ output: String, canonicalRoot: String) -> [IndexedFile] {
+        let prefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        var entries: [IndexedFile] = []
+        entries.reserveCapacity(1024)
+
+        for raw in output.split(separator: "\0", omittingEmptySubsequences: true) {
+            if entries.count >= maxIndexedFiles { break }
+            let relative = String(raw)
+            // Skip any path whose directory component is in skippedDirectories.
+            var skipped = false
+            for component in relative.split(separator: "/").dropLast() {
+                if ProjectFileTree.skippedDirectories.contains(String(component)) {
+                    skipped = true
+                    break
+                }
+            }
+            if skipped { continue }
+
+            let name: String
+            if let slashIdx = relative.lastIndex(of: "/") {
+                name = String(relative[relative.index(after: slashIdx)...])
+            } else {
+                name = relative
+            }
+            entries.append(IndexedFile(
+                path: prefix + relative,
+                name: name,
+                lowerName: name.lowercased(),
+                lowerRelativePath: relative.lowercased()
+            ))
+        }
+        return entries
+    }
+
+    private static func buildFallbackBFSIndex(canonicalRoot: String) -> [IndexedFile] {
+        let prefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        var entries: [IndexedFile] = []
+        var queue = [canonicalRoot]
+        var cursor = 0
+        var visited = 0
+        let maxVisited = 50_000
+
+        while cursor < queue.count, visited < maxVisited, entries.count < maxIndexedFiles {
+            if Task.isCancelled { break }
+            let directory = queue[cursor]
+            cursor += 1
+            for node in ProjectFileTree.children(of: directory) {
+                visited += 1
+                if visited > maxVisited { break }
+                if node.isDirectory {
+                    queue.append(node.path)
+                } else {
+                    let relative: String
+                    if node.path.hasPrefix(prefix) {
+                        relative = String(node.path.dropFirst(prefix.count))
+                    } else {
+                        relative = ProjectFileTree.relativePath(of: node.path, from: canonicalRoot)
+                    }
+                    entries.append(IndexedFile(
+                        path: node.path,
+                        name: node.name,
+                        lowerName: node.name.lowercased(),
+                        lowerRelativePath: relative.lowercased()
+                    ))
+                    if entries.count >= maxIndexedFiles { break }
+                }
+            }
+        }
+        return entries
     }
 }

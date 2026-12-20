@@ -8,8 +8,8 @@
 
 import Foundation
 
-struct HarnessInstallation: Equatable, Sendable {
-    enum InstallSource: String, Equatable, Sendable {
+struct HarnessInstallation: Equatable, Codable, Sendable {
+    enum InstallSource: String, Equatable, Codable, Sendable {
         case npm
         case bun
         case localBinary

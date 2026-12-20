@@ -366,16 +366,22 @@ enum TranscriptWebTemplate {
       // Fenced code block (``` or ~~~)
       const fenceMatch = trimmed.match(/^(`{3,}|~{3,})(.*)$/);
       if (fenceMatch) {
-        const fenceChar = fenceMatch[1][0];
+        const fenceCharCode = fenceMatch[1].charCodeAt(0);
         const fenceLen = fenceMatch[1].length;
         const lang = fenceMatch[2].trim();
         const codeLines = [];
         i++;
         while (i < lines.length) {
           const ct = lines[i].trim();
-          if (ct.length >= fenceLen && ct.split('').every(c => c === fenceChar)) {
-            i++;
-            break;
+          if (ct.length >= fenceLen && ct.charCodeAt(0) === fenceCharCode) {
+            let allFence = true;
+            for (let k = 1; k < ct.length; k++) {
+              if (ct.charCodeAt(k) !== fenceCharCode) { allFence = false; break; }
+            }
+            if (allFence) {
+              i++;
+              break;
+            }
           }
           codeLines.push(lines[i]);
           i++;
@@ -523,6 +529,10 @@ enum TranscriptWebTemplate {
   --inline-code-bg: rgba(0, 0, 0, 0.055);
   --accent: #007aff;
   --accent-soft: rgba(0, 122, 255, 0.12);
+  --ctx-pill-bg: rgba(0, 0, 0, 0.052);
+  --ctx-pill-hover: rgba(0, 0, 0, 0.088);
+  --ctx-quote-fg: #1c599e;
+  --ctx-detail-bg: rgba(255, 255, 255, 0.72);
   --added: #268547;
   --removed: #b83338;
   --error-fg: #c9302c;
@@ -541,6 +551,19 @@ enum TranscriptWebTemplate {
   --syn-type: #0b4f79;
   --syn-fn: #326d74;
   --syn-prop: #5c2699;
+  --ti-terminal: #059669;
+  --ti-edit: #d97706;
+  --ti-write: #0284c7;
+  --ti-read: #4f46e5;
+  --ti-search: #7c3aed;
+  --ti-folder: #ca8a04;
+  --ti-code: #db2777;
+  --ti-web: #0891b2;
+  --ti-todo: #0d9488;
+  --ti-mcp: #ea580c;
+  --ti-subagent: #9333ea;
+  --ti-bulb: #ca8a04;
+  --ti-wrench: #64748b;
   --font-size: 14px;
   --code-size: 13px;
   --compact-code-size: 12px;
@@ -569,6 +592,10 @@ html.dark {
   --inline-code-bg: rgba(255, 255, 255, 0.08);
   --accent: #3b9eff;
   --accent-soft: rgba(59, 158, 255, 0.16);
+  --ctx-pill-bg: rgba(255, 255, 255, 0.095);
+  --ctx-pill-hover: rgba(255, 255, 255, 0.145);
+  --ctx-quote-fg: #7abdff;
+  --ctx-detail-bg: rgba(0, 0, 0, 0.24);
   --added: #63b07a;
   --removed: #cc666b;
   --error-fg: #f16b68;
@@ -587,6 +614,19 @@ html.dark {
   --syn-type: #9ef1dd;
   --syn-fn: #67b7a4;
   --syn-prop: #a167e6;
+  --ti-terminal: #34d399;
+  --ti-edit: #fbbf24;
+  --ti-write: #38bdf8;
+  --ti-read: #818cf8;
+  --ti-search: #a78bfa;
+  --ti-folder: #facc15;
+  --ti-code: #f472b6;
+  --ti-web: #22d3ee;
+  --ti-todo: #2dd4bf;
+  --ti-mcp: #fb923c;
+  --ti-subagent: #c084fc;
+  --ti-bulb: #fde047;
+  --ti-wrench: #94a3b8;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -602,7 +642,6 @@ html, body {
   font-size: var(--font-size);
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
 }
 
 html {
@@ -625,6 +664,11 @@ html {
 
 .pie-row {
   position: relative;
+  contain: layout style;
+}
+
+.md-block {
+  contain: layout style;
 }
 
 .pie-row.flash-highlight {
@@ -666,23 +710,19 @@ html {
 }
 @keyframes pie-spin { to { transform: rotate(360deg); } }
 
-/* Shimmer text (100% GPU) */
+/* Shimmer text (GPU-composited opacity pulse — zero CPU repaint per frame) */
 .shimmer-text {
-  background: linear-gradient(90deg, var(--shimmer-lo) 0%, var(--shimmer-lo) 35%, var(--shimmer-hi) 50%, var(--shimmer-lo) 65%, var(--shimmer-lo) 100%);
-  background-size: 240% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: pie-shimmer 1.85s linear infinite;
+  color: var(--fg-2);
+  will-change: opacity;
+  animation: pie-shimmer-opacity 1.6s ease-in-out infinite;
 }
-@keyframes pie-shimmer {
-  0% { background-position: 140% 0; }
-  100% { background-position: -100% 0; }
+@keyframes pie-shimmer-opacity {
+  0%, 100% { opacity: 0.58; }
+  50% { opacity: 1; }
 }
 html.reduce-motion .shimmer-text {
   animation: none;
-  background: none;
-  -webkit-text-fill-color: var(--fg-2);
+  opacity: 1;
 }
 
 /* Streaming tail fade */
@@ -694,6 +734,70 @@ html.reduce-motion .shimmer-text {
   animation: pie-block-fade 0.18s ease-out;
 }
 html.reduce-motion .md-block.is-streaming { animation: none; }
+
+/* Smooth Accordion Expand / Collapse & Fade-In Reveal */
+.pie-collapse {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 0fr;
+  min-width: 0;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.12s ease-out;
+}
+.pie-collapse.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease;
+}
+.pie-collapse > .pie-collapse-inner {
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+  transform: translateY(-4px);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pie-collapse.open > .pie-collapse-inner {
+  transform: translateY(0);
+}
+.pie-collapse.open:not(.is-animating) > .pie-collapse-inner {
+  overflow: visible;
+  transform: none;
+}
+@keyframes pie-fade-in {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes pie-row-enter {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+.pie-row.pie-row-enter {
+  animation: pie-row-enter 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.group-steps.pie-stagger > .step-row,
+.files-list.pie-stagger > .file-row-btn,
+.nested-list.pie-stagger > .nested-item {
+  animation: pie-fade-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: var(--stagger-delay, 0ms);
+}
+.pie-fade-in {
+  animation: pie-fade-in 0.18s ease-out both;
+}
+html.reduce-motion .pie-collapse,
+html.reduce-motion .pie-collapse > .pie-collapse-inner {
+  transition: none;
+}
+html.reduce-motion .pie-row.pie-row-enter,
+html.reduce-motion .group-steps.pie-stagger > .step-row,
+html.reduce-motion .files-list.pie-stagger > .file-row-btn,
+html.reduce-motion .nested-list.pie-stagger > .nested-item,
+html.reduce-motion .pie-fade-in {
+  animation: none;
+}
 
 /* Top-center hover tooltip */
 .has-tip {
@@ -757,9 +861,137 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
   border-radius: 12px;
   padding: 9px 12px;
   word-break: break-word;
-  white-space: pre-wrap;
   user-select: text;
   -webkit-user-select: text;
+}
+.user-text-body {
+  white-space: pre-wrap;
+}
+.user-ctx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  white-space: normal;
+}
+.user-ctx-list + .user-text-body,
+.user-ctx-list + .skill-chip,
+.skill-chip + .user-ctx-list {
+  margin-top: 7px;
+}
+.user-ctx-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.user-ctx-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  border: none;
+  border-radius: 999px;
+  background: var(--ctx-pill-bg);
+  padding: 4px 10px 4px 9px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color 0.12s ease;
+}
+.user-ctx-pill:hover {
+  background: var(--ctx-pill-hover);
+}
+.user-ctx-ico {
+  color: var(--fg-2);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.user-ctx-pill.is-quote .user-ctx-ico {
+  color: var(--ctx-quote-fg);
+}
+.user-ctx-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--fg);
+}
+.user-ctx-prefix {
+  color: var(--fg-2);
+  font-weight: 450;
+}
+.user-ctx-pill.is-quote .user-ctx-prefix {
+  color: var(--ctx-quote-fg);
+  font-weight: 550;
+  opacity: 0.86;
+}
+.user-ctx-sep {
+  color: var(--fg-3);
+  margin: 0 3px;
+}
+.user-ctx-quote {
+  color: var(--fg);
+  font-weight: 480;
+}
+.user-ctx-pill.is-quote .user-ctx-quote {
+  color: var(--ctx-quote-fg);
+  font-weight: 500;
+}
+.user-ctx-toggle {
+  flex-shrink: 0;
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--fg);
+  opacity: 0.78;
+  transition: opacity 0.12s ease;
+}
+.user-ctx-pill:hover .user-ctx-toggle {
+  opacity: 1;
+}
+.user-ctx-detail {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--ctx-detail-bg);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  line-height: 1.5;
+  max-height: 280px;
+  overflow-y: auto;
+  color: var(--fg);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.user-ctx-detail .md-block {
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.user-ctx-detail .md-block p {
+  margin: 0 0 6px 0;
+}
+.user-ctx-detail .md-block p:last-child {
+  margin-bottom: 0;
+}
+.user-ctx-detail .md-block h3 {
+  font-size: 12.5px;
+  margin: 8px 0 4px 0;
+}
+.user-ctx-detail .md-block h3:first-child {
+  margin-top: 0;
+}
+.user-ctx-detail .code-card {
+  margin: 6px 0;
+}
+.user-ctx-detail .md-block blockquote {
+  margin: 4px 0 6px 0;
 }
 .skill-chip {
   display: inline-flex;
@@ -886,12 +1118,11 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
 .group-wrap {
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 .group-header {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
   background: none;
   border: none;
@@ -905,6 +1136,81 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
 }
 .group-header:hover:not(:has(.diff-stat-btn:hover)) { color: var(--fg); }
 .group-header:hover:not(:has(.diff-stat-btn:hover)) .group-title:not(.shimmer-text) { color: var(--fg); }
+.group-header:hover:not(:has(.diff-stat-btn:hover)) .tool-badge {
+  background: color-mix(in srgb, var(--ti, var(--fg-2)) 19%, transparent);
+  border-color: color-mix(in srgb, var(--ti, var(--fg-2)) 34%, transparent);
+}
+
+/* Hybrid Hierarchy Tool Icons: Soft-Tinted Group Badges + Duotone Step Glyphs */
+.tool-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6.5px;
+  flex-shrink: 0;
+  color: var(--ti, var(--fg-2));
+  background: color-mix(in srgb, var(--ti, var(--fg-2)) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ti, var(--fg-2)) 24%, transparent);
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+html.dark .tool-badge {
+  background: color-mix(in srgb, var(--ti, var(--fg-2)) 18%, transparent);
+  border-color: color-mix(in srgb, var(--ti, var(--fg-2)) 30%, transparent);
+}
+.tool-badge svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+.tool-badge.active {
+  position: relative;
+}
+.tool-badge.active::after {
+  content: '';
+  position: absolute;
+  inset: -2.5px;
+  border-radius: 8.5px;
+  border: 1.5px solid color-mix(in srgb, var(--ti, var(--accent)) 36%, transparent);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: pie-badge-pulse 1.8s ease-in-out infinite;
+}
+.tool-badge.error {
+  --ti: var(--error-fg);
+}
+@keyframes pie-badge-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.96); }
+  50% { opacity: 1; transform: scale(1.04); }
+}
+html.reduce-motion .tool-badge.active::after {
+  animation: none;
+  opacity: 0.7;
+  transform: none;
+}
+
+.tool-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--ti, var(--fg-2));
+}
+.tool-glyph svg {
+  width: 14.5px;
+  height: 14.5px;
+  display: block;
+}
+.tool-glyph.error {
+  --ti: var(--error-fg);
+}
+.tool-glyph.active {
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--ti, var(--accent)) 45%, transparent));
+}
+
 .group-icon { color: var(--fg-2); }
 .group-icon.active { color: var(--accent); }
 .group-icon.error { color: var(--error-fg); }
@@ -938,9 +1244,12 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
   flex-shrink: 0;
 }
 .group-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--fg-3);
   flex-shrink: 0;
-  transition: transform 0.14s ease;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), color 0.14s ease;
 }
 .group-chevron.open { transform: rotate(90deg); }
 .group-spacer { flex: 1 1 auto; min-width: 6px; }
@@ -989,24 +1298,23 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
 .diff-del { color: var(--removed); }
 
 .live-thought-preview {
-  padding-left: 22px;
+  padding-left: 18px;
   color: var(--fg-2);
   font-size: var(--notice-size);
   border-left: 2px solid var(--border);
-  margin-left: 7px;
+  margin: 6px 0 0 10px;
 }
 
 .group-steps {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding-top: 2px;
+  gap: 4px;
+  padding: 6px 0 0 6px;
 }
 
 .step-row {
   display: flex;
   flex-direction: column;
-  gap: 4px;
 }
 .step-btn {
   display: flex;
@@ -1050,12 +1358,254 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
   white-space: nowrap;
   flex-shrink: 0;
 }
+.step-btn.is-static,
+.nested-btn.is-static {
+  cursor: default;
+}
+.step-btn.is-static:hover,
+.nested-btn.is-static:hover {
+  background: none;
+  color: var(--fg-2);
+}
+.step-btn.is-error,
+.nested-btn.is-error {
+  color: var(--error-fg);
+}
+.step-btn.is-error .step-label,
+.nested-btn.is-error .step-label {
+  color: var(--error-fg);
+}
+.step-target {
+  font-family: var(--code-font);
+  font-size: var(--compact-code-size);
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.step-cmd-dollar {
+  color: var(--added);
+  margin-right: 4px;
+  font-weight: 600;
+}
+.step-dir {
+  font-family: var(--code-font);
+  font-size: 11px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 2 auto;
+}
+.step-meta {
+  font-family: var(--code-font);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-3);
+  background: var(--inline-code-bg);
+  border-radius: 4px;
+  padding: 0 5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.step-cost {
+  font-family: var(--code-font);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 
+/* Unified Minimalist Vertical Thread Rail (Thinking / Tool Detail / Codemode) */
+.step-rail {
+  margin: 2px 0 4px 7.5px;
+  padding-left: 14px;
+  border-left: 1.5px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.step-rail.is-direct {
+  margin: 5px 0 2px 10.5px;
+  padding-left: 14px;
+}
+
+/* Unified Quiet Inline Detail Well (Code / Diff / Terminal / Output) */
+.tool-well {
+  margin: 3px 0 2px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--code-bg);
+  overflow: hidden;
+}
+.tool-well.is-error {
+  border-color: color-mix(in srgb, var(--error-fg) 26%, transparent);
+  background: color-mix(in srgb, var(--error-bg) 45%, var(--code-bg));
+}
+.tool-well-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 4px 10px;
+  background: var(--code-header-bg);
+  border-bottom: 1px solid var(--border-subtle);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.tool-well-title {
+  font-family: var(--code-font);
+  font-size: 11px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.tool-well-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.tool-well-link {
+  border: none;
+  background: transparent;
+  color: var(--fg-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tool-well-link:hover {
+  background: var(--hover-bg);
+  color: var(--fg);
+}
+.tool-well-scroll {
+  max-height: 240px;
+  overflow: auto;
+}
+.tool-well-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  min-width: max-content;
+}
+.tool-well-gutter {
+  padding: 8px 9px 8px 10px;
+  text-align: right;
+  font-family: var(--code-font);
+  font-size: var(--compact-code-size);
+  line-height: 1.5;
+  color: var(--fg-3);
+  border-right: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--code-header-bg) 55%, transparent);
+  white-space: pre;
+  user-select: none;
+  -webkit-user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.tool-well-pre {
+  margin: 0;
+  padding: 8px 10px;
+  font-family: var(--code-font);
+  font-size: var(--compact-code-size);
+  line-height: 1.5;
+  tab-size: 2;
+  white-space: pre;
+  color: var(--fg);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.tool-well-pre.wrap {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.tool-well-pre code {
+  font-family: inherit;
+  font-size: inherit;
+}
+.tool-well-cmd {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 7px 10px;
+  font-family: var(--code-font);
+  font-size: var(--compact-code-size);
+  line-height: 1.48;
+  color: var(--fg);
+  border-bottom: 1px solid var(--border-subtle);
+  user-select: text;
+  -webkit-user-select: text;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.tool-well-cmd:last-child {
+  border-bottom: none;
+}
+.tool-well-section {
+  padding: 7px 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tool-well-section:first-child {
+  border-top: none;
+}
+.tool-well-section-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fg-3);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.tool-well-section .tool-well-pre {
+  padding: 0;
+}
+.tool-well-error {
+  color: var(--error-fg);
+}
+.tool-well-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--code-header-bg);
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+.tool-well-path {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  font-family: var(--code-font);
+  font-size: 11px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-well-path:hover { text-decoration: underline; }
+
+/* Minimalist Codemode Nested List & Sub-sections */
 .nested-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding-left: 20px;
+  gap: 1px;
+}
+.nested-item {
+  display: flex;
+  flex-direction: column;
 }
 .nested-btn {
   display: flex;
@@ -1064,29 +1614,118 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
   width: 100%;
   background: none;
   border: none;
-  padding: 2px 5px;
-  margin: 0 -5px;
+  padding: 2.5px 6px;
+  margin: 0 -6px;
   border-radius: 6px;
   color: var(--fg-2);
+  font-family: inherit;
   font-size: var(--notice-size);
   line-height: 1.45;
   text-align: left;
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
+  transition: background-color 0.1s ease, color 0.1s ease;
 }
-.nested-btn:hover:not(:has(.diff-stat-btn:hover)) {
+.nested-btn:hover:not(.is-static):not(:has(.diff-stat-btn:hover)) {
   background: var(--hover-bg);
   color: var(--fg);
+}
+.nested-error {
+  margin: 2px 0 4px 22px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--error-bg);
+  color: var(--error-fg);
+  font-family: var(--code-font);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 100px;
+  overflow: auto;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .nested-omitted {
   font-size: 11.5px;
   color: var(--fg-3);
   padding: 2px 0 0 2px;
 }
+.cm-sub {
+  display: flex;
+  flex-direction: column;
+}
+.cm-sub-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 2.5px 6px;
+  margin: 0 -6px;
+  border-radius: 6px;
+  color: var(--fg-3);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+.cm-sub-btn:hover {
+  background: var(--hover-bg);
+  color: var(--fg);
+}
+.cm-sub-btn.is-error {
+  color: var(--error-fg);
+}
+.cm-sub-label {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.cm-sub-meta {
+  font-family: var(--code-font);
+  font-size: 11px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.cm-sub-preview {
+  font-family: var(--code-font);
+  font-size: 11.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.cm-more-btn {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 4px;
+  border: none;
+  background: none;
+  padding: 2px 6px;
+  margin: 1px 0 1px -6px;
+  border-radius: 6px;
+  color: var(--fg-3);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cm-more-btn:hover {
+  background: var(--hover-bg);
+  color: var(--fg);
+}
 
 .thinking-body {
-  padding-left: 22px;
+  padding: 2px 0;
   color: var(--fg-2);
   font-size: var(--notice-size);
   line-height: 1.58;
@@ -1094,36 +1733,22 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
   -webkit-user-select: text;
 }
 
-/* File extension micro-badge */
-.ext-badge {
+/* Material Icon Theme vector file icon (loaded via pie-asset://file-icon/) */
+.file-ico {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 15px;
-  height: 14px;
-  padding: 0 2.5px;
-  border-radius: 3px;
-  font-family: var(--code-font);
-  font-size: 8.5px;
-  font-weight: 700;
-  letter-spacing: -0.3px;
-  text-transform: uppercase;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
-  color: #fff;
-  background: #6b7280;
 }
-.ext-ts, .ext-tsx { background: #3178c6; }
-.ext-js, .ext-jsx, .ext-mjs { background: #c59b1d; }
-.ext-swift { background: #f05138; }
-.ext-rs { background: #b7562c; }
-.ext-css, .ext-scss { background: #663399; }
-.ext-html { background: #e34c26; }
-.ext-json { background: #5a6270; }
-.ext-md { background: #3b82f6; }
-.ext-py { background: #3776ab; }
-.ext-go { background: #00add8; }
-.ext-sh, .ext-zsh { background: #3f8f4b; }
-.ext-yaml, .ext-yml, .ext-toml { background: #7c5cbf; }
+.file-ico img {
+  width: 15px;
+  height: 15px;
+  display: block;
+  object-fit: contain;
+  -webkit-user-drag: none;
+}
 
 /* Assistant Prose / Markdown */
 .assistant-prose {
@@ -1149,6 +1774,12 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
 .notice-card.error {
   border-color: color-mix(in srgb, var(--error-fg) 32%, transparent);
   background: var(--error-bg);
+}
+.notice-card.is-compaction {
+  gap: 0;
+}
+.notice-compaction-body {
+  padding-top: 6px;
 }
 .notice-head {
   display: flex;
@@ -1196,6 +1827,14 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
   align-items: center;
   gap: 8px;
   padding: 8px 10px 8px 12px;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.files-head:hover:not(:has(.files-review-btn:hover)) {
+  background: var(--hover-bg);
+}
+.files-head:hover:not(:has(.files-review-btn:hover)) .group-chevron {
+  color: var(--fg);
 }
 .files-toggle {
   display: flex;
@@ -1209,6 +1848,11 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
   font-size: var(--notice-size);
   font-weight: 500;
   cursor: pointer;
+}
+.files-toggle:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 5px;
 }
 .files-review-btn {
   display: inline-flex;
@@ -1403,15 +2047,25 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
     rowEls: [],
     expandedGroups: new Map(),      // groupId -> boolean
     expandedSteps: new Map(),       // stepId -> boolean
+    expandedCodemodeScript: new Map(), // stepId -> boolean
+    expandedCodemodeOutput: new Map(), // stepId -> boolean
+    expandedCodemodeCalls: new Set(),  // stepId
+    expandedNestedDetails: new Set(),  // stepId + '::' + nestedId
     expandedFiles: new Set(),       // turnId
     expandedUsers: new Set(),       // itemId
+    expandedUserContexts: new Set(), // itemId + '::' + ctxId
     expandedNotices: new Set(),     // itemId
     editingUser: null,              // { itemId, entryId, text, sending, error }
     isPinned: true,
     lastReportedPinned: true,
+    isProgrammaticScroll: false,
+    programmaticScrollTimer: 0,
+    hasEarlierTranscript: false,
     scrollRaf: 0,
     followRaf: 0,
+    bottomAnchor: null,
     timerInterval: 0,
+    timerRows: new Set(),
     activeSelection: null,
     editRequestSeq: 0,
     pendingEditCallbacks: new Map()
@@ -1431,14 +2085,14 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
   // MARK: - Inline SVG Icons
 
   const ICONS = {
-    'terminal': '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
+    'terminal': '<rect x="3" y="4" width="18" height="16" rx="3.5"/><path d="m7.5 9.5 3 2.5-3 2.5"/><path d="M12.5 14.5h4"/>',
     'edit-02': '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>',
     'note-01': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>',
-    'file-01': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><polyline points="14 2 14 8 20 8"/>',
+    'file-01': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="M9 15h6"/>',
     'search-01': '<circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/>',
-    'code': '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+    'code': '<polyline points="16 17 21 12 16 7"/><polyline points="8 7 3 12 8 17"/><line x1="13.5" y1="6" x2="10.5" y2="18"/>',
     'globe': '<circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
-    'list-checks': '<polyline points="3 7 5 9 9 5"/><line x1="13" y1="7" x2="21" y2="7"/><polyline points="3 15 5 17 9 13"/><line x1="13" y1="15" x2="21" y2="15"/>',
+    'list-checks': '<polyline points="4 8 6 10 9.5 6"/><line x1="13" y1="8" x2="20" y2="8"/><polyline points="4 16 6 18 9.5 14"/><line x1="13" y1="16" x2="20" y2="16"/>',
     'puzzle': '<path d="M14 3a2 2 0 0 1 2 2v2h3a2 2 0 0 1 2 2v3h-2a2 2 0 0 0 0 4h2v3a2 2 0 0 1-2 2h-3v-2a2 2 0 0 0-4 0v2H9a2 2 0 0 1-2-2v-3H5a2 2 0 0 1 0-4h2V9a2 2 0 0 1 2-2h3V5a2 2 0 0 1 2-2Z"/>',
     'user-multiple': '<circle cx="9" cy="8" r="3.5"/><path d="M3 19a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.5a4.5 4.5 0 0 1 5 4.5"/>',
     'bulb': '<path d="M9 18h6"/><path d="M10 21h4"/><path d="M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.4 1 2.2V16h6v-.3c0-.8.3-1.6 1-2.2A6 6 0 0 0 12 3Z"/>',
@@ -1457,7 +2111,66 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
     'pencil': '<path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z"/>',
     'review': '<rect x="4" y="3" width="16" height="18" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="12" y2="16"/>',
     'sparkles': '<path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7Z"/>',
-    'shrink': '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>'
+    'shrink': '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>',
+    'arrow-up-right-01': '<line x1="7" y1="17" x2="17" y2="7"/><polyline points="8 7 17 7 17 16"/>',
+    'branch-up': '<path d="M15 20V5"/><polyline points="11 9 15 5 19 9"/><path d="M15 15c0-3-2.4-4.5-6-4.5H6"/><polyline points="8.5 8 6 10.5 8.5 13"/>',
+    'quote-open': '<path d="M10.5 11.5H7.2a2.6 2.6 0 0 1 2.6-2.6V6.4a5.2 5.2 0 0 0-5.3 5.1V17h6v-5.5Zm9 0h-3.3a2.6 2.6 0 0 1 2.6-2.6V6.4a5.2 5.2 0 0 0-5.3 5.1V17h6v-5.5Z" fill="currentColor" stroke="none"/>'
+  };
+
+  // Semantic color token + duotone backdrop layer for each conversation tool icon
+  const TOOL_TONES = {
+    'terminal': {
+      tone: '--ti-terminal',
+      fill: '<rect x="3" y="4" width="18" height="16" rx="3.5" fill="currentColor" stroke="none" opacity="0.18"/>'
+    },
+    'edit-02': {
+      tone: '--ti-edit',
+      fill: '<path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" fill="currentColor" stroke="none" opacity="0.22"/>'
+    },
+    'file-01': {
+      tone: '--ti-write',
+      fill: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" fill="currentColor" stroke="none" opacity="0.18"/>'
+    },
+    'note-01': {
+      tone: '--ti-read',
+      fill: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" fill="currentColor" stroke="none" opacity="0.18"/>'
+    },
+    'search-01': {
+      tone: '--ti-search',
+      fill: '<circle cx="11" cy="11" r="7" fill="currentColor" stroke="none" opacity="0.20"/>'
+    },
+    'folder-open': {
+      tone: '--ti-folder',
+      fill: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" fill="currentColor" stroke="none" opacity="0.22"/>'
+    },
+    'code': {
+      tone: '--ti-code',
+      fill: '<rect x="2.5" y="4" width="19" height="16" rx="4" fill="currentColor" stroke="none" opacity="0.15"/>'
+    },
+    'globe': {
+      tone: '--ti-web',
+      fill: '<circle cx="12" cy="12" r="9" fill="currentColor" stroke="none" opacity="0.18"/>'
+    },
+    'list-checks': {
+      tone: '--ti-todo',
+      fill: '<rect x="3" y="4" width="18" height="16" rx="3.5" fill="currentColor" stroke="none" opacity="0.15"/>'
+    },
+    'puzzle': {
+      tone: '--ti-mcp',
+      fill: '<path d="M14 3a2 2 0 0 1 2 2v2h3a2 2 0 0 1 2 2v3h-2a2 2 0 0 0 0 4h2v3a2 2 0 0 1-2 2h-3v-2a2 2 0 0 0-4 0v2H9a2 2 0 0 1-2-2v-3H5a2 2 0 0 1 0-4h2V9a2 2 0 0 1 2-2h3V5a2 2 0 0 1 2-2Z" fill="currentColor" stroke="none" opacity="0.20"/>'
+    },
+    'user-multiple': {
+      tone: '--ti-subagent',
+      fill: '<circle cx="9" cy="8" r="3.5" fill="currentColor" stroke="none" opacity="0.24"/><circle cx="17" cy="9" r="2.5" fill="currentColor" stroke="none" opacity="0.20"/>'
+    },
+    'bulb': {
+      tone: '--ti-bulb',
+      fill: '<path d="M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.4 1 2.2V16h6v-.3c0-.8.3-1.6 1-2.2A6 6 0 0 0 12 3Z" fill="currentColor" stroke="none" opacity="0.24"/>'
+    },
+    'wrench-01': {
+      tone: '--ti-wrench',
+      fill: '<circle cx="12" cy="12" r="9" fill="currentColor" stroke="none" opacity="0.14"/>'
+    }
   };
 
   function iconHtml(name, cls) {
@@ -1465,11 +2178,29 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
     return '<span class="ico ' + (cls || '') + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg></span>';
   }
 
-  function fileBadgeHtml(ext) {
-    if (!ext) return '';
-    const safe = escapeHtml(ext.slice(0, 4));
-    const cls = 'ext-' + safe.toLowerCase().replace(/[^a-z0-9]/g, '');
-    return '<span class="ext-badge ' + cls + '">' + safe + '</span>';
+  function toolSvgHtml(name) {
+    const stroke = ICONS[name] || ICONS['wrench-01'];
+    const meta = TOOL_TONES[name] || TOOL_TONES['wrench-01'];
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' + meta.fill + stroke + '</svg>';
+  }
+
+  function toolBadgeHtml(name, stateCls) {
+    const meta = TOOL_TONES[name] || TOOL_TONES['wrench-01'];
+    const cls = stateCls ? (' ' + stateCls) : '';
+    const style = stateCls === 'error' ? '' : (' style="--ti:var(' + meta.tone + ')"');
+    return '<span class="tool-badge' + cls + '"' + style + '>' + toolSvgHtml(name) + '</span>';
+  }
+
+  function toolGlyphHtml(name, stateCls) {
+    const meta = TOOL_TONES[name] || TOOL_TONES['wrench-01'];
+    const cls = stateCls ? (' ' + stateCls) : '';
+    const style = stateCls === 'error' ? '' : (' style="--ti:var(' + meta.tone + ')"');
+    return '<span class="tool-glyph' + cls + '"' + style + '>' + toolSvgHtml(name) + '</span>';
+  }
+
+  function fileIconHtml(iconStem) {
+    if (!iconStem) return toolGlyphHtml('file-01', '');
+    return '<span class="file-ico"><img src="pie-asset://file-icon/' + encodeURIComponent(iconStem) + '" width="15" height="15" decoding="async" alt=""></span>';
   }
 
   // MARK: - Escaping, Syntax Highlighting & Markdown
@@ -1488,7 +2219,6 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
   // MARK: - Block-Frozen Markdown DOM Updater
 
   function syncMarkdownBlocks(container, blocks) {
-    const existing = Array.from(container.children);
     const needed = blocks ? blocks.length : 0;
 
     // Trim excess trailing blocks if count shrank
@@ -1503,19 +2233,19 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       if (!el) {
         el = document.createElement('div');
         el.className = 'md-block' + (b.isStreaming ? ' is-streaming' : '');
-        el.dataset.blockKey = key;
-        el.dataset.rawMd = b.markdown;
+        el._blockKey = key;
+        el._rawMd = b.markdown;
         el.innerHTML = renderMarkdown(b.markdown);
         container.appendChild(el);
         continue;
       }
       // Settled block with identical key & markdown: ZERO DOM mutation!
-      if (el.dataset.blockKey === key && el.dataset.rawMd === b.markdown) {
+      if (el._blockKey === key && el._rawMd === b.markdown) {
         continue;
       }
       el.className = 'md-block' + (b.isStreaming ? ' is-streaming' : '');
-      el.dataset.blockKey = key;
-      el.dataset.rawMd = b.markdown;
+      el._blockKey = key;
+      el._rawMd = b.markdown;
       el.innerHTML = renderMarkdown(b.markdown);
     }
   }
@@ -1528,6 +2258,77 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       out += '<img class="img-thumb" src="' + escapeAttr(img.url) + '" loading="lazy" decoding="async" alt="">';
     }
     out += '</div>';
+    return out;
+  }
+
+  function resolveStepDiffAction(step) {
+    if (!step) return null;
+    if (step.opensToolDiff) {
+      return { kind: 'toolDiff', itemId: step.id, nestedId: null };
+    }
+    if (step.kind === 'codemode') {
+      const writeCalls = (step.nestedCalls || []).filter(c => c.opensToolDiff);
+      const paths = (step.diffPaths && step.diffPaths.length)
+        ? step.diffPaths
+        : Array.from(new Set(writeCalls.map(c => c.filePath).filter(Boolean)));
+      if (writeCalls.length === 1 && paths.length <= 1 && !(step.nestedOmitted > 0)) {
+        return { kind: 'toolDiff', itemId: step.id, nestedId: writeCalls[0].id };
+      }
+      if (paths.length > 0) {
+        return { kind: 'stepReview', stepId: step.id };
+      }
+      if (writeCalls.length > 0) {
+        return { kind: 'toolDiff', itemId: step.id, nestedId: writeCalls[0].id };
+      }
+    }
+    return null;
+  }
+
+  function resolveGroupDiffAction(g) {
+    if (!g || !g.steps || !g.steps.length) return null;
+    if (g.steps.length === 1) {
+      return resolveStepDiffAction(g.steps[0]);
+    }
+    const actions = g.steps.map(resolveStepDiffAction).filter(Boolean);
+    if (actions.length === 1 && actions[0].kind === 'toolDiff') {
+      return actions[0];
+    }
+    const allPaths = collectGroupDiffPaths(g);
+    if (allPaths.length > 0) {
+      return { kind: 'groupReview', groupId: g.groupId };
+    }
+    return actions.length ? actions[0] : null;
+  }
+
+  function collectStepDiffPaths(step) {
+    if (!step) return [];
+    if (step.diffPaths && step.diffPaths.length) return step.diffPaths.slice();
+    const out = [];
+    const seen = new Set();
+    if (step.opensToolDiff && step.filePath) {
+      seen.add(step.filePath);
+      out.push(step.filePath);
+    }
+    for (const c of (step.nestedCalls || [])) {
+      if (c.opensToolDiff && c.filePath && !seen.has(c.filePath)) {
+        seen.add(c.filePath);
+        out.push(c.filePath);
+      }
+    }
+    return out;
+  }
+
+  function collectGroupDiffPaths(g) {
+    const out = [];
+    const seen = new Set();
+    for (const s of (g?.steps || [])) {
+      for (const p of collectStepDiffPaths(s)) {
+        if (!seen.has(p)) {
+          seen.add(p);
+          out.push(p);
+        }
+      }
+    }
     return out;
   }
 
@@ -1545,16 +2346,43 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
         (diffAction.nestedId ? ' data-nested-id="' + escapeAttr(diffAction.nestedId) + '"' : '') +
         ' data-tip="' + tip + '" aria-label="' + tip + '">' + inner + '</span>';
     }
+    if (diffAction && (diffAction.kind === 'stepReview' || diffAction.kind === 'groupReview')) {
+      const tip = escapeAttr(str('reviewToolDiffHelp', "Review this tool's diff"));
+      return '<span class="diff-stat diff-stat-btn has-tip has-tip-end" role="button" tabindex="0" data-action="open-step-review"' +
+        (diffAction.stepId ? ' data-step-id="' + escapeAttr(diffAction.stepId) + '"' : '') +
+        (diffAction.groupId ? ' data-group-id="' + escapeAttr(diffAction.groupId) + '"' : '') +
+        ' data-tip="' + tip + '" aria-label="' + tip + '">' + inner + '</span>';
+    }
     return '<span class="diff-stat">' + inner + '</span>';
   }
 
   // MARK: - Row Renderers
+
+  function rowHasLiveTimer(row) {
+    if (!row) return false;
+    if (row.kind === 'thinkingIndicator') {
+      return !!(row.thinkingIndicator && row.thinkingIndicator.startMs > 0);
+    }
+    if (row.kind === 'activityGroup') {
+      return !!(row.activityGroup && row.activityGroup.isLive && row.activityGroup.liveStartMs > 0);
+    }
+    return false;
+  }
+
+  function updateRowTimerMembership(wrapper, row) {
+    if (rowHasLiveTimer(row)) {
+      state.timerRows.add(wrapper);
+    } else {
+      state.timerRows.delete(wrapper);
+    }
+  }
 
   function renderRowInto(wrapper, row) {
     wrapper.dataset.rowId = row.id;
     wrapper.dataset.rowKind = row.kind;
     wrapper.dataset.scrollTargets = (row.scrollTargets || []).join(' ');
     wrapper.style.marginBottom = (row.bottomGap != null ? row.bottomGap : state.theme.rowSpacing) + 'px';
+    updateRowTimerMembership(wrapper, row);
 
     // Fast path for streaming assistant prose: update ONLY changed blocks in-place!
     if (row.kind === 'assistantProse' && wrapper._proseContainer && row.assistantProse) {
@@ -1626,7 +2454,7 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
         const elapsed = formatCompactDuration((Date.now() - startMs) / 1000);
         wrapper.innerHTML =
           '<div class="thinking-indicator">' +
-            '<span class="group-icon active">' + iconHtml('bulb') + '</span>' +
+            toolBadgeHtml('bulb', 'active') +
             '<span class="group-title shimmer-text">' + escapeHtml(str('thinking', 'Thinking…')) + '</span>' +
             '<span class="group-dur live-timer" data-start-ms="' + startMs + '">' + escapeHtml(elapsed) + '</span>' +
           '</div>';
@@ -1644,6 +2472,50 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
         return;
       }
     }
+  }
+
+  function renderUserContextDetailHtml(ctx) {
+    const md = (ctx && ctx.detailMarkdown) || '';
+    if (!md) return '';
+    return '<div class="user-ctx-detail"><div class="md-block">' + renderMarkdown(md) + '</div></div>';
+  }
+
+  function renderUserContextPillsHtml(itemId, contexts) {
+    if (!contexts || !contexts.length) return '';
+    let out = '<div class="user-ctx-list">';
+    for (const ctx of contexts) {
+      const ctxKey = itemId + '::' + ctx.id;
+      const isOpen = state.expandedUserContexts.has(ctxKey);
+      const isQuoteStyle = ctx.kind === 'quote' || ctx.kind === 'annotations' || ctx.kind === 'browserContext';
+      const pillCls = 'user-ctx-pill' + (isQuoteStyle ? ' is-quote' : '');
+      const toggleLabel = isOpen ? str('hideContext', 'Show less') : str('showContext', 'Show');
+
+      let summaryHtml = '';
+      if (ctx.prefixText) {
+        summaryHtml += '<span class="user-ctx-prefix">' + escapeHtml(ctx.prefixText) + '</span>';
+      }
+      if (ctx.quotedText && ctx.quotedText !== ctx.prefixText) {
+        if (ctx.prefixText) {
+          summaryHtml += ctx.wrapInQuotes ? ' ' : '<span class="user-ctx-sep">·</span>';
+        }
+        const renderedQuote = ctx.wrapInQuotes ? ('“' + ctx.quotedText + '”') : ctx.quotedText;
+        summaryHtml += '<span class="user-ctx-quote">' + escapeHtml(renderedQuote) + '</span>';
+      }
+
+      out +=
+        '<div class="user-ctx-item" data-ctx-id="' + escapeAttr(ctx.id) + '">' +
+          '<button class="' + pillCls + '" data-action="toggle-user-context" data-item-id="' + escapeAttr(itemId) + '" data-ctx-id="' + escapeAttr(ctx.id) + '" aria-expanded="' + (isOpen ? 'true' : 'false') + '">' +
+            '<span class="user-ctx-ico">' + iconHtml(ctx.icon || 'quote-open', 'ico-sm') + '</span>' +
+            '<span class="user-ctx-summary">' + summaryHtml + '</span>' +
+            '<span class="user-ctx-toggle">' + escapeHtml(toggleLabel) + '</span>' +
+          '</button>' +
+          '<div class="pie-collapse' + (isOpen ? ' open' : '') + '" data-collapse-kind="user-context">' +
+            '<div class="pie-collapse-inner">' + (isOpen ? renderUserContextDetailHtml(ctx) : '') + '</div>' +
+          '</div>' +
+        '</div>';
+    }
+    out += '</div>';
+    return out;
   }
 
   function renderUserPrompt(wrapper, p) {
@@ -1677,7 +2549,12 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
     if (p.skillName) {
       html += '<div class="skill-chip">' + iconHtml('sparkles', 'ico-xs') + '<span>/' + escapeHtml(p.skillName) + '</span></div>';
     }
-    html += '<div>' + escapeHtml(bodyText) + '</div>';
+    if (p.contexts && p.contexts.length) {
+      html += renderUserContextPillsHtml(p.itemId, p.contexts);
+    }
+    if (bodyText) {
+      html += '<div class="user-text-body">' + escapeHtml(bodyText) + '</div>';
+    }
     if (p.previewText) {
       html += '<button class="user-toggle-btn" data-action="toggle-user-full" data-item-id="' + escapeAttr(p.itemId) + '">' +
         escapeHtml(isExpanded ? str('showLess', 'Show less') : str('showMore', 'Show full message')) + '</button>';
@@ -1695,19 +2572,217 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
     wrapper.innerHTML = html;
   }
 
-  function renderActivityGroup(wrapper, g) {
-    wrapper.dataset.messageId = g.groupId;
-    wrapper.dataset.role = 'tool';
+  function staggerAttr(stagger, index) {
+    if (!stagger) return '';
+    return ' style="--stagger-delay:' + (Math.min(index, 7) * 16) + 'ms"';
+  }
 
-    const expanded = state.expandedGroups.has(g.groupId) ? state.expandedGroups.get(g.groupId) : g.defaultExpanded;
-    const isSingleDirect = !!g.singleAction;
+  function cancelBottomAnchor() {
+    const a = state.bottomAnchor;
+    if (!a) return;
+    if (a.raf) cancelAnimationFrame(a.raf);
+    state.bottomAnchor = null;
+  }
 
-    let html = '<div class="group-wrap">';
-    html += '<button class="group-header" data-action="' + (isSingleDirect ? 'open-single-step' : 'toggle-group') + '" data-group-id="' + escapeAttr(g.groupId) + '">';
-    html += '<span class="group-icon' + (g.isActive ? ' active' : (g.failedCount > 0 ? ' error' : '')) + '">' + iconHtml(g.icon) + '</span>';
+  function applyBottomAnchorTick() {
+    const a = state.bottomAnchor;
+    if (!a) return;
+    const target = Math.max(0, docEl.scrollHeight - a.distFromBottom);
+    if (Math.abs(window.scrollY - target) > 0.5) {
+      window.scrollTo(0, target);
+    }
+  }
+
+  function startBottomAnchor(targetEl, instant) {
+    if (!targetEl) return null;
+    const rect = targetEl.getBoundingClientRect();
+    const inViewport = rect.bottom >= -4 && rect.top <= window.innerHeight + 4;
+    if (!inViewport && !state.isPinned) return null;
+
+    const now = performance.now();
+    if (state.bottomAnchor) {
+      state.bottomAnchor.activeCount++;
+      state.bottomAnchor.deadline = Math.max(state.bottomAnchor.deadline, now + 320);
+      return state.bottomAnchor;
+    }
+
+    const distFromBottom = docEl.scrollHeight - window.scrollY;
+    if (instant) {
+      return { instant: true, distFromBottom, activeCount: 1, deadline: now, raf: 0 };
+    }
+
+    const anchor = {
+      instant: false,
+      distFromBottom,
+      activeCount: 1,
+      deadline: now + 320,
+      raf: 0
+    };
+    state.bottomAnchor = anchor;
+
+    const step = () => {
+      if (state.bottomAnchor !== anchor) return;
+      applyBottomAnchorTick();
+      if (anchor.activeCount > 0 && performance.now() < anchor.deadline) {
+        anchor.raf = requestAnimationFrame(step);
+      } else {
+        anchor.raf = 0;
+        state.bottomAnchor = null;
+      }
+    };
+    anchor.raf = requestAnimationFrame(step);
+    return anchor;
+  }
+
+  function finishBottomAnchor(anchor) {
+    if (!anchor) return;
+    if (anchor.instant) {
+      const target = Math.max(0, docEl.scrollHeight - anchor.distFromBottom);
+      if (Math.abs(window.scrollY - target) > 0.5) {
+        window.scrollTo(0, target);
+      }
+      return;
+    }
+    if (state.bottomAnchor !== anchor) return;
+    applyBottomAnchorTick();
+    anchor.activeCount = Math.max(0, anchor.activeCount - 1);
+    if (anchor.activeCount === 0) {
+      if (anchor.raf) cancelAnimationFrame(anchor.raf);
+      anchor.raf = requestAnimationFrame(() => {
+        if (state.bottomAnchor !== anchor) return;
+        applyBottomAnchorTick();
+        anchor.raf = 0;
+        state.bottomAnchor = null;
+      });
+    }
+  }
+
+  function animateCollapseToggle(collapseEl, chevronEl, nextOpen, buildInnerHtml, opts) {
+    if (!collapseEl) return false;
+    const inner = collapseEl.querySelector(':scope > .pie-collapse-inner');
+    if (!inner) return false;
+
+    if (collapseEl._pendingAnchor) {
+      const prev = collapseEl._pendingAnchor;
+      collapseEl._pendingAnchor = null;
+      if (state.bottomAnchor === prev) {
+        prev.activeCount = Math.max(0, prev.activeCount - 1);
+      }
+    }
+
+    const token = (collapseEl._animToken || 0) + 1;
+    collapseEl._animToken = token;
+    const instant = !!(state.theme.reduceMotion || (opts && opts.instant));
+    const anchor = startBottomAnchor(collapseEl, instant);
+    collapseEl._pendingAnchor = anchor;
+
+    if (chevronEl) chevronEl.classList.toggle('open', !!nextOpen);
+    if (opts && opts.ariaToggleEl) {
+      opts.ariaToggleEl.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    }
+
+    if (nextOpen) {
+      inner.innerHTML = buildInnerHtml ? buildInnerHtml(!instant) : '';
+      if (instant) {
+        collapseEl.classList.remove('is-animating');
+        collapseEl.classList.add('open');
+        collapseEl._pendingAnchor = null;
+        finishBottomAnchor(anchor);
+      } else {
+        collapseEl.classList.add('is-animating');
+        collapseEl.classList.remove('open');
+        void collapseEl.offsetHeight;
+        collapseEl.classList.add('open');
+        let settled = false;
+        const finishOpen = () => {
+          if (settled || collapseEl._animToken !== token) return;
+          settled = true;
+          collapseEl.classList.remove('is-animating');
+          if (collapseEl._pendingAnchor === anchor) collapseEl._pendingAnchor = null;
+          finishBottomAnchor(anchor);
+        };
+        const onOpenEnd = (ev) => {
+          if (ev.target !== collapseEl || ev.propertyName !== 'grid-template-rows') return;
+          collapseEl.removeEventListener('transitionend', onOpenEnd);
+          finishOpen();
+        };
+        collapseEl.addEventListener('transitionend', onOpenEnd);
+        setTimeout(finishOpen, 260);
+      }
+    } else {
+      if (instant) {
+        collapseEl.classList.remove('is-animating');
+        collapseEl.classList.remove('open');
+        inner.textContent = '';
+        if (opts && opts.onCollapsed) opts.onCollapsed();
+        collapseEl._pendingAnchor = null;
+        finishBottomAnchor(anchor);
+      } else {
+        collapseEl.classList.add('is-animating');
+        void collapseEl.offsetHeight;
+        collapseEl.classList.remove('open');
+        let cleaned = false;
+        const finish = () => {
+          if (cleaned || collapseEl._animToken !== token) return;
+          cleaned = true;
+          collapseEl.classList.remove('is-animating');
+          if (!collapseEl.classList.contains('open')) {
+            inner.textContent = '';
+          }
+          if (opts && opts.onCollapsed) opts.onCollapsed();
+          if (collapseEl._pendingAnchor === anchor) collapseEl._pendingAnchor = null;
+          finishBottomAnchor(anchor);
+        };
+        const onEnd = (ev) => {
+          if (ev.target !== collapseEl || ev.propertyName !== 'grid-template-rows') return;
+          collapseEl.removeEventListener('transitionend', onEnd);
+          finish();
+        };
+        collapseEl.addEventListener('transitionend', onEnd);
+        setTimeout(finish, 260);
+      }
+    }
+    return true;
+  }
+
+  function groupHasDirectToolDetail(g) {
+    return !g.singleAction && g.steps && g.steps.length === 1 && g.steps[0].kind === 'tool' && !g.steps[0].subagentId;
+  }
+
+  function groupHasDirectCodemodeDetail(g) {
+    if (g.singleAction || !g.steps || g.steps.length !== 1) return false;
+    const s = g.steps[0];
+    return s.kind === 'codemode' && !(s.nestedCalls && s.nestedCalls.length) && !(s.nestedOmitted > 0);
+  }
+
+  function groupHasDirectThinkingDetail(g) {
+    return !g.singleAction && g.steps && g.steps.length === 1 && g.steps[0].kind === 'thinking';
+  }
+
+  function stepHasInlineBody(step) {
+    if (!step) return false;
+    if (step.kind === 'thinking') return !!(step.thinkingBlocks && step.thinkingBlocks.length);
+    if (step.kind === 'codemode') {
+      const cm = step.codemode;
+      return !!((cm && cm.code) || (step.nestedCalls && step.nestedCalls.length) || step.nestedOmitted > 0 || codemodeHasOutput(cm) || (step.images && step.images.length));
+    }
+    return !!(step.toolDetail || (step.images && step.images.length));
+  }
+
+  function groupHasExpandableBody(g, isSingleDirect) {
+    if (isSingleDirect) return false;
+    if (groupHasDirectToolDetail(g) || groupHasDirectCodemodeDetail(g) || groupHasDirectThinkingDetail(g)) return stepHasInlineBody(g.steps[0]);
+    return !!(g.steps && g.steps.length > 0);
+  }
+
+  function renderGroupHeaderInnerHtml(g, expanded, isSingleDirect) {
+    const canExpand = groupHasExpandableBody(g, isSingleDirect);
+    const isDirect = isSingleDirect || groupHasDirectToolDetail(g) || groupHasDirectCodemodeDetail(g);
+    let html = '';
+    html += toolBadgeHtml(g.icon, g.isActive ? 'active' : (g.failedCount > 0 ? 'error' : ''));
     html += '<span class="group-title' + (g.isActive ? ' shimmer-text' : '') + '">' + escapeHtml(g.title) + '</span>';
     if (g.subtitle) {
-      html += '<span class="group-subtitle' + (isSingleDirect ? ' code' : '') + '">' + (isSingleDirect ? '' : '· ') + escapeHtml(g.subtitle) + '</span>';
+      html += '<span class="group-subtitle' + (isDirect ? ' code' : '') + '">' + (isDirect ? '' : '· ') + escapeHtml(g.subtitle) + '</span>';
     }
     if (g.isActive && g.liveStartMs) {
       const elapsed = formatCompactDuration((Date.now() - g.liveStartMs) / 1000);
@@ -1715,7 +2790,7 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
     } else if (g.settledDurationText) {
       html += '<span class="group-dur">' + escapeHtml(g.settledDurationText) + '</span>';
     }
-    if (!isSingleDirect) {
+    if (canExpand) {
       html += '<span class="group-chevron' + (expanded ? ' open' : '') + '">' + iconHtml('chevron-right', 'ico-xs') + '</span>';
     }
     if (g.failedCount > 0) {
@@ -1723,118 +2798,643 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       html += '<span class="fail-pill">' + iconHtml('cancel-circle', 'ico-xs') + '<span>' + escapeHtml(failText) + '</span></span>';
     }
     html += '<span class="group-spacer"></span>';
-    const singleDiffAction = (isSingleDirect && g.singleAction.opensToolDiff)
-      ? { itemId: g.singleAction.itemId, nestedId: null }
-      : null;
-    html += renderDiffStatHtml(g.additions, g.deletions, singleDiffAction);
-    html += '</button>';
+    html += renderDiffStatHtml(g.additions, g.deletions, resolveGroupDiffAction(g));
+    return html;
+  }
 
-    if (!expanded && g.liveThinkingPreviewBlocks && g.liveThinkingPreviewBlocks.length) {
-      html += '<div class="live-thought-preview">';
-      for (const b of g.liveThinkingPreviewBlocks) {
-        html += '<div class="md-block">' + renderMarkdown(b.markdown) + '</div>';
+  function renderLivePreviewInnerHtml(g) {
+    if (!g.liveThinkingPreviewBlocks || !g.liveThinkingPreviewBlocks.length) return '';
+    let html = '<div class="live-thought-preview">';
+    for (const b of g.liveThinkingPreviewBlocks) {
+      html += '<div class="md-block">' + renderMarkdown(b.markdown) + '</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function renderGroupStepsInnerHtml(g, stagger) {
+    // Single standalone tool, pure-script codemode, or single thinking group: unfold its inline detail directly without duplicating the step header.
+    if (groupHasDirectToolDetail(g)) {
+      return renderToolBodyInnerHtml(g.steps[0], true);
+    }
+    if (groupHasDirectCodemodeDetail(g)) {
+      return renderCodemodeBodyInnerHtml(g.steps[0], stagger, true);
+    }
+    if (groupHasDirectThinkingDetail(g)) {
+      return renderThinkingBodyInnerHtml(g.steps[0], true);
+    }
+    let html = '<div class="group-steps' + (stagger ? ' pie-stagger' : '') + '">';
+    for (let i = 0; i < g.steps.length; i++) {
+      html += renderActivityStepHtml(g.steps[i], stagger, i);
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function renderActivityGroup(wrapper, g) {
+    const prevGroupId = wrapper.dataset.messageId;
+    const prevExpanded = wrapper.dataset.expanded;
+    const prevSingleDirect = wrapper.dataset.singleDirect;
+
+    const expanded = state.expandedGroups.has(g.groupId) ? state.expandedGroups.get(g.groupId) : g.defaultExpanded;
+    const isSingleDirect = !!g.singleAction;
+    const canExpand = groupHasExpandableBody(g, isSingleDirect);
+
+    // Preserve live collapse/expand transitions when streaming patches update the same group!
+    if (
+      prevGroupId === g.groupId &&
+      prevSingleDirect === (isSingleDirect ? '1' : '0') &&
+      canExpand
+    ) {
+      const headerEl = wrapper.querySelector(':scope > .group-wrap > .group-header');
+      const stepsCollapse = wrapper.querySelector(':scope > .group-wrap > .pie-collapse[data-collapse-kind="group-steps"]');
+      const previewCollapse = wrapper.querySelector(':scope > .group-wrap > .pie-collapse[data-collapse-kind="live-preview"]');
+      const wasExpanded = prevExpanded === '1';
+
+      if (headerEl && stepsCollapse) {
+        const stepsInner = stepsCollapse.querySelector(':scope > .pie-collapse-inner');
+        const isAnimatingCollapse = !expanded && !wasExpanded && stepsInner && stepsInner.childElementCount > 0;
+        if (wasExpanded !== expanded || isAnimatingCollapse) {
+          wrapper.dataset.expanded = expanded ? '1' : '0';
+          headerEl.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+          const nextHeaderHtml = renderGroupHeaderInnerHtml(g, wasExpanded !== expanded ? wasExpanded : expanded, false);
+          if (headerEl._lastHtml !== nextHeaderHtml) {
+            headerEl._lastHtml = nextHeaderHtml;
+            headerEl.innerHTML = nextHeaderHtml;
+          }
+          const chevronEl = headerEl.querySelector('.group-chevron');
+          if (wasExpanded !== expanded) {
+            animateCollapseToggle(
+              stepsCollapse,
+              chevronEl,
+              expanded,
+              (stagger) => renderGroupStepsInnerHtml(g, stagger)
+            );
+            if (previewCollapse) {
+              const showPreview = !expanded && g.liveThinkingPreviewBlocks && g.liveThinkingPreviewBlocks.length > 0;
+              animateCollapseToggle(
+                previewCollapse,
+                null,
+                showPreview,
+                () => renderLivePreviewInnerHtml(g)
+              );
+            }
+          }
+          return;
+        }
+
+        // Surgical in-place update during steady-state streaming (avoids nuking the whole group DOM 30x/sec!).
+        const nextHeaderHtml = renderGroupHeaderInnerHtml(g, expanded, false);
+        if (headerEl._lastHtml !== nextHeaderHtml) {
+          headerEl._lastHtml = nextHeaderHtml;
+          headerEl.innerHTML = nextHeaderHtml;
+        }
+
+        if (!expanded) {
+          if (previewCollapse) {
+            const previewInner = previewCollapse.querySelector(':scope > .pie-collapse-inner');
+            const showPreview = !!(g.liveThinkingPreviewBlocks && g.liveThinkingPreviewBlocks.length > 0);
+            if (showPreview && previewInner) {
+              previewCollapse.classList.add('open');
+              let box = previewInner.querySelector(':scope > .live-thought-preview');
+              if (!box) {
+                box = document.createElement('div');
+                box.className = 'live-thought-preview';
+                previewInner.textContent = '';
+                previewInner.appendChild(box);
+              }
+              syncMarkdownBlocks(box, g.liveThinkingPreviewBlocks);
+            } else if (previewInner && previewCollapse.classList.contains('open')) {
+              previewCollapse.classList.remove('open');
+              previewInner.textContent = '';
+            }
+          }
+          return;
+        }
+
+        // Expanded single thinking group: patch markdown blocks in-place during streaming.
+        if (groupHasDirectThinkingDetail(g) && stepsInner) {
+          const bodyEl = stepsInner.querySelector(':scope > .step-rail > .thinking-body');
+          if (bodyEl) {
+            syncMarkdownBlocks(bodyEl, g.steps[0].thinkingBlocks || []);
+            return;
+          }
+        }
+
+        // Expanded multi-step group: patch only new/mutated steps in-place.
+        if (!groupHasDirectToolDetail(g) && !groupHasDirectCodemodeDetail(g) && !groupHasDirectThinkingDetail(g) && stepsInner) {
+          const listEl = stepsInner.querySelector(':scope > .group-steps');
+          if (listEl) {
+            const needed = g.steps.length;
+            while (listEl.children.length > needed) {
+              listEl.removeChild(listEl.lastElementChild);
+            }
+            for (let i = 0; i < needed; i++) {
+              const step = g.steps[i];
+              const stepHtml = renderActivityStepHtml(step, false, i);
+              let stepEl = listEl.children[i];
+              if (!stepEl) {
+                const tmp = document.createElement('div');
+                tmp.innerHTML = stepHtml;
+                if (tmp.firstElementChild) {
+                  tmp.firstElementChild._lastHtml = stepHtml;
+                  listEl.appendChild(tmp.firstElementChild);
+                }
+              } else if (stepEl._lastHtml !== stepHtml) {
+                const tmp = document.createElement('div');
+                tmp.innerHTML = stepHtml;
+                if (tmp.firstElementChild) {
+                  tmp.firstElementChild._lastHtml = stepHtml;
+                  listEl.replaceChild(tmp.firstElementChild, stepEl);
+                }
+              }
+            }
+            return;
+          }
+        }
       }
-      html += '</div>';
     }
 
-    if (expanded && !isSingleDirect) {
-      html += '<div class="group-steps">';
-      for (const step of g.steps) {
-        html += renderActivityStepHtml(step);
+    wrapper.dataset.messageId = g.groupId;
+    wrapper.dataset.role = 'tool';
+    wrapper.dataset.expanded = expanded ? '1' : '0';
+    wrapper.dataset.singleDirect = isSingleDirect ? '1' : '0';
+
+    const showLivePreview = !expanded && g.liveThinkingPreviewBlocks && g.liveThinkingPreviewBlocks.length > 0;
+    const showSteps = expanded && canExpand;
+
+    let html = '<div class="group-wrap">';
+    const headAction = isSingleDirect ? 'open-single-step' : (canExpand ? 'toggle-group' : '');
+    html += '<button type="button" class="group-header"' +
+      (headAction ? ' data-action="' + headAction + '"' : ' style="cursor:default"') +
+      ' data-group-id="' + escapeAttr(g.groupId) + '"' +
+      (canExpand ? ' aria-expanded="' + (expanded ? 'true' : 'false') + '"' : '') + '>';
+    html += renderGroupHeaderInnerHtml(g, expanded, isSingleDirect);
+    html += '</button>';
+
+    if (canExpand) {
+      html += '<div class="pie-collapse' + (showLivePreview ? ' open' : '') + '" data-collapse-kind="live-preview"><div class="pie-collapse-inner">';
+      if (showLivePreview) {
+        html += renderLivePreviewInnerHtml(g);
       }
-      html += '</div>';
+      html += '</div></div>';
+
+      html += '<div class="pie-collapse' + (showSteps ? ' open' : '') + '" data-collapse-kind="group-steps"><div class="pie-collapse-inner">';
+      if (showSteps) {
+        html += renderGroupStepsInnerHtml(g, false);
+      }
+      html += '</div></div>';
     }
 
     html += '</div>';
     wrapper.innerHTML = html;
   }
 
-  function renderActivityStepHtml(step) {
+  function renderThinkingBodyInnerHtml(step, isDirect) {
+    if (!step.thinkingBlocks || !step.thinkingBlocks.length) return '';
+    let h = '<div class="step-rail' + (isDirect ? ' is-direct' : '') + '"><div class="thinking-body">';
+    for (const b of step.thinkingBlocks) {
+      h += '<div class="md-block">' + renderMarkdown(b.markdown) + '</div>';
+    }
+    h += '</div></div>';
+    return h;
+  }
+
+  function renderNumberedCodeGrid(code, lang, startLine) {
+    const base = (startLine && startLine > 0) ? startLine : 1;
+    const lines = code.split('\n');
+    const nums = [];
+    for (let i = 0; i < lines.length; i++) nums.push(String(base + i));
+    const highlighted = highlightCode(code, lang || 'plain');
+    return '<div class="tool-well-scroll"><div class="tool-well-grid">' +
+      '<div class="tool-well-gutter" aria-hidden="true">' + nums.join('\n') + '</div>' +
+      '<pre class="tool-well-pre"><code>' + highlighted + '</code></pre>' +
+      '</div></div>';
+  }
+
+  function renderToolWellHtml(step) {
+    const d = step.toolDetail;
+    if (!d) return '';
+    const errCls = d.isError ? ' is-error' : '';
+    let titleParts = [];
+    if (d.filePath) titleParts.push(d.filePath);
+    else if (d.kind === 'terminal') titleParts.push('sh');
+    else if (d.kind === 'diff') titleParts.push(str('diffLabel', 'Diff'));
+    else if (d.language && d.language !== 'plain') titleParts.push(d.language);
+    if (d.lineCountLabel) titleParts.push(d.lineCountLabel);
+    const barTitle = titleParts.join(' · ') || str('details', 'Details');
+
+    let h = '<div class="tool-well' + errCls + '">';
+    h += '<div class="tool-well-bar">';
+    h += '<span class="tool-well-title">' + escapeHtml(barTitle) + '</span>';
+    h += '<div class="tool-well-actions">';
+    if (d.filePath) {
+      h += '<button type="button" class="tool-well-link" data-action="open-file" data-path="' + escapeAttr(d.filePath) + '"' +
+        (d.startLine ? ' data-line="' + escapeAttr(String(d.startLine)) + '"' : '') + '>' +
+        escapeHtml(str('openFileHelp', 'Open file')) + '</button>';
+    }
+    h += '<button type="button" class="code-copy-btn" data-action="copy-tool-detail" data-step-id="' + escapeAttr(step.id) + '">' +
+      iconHtml('copy-01', 'ico-sm') + '<span>' + escapeHtml(str('copy', 'Copy')) + '</span></button>';
+    h += '</div></div>';
+
+    if (d.kind === 'terminal') {
+      if (d.command) {
+        h += '<div class="tool-well-cmd"><span class="step-cmd-dollar">$</span><span>' + escapeHtml(d.command) + '</span></div>';
+      }
+      if (d.output) {
+        h += '<div class="tool-well-scroll"><pre class="tool-well-pre wrap' + (d.isError ? ' tool-well-error' : '') + '">' + escapeHtml(d.output) + '</pre></div>';
+      }
+    } else if (d.kind === 'diff' && d.code) {
+      h += '<div class="tool-well-scroll"><pre class="tool-well-pre"><code>' + highlightCode(d.code, 'diff') + '</code></pre></div>';
+    } else if (d.kind === 'code' && d.code) {
+      h += renderNumberedCodeGrid(d.code, d.language, d.startLine);
+    } else {
+      h += '<div class="tool-well-scroll">';
+      if (d.arguments) {
+        h += '<div class="tool-well-section"><span class="tool-well-section-label">' + escapeHtml(str('argumentsLabel', 'Arguments')) + '</span>' +
+          '<pre class="tool-well-pre wrap"><code>' + highlightCode(d.arguments, 'json') + '</code></pre></div>';
+      }
+      if (d.output) {
+        const outHtml = d.language === 'json' ? highlightCode(d.output, 'json') : escapeHtml(d.output);
+        h += '<div class="tool-well-section">';
+        if (d.arguments) h += '<span class="tool-well-section-label">' + escapeHtml(str('output', 'Output')) + '</span>';
+        h += '<pre class="tool-well-pre wrap' + (d.isError ? ' tool-well-error' : '') + '"><code>' + outHtml + '</code></pre></div>';
+      }
+      if (d.details) {
+        h += '<div class="tool-well-section"><pre class="tool-well-pre wrap"><code>' + highlightCode(d.details, 'json') + '</code></pre></div>';
+      }
+      h += '</div>';
+    }
+
+    if (d.isTruncated) {
+      h += '<div class="tool-well-foot"><span>' + escapeHtml(str('truncatedOutput', 'Output truncated')) + '</span></div>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  function renderToolBodyInnerHtml(step, isDirect) {
+    const well = renderToolWellHtml(step);
+    const hasImages = !!(step.images && step.images.length);
+    if (!well && !hasImages) return '';
+    let h = '<div class="step-rail' + (isDirect ? ' is-direct' : '') + '">';
+    if (well) h += well;
+    if (hasImages) h += renderImagesHtml(step.images);
+    h += '</div>';
+    return h;
+  }
+
+  const CM_VISIBLE_CALL_LIMIT = 8;
+
+  function codemodeHasOutput(cm) {
+    return !!(cm && (cm.output || cm.consoleOutput || cm.scriptError || cm.isTruncated));
+  }
+
+  function isCodemodeScriptOpen(step) {
+    if (state.expandedCodemodeScript.has(step.id)) return state.expandedCodemodeScript.get(step.id);
+    const cm = step.codemode;
+    return !!(cm && cm.code && (!step.nestedCalls || step.nestedCalls.length === 0));
+  }
+
+  function isCodemodeOutputOpen(step) {
+    if (state.expandedCodemodeOutput.has(step.id)) return state.expandedCodemodeOutput.get(step.id);
+    const cm = step.codemode;
+    if (!codemodeHasOutput(cm)) return false;
+    if (cm.scriptError) return true;
+    if ((!step.nestedCalls || step.nestedCalls.length === 0) && cm.outputLineCount > 0 && cm.outputLineCount <= 8) return true;
+    return false;
+  }
+
+  function renderCodemodeScriptInnerHtml(step) {
+    const cm = step.codemode;
+    if (!cm || !cm.code) return '';
+    const title = cm.codeLinesLabel ? ('javascript · ' + cm.codeLinesLabel) : 'javascript';
+    let h = '<div class="tool-well">';
+    h += '<div class="tool-well-bar">';
+    h += '<span class="tool-well-title">' + escapeHtml(title) + '</span>';
+    h += '<div class="tool-well-actions">';
+    h += '<button type="button" class="code-copy-btn" data-action="copy-cm-script" data-step-id="' + escapeAttr(step.id) + '">' +
+      iconHtml('copy-01', 'ico-sm') + '<span>' + escapeHtml(str('copy', 'Copy')) + '</span></button>';
+    h += '</div></div>';
+    h += renderNumberedCodeGrid(cm.code, 'javascript', 1);
+    if (cm.codeTruncated) {
+      h += '<div class="tool-well-foot"><span>' + escapeHtml(str('truncatedOutput', 'Output truncated')) + '</span></div>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  function renderCodemodeOutputInnerHtml(step) {
+    const cm = step.codemode;
+    if (!codemodeHasOutput(cm)) return '';
+    const title = cm.scriptError
+      ? str('scriptError', 'Script error')
+      : (cm.outputLinesLabel ? (str('output', 'Output') + ' · ' + cm.outputLinesLabel) : str('output', 'Output'));
+    let h = '<div class="tool-well' + (cm.scriptError ? ' is-error' : '') + '">';
+    h += '<div class="tool-well-bar">';
+    h += '<span class="tool-well-title">' + escapeHtml(title) + '</span>';
+    h += '<div class="tool-well-actions">';
+    h += '<button type="button" class="code-copy-btn" data-action="copy-cm-output" data-step-id="' + escapeAttr(step.id) + '">' +
+      iconHtml('copy-01', 'ico-sm') + '<span>' + escapeHtml(str('copy', 'Copy')) + '</span></button>';
+    h += '</div></div>';
+    h += '<div class="tool-well-scroll">';
+    if (cm.scriptError) {
+      h += '<div class="tool-well-section"><pre class="tool-well-pre wrap tool-well-error">' + escapeHtml(cm.scriptError) + '</pre></div>';
+    }
+    if (cm.output) {
+      h += '<div class="tool-well-section"><pre class="tool-well-pre wrap">' + escapeHtml(cm.output) + '</pre></div>';
+    }
+    if (cm.consoleOutput) {
+      h += '<div class="tool-well-section">';
+      if (cm.output || cm.scriptError) {
+        h += '<span class="tool-well-section-label">' + escapeHtml(str('console', 'Console')) + '</span>';
+      }
+      h += '<pre class="tool-well-pre wrap">' + escapeHtml(cm.consoleOutput) + '</pre></div>';
+    }
+    h += '</div>';
+    if (cm.isTruncated || cm.fullOutputPath) {
+      h += '<div class="tool-well-foot">';
+      if (cm.isTruncated) h += '<span>' + escapeHtml(str('truncatedOutput', 'Output truncated')) + '</span>';
+      if (cm.fullOutputPath) {
+        h += '<button type="button" class="tool-well-path" data-action="open-file" data-path="' + escapeAttr(cm.fullOutputPath) + '">' +
+          escapeHtml(cm.fullOutputPath) + '</button>';
+      }
+      h += '</div>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  function renderNestedCallDetailInnerHtml(step, call) {
+    if (!call.diffPreview && !call.outputPreview) return '';
+    const title = call.filePath || (call.diffPreview ? str('diffLabel', 'Diff') : str('output', 'Output'));
+    let h = '<div class="step-rail"><div class="tool-well">';
+    h += '<div class="tool-well-bar">';
+    h += '<span class="tool-well-title">' + escapeHtml(title) + '</span>';
+    h += '<div class="tool-well-actions">';
+    if (call.filePath) {
+      h += '<button type="button" class="tool-well-link" data-action="open-file" data-path="' + escapeAttr(call.filePath) + '"' +
+        (call.startLine ? ' data-line="' + escapeAttr(String(call.startLine)) + '"' : '') + '>' +
+        escapeHtml(str('openFileHelp', 'Open file')) + '</button>';
+    }
+    h += '<button type="button" class="code-copy-btn" data-action="copy-nested-detail" data-step-id="' + escapeAttr(step.id) + '" data-nested-id="' + escapeAttr(call.id) + '">' +
+      iconHtml('copy-01', 'ico-sm') + '<span>' + escapeHtml(str('copy', 'Copy')) + '</span></button>';
+    h += '</div></div>';
+    if (call.diffPreview) {
+      h += '<div class="tool-well-scroll"><pre class="tool-well-pre"><code>' + highlightCode(call.diffPreview, 'diff') + '</code></pre></div>';
+    } else if (call.outputPreview) {
+      h += '<div class="tool-well-scroll"><pre class="tool-well-pre wrap">' + escapeHtml(call.outputPreview) + '</pre></div>';
+    }
+    h += '</div></div>';
+    return h;
+  }
+
+  function renderCodemodeNestedListInnerHtml(step, stagger) {
+    const calls = step.nestedCalls || [];
+    if (!calls.length && !(step.nestedOmitted > 0)) return '';
+
+    const showAll = state.expandedCodemodeCalls.has(step.id);
+    let visibleIndices = [];
+    if (calls.length > CM_VISIBLE_CALL_LIMIT && !showAll) {
+      const picked = new Set();
+      for (let i = 0; i < Math.min(6, calls.length); i++) picked.add(i);
+      for (let i = 0; i < calls.length; i++) {
+        if (calls[i].status === 'error' || calls[i].status === 'running') picked.add(i);
+      }
+      visibleIndices = Array.from(picked).sort((a, b) => a - b);
+    } else {
+      for (let i = 0; i < calls.length; i++) visibleIndices.push(i);
+    }
+    const hiddenCount = calls.length - visibleIndices.length;
+
+    let h = '<div class="nested-list' + (stagger ? ' pie-stagger' : '') + '">';
+    for (let pos = 0; pos < visibleIndices.length; pos++) {
+      const call = calls[visibleIndices[pos]];
+      const isErr = call.status === 'error';
+      const isRunning = call.status === 'running';
+      const hasInlineDetail = !!(call.diffPreview || call.outputPreview);
+      const detailKey = step.id + '::' + call.id;
+      const detailOpen = hasInlineDetail && state.expandedNestedDetails.has(detailKey);
+
+      const openFilePath = (!hasInlineDetail && call.filePath) ? call.filePath : null;
+      const action = hasInlineDetail
+        ? 'toggle-nested-detail'
+        : (openFilePath ? 'open-file' : '');
+
+      h += '<div class="nested-item" data-nested-item="' + escapeAttr(call.id) + '"' + staggerAttr(stagger, pos) + '>';
+      h += '<button type="button" class="nested-btn' + (isErr ? ' is-error' : '') + (!action ? ' is-static' : '') + '"' +
+        (action ? ' data-action="' + action + '"' : '') +
+        ' data-item-id="' + escapeAttr(call.parentItemId) + '" data-step-id="' + escapeAttr(step.id) + '" data-nested-id="' + escapeAttr(call.id) + '"' +
+        (openFilePath ? ' data-path="' + escapeAttr(openFilePath) + '"' : '') +
+        (openFilePath && call.startLine ? ' data-line="' + escapeAttr(String(call.startLine)) + '"' : '') +
+        (hasInlineDetail ? ' aria-expanded="' + (detailOpen ? 'true' : 'false') + '"' : '') + '>';
+      h += call.fileIcon
+        ? fileIconHtml(call.fileIcon)
+        : toolGlyphHtml(call.icon, isErr ? 'error' : (isRunning ? 'active' : ''));
+      h += '<span class="step-label">' + escapeHtml(call.label) + '</span>';
+      if (call.target) {
+        h += '<span class="step-target">' +
+          (call.isCommand ? '<span class="step-cmd-dollar">$</span>' : '') +
+          escapeHtml(call.target) + '</span>';
+      }
+      if (call.directoryHint) {
+        h += '<span class="step-dir">' + escapeHtml(call.directoryHint) + '</span>';
+      }
+      if (call.metaBadge) {
+        h += '<span class="step-meta">' + escapeHtml(call.metaBadge) + '</span>';
+      }
+      h += '<span class="group-spacer"></span>';
+      h += renderDiffStatHtml(call.additions, call.deletions, call.opensToolDiff ? { itemId: call.parentItemId, nestedId: call.id } : null);
+      if (call.costText) h += '<span class="step-cost">' + escapeHtml(call.costText) + '</span>';
+      if (call.durationText) h += '<span class="step-dur">' + escapeHtml(call.durationText) + '</span>';
+      h += renderStepStatusIcon(isErr ? 'failure' : call.status);
+      if (hasInlineDetail) {
+        h += '<span class="group-chevron' + (detailOpen ? ' open' : '') + '">' + iconHtml('chevron-right', 'ico-xs') + '</span>';
+      }
+      h += '</button>';
+
+      if (call.error) {
+        h += '<div class="nested-error">' + escapeHtml(call.error) + '</div>';
+      }
+      if (hasInlineDetail) {
+        h += '<div class="pie-collapse' + (detailOpen ? ' open' : '') + '" data-collapse-kind="nested-detail" data-nested-key="' + escapeAttr(detailKey) + '"><div class="pie-collapse-inner">';
+        if (detailOpen) h += renderNestedCallDetailInnerHtml(step, call);
+        h += '</div></div>';
+      }
+      h += '</div>';
+    }
+    h += '</div>';
+
+    if (hiddenCount > 0) {
+      const moreLabel = str('showAllCallsFormat', 'Show all %d calls').replace('%d', String(calls.length));
+      h += '<button type="button" class="cm-more-btn" data-action="toggle-cm-all-calls" data-step-id="' + escapeAttr(step.id) + '">' +
+        iconHtml('chevron-right', 'ico-xs') + '<span>' + escapeHtml(moreLabel) + '</span></button>';
+    } else if (calls.length > CM_VISIBLE_CALL_LIMIT && showAll) {
+      h += '<button type="button" class="cm-more-btn" data-action="toggle-cm-all-calls" data-step-id="' + escapeAttr(step.id) + '">' +
+        '<span>' + escapeHtml(str('showFewer', 'Show fewer')) + '</span></button>';
+    }
+
+    if (step.nestedOmitted > 0) {
+      h += '<div class="nested-omitted">' + escapeHtml(str('moreCallsFormat', '… %d more calls').replace('%d', String(step.nestedOmitted))) + '</div>';
+    }
+    return h;
+  }
+
+  function renderCodemodeBodyInnerHtml(step, stagger, isDirect) {
+    const cm = step.codemode;
+    const hasScript = !!(cm && cm.code);
+    const hasNested = !!((step.nestedCalls && step.nestedCalls.length) || step.nestedOmitted > 0);
+    const hasOutput = codemodeHasOutput(cm);
+    const hasImages = !!(step.images && step.images.length);
+    if (!hasScript && !hasNested && !hasOutput && !hasImages) return '';
+
+    const scriptOpen = isCodemodeScriptOpen(step);
+    const outputOpen = isCodemodeOutputOpen(step);
+
+    let h = '<div class="step-rail' + (isDirect ? ' is-direct' : '') + '">';
+    if (hasNested) {
+      h += '<div class="cm-nested-wrap">' + renderCodemodeNestedListInnerHtml(step, stagger) + '</div>';
+    }
+    if (hasScript) {
+      h += '<div class="cm-sub">';
+      h += '<button type="button" class="cm-sub-btn" data-action="toggle-cm-script" data-step-id="' + escapeAttr(step.id) + '" aria-expanded="' + (scriptOpen ? 'true' : 'false') + '">';
+      h += '<span class="group-chevron' + (scriptOpen ? ' open' : '') + '">' + iconHtml('chevron-right', 'ico-xs') + '</span>';
+      h += '<span class="cm-sub-label">' + escapeHtml(str('script', 'Script')) + '</span>';
+      if (cm.codeLinesLabel) h += '<span class="cm-sub-meta">· ' + escapeHtml(cm.codeLinesLabel) + '</span>';
+      h += '</button>';
+      h += '<div class="pie-collapse' + (scriptOpen ? ' open' : '') + '" data-cm-drawer="script"><div class="pie-collapse-inner">';
+      if (scriptOpen) h += renderCodemodeScriptInnerHtml(step);
+      h += '</div></div>';
+      h += '</div>';
+    }
+    if (hasOutput) {
+      const outErr = !!cm.scriptError;
+      const outLabel = outErr && !cm.output && !cm.consoleOutput
+        ? str('scriptError', 'Script error')
+        : str('output', 'Output');
+      h += '<div class="cm-sub">';
+      h += '<button type="button" class="cm-sub-btn' + (outErr ? ' is-error' : '') + '" data-action="toggle-cm-output" data-step-id="' + escapeAttr(step.id) + '" aria-expanded="' + (outputOpen ? 'true' : 'false') + '">';
+      h += '<span class="group-chevron' + (outputOpen ? ' open' : '') + '">' + iconHtml('chevron-right', 'ico-xs') + '</span>';
+      h += '<span class="cm-sub-label">' + escapeHtml(outLabel) + '</span>';
+      if (cm.outputLinesLabel) h += '<span class="cm-sub-meta">· ' + escapeHtml(cm.outputLinesLabel) + '</span>';
+      if (cm.outputPreview) {
+        h += '<span class="cm-sub-preview"' + (outputOpen ? ' style="display:none"' : '') + '>' + escapeHtml(cm.outputPreview) + '</span>';
+      }
+      h += '</button>';
+      h += '<div class="pie-collapse' + (outputOpen ? ' open' : '') + '" data-cm-drawer="output"><div class="pie-collapse-inner">';
+      if (outputOpen) h += renderCodemodeOutputInnerHtml(step);
+      h += '</div></div>';
+      h += '</div>';
+    }
+    if (hasImages) {
+      h += renderImagesHtml(step.images);
+    }
+    h += '</div>';
+    return h;
+  }
+
+  function renderActivityStepHtml(step, stagger, index) {
+    const sAttr = staggerAttr(stagger, index || 0);
     if (step.kind === 'thinking') {
       const open = state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : (state.theme.thinkingDisplayMode === 'expanded' || step.isStreaming);
-      let h = '<div class="step-row">';
-      h += '<button class="step-btn" data-action="toggle-step" data-step-id="' + escapeAttr(step.id) + '">';
-      h += '<span class="group-icon' + (step.isStreaming ? ' active' : '') + '">' + iconHtml('bulb', 'ico-sm') + '</span>';
+      const hasBlocks = !!(step.thinkingBlocks && step.thinkingBlocks.length);
+      let h = '<div class="step-row" data-step-row="' + escapeAttr(step.id) + '"' + sAttr + '>';
+      h += '<button type="button" class="step-btn" data-action="toggle-step" data-step-id="' + escapeAttr(step.id) + '" aria-expanded="' + (open ? 'true' : 'false') + '">';
+      h += toolGlyphHtml('bulb', step.isStreaming ? 'active' : '');
       h += '<span class="step-label">' + escapeHtml(step.label) + '</span>';
-      if (!open && step.summary) h += '<span class="step-summary">' + escapeHtml(step.summary) + '</span>';
+      if (step.summary) {
+        h += '<span class="step-summary"' + (open ? ' style="display:none"' : '') + '>' + escapeHtml(step.summary) + '</span>';
+      }
+      h += '<span class="group-spacer"></span>';
       h += '<span class="group-chevron' + (open ? ' open' : '') + '">' + iconHtml('chevron-right', 'ico-xs') + '</span>';
       h += '</button>';
-      if (open && step.thinkingBlocks && step.thinkingBlocks.length) {
-        h += '<div class="thinking-body">';
-        for (const b of step.thinkingBlocks) {
-          h += '<div class="md-block">' + renderMarkdown(b.markdown) + '</div>';
-        }
-        h += '</div>';
+      h += '<div class="pie-collapse' + (open && hasBlocks ? ' open' : '') + '" data-collapse-kind="step-body"><div class="pie-collapse-inner">';
+      if (open && hasBlocks) {
+        h += renderThinkingBodyInnerHtml(step);
       }
+      h += '</div></div>';
       h += '</div>';
       return h;
     }
 
     if (step.kind === 'codemode') {
-      const open = state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : true;
-      let h = '<div class="step-row">';
-      h += '<button class="step-btn" data-action="open-tool" data-item-id="' + escapeAttr(step.id) + '" title="' + escapeAttr(str('openInspectorHelp', 'Show in inspector')) + '">';
-      h += '<span class="group-chevron' + (open ? ' open' : '') + '" data-action="toggle-step" data-step-id="' + escapeAttr(step.id) + '">' + iconHtml('chevron-right', 'ico-xs') + '</span>';
-      h += '<span class="step-label">' + escapeHtml(step.label) + '</span>';
+      const hasBody = stepHasInlineBody(step);
+      const open = hasBody && (state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : true);
+      const isErr = step.status === 'failure' || !!(step.codemode && step.codemode.scriptError);
+      const isRunning = step.status === 'running' || !!(step.codemode && step.codemode.runningCalls > 0);
+      const titleText = isRunning ? str('runningScript', 'Running script') : step.label;
+
+      let h = '<div class="step-row" data-step-row="' + escapeAttr(step.id) + '"' + sAttr + '>';
+      h += '<button type="button" class="step-btn' + (isErr ? ' is-error' : '') + (!hasBody ? ' is-static' : '') + '"' +
+        (hasBody ? ' data-action="toggle-step" data-step-id="' + escapeAttr(step.id) + '" aria-expanded="' + (open ? 'true' : 'false') + '"' : '') + '>';
+      h += toolGlyphHtml(step.icon || 'code', isErr ? 'error' : (isRunning ? 'active' : ''));
+      h += '<span class="step-label' + (isRunning ? ' shimmer-text' : '') + '">' + escapeHtml(titleText) + '</span>';
       if (step.summary) h += '<span class="step-summary">' + escapeHtml(step.summary) + '</span>';
       h += '<span class="group-spacer"></span>';
-      h += renderDiffStatHtml(step.additions, step.deletions);
+      h += renderDiffStatHtml(step.additions, step.deletions, resolveStepDiffAction(step));
       if (step.durationText) h += '<span class="step-dur">' + escapeHtml(step.durationText) + '</span>';
       h += renderStepStatusIcon(step.status);
+      if (hasBody) {
+        h += '<span class="group-chevron' + (open ? ' open' : '') + '">' + iconHtml('chevron-right', 'ico-xs') + '</span>';
+      }
       h += '</button>';
-
-      if (open && step.nestedCalls && step.nestedCalls.length) {
-        h += '<div class="nested-list">';
-        for (const call of step.nestedCalls) {
-          const openFilePath = call.opensToolDiff && call.filePath ? call.filePath : null;
-          const action = openFilePath ? 'open-file' : (call.opensToolDiff ? 'open-tool-diff' : 'open-tool');
-          h += '<button class="nested-btn" data-action="' + action + '" data-item-id="' + escapeAttr(call.parentItemId) + '" data-nested-id="' + escapeAttr(call.id) + '"' +
-            (openFilePath ? ' data-path="' + escapeAttr(openFilePath) + '"' : '') + '>';
-          h += call.fileExt ? fileBadgeHtml(call.fileExt) : '<span class="group-icon' + (call.status === 'error' ? ' error' : (call.status === 'running' ? ' active' : '')) + '">' + iconHtml(call.icon, 'ico-sm') + '</span>';
-          h += '<span class="step-label">' + escapeHtml(call.label) + '</span>';
-          if (call.target) h += '<span class="step-summary">' + escapeHtml(call.target) + '</span>';
-          h += '<span class="group-spacer"></span>';
-          h += renderDiffStatHtml(call.additions, call.deletions, call.opensToolDiff ? { itemId: call.parentItemId, nestedId: call.id } : null);
-          if (call.durationText) h += '<span class="step-dur">' + escapeHtml(call.durationText) + '</span>';
-          h += renderStepStatusIcon(call.status === 'error' ? 'failure' : call.status);
-          h += '</button>';
-        }
-        if (step.nestedOmitted > 0) {
-          h += '<div class="nested-omitted">' + escapeHtml(str('moreCallsFormat', '… %d more calls').replace('%d', String(step.nestedOmitted))) + '</div>';
-        }
-        h += '</div>';
+      if (hasBody) {
+        h += '<div class="pie-collapse' + (open ? ' open' : '') + '" data-collapse-kind="step-body"><div class="pie-collapse-inner">';
+        if (open) h += renderCodemodeBodyInnerHtml(step, false);
+        h += '</div></div>';
       }
       h += '</div>';
       return h;
     }
 
-    // Standalone tool step
-    const openFilePath = step.opensToolDiff && step.filePath ? step.filePath : null;
-    const action = step.subagentId
-      ? 'open-subagent'
-      : (openFilePath ? 'open-file' : (step.opensToolDiff ? 'open-tool-diff' : 'open-tool'));
-    let h = '<div class="step-row">';
-    h += '<button class="step-btn" data-action="' + action + '" data-item-id="' + escapeAttr(step.id) + '"' +
-      (openFilePath ? ' data-path="' + escapeAttr(openFilePath) + '"' : '') +
-      (step.subagentId ? ' data-subagent-id="' + escapeAttr(step.subagentId) + '"' : '') + '>';
-    h += step.fileExt ? fileBadgeHtml(step.fileExt) : '<span class="group-icon' + (step.status === 'failure' ? ' error' : (step.status === 'running' ? ' active' : '')) + '">' + iconHtml(step.icon, 'ico-sm') + '</span>';
+    // Standalone tool step: subagent opens its session tab; every other tool folds/unfolds details inline.
+    const isSubagent = !!step.subagentId;
+    const hasBody = !isSubagent && stepHasInlineBody(step);
+    const open = hasBody && (state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : false);
+    const isErr = step.status === 'failure';
+    const action = isSubagent ? 'open-subagent' : (hasBody ? 'toggle-step' : '');
+
+    let h = '<div class="step-row" data-step-row="' + escapeAttr(step.id) + '"' + sAttr + '>';
+    h += '<button type="button" class="step-btn' + (isErr ? ' is-error' : '') + (!action ? ' is-static' : '') + '"' +
+      (action ? ' data-action="' + action + '"' : '') +
+      ' data-step-id="' + escapeAttr(step.id) + '" data-item-id="' + escapeAttr(step.id) + '"' +
+      (isSubagent ? ' data-subagent-id="' + escapeAttr(step.subagentId) + '"' : '') +
+      (hasBody ? ' aria-expanded="' + (open ? 'true' : 'false') + '"' : '') + '>';
+    h += step.fileIcon
+      ? fileIconHtml(step.fileIcon)
+      : toolGlyphHtml(step.icon, isErr ? 'error' : (step.status === 'running' ? 'active' : ''));
     h += '<span class="step-label">' + escapeHtml(step.label) + '</span>';
-    if (step.summary) h += '<span class="step-summary">' + escapeHtml(step.summary) + '</span>';
+    if (step.summary) {
+      if (step.fileIcon || step.isCommand) {
+        h += '<span class="step-target">' +
+          (step.isCommand ? '<span class="step-cmd-dollar">$</span>' : '') +
+          escapeHtml(step.summary) + '</span>';
+      } else {
+        h += '<span class="step-summary">' + escapeHtml(step.summary) + '</span>';
+      }
+    }
+    if (step.directoryHint) h += '<span class="step-dir">' + escapeHtml(step.directoryHint) + '</span>';
+    if (step.metaBadge) h += '<span class="step-meta">' + escapeHtml(step.metaBadge) + '</span>';
     h += '<span class="group-spacer"></span>';
     h += renderDiffStatHtml(step.additions, step.deletions, step.opensToolDiff ? { itemId: step.id, nestedId: null } : null);
     if (step.durationText) h += '<span class="step-dur">' + escapeHtml(step.durationText) + '</span>';
     h += renderStepStatusIcon(step.status);
+    if (hasBody) {
+      h += '<span class="group-chevron' + (open ? ' open' : '') + '">' + iconHtml('chevron-right', 'ico-xs') + '</span>';
+    }
     h += '</button>';
-    if (step.images && step.images.length) {
-      h += '<div style="padding-left:22px">' + renderImagesHtml(step.images) + '</div>';
+    if (hasBody) {
+      h += '<div class="pie-collapse' + (open ? ' open' : '') + '" data-collapse-kind="step-body"><div class="pie-collapse-inner">';
+      if (open) h += renderToolBodyInnerHtml(step, false);
+      h += '</div></div>';
     }
     h += '</div>';
     return h;
   }
 
   function renderStepStatusIcon(status) {
-    if (status === 'failure') return '<span style="color:var(--error-fg)">' + iconHtml('cancel-circle', 'ico-sm') + '</span>';
-    if (status === 'cancelled') return '<span style="color:var(--warn-fg)">' + iconHtml('slash', 'ico-sm') + '</span>';
+    if (status === 'failure') return '<span style="display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--error-fg)">' + iconHtml('cancel-circle', 'ico-sm') + '</span>';
+    if (status === 'cancelled') return '<span style="display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--warn-fg)">' + iconHtml('slash', 'ico-sm') + '</span>';
     if (status === 'running') return '<span class="spinner"></span>';
     return '';
   }
@@ -1844,7 +3444,7 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
     wrapper.dataset.role = 'system';
 
     if (n.noticeKind === 'retry') {
-      wrapper.innerHTML = '<div class="retry-row"><span style="color:var(--warn-fg)">' + iconHtml('refresh') + '</span><span>' + escapeHtml(n.text) + '</span></div>';
+      wrapper.innerHTML = '<div class="retry-row"><span style="display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--warn-fg)">' + iconHtml('refresh') + '</span><span>' + escapeHtml(n.text) + '</span></div>';
       return;
     }
     if (n.noticeKind === 'turnDuration') {
@@ -1862,13 +3462,16 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
     }
     if (n.noticeKind === 'compaction') {
       const open = state.expandedNotices.has(n.itemId);
-      let h = '<div class="notice-card"><button class="group-header" data-action="toggle-notice" data-item-id="' + escapeAttr(n.itemId) + '">' +
+      const hasBlocks = !!(n.blocks && n.blocks.length);
+      let h = '<div class="notice-card is-compaction"><button type="button" class="group-header" data-action="toggle-notice" data-item-id="' + escapeAttr(n.itemId) + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
         iconHtml('shrink', 'ico-sm') +
         '<span class="group-title">' + escapeHtml(n.title || str('contextCompacted', 'Context compacted')) + '</span>' +
         '<span class="group-chevron' + (open ? ' open' : '') + '">' + iconHtml('chevron-right', 'ico-xs') + '</span></button>';
-      if (open && n.blocks && n.blocks.length) {
-        h += '<div class="assistant-prose">' + n.blocks.map(b => '<div class="md-block">' + renderMarkdown(b.markdown) + '</div>').join('') + '</div>';
+      h += '<div class="pie-collapse' + (open && hasBlocks ? ' open' : '') + '" data-collapse-kind="notice-body"><div class="pie-collapse-inner">';
+      if (open && hasBlocks) {
+        h += '<div class="assistant-prose notice-compaction-body">' + n.blocks.map(b => '<div class="md-block">' + renderMarkdown(b.markdown) + '</div>').join('') + '</div>';
       }
+      h += '</div></div>';
       h += '</div>';
       wrapper.innerHTML = h;
       return;
@@ -1886,6 +3489,21 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       '</div></div>';
   }
 
+  function renderFilesListInnerHtml(f, stagger) {
+    if (!f.modifiedFiles || !f.modifiedFiles.length) return '';
+    let html = '<div class="files-list' + (stagger ? ' pie-stagger' : '') + '">';
+    for (let i = 0; i < f.modifiedFiles.length; i++) {
+      const file = f.modifiedFiles[i];
+      html += '<button type="button" class="file-row-btn" data-action="open-change" data-path="' + escapeAttr(file.path) + '"' + staggerAttr(stagger, i) + '>';
+      html += fileIconHtml(file.fileIcon);
+      html += '<span class="file-path">' + escapeHtml(file.path) + '</span>';
+      html += renderDiffStatHtml(file.additions, file.deletions);
+      html += '</button>';
+    }
+    html += '</div>';
+    return html;
+  }
+
   function renderTurnFooter(wrapper, f) {
     wrapper.dataset.messageId = f.hoverId;
     wrapper.dataset.role = 'assistant';
@@ -1894,27 +3512,21 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
 
     if (f.modifiedFiles && f.modifiedFiles.length) {
       const open = state.expandedFiles.has(f.turnId);
-      html += '<div class="files-card"><div class="files-head">';
-      html += '<button class="files-toggle" data-action="toggle-files" data-turn-id="' + escapeAttr(f.turnId) + '">';
+      html += '<div class="files-card">';
+      html += '<div class="files-head" data-action="toggle-files" data-turn-id="' + escapeAttr(f.turnId) + '">';
+      html += '<button type="button" class="files-toggle" data-action="toggle-files" data-turn-id="' + escapeAttr(f.turnId) + '" aria-expanded="' + (open ? 'true' : 'false') + '">';
       html += '<span>' + escapeHtml(f.modifiedFilesLabel || '') + '</span>';
       html += renderDiffStatHtml(f.totalAdditions, f.totalDeletions);
       html += '<span class="group-chevron' + (open ? ' open' : '') + '">' + iconHtml('chevron-right', 'ico-xs') + '</span>';
       html += '</button><span class="group-spacer"></span>';
-      html += '<button class="files-review-btn" data-action="open-turn-review" data-turn-id="' + escapeAttr(f.turnId) + '">' +
+      html += '<button type="button" class="files-review-btn" data-action="open-turn-review" data-turn-id="' + escapeAttr(f.turnId) + '">' +
         iconHtml('review', 'ico-sm') + '<span>' + escapeHtml(str('review', 'Review')) + '</span></button>';
       html += '</div>';
+      html += '<div class="pie-collapse' + (open ? ' open' : '') + '" data-collapse-kind="files-list"><div class="pie-collapse-inner">';
       if (open) {
-        html += '<div class="files-list">';
-        for (const file of f.modifiedFiles) {
-          const ext = file.displayName.includes('.') ? file.displayName.split('.').pop() : '';
-          html += '<button class="file-row-btn" data-action="open-change" data-path="' + escapeAttr(file.path) + '">';
-          html += ext ? fileBadgeHtml(ext) : iconHtml('file-01', 'ico-sm');
-          html += '<span class="file-path">' + escapeHtml(file.path) + '</span>';
-          html += renderDiffStatHtml(file.additions, file.deletions);
-          html += '</button>';
-        }
-        html += '</div>';
+        html += renderFilesListInnerHtml(f, false);
       }
+      html += '</div></div>';
       html += '</div>';
     }
 
@@ -1952,19 +3564,34 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
   // MARK: - Live Elapsed Timers (Single Shared 1s Interval, 0% CPU When Idle)
 
   function syncTimerLoop() {
-    const hasTimers = !!rowsHost.querySelector('.live-timer');
+    // O(1) check against tracked live timer rows instead of full-DOM querySelector!
+    const hasTimers = state.timerRows.size > 0;
     if (hasTimers && !state.timerInterval) {
       state.timerInterval = setInterval(() => {
-        const nodes = rowsHost.querySelectorAll('.live-timer');
-        if (!nodes.length) {
+        if (state.timerRows.size === 0) {
           clearInterval(state.timerInterval);
           state.timerInterval = 0;
           return;
         }
         const now = Date.now();
-        for (const n of nodes) {
-          const ms = Number(n.dataset.startMs || 0);
-          if (ms > 0) n.textContent = formatCompactDuration((now - ms) / 1000);
+        let activeCount = 0;
+        for (const rowEl of state.timerRows) {
+          if (!rowEl.isConnected) {
+            state.timerRows.delete(rowEl);
+            continue;
+          }
+          const timerEl = rowEl.querySelector('.live-timer');
+          if (!timerEl) {
+            state.timerRows.delete(rowEl);
+            continue;
+          }
+          activeCount++;
+          const ms = Number(timerEl.dataset.startMs || 0);
+          if (ms > 0) timerEl.textContent = formatCompactDuration((now - ms) / 1000);
+        }
+        if (activeCount === 0) {
+          clearInterval(state.timerInterval);
+          state.timerInterval = 0;
         }
       }, 1000);
     } else if (!hasTimers && state.timerInterval) {
@@ -2004,28 +3631,122 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
 
   // Instant upward-wheel unpinning so auto-scroll NEVER fights user scrolling!
   window.addEventListener('wheel', (e) => {
+    cancelBottomAnchor();
+    if (state.isProgrammaticScroll) {
+      state.isProgrammaticScroll = false;
+      if (state.programmaticScrollTimer) {
+        clearTimeout(state.programmaticScrollTimer);
+        state.programmaticScrollTimer = 0;
+      }
+    }
     if (e.deltaY < -1 && state.isPinned) {
       state.isPinned = false;
       reportPinnedIfChanged();
     }
   }, { passive: true });
 
+  // MARK: - Height-Measured DOM Windowing (>260 rows)
+  const WINDOWING_THRESHOLD = 260;
+  const WINDOWING_KEEP_TAIL = 14;
+  let windowingRaf = 0;
+
+  function unvirtualizeRowAt(i) {
+    const el = state.rowEls[i];
+    if (!el || el.dataset.virtualized !== '1') return;
+    delete el.dataset.virtualized;
+    el.style.minHeight = '';
+    el._renderedSig = '';
+    const row = state.rows[i];
+    if (row) renderRowInto(el, row);
+  }
+
+  function updateDomWindowing() {
+    const count = state.rowEls.length;
+    if (count <= WINDOWING_THRESHOLD) {
+      // Unvirtualize any previously virtualized rows if count shrank below threshold.
+      for (let i = 0; i < count; i++) {
+        if (state.rowEls[i].dataset.virtualized === '1') {
+          unvirtualizeRowAt(i);
+        }
+      }
+      return;
+    }
+
+    const innerH = window.innerHeight || 800;
+    const overscan = Math.max(innerH * 2.5, 1800);
+    const keepTop = -overscan;
+    const keepBottom = innerH + overscan;
+    const tailProtectStart = Math.max(0, count - WINDOWING_KEEP_TAIL);
+    const editingId = state.editingUser ? state.editingUser.itemId : null;
+
+    for (let i = 0; i < count; i++) {
+      const el = state.rowEls[i];
+      const row = state.rows[i];
+      if (!el || !row) continue;
+
+      const mustKeep = i >= tailProtectStart
+        || state.timerRows.has(el)
+        || (editingId && row.kind === 'userPrompt' && row.userPrompt?.itemId === editingId);
+
+      const rect = el.getBoundingClientRect();
+      const inWindow = mustKeep || (rect.bottom >= keepTop && rect.top <= keepBottom);
+
+      if (inWindow) {
+        if (el.dataset.virtualized === '1') {
+          unvirtualizeRowAt(i);
+        }
+      } else {
+        if (el.dataset.virtualized !== '1') {
+          const h = rect.height || el.offsetHeight;
+          if (h > 0) {
+            el.style.minHeight = h + 'px';
+            el.dataset.virtualized = '1';
+            el.innerHTML = '';
+            el._renderedSig = '';
+          }
+        }
+      }
+    }
+  }
+
+  function scheduleDomWindowing() {
+    if (state.rowEls.length <= WINDOWING_THRESHOLD || windowingRaf) return;
+    windowingRaf = requestAnimationFrame(() => {
+      windowingRaf = 0;
+      updateDomWindowing();
+    });
+  }
+
   window.addEventListener('scroll', () => {
     if (state.activeSelection) hideSelectionBar();
     if (state.scrollRaf) return;
     state.scrollRaf = requestAnimationFrame(() => {
       state.scrollRaf = 0;
-      const dist = distanceFromBottom();
-      if (state.isPinned && dist > 28) {
+      const scrollHeight = docEl.scrollHeight;
+      const innerH = window.innerHeight;
+      const sy = window.scrollY;
+      const dist = Math.max(0, scrollHeight - sy - innerH);
+      if (state.bottomAnchor) {
+        // Preserve pin state while bottom-anchored collapse/expand tracks height deltas.
+      } else if (state.isProgrammaticScroll) {
+        if (dist <= 10) {
+          state.isProgrammaticScroll = false;
+          if (state.programmaticScrollTimer) {
+            clearTimeout(state.programmaticScrollTimer);
+            state.programmaticScrollTimer = 0;
+          }
+        }
+      } else if (state.isPinned && dist > 28) {
         state.isPinned = false;
         reportPinnedIfChanged();
       } else if (!state.isPinned && dist <= 10) {
         state.isPinned = true;
         reportPinnedIfChanged();
       }
-      if (window.scrollY < 320 && docEl.scrollHeight > window.innerHeight + 20) {
+      if (state.hasEarlierTranscript && sy < 320 && scrollHeight > innerH + 20) {
         post('requestEarlierHistory');
       }
+      updateDomWindowing();
     });
   }, { passive: true });
 
@@ -2097,9 +3818,37 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       const gid = actionEl.dataset.groupId;
       const found = findRowBy(r => r.kind === 'activityGroup' && r.activityGroup?.groupId === gid);
       if (!found) return;
-      const cur = state.expandedGroups.has(gid) ? state.expandedGroups.get(gid) : found.row.activityGroup.defaultExpanded;
-      state.expandedGroups.set(gid, !cur);
-      renderActivityGroup(found.el, found.row.activityGroup);
+      const g = found.row.activityGroup;
+      const cur = state.expandedGroups.has(gid) ? state.expandedGroups.get(gid) : g.defaultExpanded;
+      const next = !cur;
+      state.expandedGroups.set(gid, next);
+      found.el.dataset.expanded = next ? '1' : '0';
+
+      const stepsCollapse = found.el.querySelector(':scope > .group-wrap > .pie-collapse[data-collapse-kind="group-steps"]');
+      const previewCollapse = found.el.querySelector(':scope > .group-wrap > .pie-collapse[data-collapse-kind="live-preview"]');
+      const headerEl = found.el.querySelector(':scope > .group-wrap > .group-header');
+      const chevronEl = headerEl ? headerEl.querySelector('.group-chevron') : null;
+
+      if (stepsCollapse) {
+        animateCollapseToggle(
+          stepsCollapse,
+          chevronEl,
+          next,
+          (stagger) => renderGroupStepsInnerHtml(g, stagger),
+          { ariaToggleEl: headerEl }
+        );
+        if (previewCollapse) {
+          const showPreview = !next && g.liveThinkingPreviewBlocks && g.liveThinkingPreviewBlocks.length > 0;
+          animateCollapseToggle(
+            previewCollapse,
+            null,
+            showPreview,
+            () => renderLivePreviewInnerHtml(g)
+          );
+        }
+      } else {
+        renderActivityGroup(found.el, g);
+      }
       syncTimerLoop();
       return;
     }
@@ -2112,7 +3861,6 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       if (act.subagentId) post('openSubagent', { agentId: act.subagentId });
       else if (act.opensToolDiff && act.filePath) post('openFile', { path: act.filePath, line: null });
       else if (act.opensToolDiff) post('openToolDiff', { itemId: act.itemId, nestedCallId: null });
-      else post('openTool', { itemId: act.itemId });
       return;
     }
 
@@ -2124,16 +3872,201 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       const found = findRowBy(r => r.id === rid);
       if (!found || !found.row.activityGroup) return;
       const step = found.row.activityGroup.steps.find(s => s.id === sid);
-      const defaultOpen = step?.kind === 'codemode' ? true : (state.theme.thinkingDisplayMode === 'expanded' || step?.isStreaming);
+      if (!step) return;
+      const defaultOpen = step.kind === 'codemode'
+        ? true
+        : (step.kind === 'thinking' ? (state.theme.thinkingDisplayMode === 'expanded' || step.isStreaming) : false);
       const cur = state.expandedSteps.has(sid) ? state.expandedSteps.get(sid) : defaultOpen;
-      state.expandedSteps.set(sid, !cur);
-      renderActivityGroup(found.el, found.row.activityGroup);
+      const next = !cur;
+      state.expandedSteps.set(sid, next);
+
+      const stepRowEl = actionEl.closest('.step-row');
+      const bodyCollapse = stepRowEl ? stepRowEl.querySelector(':scope > .pie-collapse[data-collapse-kind="step-body"]') : null;
+      const stepBtn = stepRowEl ? stepRowEl.querySelector(':scope > .step-btn') : null;
+      const chevronEl = stepBtn ? stepBtn.querySelector('.group-chevron') : null;
+
+      if (bodyCollapse) {
+        if (step.kind === 'thinking' && stepBtn) {
+          const summaryEl = stepBtn.querySelector('.step-summary');
+          if (summaryEl) {
+            summaryEl.style.display = next ? 'none' : '';
+            if (!next && !state.theme.reduceMotion) {
+              summaryEl.classList.remove('pie-fade-in');
+              void summaryEl.offsetWidth;
+              summaryEl.classList.add('pie-fade-in');
+            }
+          }
+        }
+        animateCollapseToggle(
+          bodyCollapse,
+          chevronEl,
+          next,
+          (stagger) => step.kind === 'codemode'
+            ? renderCodemodeBodyInnerHtml(step, stagger)
+            : (step.kind === 'thinking' ? renderThinkingBodyInnerHtml(step) : renderToolBodyInnerHtml(step, false)),
+          { ariaToggleEl: stepBtn }
+        );
+      } else {
+        renderActivityGroup(found.el, found.row.activityGroup);
+      }
+      return;
+    }
+
+    if (action === 'toggle-cm-script') {
+      e.stopPropagation();
+      const sid = actionEl.dataset.stepId;
+      const rowEl = actionEl.closest('.pie-row');
+      const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
+      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      if (!step || !step.codemode?.code) return;
+
+      const next = !isCodemodeScriptOpen(step);
+      state.expandedCodemodeScript.set(sid, next);
+      const subEl = actionEl.closest('.cm-sub');
+      const chevronEl = actionEl.querySelector('.group-chevron');
+      const drawer = subEl?.querySelector(':scope > .pie-collapse[data-cm-drawer="script"]');
+      if (drawer) {
+        animateCollapseToggle(drawer, chevronEl, next, () => renderCodemodeScriptInnerHtml(step), { ariaToggleEl: actionEl });
+      } else {
+        renderActivityGroup(found.el, found.row.activityGroup);
+      }
+      return;
+    }
+
+    if (action === 'toggle-cm-output') {
+      e.stopPropagation();
+      const sid = actionEl.dataset.stepId;
+      const rowEl = actionEl.closest('.pie-row');
+      const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
+      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      if (!step || !codemodeHasOutput(step.codemode)) return;
+
+      const next = !isCodemodeOutputOpen(step);
+      state.expandedCodemodeOutput.set(sid, next);
+      const subEl = actionEl.closest('.cm-sub');
+      const chevronEl = actionEl.querySelector('.group-chevron');
+      const previewEl = actionEl.querySelector('.cm-sub-preview');
+      if (previewEl) previewEl.style.display = next ? 'none' : '';
+      const drawer = subEl?.querySelector(':scope > .pie-collapse[data-cm-drawer="output"]');
+      if (drawer) {
+        animateCollapseToggle(drawer, chevronEl, next, () => renderCodemodeOutputInnerHtml(step), { ariaToggleEl: actionEl });
+      } else {
+        renderActivityGroup(found.el, found.row.activityGroup);
+      }
+      return;
+    }
+
+    if (action === 'copy-tool-detail') {
+      e.stopPropagation();
+      const sid = actionEl.dataset.stepId;
+      const rowEl = actionEl.closest('.pie-row');
+      const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
+      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      const d = step?.toolDetail;
+      if (!d) return;
+      const parts = [];
+      if (d.command) parts.push('$ ' + d.command);
+      if (d.code) parts.push(d.code);
+      if (d.output) parts.push(d.output);
+      if (!parts.length && d.details) parts.push(d.details);
+      if (!parts.length && d.arguments) parts.push(d.arguments);
+      post('copyText', { text: parts.join('\n') });
+      flashCopyButton(actionEl);
+      return;
+    }
+
+    if (action === 'copy-cm-script') {
+      e.stopPropagation();
+      const sid = actionEl.dataset.stepId;
+      const rowEl = actionEl.closest('.pie-row');
+      const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
+      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      if (!step?.codemode?.code) return;
+      post('copyText', { text: step.codemode.code });
+      flashCopyButton(actionEl);
+      return;
+    }
+
+    if (action === 'copy-cm-output') {
+      e.stopPropagation();
+      const sid = actionEl.dataset.stepId;
+      const rowEl = actionEl.closest('.pie-row');
+      const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
+      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      const cm = step?.codemode;
+      if (!cm) return;
+      const parts = [cm.scriptError, cm.output, cm.consoleOutput].filter(Boolean);
+      post('copyText', { text: parts.join('\n\n') });
+      flashCopyButton(actionEl);
+      return;
+    }
+
+    if (action === 'toggle-cm-all-calls') {
+      e.stopPropagation();
+      const sid = actionEl.dataset.stepId;
+      const rowEl = actionEl.closest('.pie-row');
+      const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
+      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      if (!step) return;
+      const next = !state.expandedCodemodeCalls.has(sid);
+      if (next) state.expandedCodemodeCalls.add(sid);
+      else state.expandedCodemodeCalls.delete(sid);
+      const wrap = actionEl.closest('.cm-nested-wrap');
+      if (wrap) {
+        wrap.innerHTML = renderCodemodeNestedListInnerHtml(step, next && !state.theme.reduceMotion);
+      } else {
+        renderActivityGroup(found.el, found.row.activityGroup);
+      }
+      return;
+    }
+
+    if (action === 'toggle-nested-detail') {
+      e.stopPropagation();
+      const sid = actionEl.dataset.stepId;
+      const nid = actionEl.dataset.nestedId;
+      const rowEl = actionEl.closest('.pie-row');
+      const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
+      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      const call = step?.nestedCalls?.find(c => c.id === nid);
+      if (!step || !call) return;
+      const key = sid + '::' + nid;
+      const next = !state.expandedNestedDetails.has(key);
+      if (next) state.expandedNestedDetails.add(key);
+      else state.expandedNestedDetails.delete(key);
+
+      const itemEl = actionEl.closest('.nested-item');
+      const btn = itemEl?.querySelector(':scope > .nested-btn');
+      const chevronEl = btn?.querySelector('.group-chevron');
+      const collapse = itemEl?.querySelector(':scope > .pie-collapse[data-collapse-kind="nested-detail"]');
+      if (collapse) {
+        animateCollapseToggle(collapse, chevronEl, next, () => renderNestedCallDetailInnerHtml(step, call), { ariaToggleEl: btn });
+      } else {
+        renderActivityGroup(found.el, found.row.activityGroup);
+      }
+      return;
+    }
+
+    if (action === 'copy-nested-detail') {
+      e.stopPropagation();
+      const sid = actionEl.dataset.stepId;
+      const nid = actionEl.dataset.nestedId;
+      const rowEl = actionEl.closest('.pie-row');
+      const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
+      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      const call = step?.nestedCalls?.find(c => c.id === nid);
+      const text = call?.diffPreview || call?.outputPreview || '';
+      if (!text) return;
+      post('copyText', { text });
+      flashCopyButton(actionEl);
       return;
     }
 
     if (action === 'open-file') {
+      e.stopPropagation();
       const path = actionEl.dataset.path;
-      if (path) post('openFile', { path, line: null });
+      const lineRaw = actionEl.dataset.line;
+      const line = lineRaw ? Number(lineRaw) : null;
+      if (path) post('openFile', { path, line: Number.isFinite(line) && line > 0 ? line : null });
       return;
     }
 
@@ -2143,8 +4076,9 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       return;
     }
 
-    if (action === 'open-tool') {
-      post('openTool', { itemId: actionEl.dataset.itemId });
+    if (action === 'open-step-review') {
+      e.stopPropagation();
+      triggerStepReviewAction(actionEl);
       return;
     }
 
@@ -2157,9 +4091,24 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       const tid = actionEl.dataset.turnId;
       const found = findRowBy(r => r.kind === 'turnFooter' && r.turnFooter?.turnId === tid);
       if (!found) return;
-      if (state.expandedFiles.has(tid)) state.expandedFiles.delete(tid);
-      else state.expandedFiles.add(tid);
-      renderTurnFooter(found.el, found.row.turnFooter);
+      const next = !state.expandedFiles.has(tid);
+      if (next) state.expandedFiles.add(tid);
+      else state.expandedFiles.delete(tid);
+
+      const filesCollapse = found.el.querySelector('.files-card > .pie-collapse[data-collapse-kind="files-list"]');
+      const toggleBtn = found.el.querySelector('.files-card .files-toggle');
+      const chevronEl = toggleBtn ? toggleBtn.querySelector('.group-chevron') : null;
+      if (filesCollapse) {
+        animateCollapseToggle(
+          filesCollapse,
+          chevronEl,
+          next,
+          (stagger) => renderFilesListInnerHtml(found.row.turnFooter, stagger),
+          { ariaToggleEl: toggleBtn }
+        );
+      } else {
+        renderTurnFooter(found.el, found.row.turnFooter);
+      }
       return;
     }
 
@@ -2200,6 +4149,38 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       return;
     }
 
+    if (action === 'toggle-user-context') {
+      const id = actionEl.dataset.itemId;
+      const ctxId = actionEl.dataset.ctxId;
+      const found = findRowBy(r => r.kind === 'userPrompt' && r.userPrompt?.itemId === id);
+      if (!found || !ctxId) return;
+      const ctx = (found.row.userPrompt.contexts || []).find(c => c.id === ctxId);
+      if (!ctx) return;
+      const ctxKey = id + '::' + ctxId;
+      const next = !state.expandedUserContexts.has(ctxKey);
+      if (next) state.expandedUserContexts.add(ctxKey);
+      else state.expandedUserContexts.delete(ctxKey);
+
+      const toggleSpan = actionEl.querySelector('.user-ctx-toggle');
+      if (toggleSpan) {
+        toggleSpan.textContent = next ? str('hideContext', 'Show less') : str('showContext', 'Show');
+      }
+      const itemEl = actionEl.closest('.user-ctx-item');
+      const collapseEl = itemEl ? itemEl.querySelector(':scope > .pie-collapse[data-collapse-kind="user-context"]') : null;
+      if (collapseEl) {
+        animateCollapseToggle(
+          collapseEl,
+          null,
+          next,
+          () => renderUserContextDetailHtml(ctx),
+          { ariaToggleEl: actionEl }
+        );
+      } else {
+        renderUserPrompt(found.el, found.row.userPrompt);
+      }
+      return;
+    }
+
     if (action === 'toggle-user-full') {
       const id = actionEl.dataset.itemId;
       const found = findRowBy(r => r.kind === 'userPrompt' && r.userPrompt?.itemId === id);
@@ -2214,7 +4195,8 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       const id = actionEl.dataset.itemId;
       const found = findRowBy(r => r.kind === 'userPrompt' && r.userPrompt?.itemId === id);
       if (!found) return;
-      post('copyText', { text: found.row.userPrompt.text || '' });
+      const p = found.row.userPrompt;
+      post('copyText', { text: p.text || p.rawText || '' });
       flashCopyButton(actionEl);
       return;
     }
@@ -2224,7 +4206,16 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       const entryId = actionEl.dataset.entryId;
       const found = findRowBy(r => r.kind === 'userPrompt' && r.userPrompt?.itemId === id);
       if (!found) return;
-      state.editingUser = { itemId: id, entryId, text: found.row.userPrompt.text, sending: false, error: null };
+      const p = found.row.userPrompt;
+      const hasBody = !!(p.text && p.text.trim());
+      state.editingUser = {
+        itemId: id,
+        entryId,
+        text: hasBody ? p.text : (p.rawText || ''),
+        rawContextPrefix: hasBody ? (p.rawContextPrefix || null) : null,
+        sending: false,
+        error: null
+      };
       renderUserPrompt(found.el, found.row.userPrompt);
       return;
     }
@@ -2247,9 +4238,26 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       const id = actionEl.dataset.itemId;
       const found = findRowBy(r => r.kind === 'notice' && r.notice?.itemId === id);
       if (!found) return;
-      if (state.expandedNotices.has(id)) state.expandedNotices.delete(id);
-      else state.expandedNotices.add(id);
-      renderNotice(found.el, found.row.notice);
+      const next = !state.expandedNotices.has(id);
+      if (next) state.expandedNotices.add(id);
+      else state.expandedNotices.delete(id);
+
+      const noticeCollapse = found.el.querySelector('.notice-card > .pie-collapse[data-collapse-kind="notice-body"]');
+      const chevronEl = actionEl.querySelector('.group-chevron');
+      const n = found.row.notice;
+      if (noticeCollapse && n.noticeKind === 'compaction') {
+        animateCollapseToggle(
+          noticeCollapse,
+          chevronEl,
+          next,
+          () => (n.blocks && n.blocks.length)
+            ? '<div class="assistant-prose notice-compaction-body">' + n.blocks.map(b => '<div class="md-block">' + renderMarkdown(b.markdown) + '</div>').join('') + '</div>'
+            : '',
+          { ariaToggleEl: actionEl }
+        );
+      } else {
+        renderNotice(found.el, n);
+      }
     }
   });
 
@@ -2258,12 +4266,40 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
     if (ta && state.editingUser) state.editingUser.text = ta.value;
   });
 
+  function triggerStepReviewAction(el) {
+    const sid = el.dataset.stepId;
+    const gid = el.dataset.groupId;
+    const rowEl = el.closest('.pie-row');
+    const found = findRowBy(r =>
+      (gid && r.kind === 'activityGroup' && r.activityGroup?.groupId === gid)
+      || (rowEl && r.id === rowEl.dataset.rowId)
+    );
+    const g = found?.row.activityGroup;
+    if (!g) return;
+    if (sid) {
+      const step = (g.steps || []).find(s => s.id === sid);
+      const paths = collectStepDiffPaths(step);
+      if (paths.length > 0) {
+        post('openTurnReview', { paths, prompt: step?.summary || step?.label || null });
+      }
+      return;
+    }
+    const paths = collectGroupDiffPaths(g);
+    if (paths.length > 0) {
+      post('openTurnReview', { paths, prompt: g.title || null });
+    }
+  }
+
   rowsHost.addEventListener('keydown', (e) => {
-    const diffBtn = e.target.closest('.diff-stat-btn[data-action="open-tool-diff"]');
+    const diffBtn = e.target.closest('.diff-stat-btn[data-action="open-tool-diff"], .diff-stat-btn[data-action="open-step-review"]');
     if (diffBtn && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault();
       e.stopPropagation();
-      post('openToolDiff', { itemId: diffBtn.dataset.itemId, nestedCallId: diffBtn.dataset.nestedId || null });
+      if (diffBtn.dataset.action === 'open-step-review') {
+        triggerStepReviewAction(diffBtn);
+      } else {
+        post('openToolDiff', { itemId: diffBtn.dataset.itemId, nestedCallId: diffBtn.dataset.nestedId || null });
+      }
       return;
     }
     const ta = e.target.closest('[data-edit-ta]');
@@ -2300,7 +4336,8 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       const f2 = findRowBy(r => r.kind === 'userPrompt' && r.userPrompt?.itemId === ed.itemId);
       if (f2) renderUserPrompt(f2.el, f2.row.userPrompt);
     });
-    post('forkEditMessage', { entryId: ed.entryId, text: ed.text, requestId: reqId });
+    const outgoingText = ed.rawContextPrefix ? (ed.rawContextPrefix + '\n\n' + ed.text) : ed.text;
+    post('forkEditMessage', { entryId: ed.entryId, text: outgoingText, requestId: reqId });
   }
 
   lightbox.addEventListener('click', () => lightbox.classList.remove('visible'));
@@ -2434,13 +4471,24 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
       if (patch.resetExpansion) {
         state.expandedGroups.clear();
         state.expandedSteps.clear();
+        state.expandedCodemodeScript.clear();
+        state.expandedCodemodeOutput.clear();
+        state.expandedCodemodeCalls.clear();
+        state.expandedNestedDetails.clear();
         state.expandedFiles.clear();
         state.expandedUsers.clear();
+        state.expandedUserContexts.clear();
         state.expandedNotices.clear();
         state.editingUser = null;
       }
 
+      if (typeof patch.hasEarlierTranscript === 'boolean') {
+        state.hasEarlierTranscript = patch.hasEarlierTranscript;
+      }
+
       if (patch.op === 'full') {
+        cancelBottomAnchor();
+        state.timerRows.clear();
         const nextRows = patch.rows || [];
         const frag = document.createDocumentFragment();
         const nextEls = [];
@@ -2457,15 +4505,16 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
 
         if (patch.pinToBottom !== false) {
           state.isPinned = true;
-          window.scrollTo(0, maxScrollY());
           reportPinnedIfChanged();
           requestAnimationFrame(() => {
             if (state.isPinned) {
               window.scrollTo(0, maxScrollY());
             }
+            updateDomWindowing();
             post('settled');
           });
         } else {
+          scheduleDomWindowing();
           post('settled');
         }
         return;
@@ -2477,6 +4526,7 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
         for (let i = 0; i < removeCount && state.rowEls.length > 0; i++) {
           const dead = state.rowEls.shift();
           state.rows.shift();
+          state.timerRows.delete(dead);
           dead.remove();
         }
         const inserted = patch.rows || [];
@@ -2493,6 +4543,7 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
         // Zero-jump synchronous scroll anchor restore with exact pre-laid-out heights!
         window.scrollTo(0, Math.max(0, docEl.scrollHeight - distFromBottom));
         syncTimerLoop();
+        scheduleDomWindowing();
         return;
       }
 
@@ -2505,7 +4556,10 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
         // 1. Structural splice in the middle/tail
         if (removeMid > 0 || insertMid.length > 0) {
           const removedEls = state.rowEls.splice(prefix, removeMid);
-          for (const el of removedEls) el.remove();
+          for (const el of removedEls) {
+            state.timerRows.delete(el);
+            el.remove();
+          }
           state.rows.splice(prefix, removeMid);
 
           if (insertMid.length > 0) {
@@ -2514,6 +4568,9 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
             const createdEls = [];
             for (const row of insertMid) {
               const el = createRowEl(row);
+              if (row.kind === 'activityGroup' && !state.theme.reduceMotion) {
+                el.classList.add('pie-row-enter');
+              }
               createdEls.push(el);
               frag.appendChild(el);
             }
@@ -2527,11 +4584,18 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
         for (const u of updates) {
           if (u.index >= 0 && u.index < state.rowEls.length) {
             state.rows[u.index] = u.row;
-            renderRowInto(state.rowEls[u.index], u.row);
+            const targetEl = state.rowEls[u.index];
+            if (targetEl.dataset.virtualized === '1') {
+              delete targetEl.dataset.virtualized;
+              targetEl.style.minHeight = '';
+              targetEl._renderedSig = '';
+            }
+            renderRowInto(targetEl, u.row);
           }
         }
 
         syncTimerLoop();
+        scheduleDomWindowing();
 
         if (patch.pinToBottom === true) {
           state.isPinned = true;
@@ -2544,21 +4608,35 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
     },
 
     jumpToLatest(animated) {
+      cancelBottomAnchor();
       state.isPinned = true;
       reportPinnedIfChanged();
-      window.scrollTo({ top: maxScrollY(), behavior: animated && !state.theme.reduceMotion ? 'smooth' : 'auto' });
+      const useSmooth = !!(animated && !state.theme.reduceMotion);
+      if (useSmooth) {
+        state.isProgrammaticScroll = true;
+        if (state.programmaticScrollTimer) clearTimeout(state.programmaticScrollTimer);
+        state.programmaticScrollTimer = setTimeout(() => {
+          state.isProgrammaticScroll = false;
+          state.programmaticScrollTimer = 0;
+        }, 700);
+      }
+      window.scrollTo({ top: maxScrollY(), behavior: useSmooth ? 'smooth' : 'auto' });
     },
 
     scrollToMessage(targetId) {
       if (!targetId) return;
-      let matchEl = null;
-      for (const el of state.rowEls) {
+      cancelBottomAnchor();
+      let matchIdx = -1;
+      for (let i = 0; i < state.rowEls.length; i++) {
+        const el = state.rowEls[i];
         if (el.dataset.rowId === targetId || (el.dataset.scrollTargets || '').split(' ').includes(targetId)) {
-          matchEl = el;
+          matchIdx = i;
           break;
         }
       }
-      if (!matchEl) return;
+      if (matchIdx < 0) return;
+      unvirtualizeRowAt(matchIdx);
+      const matchEl = state.rowEls[matchIdx];
       state.isPinned = false;
       reportPinnedIfChanged();
       matchEl.scrollIntoView({ behavior: state.theme.reduceMotion ? 'auto' : 'smooth', block: 'center' });

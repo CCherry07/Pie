@@ -143,11 +143,19 @@ final class SidecarSessionStore {
         bindings = decoded
     }
 
+    private static let persistenceQueue = DispatchQueue(label: "dev.picode.sidecar-session-store", qos: .utility)
+
     private func save() {
-        let directory = storageURL.deletingLastPathComponent()
-        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder.piCode.encode(bindings) {
-            try? data.write(to: storageURL, options: .atomic)
+        let snapshot = bindings
+        let url = storageURL
+        let directory = url.deletingLastPathComponent()
+        Self.persistenceQueue.async {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            if let data = try? encoder.encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 }

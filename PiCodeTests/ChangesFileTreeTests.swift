@@ -7,6 +7,8 @@
 //  and full-repository tree browsing/filtering.
 //
 
+import AppKit
+import SwiftUI
 import XCTest
 @testable import Pie
 
@@ -337,5 +339,172 @@ final class ChangesFileTreeTests: XCTestCase {
             temporaryRoots: []
         )
         XCTAssertEqual(searchHits.map(\.name), ["Main.swift"])
+    }
+
+    func testReviewSplitLayoutMountsAtWideAndNarrowWidths() throws {
+        let suiteName = "picode-review-split-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let (_, repo, _, cleanup) = try makeSandbox()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            cleanup()
+        }
+
+        let srcDir = repo.appendingPathComponent("src", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try Data("export const app = 1;\n".utf8).write(to: srcDir.appendingPathComponent("App.tsx"))
+        try Data(".app { color: red; }\n".utf8).write(to: srcDir.appendingPathComponent("App.css"))
+
+        let preferences = PreferencesStore(defaults: defaults)
+        let drafts = DraftStore(fileURL: repo.appendingPathComponent("drafts.json"))
+        let catalog = SessionCatalogDatabase(url: repo.appendingPathComponent("sessions.db"))
+        let state = AppState(preferences: preferences, drafts: drafts, catalog: catalog)
+        let installation = HarnessInstallation(
+            harnessID: .pi,
+            executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+            version: "1.0.0",
+            origin: "test"
+        )
+        let controller = PiSessionController(
+            projectPath: repo.path,
+            sessionFile: nil,
+            isSidecar: false,
+            installation: installation,
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        controller.configureForPreview(
+            sessionName: "Split Review Test",
+            sessionId: "sr-1",
+            connection: .connected,
+            items: [
+                TranscriptItem(
+                    id: "edit-1",
+                    kind: .toolCall,
+                    text: "edit",
+                    toolCallId: "edit-1",
+                    toolName: "edit",
+                    toolArguments: .object([
+                        "path": .string("src/App.tsx"),
+                        "oldText": .string("export const app = 0;"),
+                        "newText": .string("export const app = 1;")
+                    ]),
+                    toolStatus: .success
+                )
+            ],
+            git: GitRepositoryState(
+                isRepository: true,
+                root: repo.path,
+                branch: "main",
+                changes: [
+                    GitFileChange(path: "src/App.tsx", status: .modified, hasUnstagedChanges: true, additions: 1, deletions: 1),
+                    GitFileChange(path: "src/App.css", status: .added, hasStagedChanges: true, additions: 1, deletions: 0)
+                ]
+            )
+        )
+
+        let host = NSHostingView(rootView: ChangesPane(state: state, controller: controller))
+        host.frame = NSRect(x: 0, y: 0, width: 820, height: 540)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(host.bounds.width, 820)
+
+        host.frame = NSRect(x: 0, y: 0, width: 360, height: 540)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(host.bounds.width, 360)
+    }
+
+    func testReviewWidthNegotiationAllowsUpToReviewCapAndExpandsGently() throws {
+        let suiteName = "picode-review-width-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let (_, repo, _, cleanup) = try makeSandbox()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            cleanup()
+        }
+
+        let normalCap = AppState.maxInspectorWidth(
+            windowWidth: 1600,
+            sidebarVisible: true,
+            sidebarWidth: 268,
+            isReviewActive: false
+        )
+        let reviewCap = AppState.maxInspectorWidth(
+            windowWidth: 1600,
+            sidebarVisible: true,
+            sidebarWidth: 268,
+            isReviewActive: true
+        )
+        XCTAssertEqual(normalCap, AppState.maxInspectorWidthCap)
+        XCTAssertEqual(reviewCap, 1012)
+        XCTAssertGreaterThan(reviewCap, normalCap)
+
+        let preferences = PreferencesStore(defaults: defaults)
+        let drafts = DraftStore(fileURL: repo.appendingPathComponent("drafts.json"))
+        let catalog = SessionCatalogDatabase(url: repo.appendingPathComponent("sessions.db"))
+        let state = AppState(preferences: preferences, drafts: drafts, catalog: catalog)
+        let installation = HarnessInstallation(
+            harnessID: .pi,
+            executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+            version: "1.0.0",
+            origin: "test"
+        )
+        let controller = PiSessionController(
+            projectPath: repo.path,
+            sessionFile: nil,
+            isSidecar: false,
+            installation: installation,
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        let sessionRef = SessionRef(
+            id: "review-width-1",
+            sessionId: "review-width-1",
+            filePath: nil,
+            name: "Review Width",
+            cwd: repo.path,
+            createdAt: Date(),
+            updatedAt: Date(),
+            messageCount: 0,
+            firstUserMessage: nil,
+            isPinned: false,
+            harnessID: .pi
+        )
+        let project = ProjectGroup(
+            id: repo.path,
+            path: repo.path,
+            name: "MyRepo",
+            sessions: [sessionRef],
+            isPinned: false,
+            trustState: .trusted,
+            workingDirectory: repo.path,
+            addedAt: Date()
+        )
+        let key = sessionRef.controllerKey
+        state.configureForPreview(
+            phase: .ready,
+            projects: [project],
+            expandedProjects: [repo.path],
+            selectedProjectPath: repo.path,
+            selectedSessionKey: key,
+            controllers: [key: controller]
+        )
+
+        state.windowWidth = 1440
+        state.sidebarWidth = 268
+        state.isSidebarVisible = true
+        state.inspectorWidth = 420
+        state.inspectorPreferredWidth = 420
+        let revBefore = state.splitDiffExpandRevision
+
+        state.openReviewTab()
+
+        XCTAssertTrue(state.isInspectorVisible)
+        XCTAssertTrue(state.isReviewTabActiveInInspector)
+        XCTAssertTrue(state.isSidebarVisible, "Review room expansion should never collapse the left sidebar")
+        XCTAssertEqual(state.inspectorPreferredWidth, AppState.idealReviewInspectorWidth)
+        XCTAssertEqual(state.inspectorExpandTargetWidth, AppState.idealReviewInspectorWidth)
+        XCTAssertGreaterThan(state.splitDiffExpandRevision, revBefore)
     }
 }

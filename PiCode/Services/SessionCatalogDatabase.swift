@@ -18,7 +18,7 @@ import SQLite3
 /// SQLite-backed metadata cache. All access is serialized on a private queue, so
 /// the type is safe to use from any thread.
 final class SessionCatalogDatabase: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "app.picode.session-catalog", qos: .utility)
+    private let queue = DispatchQueue(label: "app.picode.session-catalog", qos: .userInitiated)
     private let url: URL
     private var database: OpaquePointer?
 
@@ -47,6 +47,16 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         queue.sync { loadLocked() }
     }
 
+    /// Cached `SessionRef` entries keyed by `file_path` (carrying persisted
+    /// `updatedAt` mtime and `fileSize`) for incremental disk indexing.
+    func loadCachedRefsByPath() async -> [String: SessionRef] {
+        await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                continuation.resume(returning: self?.loadCachedRefsLocked() ?? [:])
+            }
+        }
+    }
+
     /// Replaces the cache with `projects`. Best effort: a failure leaves the
     /// previous contents in place and the app keeps working from disk.
     func save(projects: [ProjectGroup]) {
@@ -56,7 +66,7 @@ final class SessionCatalogDatabase: @unchecked Sendable {
 
     // MARK: - Connection
 
-    private static let schemaVersion: Int32 = 2
+    private static let schemaVersion: Int32 = 3
 
     private func open() {
         try? FileManager.default.createDirectory(
@@ -64,12 +74,13 @@ final class SessionCatalogDatabase: @unchecked Sendable {
             withIntermediateDirectories: true
         )
         var handle: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
         guard sqlite3_open_v2(url.path, &handle, flags, nil) == SQLITE_OK else {
             sqlite3_close(handle)
             return
         }
         database = handle
+        sqlite3_busy_timeout(handle, 5_000)
         execute("PRAGMA journal_mode=WAL;")
         execute("PRAGMA synchronous=NORMAL;")
         migrateIfNeeded()
@@ -80,10 +91,17 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         let currentVersion = queryUserVersion()
         let sessionsExists = tableExists("sessions")
         let hasFormatColumn = sessionsExists && tableHasColumn("format_version", in: "sessions")
-        guard currentVersion < Self.schemaVersion || (sessionsExists && !hasFormatColumn) else { return }
+        let hasFileSizeColumn = sessionsExists && tableHasColumn("file_size", in: "sessions")
+        guard currentVersion < Self.schemaVersion
+            || (sessionsExists && (!hasFormatColumn || !hasFileSizeColumn)) else { return }
 
         if sessionsExists {
-            rebuildSessionsTable()
+            if hasFormatColumn && !hasFileSizeColumn {
+                // Lightweight v2 -> v3 migration: add `file_size` without rewriting the table.
+                _ = executeOK("ALTER TABLE sessions ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0;")
+            } else {
+                rebuildSessionsTable()
+            }
         }
         execute("PRAGMA user_version = \(Self.schemaVersion);")
     }
@@ -174,13 +192,13 @@ final class SessionCatalogDatabase: @unchecked Sendable {
 
     // MARK: - Loading
 
-    private func loadLocked() -> [ProjectGroup] {
+    private func loadRefsLocked() -> [SessionRef] {
         guard let database else { return [] }
         var refs: [SessionRef] = []
         let sql = """
             SELECT id, session_id, file_path, name, cwd, created_at, updated_at,
                    message_count, first_user_message, parent_session, harness_id, is_pinned,
-                   format_version
+                   format_version, file_size
             FROM sessions;
             """
         var statement: OpaquePointer?
@@ -214,13 +232,39 @@ final class SessionCatalogDatabase: @unchecked Sendable {
                 parentSession: text(statement, 9),
                 isPinned: sqlite3_column_int(statement, 11) != 0,
                 harnessID: resolvedHarness,
-                formatVersion: formatVersion
+                formatVersion: formatVersion,
+                fileSize: sqlite3_column_int64(statement, 13)
             ))
         }
+        return refs
+    }
 
-        var byPath: [String: [SessionRef]] = [:]
+    private func loadCachedRefsLocked() -> [String: SessionRef] {
+        let refs = loadRefsLocked()
+        var byPath: [String: SessionRef] = [:]
+        byPath.reserveCapacity(refs.count)
         for ref in refs {
-            byPath[CanonicalPath.of(ref.cwd), default: []].append(ref)
+            if let filePath = ref.filePath, !filePath.isEmpty, ref.fileSize > 0 {
+                byPath[filePath] = ref
+            }
+        }
+        return byPath
+    }
+
+    private func loadLocked() -> [ProjectGroup] {
+        let refs = loadRefsLocked()
+        var byPath: [String: [SessionRef]] = [:]
+        var canonicalCache: [String: String] = [:]
+        for ref in refs {
+            let canonical: String
+            if let hit = canonicalCache[ref.cwd] {
+                canonical = hit
+            } else {
+                let resolved = CanonicalPath.of(ref.cwd)
+                canonicalCache[ref.cwd] = resolved
+                canonical = resolved
+            }
+            byPath[canonical, default: []].append(ref)
         }
         var groups = byPath.map { path, sessions in
             ProjectGroup(
@@ -271,20 +315,25 @@ final class SessionCatalogDatabase: @unchecked Sendable {
 
     private func saveLocked(_ projects: [ProjectGroup]) {
         guard database != nil else { return }
-        execute("BEGIN IMMEDIATE;")
-        execute("DELETE FROM sessions;")
-        execute("DELETE FROM projects;")
+        guard executeOK("BEGIN IMMEDIATE;") else { return }
+        guard executeOK("DELETE FROM sessions;"),
+              executeOK("DELETE FROM projects;") else {
+            execute("ROLLBACK;")
+            return
+        }
         insertSessions(projects)
         insertProjects(projects)
-        execute("COMMIT;")
+        if !executeOK("COMMIT;") {
+            execute("ROLLBACK;")
+        }
     }
 
     private func insertSessions(_ projects: [ProjectGroup]) {
         let sql = """
             INSERT OR REPLACE INTO sessions
             (id, session_id, file_path, name, cwd, created_at, updated_at, message_count,
-             first_user_message, parent_session, harness_id, is_pinned, format_version)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+             first_user_message, parent_session, harness_id, is_pinned, format_version, file_size)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return }
@@ -307,6 +356,7 @@ final class SessionCatalogDatabase: @unchecked Sendable {
                 bind(statement, 11, session.harnessID.rawValue)
                 bind(statement, 12, session.isPinned ? 1 : 0)
                 bind(statement, 13, session.formatVersion.rawValue)
+                sqlite3_bind_int64(statement, 14, session.fileSize)
                 sqlite3_step(statement)
             }
         }
@@ -372,13 +422,15 @@ final class SessionCatalogDatabase: @unchecked Sendable {
             parent_session TEXT,
             harness_id TEXT NOT NULL,
             is_pinned INTEGER NOT NULL DEFAULT 0,
-            format_version TEXT NOT NULL DEFAULT 'unknown'
+            format_version TEXT NOT NULL DEFAULT 'unknown',
+            file_size INTEGER NOT NULL DEFAULT 0
         );
         """
 
     private static let schema = """
         \(sessionsTableSQL)
         CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_sessions_file_path ON sessions(file_path);
         CREATE TABLE IF NOT EXISTS projects (
             path TEXT PRIMARY KEY,
             name TEXT,

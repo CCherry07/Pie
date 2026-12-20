@@ -56,6 +56,9 @@ final class BrowserCoordinator {
         app.terminalSessions.onOpenWebURL = { [weak self] url in
             self?.openWebURL(url)
         }
+        app.terminalSessions.shouldDetectLocalURLs = { [weak self] in
+            self?.app?.preferences.detectTerminalDevServerURLs ?? false
+        }
         app.terminalSessions.onDetectedLocalURLs = { [weak self] sessionKey, urls in
             guard let self, let app = self.app, app.preferences.detectTerminalDevServerURLs else { return }
             self.sessions.recordDetectedDevURLs(urls, forSessionKey: sessionKey)
@@ -223,11 +226,15 @@ final class BrowserCoordinator {
         guard let app else { return }
         let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        guard let context = PromptContext.browserContext(
+            markdown: trimmed,
+            sourceLabel: sidecarTitle(for: tabID)
+        ) else { return }
         switch target {
         case .main:
             guard let mainController = app.activeController else { return }
-            app.insertBlockIntoMainComposer(
-                trimmed,
+            app.insertContextIntoMainComposer(
+                context,
                 in: mainController,
                 toastMessage: L10n.string("Inserted browser context into main composer"),
                 duration: 4.5,
@@ -241,14 +248,14 @@ final class BrowserCoordinator {
                 anchorTabID: InspectorTab.browser(id: tabID).id,
                 focusComposer: true
             ) else { return }
-            let undo = sidecar.appendBlockToComposerDraft(trimmed)
+            let undo = sidecar.appendComposerContext(context)
             app.sidecar.bumpComposerFocus()
             app.showToast(
                 L10n.string("Inserted browser context into Sidecar"),
                 actionTitle: L10n.string("Undo"),
                 duration: 4.5
             ) {
-                undo?()
+                undo()
             }
         }
     }
@@ -275,13 +282,16 @@ final class BrowserCoordinator {
         guard let app else { return }
         do {
             let pngData = try await sessions.captureSnapshotPNG(tabID: tabID, clipRect: clipRect)
+            let base64 = await Task.detached(priority: .userInitiated) {
+                pngData.base64EncodedString()
+            }.value
             let attachment = Attachment(
                 kind: .image,
                 fileName: "browser-screenshot-\(Int(Date().timeIntervalSince1970)).png",
                 mimeType: "image/png",
                 byteSize: pngData.count,
                 path: nil,
-                imageData: pngData.base64EncodedString(),
+                imageData: base64,
                 textContent: nil,
                 error: nil
             )
@@ -373,9 +383,13 @@ final class BrowserCoordinator {
         if let attachment {
             undoAttachment = targetController.injectComposerAttachment(attachment)
         }
-        var undoText: (() -> Void)?
-        if let promptBlock, !promptBlock.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            undoText = targetController.appendBlockToComposerDraft(promptBlock)
+        var undoContext: (() -> Void)?
+        if let promptBlock,
+           let context = PromptContext.browserContext(
+               markdown: promptBlock,
+               sourceLabel: sidecarTitle(for: tabID)
+           ) {
+            undoContext = targetController.appendComposerContext(context)
         }
 
         switch target {
@@ -387,7 +401,7 @@ final class BrowserCoordinator {
                 duration: 4.5
             ) {
                 undoAttachment?()
-                undoText?()
+                undoContext?()
             }
         case .sidecar:
             app.sidecar.bumpComposerFocus()
@@ -397,7 +411,7 @@ final class BrowserCoordinator {
                 duration: 4.5
             ) {
                 undoAttachment?()
-                undoText?()
+                undoContext?()
             }
         }
     }

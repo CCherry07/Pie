@@ -11,14 +11,6 @@
 
 import Foundation
 
-/// Presentation mode of the Review (`ChangesPane`) panel.
-enum ChangesViewMode: String, CaseIterable, Identifiable, Sendable {
-    case list
-    case tree
-
-    var id: String { rawValue }
-}
-
 /// A validated repository-local, non-temporary file entry.
 struct EligibleRepoFile: Equatable, Hashable, Sendable {
     /// Path relative to the canonical repository root (never starts with `/` or `..`).
@@ -31,7 +23,7 @@ struct EligibleRepoFile: Equatable, Hashable, Sendable {
 /// for actual, non-temporary paths strictly contained within the current repository.
 enum RepoFileTreePolicy {
     /// Well-known system temporary directories on macOS.
-    static var defaultTemporaryRoots: [String] {
+    static let defaultTemporaryRoots: [String] = {
         let candidates: [String] = [
             "/tmp",
             "/private/tmp",
@@ -53,7 +45,7 @@ enum RepoFileTreePolicy {
             }
         }
         return normalized
-    }
+    }()
 
     /// Relative directory segments considered temporary scratch folders.
     static let temporaryDirectoryNames: Set<String> = [
@@ -146,7 +138,33 @@ enum RepoFileTreePolicy {
 
         let canonicalRoot = trimTrailingSlash(CanonicalPath.of(repoRoot))
         guard !canonicalRoot.isEmpty,
-              !isTemporaryLocation(canonicalRoot, temporaryRoots: temporaryRoots) else {
+              !isCanonicalTemporaryLocation(canonicalRoot, temporaryRoots: temporaryRoots) else {
+            return nil
+        }
+        let canonicalProject = trimTrailingSlash(CanonicalPath.of(projectPath))
+        return resolveEligibleFilePrecomputed(
+            path: path,
+            status: status,
+            canonicalRoot: canonicalRoot,
+            canonicalProject: canonicalProject,
+            temporaryRoots: temporaryRoots
+        )
+    }
+
+    /// Fast-path variant of `resolveEligibleFile` taking pre-canonicalized roots so
+    /// batch tree builders avoid repeating root canonicalization and temporary checks per file.
+    static func resolveEligibleFilePrecomputed(
+        path: String,
+        status: GitFileChange.Status = .modified,
+        canonicalRoot: String,
+        canonicalProject: String,
+        temporaryRoots: [String] = defaultTemporaryRoots
+    ) -> EligibleRepoFile? {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("\0"),
+              trimmed != ".",
+              trimmed != ".." else {
             return nil
         }
 
@@ -155,8 +173,7 @@ enum RepoFileTreePolicy {
             rawAbsolute = trimmed
         } else {
             let repoCandidate = (canonicalRoot as NSString).appendingPathComponent(trimmed)
-            let canonicalProject = trimTrailingSlash(CanonicalPath.of(projectPath))
-            if FileManager.default.fileExists(atPath: repoCandidate) || canonicalProject == canonicalRoot {
+            if canonicalProject == canonicalRoot || FileManager.default.fileExists(atPath: repoCandidate) {
                 rawAbsolute = repoCandidate
             } else {
                 let projectCandidate = (canonicalProject as NSString).appendingPathComponent(trimmed)
@@ -169,10 +186,13 @@ enum RepoFileTreePolicy {
         let canonicalFile = trimTrailingSlash(canonicalizeResolvingAncestors(rawAbsolute))
         guard !canonicalFile.isEmpty else { return nil }
 
-        // Reject temporary locations (both lexical and canonical).
-        guard !isTemporaryLocation(rawAbsolute, temporaryRoots: temporaryRoots),
-              !isTemporaryLocation(canonicalFile, temporaryRoots: temporaryRoots) else {
-            return nil
+        // Reject temporary locations (both lexical and canonical) without re-canonicalizing.
+        if !temporaryRoots.isEmpty {
+            let rawStandardized = trimTrailingSlash(standardizeRawPath(rawAbsolute))
+            guard !isPathInTemporaryRoots(rawStandardized, temporaryRoots: temporaryRoots),
+                  !isPathInTemporaryRoots(canonicalFile, temporaryRoots: temporaryRoots) else {
+                return nil
+            }
         }
 
         // Must be strictly inside canonical repository root (blocks sibling-prefix and symlink escapes).
@@ -207,6 +227,20 @@ enum RepoFileTreePolicy {
     ) -> [FileNode] {
         let canonicalRoot = trimTrailingSlash(CanonicalPath.of(repoRoot))
         let canonicalDir = trimTrailingSlash(CanonicalPath.of(directory))
+        return eligibleDirectoryChildrenPrecomputed(
+            ofCanonicalDir: canonicalDir,
+            canonicalRoot: canonicalRoot,
+            includeHidden: includeHidden,
+            temporaryRoots: temporaryRoots
+        )
+    }
+
+    private static func eligibleDirectoryChildrenPrecomputed(
+        ofCanonicalDir canonicalDir: String,
+        canonicalRoot: String,
+        includeHidden: Bool,
+        temporaryRoots: [String]
+    ) -> [FileNode] {
         guard isInsideOrEqualDirectory(canonicalDir, root: canonicalRoot) else { return [] }
 
         return ProjectFileTree.children(of: canonicalDir, includeHidden: includeHidden).compactMap { node in
@@ -219,7 +253,7 @@ enum RepoFileTreePolicy {
 
             let canonicalChild = trimTrailingSlash(CanonicalPath.of(node.path))
             guard isStrictlyInsideDirectory(canonicalChild, root: canonicalRoot),
-                  !isTemporaryLocation(canonicalChild, temporaryRoots: temporaryRoots) else {
+                  !isCanonicalTemporaryLocation(canonicalChild, temporaryRoots: temporaryRoots) else {
                 return nil
             }
 
@@ -236,31 +270,40 @@ enum RepoFileTreePolicy {
         query: String,
         includeHidden: Bool = false,
         limit: Int = 250,
+        maxVisitedEntries: Int = 50_000,
         temporaryRoots: [String] = defaultTemporaryRoots
     ) -> [FileNode] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return [] }
         let canonicalRoot = trimTrailingSlash(CanonicalPath.of(repoRoot))
         guard !canonicalRoot.isEmpty,
-              !isTemporaryLocation(canonicalRoot, temporaryRoots: temporaryRoots) else {
+              !isCanonicalTemporaryLocation(canonicalRoot, temporaryRoots: temporaryRoots) else {
             return []
         }
 
+        // BFS finds shallow/top-level matches quickly and avoids diving deep into one subtree.
         var results: [FileNode] = []
-        var stack: [String] = [canonicalRoot]
+        var queue: [String] = [canonicalRoot]
+        var cursor = 0
         var visitedDirs: Set<String> = [canonicalRoot]
+        var visitedEntries = 0
 
-        while let dir = stack.popLast(), results.count < limit {
-            let children = eligibleDirectoryChildren(
-                of: dir,
-                repoRoot: canonicalRoot,
+        while cursor < queue.count, results.count < limit, visitedEntries < maxVisitedEntries {
+            if Task.isCancelled { break }
+            let dir = queue[cursor]
+            cursor += 1
+            let children = eligibleDirectoryChildrenPrecomputed(
+                ofCanonicalDir: dir,
+                canonicalRoot: canonicalRoot,
                 includeHidden: includeHidden,
                 temporaryRoots: temporaryRoots
             )
             for node in children {
+                visitedEntries += 1
+                if visitedEntries > maxVisitedEntries { break }
                 if node.isDirectory {
                     if visitedDirs.insert(node.path).inserted {
-                        stack.append(node.path)
+                        queue.append(node.path)
                     }
                 } else {
                     let relative = ProjectFileTree.relativePath(of: node.path, from: canonicalRoot)
@@ -282,13 +325,31 @@ enum RepoFileTreePolicy {
         _ path: String,
         temporaryRoots: [String] = defaultTemporaryRoots
     ) -> Bool {
+        guard !temporaryRoots.isEmpty else { return false }
         let raw = trimTrailingSlash(standardizeRawPath(path))
+        if isPathInTemporaryRoots(raw, temporaryRoots: temporaryRoots) {
+            return true
+        }
         let canonical = trimTrailingSlash(canonicalizeResolvingAncestors(path))
+        if canonical != raw, isPathInTemporaryRoots(canonical, temporaryRoots: temporaryRoots) {
+            return true
+        }
+        return false
+    }
+
+    private static func isCanonicalTemporaryLocation(
+        _ canonicalPath: String,
+        temporaryRoots: [String]
+    ) -> Bool {
+        guard !temporaryRoots.isEmpty else { return false }
+        return isPathInTemporaryRoots(canonicalPath, temporaryRoots: temporaryRoots)
+    }
+
+    private static func isPathInTemporaryRoots(_ normalizedPath: String, temporaryRoots: [String]) -> Bool {
         for tempRoot in temporaryRoots {
             let cleanTemp = trimTrailingSlash(tempRoot)
             guard !cleanTemp.isEmpty else { continue }
-            if isInsideOrEqualDirectory(raw, root: cleanTemp)
-                || isInsideOrEqualDirectory(canonical, root: cleanTemp) {
+            if isInsideOrEqualDirectory(normalizedPath, root: cleanTemp) {
                 return true
             }
         }
@@ -371,13 +432,17 @@ enum RepoFileTreePolicy {
         }
         return copy
     }
+
+    static func canonicalRootNormalized(_ repoRoot: String) -> String {
+        trimTrailingSlash(CanonicalPath.of(repoRoot))
+    }
 }
 
 // MARK: - Changed-Files Hierarchical Tree
 
 /// Node in the compacted changed-files tree shown inside `ChangesPane`.
-struct ChangesFileTreeNode: Identifiable, Equatable {
-    enum Kind: Equatable {
+struct ChangesFileTreeNode: Identifiable, Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
         case directory(
             relativePath: String,
             displayName: String,
@@ -397,7 +462,7 @@ struct ChangesFileTreeNode: Identifiable, Equatable {
     var kind: Kind
 }
 
-struct ChangesFileTreeBuildResult: Equatable {
+struct ChangesFileTreeBuildResult: Equatable, Sendable {
     var roots: [ChangesFileTreeNode]
     var eligibleCount: Int
     var excludedChanges: [GitFileChange]
@@ -426,16 +491,27 @@ enum ChangesFileTreeBuilder {
         projectPath: String,
         temporaryRoots: [String] = RepoFileTreePolicy.defaultTemporaryRoots
     ) -> ChangesFileTreeBuildResult {
+        let canonicalRoot = RepoFileTreePolicy.canonicalRootNormalized(repoRoot)
+        guard !canonicalRoot.isEmpty,
+              !RepoFileTreePolicy.isTemporaryLocation(canonicalRoot, temporaryRoots: temporaryRoots) else {
+            return ChangesFileTreeBuildResult(
+                roots: [],
+                eligibleCount: 0,
+                excludedChanges: changes,
+                directoryIDs: []
+            )
+        }
+        let canonicalProject = RepoFileTreePolicy.canonicalRootNormalized(projectPath)
         let rootDir = MutableDir(name: "", relativePath: "")
         var eligibleCount = 0
         var excluded: [GitFileChange] = []
 
         for change in changes {
-            guard let eligible = RepoFileTreePolicy.resolveEligibleFile(
+            guard let eligible = RepoFileTreePolicy.resolveEligibleFilePrecomputed(
                 path: change.path,
                 status: change.status,
-                repoRoot: repoRoot,
-                projectPath: projectPath,
+                canonicalRoot: canonicalRoot,
+                canonicalProject: canonicalProject,
                 temporaryRoots: temporaryRoots
             ) else {
                 excluded.append(change)

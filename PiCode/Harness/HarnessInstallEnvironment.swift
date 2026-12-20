@@ -8,6 +8,7 @@
 //
 
 import Foundation
+import Synchronization
 
 enum HarnessInstallEnvironment {
     static func plan(for method: HarnessInstallMethod) -> HarnessInstallPlan {
@@ -65,11 +66,25 @@ enum HarnessInstallEnvironment {
         )
     }
 
+    private static let cachedNodeBinStore = Mutex<(resolved: Bool, path: String?)>((false, nil))
+
+    static func invalidatePreferredNodeBinCache() {
+        cachedNodeBinStore.withLock { $0 = (false, nil) }
+    }
+
     /// The newest version-manager Node already installed by the user. Putting it
     /// before a stale system Node prevents both npm `unsupported engine` errors
     /// and failures when the installed CLI later runs its `/usr/bin/env node`
     /// shebang.
     static func preferredNodeBinDirectory() -> String? {
+        let cached = cachedNodeBinStore.withLock { $0 }
+        if cached.resolved { return cached.path }
+        let resolved = resolvePreferredNodeBinDirectory()
+        cachedNodeBinStore.withLock { $0 = (true, resolved) }
+        return resolved
+    }
+
+    private static func resolvePreferredNodeBinDirectory() -> String? {
         let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
         let nvmRoot = home.appendingPathComponent(".nvm/versions/node", isDirectory: true)
         let nvmBins = ((try? FileManager.default.contentsOfDirectory(

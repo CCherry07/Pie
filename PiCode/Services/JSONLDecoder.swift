@@ -35,7 +35,9 @@ struct JSONLDecoder {
 
         if cursor > 0 {
             if cursor == bytes.count {
-                bytes.removeAll(keepingCapacity: true)
+                // Release abnormally large peak capacity (e.g. a multi-MB `get_entries`
+                // response) so idle processes don't pin tens of megabytes forever.
+                bytes.removeAll(keepingCapacity: bytes.capacity <= 256 * 1024)
                 cursor = 0
             } else if cursor > 64 * 1024 {
                 bytes.removeFirst(cursor)

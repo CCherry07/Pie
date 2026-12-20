@@ -15,6 +15,7 @@ import UniformTypeIdentifiers
 struct InspectorView: View {
     @Bindable var state: AppState
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var wrapsTextBinding: Binding<Bool> {
         Binding(
@@ -44,18 +45,14 @@ struct InspectorView: View {
                         .clipped()
                         .overlay {
                             if let activeTab = workspace.activeTab,
-                               shouldRenderTabSidecarOverlay(for: activeTab) {
+                               canHostTabSidecarOverlay(for: activeTab),
+                               state.sidecarOverlayPresentation(for: .inspectorTab(tabID: activeTab.id)) != .hidden {
                                 SidecarFloatingPanelView(
                                     state: state,
                                     host: .inspectorTab(tabID: activeTab.id)
                                 )
-                                .id(activeTab.id)
                             }
                         }
-                        .animation(
-                            .spring(response: 0.28, dampingFraction: 0.88),
-                            value: state.inspectorTabSidecarOverlayPresentation(for: workspace.activeTab?.id)
-                        )
                 }
                 .inspectorOriginContainer(in: state.annotationSurfaces)
                 .background(
@@ -76,11 +73,29 @@ struct InspectorView: View {
         .background(AppTheme.background)
     }
 
-    private func shouldRenderTabSidecarOverlay(for tab: InspectorTab) -> Bool {
+    private func canHostTabSidecarOverlay(for tab: InspectorTab) -> Bool {
         if case .browser(let id) = tab, state.poppedOutBrowserTabID == id {
             return false
         }
-        return state.showsInspectorTabSidecarOverlay(for: tab.id)
+        return true
+    }
+
+    private var sidecarTabTransition: AnyTransition {
+        if reduceMotion { return .opacity }
+        let insertion: AnyTransition
+        switch state.sidecarPresentationTransition.from {
+        case .dockedFloating, .minimizedPill:
+            insertion = .offset(x: -18).combined(with: .opacity)
+        case .poppedOutWindow:
+            insertion = .offset(y: -12)
+                .combined(with: .scale(scale: 0.96, anchor: .top))
+                .combined(with: .opacity)
+        case .hidden:
+            insertion = .offset(x: 12).combined(with: .opacity)
+        case .inspectorTab:
+            insertion = .identity
+        }
+        return .asymmetric(insertion: insertion, removal: .opacity)
     }
 
     @ViewBuilder
@@ -99,6 +114,7 @@ struct InspectorView: View {
                 SidecarChatView(state: state, mode: .inspectorTab, threadID: threadID)
                     .id(threadID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(sidecarTabTransition)
             case .subagent(let agentID):
                 SubagentSessionView(state: state, agentID: agentID)
                     .id(agentID)
@@ -388,6 +404,7 @@ struct InspectorTabBar: View {
     @State private var draggingTab: InspectorTab?
     @State private var isTabMenuHovered = false
     @State private var isAddMenuHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let dynamicTabs = workspace.dynamicTabs
@@ -457,6 +474,11 @@ struct InspectorTabBar: View {
                                     }
                                 )
                                 .id(tab.id)
+                                .transition(
+                                    tab.sidecarThreadID != nil
+                                        ? (reduceMotion ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
+                                        : .identity
+                                )
                                 .onDrag {
                                     draggingTab = tab
                                     return NSItemProvider(object: tab.id as NSString)
@@ -1223,33 +1245,24 @@ struct RepoFilesPane: View {
         )
     }
 
-    private var eligibleRepoRoot: String? {
-        RepoFileTreePolicy.eligibleRepositoryRoot(
-            projectPath: controller.projectPath,
-            gitState: controller.git
-        )
+    @State private var cachedRepoRoot: String?
+    @State private var cachedBadges: [String: RepoFileChangeBadge] = [:]
+    @State private var cachedModifiedDirs: Set<String> = []
+    @State private var hasResolvedRepo = false
+
+    private var repoSnapshotKey: String {
+        "\(controller.projectPath)::\(controller.git.isRepository)::\(controller.git.root ?? "")::\(controller.git.changes.count)::\(controller.git.lastUpdated?.timeIntervalSinceReferenceDate ?? 0)::\(controller.sessionChanges.count)::\(refreshRevision)"
     }
 
     var body: some View {
-        let repoRoot = eligibleRepoRoot
-
-        return VStack(spacing: 0) {
-            if let repoRoot {
+        VStack(spacing: 0) {
+            if let repoRoot = cachedRepoRoot {
                 toolbar
 
                 Rectangle()
                     .fill(AppTheme.cardStroke)
                     .frame(height: 1)
 
-                let badges = buildRepoChangeBadges(
-                    repoRoot: repoRoot,
-                    sessionChanges: controller.sessionChanges,
-                    gitChanges: controller.git.changes
-                )
-                let modifiedDirs = ChangesFileTreeBuilder.modifiedDirectoryPaths(
-                    for: badges.keys,
-                    repoRoot: repoRoot
-                )
                 RepoAllFilesTreeView(
                     state: state,
                     controller: controller,
@@ -1257,23 +1270,58 @@ struct RepoFilesPane: View {
                     includeHidden: showsHiddenFiles,
                     searchQuery: searchQuery,
                     refreshRevision: refreshRevision,
-                    changesByCanonicalPath: badges,
-                    modifiedDirectoryPaths: modifiedDirs,
+                    changesByCanonicalPath: cachedBadges,
+                    modifiedDirectoryPaths: cachedModifiedDirs,
                     expandedDirectories: $expandedDirectories,
                     selectedPreviewPath: $selectedPreviewFilePath,
                     wrapsText: wrapsTextBinding
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+            } else if hasResolvedRepo {
                 EmptyStateView(
                     systemImage: "folder-02",
                     title: "No repository available",
                     message: "Open a project directory outside temporary locations to browse its files."
                 )
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppTheme.background)
+        .task(id: repoSnapshotKey) {
+            let projectPath = controller.projectPath
+            let gitState = controller.git
+            let sessionChanges = controller.sessionChanges
+            let gitChanges = controller.git.changes
+            let computed = await Task.detached(priority: .userInitiated) {
+                () -> (repoRoot: String?, badges: [String: RepoFileChangeBadge], modifiedDirs: Set<String>) in
+                guard let repoRoot = RepoFileTreePolicy.eligibleRepositoryRoot(
+                    projectPath: projectPath,
+                    gitState: gitState
+                ) else {
+                    return (nil, [:], [])
+                }
+                let badges = Self.buildRepoChangeBadges(
+                    repoRoot: repoRoot,
+                    projectPath: projectPath,
+                    sessionChanges: sessionChanges,
+                    gitChanges: gitChanges
+                )
+                let modifiedDirs = ChangesFileTreeBuilder.modifiedDirectoryPaths(
+                    for: badges.keys,
+                    repoRoot: repoRoot
+                )
+                return (repoRoot, badges, modifiedDirs)
+            }.value
+            guard !Task.isCancelled else { return }
+            cachedRepoRoot = computed.repoRoot
+            cachedBadges = computed.badges
+            cachedModifiedDirs = computed.modifiedDirs
+            hasResolvedRepo = true
+        }
         .onChange(of: controller.projectPath) { _, _ in
             expandedDirectories.removeAll()
             searchQuery = ""
@@ -1352,20 +1400,23 @@ struct RepoFilesPane: View {
         .background(AppTheme.elevated)
     }
 
-    private func buildRepoChangeBadges(
+    private nonisolated static func buildRepoChangeBadges(
         repoRoot: String,
+        projectPath: String,
         sessionChanges: [GitFileChange],
         gitChanges: [GitFileChange]
     ) -> [String: RepoFileChangeBadge] {
         var map: [String: RepoFileChangeBadge] = [:]
+        let canonicalRoot = RepoFileTreePolicy.canonicalRootNormalized(repoRoot)
+        let canonicalProject = RepoFileTreePolicy.canonicalRootNormalized(projectPath)
 
         func insert(_ changes: [GitFileChange], sourceResolver: (GitFileChange) -> DiffSource) {
             for change in changes {
-                guard let eligible = RepoFileTreePolicy.resolveEligibleFile(
+                guard let eligible = RepoFileTreePolicy.resolveEligibleFilePrecomputed(
                     path: change.path,
                     status: change.status,
-                    repoRoot: repoRoot,
-                    projectPath: controller.projectPath
+                    canonicalRoot: canonicalRoot,
+                    canonicalProject: canonicalProject
                 ) else { continue }
                 map[eligible.canonicalPath] = RepoFileChangeBadge(
                     change: change,
@@ -1390,466 +1441,25 @@ struct ChangesPane: View {
     @Bindable var state: AppState
     var controller: PiSessionController
 
-    @State private var showsSessionChanges = true
-    @AppStorage("inspectorChangesViewMode") private var viewModeRaw = ChangesViewMode.list.rawValue
-    @State private var collapsedChangedDirectoryIDs: Set<String> = []
-
-    private var eligibleRepoRoot: String? {
-        RepoFileTreePolicy.eligibleRepositoryRoot(
-            projectPath: controller.projectPath,
-            gitState: controller.git
-        )
-    }
-
-    private var viewMode: ChangesViewMode {
-        ChangesViewMode(rawValue: viewModeRaw) ?? .list
-    }
-
-    private var viewModeBinding: Binding<ChangesViewMode> {
+    private var wrapsTextBinding: Binding<Bool> {
         Binding(
-            get: { viewMode },
-            set: { viewModeRaw = $0.rawValue }
+            get: { state.preferences.inspectorTextWrap },
+            set: { newValue in
+                guard state.preferences.inspectorTextWrap != newValue else { return }
+                state.preferences.inspectorTextWrap = newValue
+                state.preferences.persist()
+            }
         )
     }
 
     var body: some View {
-        let sessionChanges = controller.sessionChanges
-        let gitChanges = controller.git.changes
-        let summaryChanges = showsSessionChanges ? sessionChanges : gitChanges
-        let summaryStats = Self.sumStats(for: summaryChanges)
-        let repoRoot = eligibleRepoRoot
-        let canUseTree = repoRoot != nil
-        let isTree = canUseTree && viewMode == .tree
-        let rawSections = buildActiveRawSections(sessionChanges: sessionChanges, gitChanges: gitChanges)
-        let changedTreeSections: [ChangesTreeSection] = isTree
-            ? buildChangedTreeSections(rawSections: rawSections, repoRoot: repoRoot)
-            : []
-        let occurrenceCounts = buildOccurrences()
-
-        return VStack(spacing: 0) {
-            header(
-                canUseTree: canUseTree,
-                isTree: isTree,
-                changedTreeSections: changedTreeSections,
-                changeCount: summaryChanges.count,
-                additions: summaryStats.additions,
-                deletions: summaryStats.deletions
-            )
-
-            Rectangle()
-                .fill(AppTheme.cardStroke)
-                .frame(height: 1)
-
-            content(
-                sessionChanges: sessionChanges,
-                gitChanges: gitChanges,
-                isTree: isTree,
-                rawSections: rawSections,
-                changedTreeSections: changedTreeSections,
-                occurrenceCounts: occurrenceCounts
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
+        TurnDiffReviewView(
+            scope: .workspace,
+            controller: controller,
+            state: state,
+            wrapsText: wrapsTextBinding
+        )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppTheme.background)
-        .onChange(of: controller.projectPath) { _, _ in
-            collapsedChangedDirectoryIDs.removeAll()
-        }
-    }
-
-    private func header(
-        canUseTree: Bool,
-        isTree: Bool,
-        changedTreeSections: [ChangesTreeSection],
-        changeCount: Int,
-        additions: Int?,
-        deletions: Int?
-    ) -> some View {
-        let allChangedDirIDs = changedTreeSections.reduce(into: Set<String>()) { $0.formUnion($1.result.directoryIDs) }
-
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                DiffSegmentedControl(
-                    selection: $showsSessionChanges,
-                    options: [
-                        DiffSegmentedOption(value: true, title: "Session"),
-                        DiffSegmentedOption(value: false, title: "Git")
-                    ],
-                    expandsHorizontally: true
-                )
-
-                if canUseTree {
-                    ChangesViewModeToggle(selection: viewModeBinding)
-                }
-            }
-
-            HStack(spacing: 8) {
-                if showsSessionChanges {
-                    if changeCount > 0 {
-                        Group {
-                            if changeCount == 1 {
-                                Text("1 file")
-                            } else {
-                                Text("\(changeCount) files")
-                            }
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    }
-                } else if let branch = controller.git.branch {
-                    Label(verbatim: branch, huge: "git-branch")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-
-                DiffStatView(additions: additions, deletions: deletions)
-                Spacer(minLength: 0)
-
-                HStack(spacing: 2) {
-                    if isTree && !allChangedDirIDs.isEmpty {
-                        let allCollapsed = allChangedDirIDs.isSubset(of: collapsedChangedDirectoryIDs)
-                        DiffCircularIconButton(
-                            iconName: allCollapsed ? "arrow-down-01" : "shrink",
-                            iconSize: 11,
-                            diameter: 22,
-                            help: allCollapsed ? "Expand all folders" : "Collapse all folders"
-                        ) {
-                            withAnimation(.easeInOut(duration: 0.14)) {
-                                if allCollapsed {
-                                    collapsedChangedDirectoryIDs.subtract(allChangedDirIDs)
-                                } else {
-                                    collapsedChangedDirectoryIDs.formUnion(allChangedDirIDs)
-                                }
-                            }
-                        }
-                    }
-
-                    DiffCircularIconButton(
-                        iconName: "refresh",
-                        iconSize: 12,
-                        diameter: 22,
-                        help: "Refresh changes"
-                    ) {
-                        Task { await controller.refreshGit(immediately: true) }
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(AppTheme.elevated)
-    }
-
-    @ViewBuilder
-    private func content(
-        sessionChanges: [GitFileChange],
-        gitChanges: [GitFileChange],
-        isTree: Bool,
-        rawSections: [(id: String, title: LocalizedStringKey?, source: DiffSource, items: [GitFileChange])],
-        changedTreeSections: [ChangesTreeSection],
-        occurrenceCounts: [String: Int]
-    ) -> some View {
-        if isTree {
-            if rawSections.allSatisfy(\.items.isEmpty) {
-                VStack(spacing: 14) {
-                    if showsSessionChanges {
-                        EmptyStateView(
-                            systemImage: "checkmark-circle-01",
-                            title: "No files touched yet",
-                            message: "Files Pi edits during this session appear here."
-                        )
-                    } else {
-                        EmptyStateView(
-                            systemImage: "checkmark-circle-01",
-                            title: "Working tree clean",
-                            message: "Nothing to commit in this project."
-                        )
-                    }
-                    Button("Browse All Files") {
-                        state.openFilesTab()
-                    }
-                    .buttonStyle(.settingsPill)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(AppTheme.background)
-            } else {
-                ChangesTreeSectionsView(
-                    state: state,
-                    controller: controller,
-                    sections: changedTreeSections,
-                    occurrences: occurrenceCounts,
-                    collapsedDirectoryIDs: $collapsedChangedDirectoryIDs,
-                    onSwitchToList: { viewModeRaw = ChangesViewMode.list.rawValue },
-                    onSwitchToAllFiles: { state.openFilesTab() }
-                )
-            }
-        } else {
-            listContent(
-                sessionChanges: sessionChanges,
-                gitChanges: gitChanges,
-                occurrenceCounts: occurrenceCounts
-            )
-        }
-    }
-
-    @ViewBuilder
-    private func listContent(
-        sessionChanges: [GitFileChange],
-        gitChanges: [GitFileChange],
-        occurrenceCounts: [String: Int]
-    ) -> some View {
-        if showsSessionChanges {
-            if sessionChanges.isEmpty {
-                EmptyStateView(
-                    systemImage: "checkmark-circle-01",
-                    title: "No files touched yet",
-                    message: "Files Pi edits during this session appear here."
-                )
-            } else {
-                changeList(
-                    sections: [(title: nil, source: .sessionWrite, items: sessionChanges)],
-                    gitChanges: gitChanges,
-                    occurrenceCounts: occurrenceCounts
-                )
-            }
-        } else {
-            if gitChanges.isEmpty {
-                EmptyStateView(
-                    systemImage: "checkmark-circle-01",
-                    title: "Working tree clean",
-                    message: "Nothing to commit in this project."
-                )
-            } else {
-                changeList(
-                    sections: gitChangeSections(from: gitChanges),
-                    gitChanges: gitChanges,
-                    occurrenceCounts: occurrenceCounts
-                )
-            }
-        }
-    }
-
-    private func buildActiveRawSections(
-        sessionChanges: [GitFileChange],
-        gitChanges: [GitFileChange]
-    ) -> [(id: String, title: LocalizedStringKey?, source: DiffSource, items: [GitFileChange])] {
-        if showsSessionChanges {
-            return [(id: "session", title: nil, source: .sessionWrite, items: sessionChanges)]
-        } else {
-            return gitChangeSections(from: gitChanges).enumerated().map { idx, sec in
-                (id: "git-\(sec.source.rawValue)-\(idx)", title: sec.title, source: sec.source, items: sec.items)
-            }
-        }
-    }
-
-    private func gitChangeSections(
-        from gitChanges: [GitFileChange]
-    ) -> [(title: LocalizedStringKey?, source: DiffSource, items: [GitFileChange])] {
-        let stagedItems = gitChanges.filter(\.hasStagedChanges)
-        let unstagedItems = gitChanges.filter {
-            $0.hasUnstagedChanges || $0.status == .untracked || (!$0.hasStagedChanges && !$0.hasUnstagedChanges)
-        }
-        if !stagedItems.isEmpty && !unstagedItems.isEmpty {
-            return [
-                (title: "Staged", source: .staged, items: stagedItems),
-                (title: "Working Tree", source: .workingTree, items: unstagedItems)
-            ]
-        } else if !stagedItems.isEmpty {
-            return [(title: "Staged", source: .staged, items: stagedItems)]
-        } else {
-            return [(title: nil, source: .workingTree, items: unstagedItems)]
-        }
-    }
-
-    private func buildChangedTreeSections(
-        rawSections: [(id: String, title: LocalizedStringKey?, source: DiffSource, items: [GitFileChange])],
-        repoRoot: String?
-    ) -> [ChangesTreeSection] {
-        guard let repoRoot else { return [] }
-        return rawSections.map { sec in
-            let result = ChangesFileTreeBuilder.build(
-                changes: sec.items,
-                source: sec.source,
-                repoRoot: repoRoot,
-                projectPath: controller.projectPath
-            )
-            return ChangesTreeSection(
-                id: sec.id,
-                title: sec.title,
-                source: sec.source,
-                result: result
-            )
-        }
-    }
-
-    private func changeList(
-        sections: [(title: LocalizedStringKey?, source: DiffSource, items: [GitFileChange])],
-        gitChanges: [GitFileChange],
-        occurrenceCounts: [String: Int]
-    ) -> some View {
-        let gitByPath = Dictionary(gitChanges.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-        let activeTab = state.activeInspectorWorkspace.activeTab
-
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(sections.enumerated()), id: \.offset) { sectionIndex, section in
-                    if let title = section.title {
-                        HStack(spacing: 6) {
-                            Text(title)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Text(verbatim: "\(section.items.count)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.top, sectionIndex == 0 ? 10 : 14)
-                        .padding(.bottom, 4)
-                    }
-                    ForEach(section.items, id: \.path) { change in
-                        let rowSource = section.source
-                        let absPath = InspectorPathHelper.absolutePath(for: change.path, projectPath: controller.projectPath)
-                        let gitMatch = gitByPath[change.path]
-                        ChangeRow(
-                            change: change,
-                            occurrences: occurrenceCounts[change.path] ?? 1,
-                            showsStagedBadge: rowSource == .staged,
-                            isActive: activeTab == .diff(path: change.path, source: rowSource),
-                            onOpenDiff: {
-                                state.openInspectorTab(.diff(path: change.path, source: rowSource), line: nil)
-                            },
-                            onOpenFile: {
-                                state.openInspectorTab(.file(path: absPath), line: nil)
-                            }
-                        )
-                        .contextMenu {
-                            ChangedFileContextMenu(
-                                change: change,
-                                source: rowSource,
-                                gitMatch: gitMatch,
-                                canonicalPath: absPath,
-                                relativePath: change.path,
-                                state: state,
-                                controller: controller
-                            )
-                        }
-                    }
-                }
-            }
-            .padding(.vertical, 6)
-        }
-        .scrollEdgeEffectStyle(.soft, for: .top)
-        .background(AppTheme.background)
-    }
-
-    // MARK: - Data
-
-    private func buildOccurrences() -> [String: Int] {
-        var counts: [String: Int] = [:]
-        for change in controller.recentFileChanges where change.kind != .read {
-            counts[change.path, default: 0] += 1
-        }
-        return counts
-    }
-
-    private static func sumStats(for changes: [GitFileChange]) -> (additions: Int?, deletions: Int?) {
-        var addTotal = 0
-        var hasAdd = false
-        var delTotal = 0
-        var hasDel = false
-        for change in changes {
-            if let a = change.additions {
-                addTotal += a
-                hasAdd = true
-            }
-            if let d = change.deletions {
-                delTotal += d
-                hasDel = true
-            }
-        }
-        return (hasAdd ? addTotal : nil, hasDel ? delTotal : nil)
-    }
-}
-
-struct ChangeRow: View {
-    var change: GitFileChange
-    var occurrences: Int = 1
-    var showsStagedBadge: Bool = false
-    var isActive: Bool = false
-    var onOpenDiff: () -> Void = {}
-    var onOpenFile: () -> Void = {}
-
-    @State private var isHovering = false
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Button(action: onOpenDiff) {
-                HStack(spacing: 7) {
-                    Text(change.status.rawValue)
-                        .font(.caption.monospaced().weight(.semibold))
-                        .foregroundStyle(statusColor)
-                        .frame(width: 14)
-                    FileTypeIcon(path: change.path, size: 15)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(fileName)
-                            .font(.callout)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        if !directory.isEmpty {
-                            Text(directory)
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                                .truncationMode(.head)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    DiffStatView(additions: change.additions, deletions: change.deletions)
-                    if showsStagedBadge {
-                        HugeIcon(name: "seal", size: 12)
-                            .foregroundStyle(.tertiary)
-                            .help("Staged")
-                    }
-                    if occurrences > 1 {
-                        Text("×\(occurrences)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                            .help("Pi touched this file \(occurrences) times this session")
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            DiffCircularIconButton(
-                iconName: "note-01",
-                iconSize: 12,
-                diameter: 22,
-                help: "Edit file",
-                action: onOpenFile
-            )
-            .opacity(isHovering || isActive ? 1 : 0.45)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isActive ? AppTheme.sidebarRowHighlight : (isHovering ? AppTheme.sidebarRowHighlight.opacity(0.55) : .clear))
-                .padding(.horizontal, 6)
-        )
-        .onHover { isHovering = $0 }
-        .help(change.status.label)
-    }
-
-    private var fileName: String { (change.path as NSString).lastPathComponent }
-    private var directory: String { (change.path as NSString).deletingLastPathComponent }
-
-    private var statusColor: Color {
-        ChangesTreeNodeRow.statusColor(for: change.status)
     }
 }
 
@@ -1875,5 +1485,13 @@ enum InspectorPathHelper {
             return String(canonicalPath.dropFirst(prefix.count))
         }
         return path.abbreviatingHomeDirectory
+    }
+
+    static func normalizedDiffPath(for path: String, projectPath: String) -> String {
+        if path.isAbsolutePath {
+            let relative = relativePath(of: path, from: projectPath)
+            return relative.hasPrefix("~") ? path : relative
+        }
+        return path
     }
 }

@@ -48,7 +48,14 @@
       "shouldTranslate" : false
     },
     "… %d more calls" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "… 另有 %d 个调用"
+          }
+        }
+      }
     },
     "… %lld more calls" : {
       "localizations" : {
@@ -606,10 +613,27 @@
       }
     },
     "%d failed" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%d 个失败"
+          }
+        }
+      }
     },
     "%lld" : {
       "shouldTranslate" : false
+    },
+    "%lld annotations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 条批注"
+          }
+        }
+      }
     },
     "%lld branches" : {
       "extractionState" : "stale",
@@ -745,7 +769,18 @@
         }
       }
     },
+    "%lld hunks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 处修改"
+          }
+        }
+      }
+    },
     "%lld item(s) outside this repository or temporary are shown in List view." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -862,6 +897,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已记录 %lld 条"
+          }
+        }
+      }
+    },
+    "%lld review annotations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 条批注"
           }
         }
       }
@@ -1100,9 +1145,6 @@
         }
       }
     },
-    "×%lld" : {
-      "shouldTranslate" : false
-    },
     "⌘↩ Submit · Esc Cancel" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1123,6 +1165,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "0 个工具"
+          }
+        }
+      }
+    },
+    "1 annotation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 条批注"
           }
         }
       }
@@ -1245,6 +1297,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "读取 1 个文件"
+          }
+        }
+      }
+    },
+    "1 review annotation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 条批注"
           }
         }
       }
@@ -1834,6 +1896,7 @@
       }
     },
     "All Files" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2664,6 +2727,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "浏览器"
+          }
+        }
+      }
+    },
+    "Browser context" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浏览器上下文"
           }
         }
       }
@@ -4122,6 +4195,16 @@
         }
       }
     },
+    "Console" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "控制台"
+          }
+        }
+      }
+    },
     "Console (%lld)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4306,6 +4389,7 @@
       }
     },
     "Copy code" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -4498,6 +4582,9 @@
           }
         }
       }
+    },
+    "Copy relative path" : {
+
     },
     "Copy Relative Path" : {
       "localizations" : {
@@ -5587,6 +5674,16 @@
         }
       }
     },
+    "Details" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "详情"
+          }
+        }
+      }
+    },
     "Detect local dev server URLs in terminal" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5633,6 +5730,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "听写（使用 macOS 听写功能）"
+          }
+        }
+      }
+    },
+    "Diff" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "差异"
           }
         }
       }
@@ -5776,6 +5883,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "清除此会话中的所有通知"
+          }
+        }
+      }
+    },
+    "Dismiss linked context" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除关联上下文"
           }
         }
       }
@@ -6854,6 +6971,7 @@
       }
     },
     "File tree view" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -7353,6 +7471,16 @@
         }
       }
     },
+    "From Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来自旁路对话"
+          }
+        }
+      }
+    },
     "Full access" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7585,6 +7713,7 @@
       }
     },
     "Hide code" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -7603,6 +7732,9 @@
           }
         }
       }
+    },
+    "Hide file tree" : {
+
     },
     "Hide from Sidebar" : {
       "localizations" : {
@@ -7746,6 +7878,7 @@
       }
     },
     "Hide this code block" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -8797,6 +8930,16 @@
         }
       }
     },
+    "Linked main context" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关联主会话上下文"
+          }
+        }
+      }
+    },
     "Linked to main chat context (read-only summary). Click for standalone." : {
       "localizations" : {
         "zh-Hans" : {
@@ -8808,6 +8951,7 @@
       }
     },
     "List" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -8818,6 +8962,7 @@
       }
     },
     "List view" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -9561,7 +9706,14 @@
       }
     },
     "Modified %d files" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修改了 %d 个文件"
+          }
+        }
+      }
     },
     "Modified %lld files" : {
       "localizations" : {
@@ -10530,6 +10682,7 @@
       }
     },
     "No repository files in changes" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -11123,6 +11276,7 @@
       }
     },
     "Only actual non-temporary files inside this repository appear in the file tree." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -11235,6 +11389,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开上下文检查器"
+          }
+        }
+      }
+    },
+    "Open file" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开文件"
           }
         }
       }
@@ -11560,12 +11724,25 @@
         }
       }
     },
+    "Other" : {
+
+    },
     "Output" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "输出"
+          }
+        }
+      }
+    },
+    "Output truncated" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输出已截断"
           }
         }
       }
@@ -11971,6 +12148,7 @@
       }
     },
     "Pi touched this file %lld times this session" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -12665,6 +12843,16 @@
         }
       }
     },
+    "Prompt Templates" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提示词模板"
+          }
+        }
+      }
+    },
     "Protected system or home folders cannot be moved to Trash." : {
       "localizations" : {
         "zh-Hans" : {
@@ -12865,6 +13053,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "引用到主对话"
+          }
+        }
+      }
+    },
+    "Quoted context" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "引用上下文"
           }
         }
       }
@@ -13329,7 +13527,6 @@
       }
     },
     "Refresh diffs" : {
-      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -13340,6 +13537,7 @@
       }
     },
     "Refresh Diffs" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -13530,6 +13728,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "移除预算规则？"
+          }
+        }
+      }
+    },
+    "Remove context" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除上下文"
           }
         }
       }
@@ -14230,6 +14438,9 @@
         }
       }
     },
+    "Review annotations" : {
+
+    },
     "Review modified files in the right Inspector" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -14392,6 +14603,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在运行命令…"
+          }
+        }
+      }
+    },
+    "Running script" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在执行脚本"
           }
         }
       }
@@ -14722,6 +14943,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "脚本"
+          }
+        }
+      }
+    },
+    "Script error" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "脚本错误"
           }
         }
       }
@@ -15605,6 +15836,7 @@
       }
     },
     "Show 1 more line" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -15630,6 +15862,19 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "显示全部"
+          }
+        }
+      }
+    },
+    "Show all (%lld lines)" : {
+
+    },
+    "Show all %d calls" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开全部 %d 个调用"
           }
         }
       }
@@ -15676,6 +15921,7 @@
       }
     },
     "Show code" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -15684,6 +15930,19 @@
           }
         }
       }
+    },
+    "Show fewer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收起"
+          }
+        }
+      }
+    },
+    "Show file tree" : {
+
     },
     "Show full message" : {
       "localizations" : {
@@ -15926,6 +16185,7 @@
       }
     },
     "Show this code block" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -16116,6 +16376,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "标签页内发起旁路对话"
+          }
+        }
+      }
+    },
+    "Sidecar reply" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旁路回复"
           }
         }
       }
@@ -16493,6 +16763,16 @@
         }
       }
     },
+    "Started from" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来自"
+          }
+        }
+      }
+    },
     "Starting" : {
       "localizations" : {
         "zh-Hans" : {
@@ -16754,6 +17034,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "子代理 · %@"
+          }
+        }
+      }
+    },
+    "Subagent (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子代理 (%@)"
+          }
+        }
+      }
+    },
+    "Subagent findings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子代理结论"
           }
         }
       }
@@ -19032,7 +19332,11 @@
         }
       }
     },
+    "View Git Changes" : {
+
+    },
     "View List" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {

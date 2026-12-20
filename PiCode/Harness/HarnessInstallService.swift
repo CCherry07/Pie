@@ -35,11 +35,16 @@ final class HarnessInstallService {
 
     func isInstalling(_ id: HarnessID) -> Bool { runs[id]?.isRunning == true }
 
-    /// Appends one line to the run's visible log, capped so a chatty installer
-    /// cannot grow memory without bound.
+    /// Appends one or more lines to the run's visible log, capped so a chatty
+    /// installer cannot grow memory without bound.
     private func append(_ line: String, to id: HarnessID) {
-        guard var run = runs[id] else { return }
-        run.output += line + "\n"
+        append(lines: [line], to: id)
+    }
+
+    private func append(lines: [String], to id: HarnessID) {
+        guard !lines.isEmpty, var run = runs[id] else { return }
+        run.output.append(lines.joined(separator: "\n"))
+        run.output.append("\n")
         if run.output.count > 200_000 {
             run.output = String(run.output.suffix(160_000))
         }
@@ -69,9 +74,9 @@ final class HarnessInstallService {
             script: plan.script,
             shell: shell,
             workingDirectory: URL(fileURLWithPath: NSHomeDirectory()),
-            onLine: { [weak self] line in
-                guard let self else { return }
-                Task { @MainActor in self.append(line, to: descriptor.id) }
+            onLines: { [weak self] lines in
+                guard let self, !lines.isEmpty else { return }
+                Task { @MainActor in self.append(lines: lines, to: descriptor.id) }
             }
         )
 
@@ -105,7 +110,7 @@ final class HarnessInstallService {
                             script: String,
                             shell: String,
                             workingDirectory: URL,
-                            onLine: @escaping @Sendable (String) -> Void) async -> Int32 {
+                            onLines: @escaping @Sendable ([String]) -> Void) async -> Int32 {
         await withCheckedContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: shell)
@@ -126,16 +131,23 @@ final class HarnessInstallService {
                 let lines = buffer.withLock { dataBuffer -> [String] in
                     dataBuffer.append(data)
                     var extracted: [String] = []
-                    while let range = dataBuffer.range(of: Data([0x0A])) {
-                        let lineData = dataBuffer.subdata(in: dataBuffer.startIndex..<range.lowerBound)
-                        dataBuffer.removeSubrange(dataBuffer.startIndex...range.lowerBound)
-                        if let line = String(data: lineData, encoding: .utf8) {
+                    var cursor = dataBuffer.startIndex
+                    while let newline = dataBuffer[cursor...].firstIndex(of: 0x0A) {
+                        if let line = String(data: dataBuffer[cursor..<newline], encoding: .utf8) {
                             extracted.append(line)
+                        }
+                        cursor = dataBuffer.index(after: newline)
+                    }
+                    if cursor > dataBuffer.startIndex {
+                        if cursor == dataBuffer.endIndex {
+                            dataBuffer.removeAll(keepingCapacity: dataBuffer.count <= 65_536)
+                        } else {
+                            dataBuffer.removeSubrange(dataBuffer.startIndex..<cursor)
                         }
                     }
                     return extracted
                 }
-                for line in lines { onLine(line) }
+                if !lines.isEmpty { onLines(lines) }
             }
 
             process.terminationHandler = { process in
@@ -146,7 +158,7 @@ final class HarnessInstallService {
                     return copy
                 }
                 if !remaining.isEmpty, let line = String(data: remaining, encoding: .utf8) {
-                    onLine(line)
+                    onLines([line])
                 }
                 continuation.resume(returning: process.terminationStatus)
             }
@@ -155,7 +167,7 @@ final class HarnessInstallService {
                 self.processes[harnessID] = process
                 try process.run()
             } catch {
-                onLine("Could not start installer: \(error.localizedDescription)")
+                onLines(["Could not start installer: \(error.localizedDescription)"])
                 continuation.resume(returning: -1)
             }
         }

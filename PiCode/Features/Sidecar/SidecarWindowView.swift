@@ -12,6 +12,8 @@ import SwiftUI
 
 struct SidecarWindowView: View {
     @Bindable var state: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isRevealed = false
 
     var body: some View {
         SidecarChatView(
@@ -19,6 +21,8 @@ struct SidecarWindowView: View {
             mode: .poppedOutWindow,
             threadID: state.sidecarOverlayThreadID(for: .mainPane)
         )
+            .opacity(isRevealed ? 1 : 0)
+            .offset(y: isRevealed || reduceMotion ? 0 : 8)
             .background(
                 SidecarWindowConfigurator(
                     isAlwaysOnTop: state.isSidecarAlwaysOnTop,
@@ -32,6 +36,15 @@ struct SidecarWindowView: View {
                 if let id = state.sidecarOverlayThreadID(for: .mainPane) {
                     state.sidecarController(for: id)?.markAttentionRead()
                 }
+                let revealAnimation: Animation = reduceMotion
+                    ? .easeOut(duration: 0.14)
+                    : .spring(response: 0.24, dampingFraction: 0.90)
+                withAnimation(revealAnimation) {
+                    isRevealed = true
+                }
+            }
+            .onDisappear {
+                isRevealed = false
             }
     }
 }
@@ -63,6 +76,9 @@ private final class SidecarWindowObserverNSView: NSView {
         super.viewDidMoveToWindow()
         removeObserver()
         guard let window else { return }
+        if window.animationBehavior != .utilityWindow {
+            window.animationBehavior = .utilityWindow
+        }
         applyWindowLevel()
         closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,

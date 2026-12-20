@@ -49,6 +49,7 @@ final class PiProcess: @unchecked Sendable {
     private var stderrAccumulator = LineAccumulator()
     private var stdinClosed = false
     private var finished = false
+    private var killEscalationWorkItem: DispatchWorkItem?
     private let stateLock = NSLock()
 
     private(set) var isRunning = false
@@ -116,7 +117,10 @@ final class PiProcess: @unchecked Sendable {
             let trailing = self.stderrAccumulator.flush()
             self.finished = true
             self.isRunning = false
+            let pendingKill = self.killEscalationWorkItem
+            self.killEscalationWorkItem = nil
             self.stateLock.unlock()
+            pendingKill?.cancel()
             var events: [Event] = []
             if let remaining, !remaining.isEmpty { events.append(.stdoutRecord(remaining)) }
             events.append(contentsOf: trailing.map { .stderrLine($0) })
@@ -167,16 +171,25 @@ final class PiProcess: @unchecked Sendable {
         guard !alreadyFinished, process.isRunning else { return }
 
         process.terminate()
-        let pid = process.processIdentifier
-        callbackQueue.asyncAfter(deadline: .now() + gracePeriod) { [weak self] in
-            guard let self else { return }
-            self.stateLock.lock()
-            let done = self.finished
-            self.stateLock.unlock()
-            if !done, self.process.isRunning {
+        let child = process
+        let pid = child.processIdentifier
+        guard pid > 0 else { return }
+        // Capture `child` strongly (not `[weak self]`) so dropping `PiProcess`
+        // right after `terminate()` still delivers SIGKILL if the child hangs.
+        let workItem = DispatchWorkItem {
+            if child.isRunning {
                 kill(pid, SIGKILL)
             }
         }
+        stateLock.lock()
+        if finished {
+            stateLock.unlock()
+            return
+        }
+        killEscalationWorkItem?.cancel()
+        killEscalationWorkItem = workItem
+        stateLock.unlock()
+        callbackQueue.asyncAfter(deadline: .now() + gracePeriod, execute: workItem)
     }
 
     private func handleStdoutEOF() {

@@ -39,6 +39,40 @@ final class HarnessRegistry {
         descriptors.filter { $0.hasAdapter && installations[$0.id] != nil }
     }
 
+    private static let cachedInstallationsKey = "picode.cachedHarnessInstallations.v1"
+
+    /// Synchronously restores previously discovered installations from `UserDefaults`
+    /// after verifying each executable still exists on disk (<1ms), so cold launch
+    /// can show the cached sidebar and open the last session without waiting for
+    /// login-shell discovery.
+    @discardableResult
+    func restoreCachedInstallations() -> Bool {
+        guard installations.isEmpty,
+              let data = UserDefaults.standard.data(forKey: Self.cachedInstallationsKey),
+              let decoded = try? JSONDecoder().decode([String: HarnessInstallation].self, from: data) else {
+            return !usableHarnesses.isEmpty
+        }
+        var restored: [HarnessID: HarnessInstallation] = [:]
+        for (rawID, inst) in decoded {
+            let id = HarnessID(rawValue: rawID)
+            guard FileManager.default.isExecutableFile(atPath: inst.executableURL.path) else { continue }
+            restored[id] = inst
+        }
+        guard !restored.isEmpty else { return false }
+        installations = restored
+        return !usableHarnesses.isEmpty
+    }
+
+    private func persistCachedInstallations() {
+        var encodedMap: [String: HarnessInstallation] = [:]
+        for (id, inst) in installations {
+            encodedMap[id.rawValue] = inst
+        }
+        if let data = try? JSONEncoder().encode(encodedMap) {
+            UserDefaults.standard.set(data, forKey: Self.cachedInstallationsKey)
+        }
+    }
+
     /// Discovers every catalog harness. A login-shell miss for one harness never
     /// blocks the others.
     func refresh() async {
@@ -47,6 +81,7 @@ final class HarnessRegistry {
         defer {
             isDiscovering = false
             lastRefreshedAt = Date()
+            persistCachedInstallations()
         }
 
         let descriptors = self.descriptors

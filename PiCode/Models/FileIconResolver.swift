@@ -14,16 +14,31 @@ enum FileIconResolver {
     /// Resolves a file path or filename to a Material Icon Theme asset stem
     /// inside `Assets.xcassets/FileIcons`.
     static func iconName(for path: String) -> String {
-        let normalized = path.replacingOccurrences(of: "\\", with: "/")
-        let lowerPath = normalized.lowercased()
-        let fileName = (normalized as NSString).lastPathComponent
-        let lowerName = fileName.lowercased()
+        guard !path.isEmpty else { return fallbackIcon }
+        let normalized = path.utf8.contains(0x5C)
+            ? path.replacingOccurrences(of: "\\", with: "/")
+            : path
 
-        guard !lowerName.isEmpty else { return fallbackIcon }
+        // Extract basename without NSString bridging.
+        var end = normalized.endIndex
+        while end > normalized.startIndex, normalized[normalized.index(before: end)] == "/" {
+            end = normalized.index(before: end)
+        }
+        guard end > normalized.startIndex else { return fallbackIcon }
+        let prefix = normalized[..<end]
+        let fileNameSlice: Substring
+        if let slash = prefix.lastIndex(of: "/") {
+            fileNameSlice = prefix[normalized.index(after: slash)...]
+        } else {
+            fileNameSlice = prefix
+        }
+        guard !fileNameSlice.isEmpty else { return fallbackIcon }
+        let lowerName = fileNameSlice.lowercased()
 
-        // 1. Path-scoped rules
-        if lowerPath.contains("/.github/workflows/") || lowerPath.hasPrefix(".github/workflows/") {
-            if lowerName.hasSuffix(".yml") || lowerName.hasSuffix(".yaml") {
+        // 1. Path-scoped rules (only lowercase full path when relevant)
+        if lowerName.hasSuffix(".yml") || lowerName.hasSuffix(".yaml") {
+            let lowerPath = normalized.lowercased()
+            if lowerPath.contains("/.github/workflows/") || lowerPath.hasPrefix(".github/workflows/") {
                 return "github-actions-workflow"
             }
         }
@@ -79,14 +94,22 @@ enum FileIconResolver {
         }
 
         // 4. Compound suffix matches (checked before single extension)
-        for (suffix, icon) in compoundSuffixes where lowerName.hasSuffix(suffix) {
-            return icon
-        }
+        if let dotIdx = lowerName.lastIndex(of: "."), dotIdx > lowerName.startIndex {
+            // Only scan compound suffixes if there is a second dot earlier in the filename.
+            if lowerName[..<dotIdx].contains(".") {
+                for (suffix, icon) in compoundSuffixes where lowerName.hasSuffix(suffix) {
+                    return icon
+                }
+            }
 
-        // 5. Single extension matches
-        let ext = (lowerName as NSString).pathExtension
-        if !ext.isEmpty, let matched = extensions[ext] {
-            return matched
+            // 5. Single extension matches
+            let extStart = lowerName.index(after: dotIdx)
+            if extStart < lowerName.endIndex {
+                let ext = String(lowerName[extStart...])
+                if let matched = extensions[ext] {
+                    return matched
+                }
+            }
         }
 
         return fallbackIcon

@@ -16,7 +16,6 @@ struct FileTypeIcon: View {
     var body: some View {
         Image("FileIcons/\(FileIconResolver.iconName(for: path))")
             .resizable()
-            .interpolation(.high)
             .scaledToFit()
             .frame(width: size, height: size)
             .accessibilityHidden(true)

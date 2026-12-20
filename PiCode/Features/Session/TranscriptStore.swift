@@ -40,6 +40,13 @@ final class TranscriptStore {
     private(set) var turns: [ConversationTurn] = []
     private(set) var renderEntries: [TranscriptRenderEntry] = []
     private(set) var projectionRevision: UInt64 = 0
+    /// Stable empty/non-empty flag that flips ONLY on `0 <-> >0` transitions,
+    /// keeping `SessionView` / `SidebarView` / `MenuBarStatusLabel` off the 30 Hz
+    /// `items` mutation stream during live streaming.
+    private(set) var hasItems = false
+    /// Cached text of the first `.user` prompt (mutates at most once per session
+    /// unless reset), so sidebar and menu-bar titles never subscribe to `items`.
+    private(set) var firstUserMessageText: String?
     private(set) var hasEarlierTranscript = false
     var isLoadingTranscriptHistory = false
 
@@ -74,6 +81,7 @@ final class TranscriptStore {
         setVisibleBaseItems(directItems)
         hasEarlierTranscript = false
         items = directItems
+        syncStableSummaryFlags()
         recomputeProjection(isStreaming: isStreaming)
     }
 
@@ -102,6 +110,7 @@ final class TranscriptStore {
     ) {
         if optimisticUserItems.isEmpty && liveItems.isEmpty {
             items = baseItems
+            syncStableSummaryFlags()
             recomputeProjection(isStreaming: isStreaming)
             return
         }
@@ -123,6 +132,7 @@ final class TranscriptStore {
         }
 
         items = result
+        syncStableSummaryFlags()
         recomputeProjection(isStreaming: isStreaming)
     }
 
@@ -141,6 +151,8 @@ final class TranscriptStore {
         items = []
         turns = []
         renderEntries = []
+        if hasItems { hasItems = false }
+        if firstUserMessageText != nil { firstUserMessageText = nil }
         projectionRevision &+= 1
     }
 
@@ -162,6 +174,20 @@ final class TranscriptStore {
     #endif
 
     // MARK: - Windowing & Incremental Turn Projection
+
+    private func syncStableSummaryFlags() {
+        let nextHasItems = !items.isEmpty
+        if hasItems != nextHasItems {
+            hasItems = nextHasItems
+        }
+        if !nextHasItems {
+            if firstUserMessageText != nil { firstUserMessageText = nil }
+        } else if firstUserMessageText == nil {
+            if let promptText = items.first(where: { $0.kind == .user })?.text {
+                firstUserMessageText = promptText
+            }
+        }
+    }
 
     private func setVisibleBaseItems(_ newBaseItems: [TranscriptItem]) {
         baseItems = newBaseItems

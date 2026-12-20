@@ -25,6 +25,8 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
     var review: String
     var showMore: String
     var showLess: String
+    var showContext: String
+    var hideContext: String
     var cancel: String
     var send: String
     var sending: String
@@ -43,10 +45,31 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
     var moreCallsFormat: String
     var failedCountFormat: String
     var editFailedFallback: String
+    var script: String
+    var output: String
+    var console: String
+    var scriptError: String
+    var runningScript: String
+    var showAllCallsFormat: String
+    var showFewer: String
+    var truncatedOutput: String
+    var openFileHelp: String
+    var details: String
+    var diffLabel: String
+    var argumentsLabel: String
+
+    @MainActor
+    private static var cachedLocaleID: String?
+    @MainActor
+    private static var cachedValue: TranscriptWebStrings?
 
     @MainActor
     static func current() -> TranscriptWebStrings {
-        TranscriptWebStrings(
+        let localeID = AppLocalization.effectiveLocale.identifier
+        if cachedLocaleID == localeID, let cachedValue {
+            return cachedValue
+        }
+        let built = TranscriptWebStrings(
             copy: L10n.string("Copy"),
             copied: L10n.string("Copied"),
             copyMessage: L10n.string("Copy this message"),
@@ -60,6 +83,8 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
             review: L10n.string("Review"),
             showMore: L10n.string("Show full message"),
             showLess: L10n.string("Show less"),
+            showContext: L10n.string("Show"),
+            hideContext: L10n.string("Show less"),
             cancel: L10n.string("Cancel"),
             send: L10n.string("Send"),
             sending: L10n.string("Sending…"),
@@ -77,8 +102,23 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
             modifiedFileSingular: L10n.string("Modified 1 file"),
             moreCallsFormat: L10n.string("… %d more calls"),
             failedCountFormat: L10n.string("%d failed"),
-            editFailedFallback: L10n.string("The edit was not sent. Your text has been kept.")
+            editFailedFallback: L10n.string("The edit was not sent. Your text has been kept."),
+            script: L10n.string("Script"),
+            output: L10n.string("Output"),
+            console: L10n.string("Console"),
+            scriptError: L10n.string("Script error"),
+            runningScript: L10n.string("Running script"),
+            showAllCallsFormat: L10n.string("Show all %d calls"),
+            showFewer: L10n.string("Show fewer"),
+            truncatedOutput: L10n.string("Output truncated"),
+            openFileHelp: L10n.string("Open file"),
+            details: L10n.string("Details"),
+            diffLabel: L10n.string("Diff"),
+            argumentsLabel: L10n.string("Arguments")
         )
+        cachedLocaleID = localeID
+        cachedValue = built
+        return built
     }
 }
 
@@ -126,10 +166,12 @@ struct TranscriptWebTheme: Equatable, Codable, Sendable {
 final class TranscriptImageAssetStore: @unchecked Sendable {
     static let shared = TranscriptImageAssetStore()
 
-    private final class Entry: NSObject {
+    private final class Entry: NSObject, @unchecked Sendable {
         let mimeType: String
-        let base64: String
+        private let lock = NSLock()
+        private var base64: String?
         private var cachedData: Data?
+        private var didDecode = false
 
         init(mimeType: String, base64: String) {
             self.mimeType = mimeType
@@ -137,10 +179,26 @@ final class TranscriptImageAssetStore: @unchecked Sendable {
         }
 
         func resolvedData() -> Data? {
-            if let cachedData { return cachedData }
-            let decoded = Data(base64Encoded: base64, options: .ignoreUnknownCharacters)
-            cachedData = decoded
-            return decoded
+            lock.lock()
+            if didDecode {
+                let data = cachedData
+                lock.unlock()
+                return data
+            }
+            let raw = base64
+            lock.unlock()
+
+            let decoded = raw.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+            lock.lock()
+            if !didDecode {
+                cachedData = decoded
+                didDecode = true
+                // Release the raw base64 string once decoded so each image isn't held twice in RAM.
+                base64 = nil
+            }
+            let result = cachedData
+            lock.unlock()
+            return result
         }
     }
 
@@ -182,9 +240,44 @@ struct WebMarkdownBlock: Equatable, Codable, Sendable {
 struct WebFileChange: Equatable, Codable, Sendable {
     var path: String
     var displayName: String
+    var fileIcon: String
     var kind: String // "created" | "modified" | "deleted" | "read"
     var additions: Int?
     var deletions: Int?
+}
+
+struct WebToolDetailPayload: Equatable, Codable, Sendable {
+    var kind: String // "terminal" | "diff" | "code" | "generic"
+    var command: String?
+    var language: String?
+    var code: String?
+    var arguments: String?
+    var output: String?
+    var details: String?
+    var isError: Bool
+    var isTruncated: Bool
+    var filePath: String?
+    var startLine: Int?
+    var lineCountLabel: String?
+}
+
+struct WebCodemodePayload: Equatable, Codable, Sendable {
+    var code: String?
+    var codeLineCount: Int
+    var codeLinesLabel: String?
+    var codeTruncated: Bool
+    var output: String?
+    var consoleOutput: String?
+    var scriptError: String?
+    var outputLineCount: Int
+    var outputLinesLabel: String?
+    var outputPreview: String?
+    var isTruncated: Bool
+    var fullOutputPath: String?
+    var totalCalls: Int
+    var callsLabel: String?
+    var runningCalls: Int
+    var failedCalls: Int
 }
 
 struct WebNestedCall: Equatable, Codable, Sendable {
@@ -192,24 +285,35 @@ struct WebNestedCall: Equatable, Codable, Sendable {
     var parentItemId: String
     var name: String
     var icon: String
-    var fileExt: String?
+    var fileIcon: String?
     var label: String
     var target: String
+    var directoryHint: String?
+    var metaBadge: String?
     var status: String // "running" | "ok" | "error" | "cancelled"
     var additions: Int?
     var deletions: Int?
     var durationText: String?
+    var costText: String?
+    var error: String?
+    var outputPreview: String?
+    var diffPreview: String?
+    var isCommand: Bool
     var opensToolDiff: Bool
     var filePath: String?
+    var startLine: Int?
 }
 
 struct WebActivityStep: Equatable, Codable, Sendable {
     var id: String
     var kind: String // "thinking" | "codemode" | "tool"
     var icon: String
-    var fileExt: String?
+    var fileIcon: String?
     var label: String
     var summary: String?
+    var directoryHint: String?
+    var metaBadge: String?
+    var isCommand: Bool
     var status: String // "pending" | "running" | "success" | "failure" | "cancelled"
     var durationText: String?
     var additions: Int?
@@ -219,9 +323,13 @@ struct WebActivityStep: Equatable, Codable, Sendable {
     var images: [WebImageItem]
     var subagentId: String?
     var opensToolDiff: Bool
+    var diffPaths: [String]
     var filePath: String?
+    var startLine: Int?
     var nestedCalls: [WebNestedCall]
     var nestedOmitted: Int
+    var codemode: WebCodemodePayload?
+    var toolDetail: WebToolDetailPayload?
 }
 
 struct WebSingleStepAction: Equatable, Codable, Sendable {
@@ -231,11 +339,24 @@ struct WebSingleStepAction: Equatable, Codable, Sendable {
     var filePath: String?
 }
 
+struct WebPromptContextChip: Equatable, Codable, Sendable {
+    var id: String
+    var kind: String // "sidecarLinked" | "quote" | "annotations" | "sidecarConclusion" | "subagentReport" | "browserContext"
+    var icon: String // "branch-up" | "quote-open" | "message-multiple-01" | "user-multiple" | "globe"
+    var prefixText: String?
+    var quotedText: String?
+    var wrapInQuotes: Bool
+    var detailMarkdown: String
+}
+
 struct WebUserPromptPayload: Equatable, Codable, Sendable {
     var itemId: String
     var text: String
+    var rawText: String?
+    var rawContextPrefix: String?
     var previewText: String?
     var skillName: String?
+    var contexts: [WebPromptContextChip]
     var timestampText: String?
     var forkEntryId: String?
     var images: [WebImageItem]
@@ -330,6 +451,7 @@ struct TranscriptWebPatch: Equatable, Codable, Sendable {
     var updatedRows: [TranscriptWebUpdatedRow]?
     var pinToBottom: Bool?
     var resetExpansion: Bool?
+    var hasEarlierTranscript: Bool?
 }
 
 enum TranscriptWebDiffEngine {
@@ -338,21 +460,23 @@ enum TranscriptWebDiffEngine {
         new: [TranscriptWebRow],
         forceFull: Bool = false,
         pinToBottom: Bool? = nil,
-        resetExpansion: Bool = false
+        resetExpansion: Bool = false,
+        hasEarlierTranscript: Bool? = nil
     ) -> TranscriptWebPatch? {
-        if !forceFull, old == new {
-            return nil
-        }
         if forceFull || old.isEmpty || new.isEmpty {
+            if !forceFull && old.isEmpty && new.isEmpty {
+                return nil
+            }
             return TranscriptWebPatch(
                 op: "full",
                 rows: new,
                 pinToBottom: pinToBottom,
-                resetExpansion: resetExpansion
+                resetExpansion: resetExpansion,
+                hasEarlierTranscript: hasEarlierTranscript
             )
         }
 
-        // Fast Path 1: Exact same row IDs — emit ONLY changed rows (O(1) during streaming!).
+        // Fast Path 1: Exact same row IDs — single pass, emit ONLY changed rows (O(1) during streaming!).
         if old.count == new.count, sameIDs(old, new) {
             var updates: [TranscriptWebUpdatedRow] = []
             for idx in 0..<new.count where old[idx] != new[idx] {
@@ -365,7 +489,8 @@ enum TranscriptWebDiffEngine {
                 removeMidCount: 0,
                 insertMidRows: [],
                 updatedRows: updates,
-                pinToBottom: pinToBottom
+                pinToBottom: pinToBottom,
+                hasEarlierTranscript: hasEarlierTranscript
             )
         }
 
@@ -375,7 +500,8 @@ enum TranscriptWebDiffEngine {
                 op: "prepend",
                 rows: prepend.insertedRows,
                 removeLeadingCount: prepend.removeLeadingCount,
-                pinToBottom: false
+                pinToBottom: false,
+                hasEarlierTranscript: hasEarlierTranscript
             )
         }
 
@@ -399,13 +525,17 @@ enum TranscriptWebDiffEngine {
             }
             let removeCount = max(0, oldMidEnd - prefix)
             let insertRows = prefix < newMidEnd ? Array(new[prefix..<newMidEnd]) : []
+            if removeCount == 0 && insertRows.isEmpty && updates.isEmpty {
+                return nil
+            }
             return TranscriptWebPatch(
                 op: "delta",
                 commonPrefix: prefix,
                 removeMidCount: removeCount,
                 insertMidRows: insertRows,
                 updatedRows: updates,
-                pinToBottom: pinToBottom
+                pinToBottom: pinToBottom,
+                hasEarlierTranscript: hasEarlierTranscript
             )
         }
 
@@ -413,7 +543,8 @@ enum TranscriptWebDiffEngine {
             op: "full",
             rows: new,
             pinToBottom: pinToBottom,
-            resetExpansion: resetExpansion
+            resetExpansion: resetExpansion,
+            hasEarlierTranscript: hasEarlierTranscript
         )
     }
 
@@ -480,7 +611,44 @@ final class TranscriptWebRowCache {
         var row: TranscriptWebRow?
     }
 
+    private struct CachedStepEntry {
+        var source: TranscriptItem
+        var subagentCount: Int
+        var step: WebActivityStep
+    }
+
     private var entries: [String: CachedEntry] = [:]
+    private var stepEntries: [String: CachedStepEntry] = [:]
+
+    /// Caches settled steps inside live streaming `activityGroup` rows so a
+    /// 30-step agentic run does not re-serialize 29 finished steps every 33ms.
+    func step(
+        for item: TranscriptItem,
+        subagentCount: Int,
+        build: () -> WebActivityStep
+    ) -> WebActivityStep {
+        let isSettled = !item.isStreaming
+            && item.toolStatus != .running
+            && item.toolStatus != .pending
+        if isSettled,
+           let cached = stepEntries[item.id],
+           cached.subagentCount == subagentCount,
+           cached.source == item {
+            return cached.step
+        }
+        let built = build()
+        if isSettled {
+            if stepEntries.count > 2_048 {
+                stepEntries.removeAll(keepingCapacity: true)
+            }
+            stepEntries[item.id] = CachedStepEntry(
+                source: item,
+                subagentCount: subagentCount,
+                step: built
+            )
+        }
+        return built
+    }
 
     func row(
         for entry: TranscriptRenderEntry,
@@ -491,37 +659,68 @@ final class TranscriptWebRowCache {
         gitChangesCount: Int = 0,
         build: () -> TranscriptWebRow?
     ) -> TranscriptWebRow? {
+        // Scope invalidation keys strictly to row kinds that depend on them:
+        // only `.activityGroup` uses subagents/thinkingMode, and only `.turnFooter`
+        // uses gitChangesCount/showTurnMetadata.
+        let relevantSubagentCount: Int
+        let relevantGitChangesCount: Int
+        let relevantThinkingMode: PreferencesStore.ThinkingDisplayMode
+        let relevantShowTurnMetadata: Bool
+        switch entry {
+        case .activityGroup:
+            relevantSubagentCount = subagents.count
+            relevantGitChangesCount = 0
+            relevantThinkingMode = thinkingMode
+            relevantShowTurnMetadata = false
+        case .turnFooter:
+            relevantSubagentCount = 0
+            relevantGitChangesCount = gitChangesCount
+            relevantThinkingMode = .summary
+            relevantShowTurnMetadata = showTurnMetadata
+        case .userPrompt, .assistantProse, .notice:
+            relevantSubagentCount = 0
+            relevantGitChangesCount = 0
+            relevantThinkingMode = .summary
+            relevantShowTurnMetadata = false
+        }
+
         // Never cache live streaming/running entries that mutate every tick.
         if !entry.isStreamingTail,
            let cached = entries[entry.id],
-           cached.thinkingMode == thinkingMode,
-           cached.showTurnMetadata == showTurnMetadata,
+           cached.thinkingMode == relevantThinkingMode,
+           cached.showTurnMetadata == relevantShowTurnMetadata,
            abs(cached.bottomGap - bottomGap) < 0.1,
-           cached.subagentCount == subagents.count,
-           cached.gitChangesCount == gitChangesCount,
+           cached.subagentCount == relevantSubagentCount,
+           cached.gitChangesCount == relevantGitChangesCount,
            cached.source == entry {
             return cached.row
         }
         let built = build()
         if !entry.isStreamingTail {
-            if entries.count > 400 {
-                entries.removeAll(keepingCapacity: true)
-            }
             entries[entry.id] = CachedEntry(
                 source: entry,
-                thinkingMode: thinkingMode,
-                showTurnMetadata: showTurnMetadata,
+                thinkingMode: relevantThinkingMode,
+                showTurnMetadata: relevantShowTurnMetadata,
                 bottomGap: bottomGap,
-                subagentCount: subagents.count,
-                gitChangesCount: gitChangesCount,
+                subagentCount: relevantSubagentCount,
+                gitChangesCount: relevantGitChangesCount,
                 row: built
             )
         }
         return built
     }
 
+    /// Removes entries no longer present in the current visible window once the
+    /// cache exceeds its soft budget, preventing the >400-row 0% hit-rate cliff.
+    func pruneUnused(keeping activeIDs: Set<String>) {
+        let softLimit = max(2048, activeIDs.count + 256)
+        guard entries.count > softLimit else { return }
+        entries = entries.filter { activeIDs.contains($0.key) }
+    }
+
     func clear() {
         entries.removeAll(keepingCapacity: true)
+        stepEntries.removeAll(keepingCapacity: true)
     }
 }
 
@@ -576,6 +775,24 @@ enum TranscriptWebPayloadBuilder {
         let projectPath = controller.projectPath
         let spacing = Double(rowSpacing)
 
+        // Pre-index git changes once per build pass (O(G)) instead of scanning
+        // and running `CanonicalPath.of` inside nested O(M*G) turn-footer loops.
+        let gitChangeIndex: [String: GitFileChange]
+        if gitChanges.isEmpty {
+            gitChangeIndex = [:]
+        } else {
+            var index: [String: GitFileChange] = [:]
+            index.reserveCapacity(gitChanges.count * 2)
+            for change in gitChanges {
+                index[change.path] = change
+                let abs = change.path.isAbsolutePath
+                    ? change.path
+                    : (projectPath as NSString).appendingPathComponent(change.path)
+                index[CanonicalPath.of(abs)] = change
+            }
+            gitChangeIndex = index
+        }
+
         var rows: [TranscriptWebRow] = []
 
         if controller.isLoadingTranscriptHistory {
@@ -625,7 +842,8 @@ enum TranscriptWebPayloadBuilder {
                         row: row,
                         thinkingDisplayMode: thinkingDisplayMode,
                         subagents: subagents,
-                        bottomGap: gap
+                        bottomGap: gap,
+                        rowCache: rowCache
                     )
                 case .assistantProse(let turnID, let item):
                     return buildAssistantProseRow(turnID: turnID, item: item, bottomGap: gap)
@@ -636,7 +854,7 @@ enum TranscriptWebPayloadBuilder {
                         turnID: turnID,
                         response: response,
                         showTurnMetadata: showTurnMetadata,
-                        gitChanges: gitChanges,
+                        gitChangeIndex: gitChangeIndex,
                         projectPath: projectPath,
                         bottomGap: gap
                     )
@@ -658,6 +876,15 @@ enum TranscriptWebPayloadBuilder {
             if let builtRow {
                 rows.append(builtRow)
             }
+        }
+
+        if let rowCache, !visibleEntries.isEmpty {
+            var activeIDs = Set<String>()
+            activeIDs.reserveCapacity(visibleEntries.count)
+            for entry in visibleEntries {
+                activeIDs.insert(entry.id)
+            }
+            rowCache.pruneUnused(keeping: activeIDs)
         }
 
         let hasStatusBlocker = controller.isCompacting
@@ -710,9 +937,43 @@ enum TranscriptWebPayloadBuilder {
         item: TranscriptItem,
         bottomGap: Double
     ) -> TranscriptWebRow {
-        let skill = item.skillInvocation
-        let displayBody = skill?.userText ?? item.text
-        let preview = TranscriptStyle.collapsedPreview(of: displayBody)
+        let parsed = PromptContextCodec.parse(item.text)
+        let displayBody = parsed.userText
+        let preview = displayBody.isEmpty ? nil : TranscriptStyle.collapsedPreview(of: displayBody)
+        let webContexts: [WebPromptContextChip] = parsed.contexts.enumerated().map { idx, ctx in
+            let iconName: String
+            let wrapInQuotes: Bool
+            switch ctx.kind {
+            case .sidecarLinked:
+                iconName = "branch-up"
+                wrapInQuotes = true
+            case .quote, .annotations:
+                iconName = "quote-open"
+                wrapInQuotes = false
+            case .sidecarConclusion:
+                iconName = "branch-up"
+                wrapInQuotes = true
+            case .subagentReport:
+                iconName = "user-multiple"
+                wrapInQuotes = true
+            case .browserContext:
+                iconName = "globe"
+                wrapInQuotes = false
+            }
+            return WebPromptContextChip(
+                id: "ctx-\(idx)",
+                kind: ctx.kind.rawValue,
+                icon: iconName,
+                prefixText: ctx.pillPrefixText,
+                quotedText: ctx.preview.isEmpty ? nil : ctx.preview,
+                wrapInQuotes: wrapInQuotes,
+                detailMarkdown: ctx.readableBody
+            )
+        }
+        let fallbackRawText: String? = parsed.contexts.isEmpty
+            ? nil
+            : parsed.contexts.map(\.readableBody).joined(separator: "\n\n")
+
         var targets = [item.id, turnID]
         if let forkId = item.forkEntryId { targets.append(forkId) }
 
@@ -724,8 +985,11 @@ enum TranscriptWebPayloadBuilder {
             userPrompt: WebUserPromptPayload(
                 itemId: item.id,
                 text: displayBody,
+                rawText: fallbackRawText,
+                rawContextPrefix: parsed.rawContextPrefix,
                 previewText: preview,
-                skillName: skill?.name,
+                skillName: parsed.skill?.name,
+                contexts: webContexts,
                 timestampText: item.timestamp.map { Format.timestamp($0) },
                 forkEntryId: item.forkEntryId,
                 images: serializeImages(item.images, ownerID: item.id)
@@ -738,7 +1002,8 @@ enum TranscriptWebPayloadBuilder {
         row: TranscriptRow,
         thinkingDisplayMode: PreferencesStore.ThinkingDisplayMode,
         subagents: [String: SubagentSessionSummary],
-        bottomGap: Double
+        bottomGap: Double,
+        rowCache: TranscriptWebRowCache? = nil
     ) -> TranscriptWebRow? {
         let includesThinking = thinkingDisplayMode != .hidden
         let steps = row.steps(includingThinking: includesThinking)
@@ -750,32 +1015,20 @@ enum TranscriptWebPayloadBuilder {
             subagentsByID: subagents
         )
 
+        // Only single-step subagent groups navigate directly to a read-only subagent tab;
+        // every regular tool and codemode step unfolds its details inline in the conversation.
         let singleAction: WebSingleStepAction?
         if !row.isThinkingOnly, steps.count == 1, let only = steps.first,
-           only.kind != .thinking, only.nestedCalls.isEmpty {
-            let subID = SubagentSessionParser.agentID(forToolItem: only)
-            let opensToolDiff = subID == nil && SessionWriteDiffBuilder.isFileWriteTool(only.toolName)
+           only.kind != .thinking,
+           let subID = SubagentSessionParser.agentID(forToolItem: only) {
             singleAction = WebSingleStepAction(
                 itemId: only.id,
                 subagentId: subID,
-                opensToolDiff: opensToolDiff,
-                filePath: openableFilePath(for: only, opensToolDiff: opensToolDiff)
+                opensToolDiff: false,
+                filePath: nil
             )
         } else {
             singleAction = nil
-        }
-
-        var liveThinkingPreviewBlocks: [WebMarkdownBlock] = []
-        if includesThinking,
-           thinkingDisplayMode == .summary,
-           row.isLiveTurn,
-           row.activeToolStep == nil,
-           let streamingThought = row.streamingThinkingItem {
-            let trimmed = streamingThought.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanedHeading = focus.title.trimmingCharacters(in: CharacterSet(charactersIn: "… "))
-            if trimmed.count > cleanedHeading.count + 24 {
-                liveThinkingPreviewBlocks = makeMarkdownBlocks(streamingThought.text, isStreaming: true)
-            }
         }
 
         let diffStats = row.aggregatedDiffStats
@@ -786,8 +1039,34 @@ enum TranscriptWebPayloadBuilder {
             settledDurationText = nil
         }
 
+        let subagentCount = subagents.count
         let serializedSteps: [WebActivityStep] = steps.map { item in
-            serializeActivityStep(item, subagents: subagents)
+            if let rowCache {
+                return rowCache.step(for: item, subagentCount: subagentCount) {
+                    serializeActivityStep(item, subagents: subagents)
+                }
+            }
+            return serializeActivityStep(item, subagents: subagents)
+        }
+
+        // Reuse the already-built `thinkingBlocks` from the serialized streaming
+        // thinking step instead of running `makeMarkdownBlocks` a second time!
+        var liveThinkingPreviewBlocks: [WebMarkdownBlock] = []
+        if includesThinking,
+           thinkingDisplayMode == .summary,
+           row.isLiveTurn,
+           row.activeToolStep == nil,
+           let streamingThought = row.streamingThinkingItem {
+            let trimmedCount = streamingThought.text.utf8.count
+            let cleanedHeading = focus.title.trimmingCharacters(in: CharacterSet(charactersIn: "… "))
+            if trimmedCount > cleanedHeading.utf8.count + 24 {
+                if let matched = serializedSteps.first(where: { $0.id == streamingThought.id }),
+                   !matched.thinkingBlocks.isEmpty {
+                    liveThinkingPreviewBlocks = matched.thinkingBlocks
+                } else {
+                    liveThinkingPreviewBlocks = makeMarkdownBlocks(streamingThought.text, isStreaming: true)
+                }
+            }
         }
 
         var targets = [row.id, turnID]
@@ -832,9 +1111,12 @@ enum TranscriptWebPayloadBuilder {
                 id: item.id,
                 kind: "thinking",
                 icon: "bulb",
-                fileExt: nil,
+                fileIcon: nil,
                 label: L10n.string("Thinking"),
                 summary: preview.isEmpty ? nil : preview,
+                directoryHint: nil,
+                metaBadge: nil,
+                isCommand: false,
                 status: item.isStreaming ? "running" : "success",
                 durationText: nil,
                 additions: nil,
@@ -844,9 +1126,13 @@ enum TranscriptWebPayloadBuilder {
                 images: [],
                 subagentId: nil,
                 opensToolDiff: false,
+                diffPaths: [],
                 filePath: nil,
+                startLine: nil,
                 nestedCalls: [],
-                nestedOmitted: 0
+                nestedOmitted: 0,
+                codemode: nil,
+                toolDetail: nil
             )
         }
 
@@ -884,64 +1170,174 @@ enum TranscriptWebPayloadBuilder {
         let deletions = changes.compactMap(\.deletions).reduce(0, +)
         let hasDiff = additions > 0 || deletions > 0
 
+        let isProgramTool = CodemodeNestedParser.isProgramTool(item.toolName)
+        let parsedCodemodeOutput = isProgramTool
+            ? CodemodeOutputParser.parse(rawOutput: item.toolOutput, details: item.toolDetails)
+            : nil
+
         let durationText: String?
-        if let dur = item.duration, item.toolStatus.isTerminal, dur >= 0.05 {
+        if let dur = item.duration, item.toolStatus.isTerminal, dur >= 0.01 {
             durationText = Format.duration(dur)
+        } else if isProgramTool, item.toolStatus.isTerminal,
+                  let wall = parsedCodemodeOutput?.wallTimeSeconds, wall >= 0.01 {
+            durationText = Format.duration(wall)
         } else {
             durationText = nil
         }
 
-        let isCodemode = CodemodeNestedParser.isProgramTool(item.toolName) && !item.nestedCalls.isEmpty
+        let isCodemode = isProgramTool && (
+            !item.nestedCalls.isEmpty
+            || item.scriptCode != nil
+            || parsedCodemodeOutput?.hasVisibleContent == true
+            || item.toolStatus == .running
+            || item.isStreaming
+        )
+
         let nestedCalls: [WebNestedCall]
         let nestedOmitted: Int
-        if isCodemode, let run = item.nestedRun {
-            nestedCalls = run.calls.map { call in
+        let codemodePayload: WebCodemodePayload?
+        if isCodemode {
+            let run = item.nestedRun
+            let calls = run?.calls ?? []
+            nestedCalls = calls.map { call in
                 let change = call.fileChange
                 let callAdds = (change?.additions ?? 0) > 0 ? change?.additions : nil
                 let callDels = (change?.deletions ?? 0) > 0 ? change?.deletions : nil
-                let callDur: String? = (call.durationMs ?? 0) >= 10 ? Format.duration((call.durationMs ?? 0) / 1000.0) : nil
-                let ext = call.filePath.map { ($0 as NSString).pathExtension.lowercased() }
+                let callDur: String? = if let ms = call.durationMs, ms >= 1 {
+                    Format.duration(ms / 1000.0)
+                } else {
+                    nil
+                }
+                let callCost: String? = call.cost.map { Format.cost($0) }
+                let callFileIcon = call.filePath.flatMap { $0.isEmpty ? nil : FileIconResolver.iconName(for: $0) }
                 let callOpensToolDiff = SessionWriteDiffBuilder.isFileWriteTool(call.name)
-                let callOpenablePath = (callOpensToolDiff && change?.kind != .deleted) ? call.filePath : nil
+                let canOpenFile = (callOpensToolDiff || call.isFileReadTool) && change?.kind != .deleted
+                let callOpenablePath = canOpenFile ? call.filePath : nil
+                let callDiffText: String? = callOpensToolDiff
+                    ? (SessionWriteDiffBuilder.toolDiff(for: item, nestedCallId: call.id)?.diffText ?? call.diff)
+                    : call.diff
+                let metaBadge: String?
+                if let tech = call.technicalMetaBadge {
+                    metaBadge = tech
+                } else if let editCount = call.editBlockCount {
+                    metaBadge = L10n.string("\(editCount) hunks")
+                } else {
+                    metaBadge = nil
+                }
                 return WebNestedCall(
                     id: call.id,
                     parentItemId: item.id,
                     name: call.name,
                     icon: QuietFamily.stepIcon(forToolName: call.name),
-                    fileExt: (ext?.isEmpty == false) ? ext : nil,
+                    fileIcon: callFileIcon,
                     label: QuietFamily.stepLabel(forToolName: call.name),
-                    target: call.targetSummary,
+                    target: call.primaryTarget,
+                    directoryHint: call.secondaryPathHint,
+                    metaBadge: metaBadge,
                     status: call.status.rawValue,
                     additions: callAdds,
                     deletions: callDels,
                     durationText: callDur,
+                    costText: callCost,
+                    error: call.error.map { cappedPreview($0, limit: 1200) },
+                    outputPreview: call.output.map { cappedPreview($0, limit: 2400) },
+                    diffPreview: callDiffText.map { cappedPreview($0, limit: 4000) },
+                    isCommand: call.isCommandTool,
                     opensToolDiff: callOpensToolDiff,
-                    filePath: callOpenablePath
+                    filePath: callOpenablePath,
+                    startLine: canOpenFile ? call.startLine : nil
                 )
             }
-            nestedOmitted = run.omitted
+            nestedOmitted = run?.omitted ?? 0
+
+            let rawCode = item.scriptCode?.trimmingCharacters(in: .newlines)
+            let codeLineCount = rawCode.map { TranscriptItem.lineCount($0) } ?? 0
+            let codeCap = 16_000
+            let codeTruncated = (rawCode?.count ?? 0) > codeCap
+            let displayCode = rawCode.map { cappedPreview($0, limit: codeCap) }
+
+            let totalCalls = run?.totalCount ?? 0
+            let callsLabel: String? = totalCalls > 0
+                ? (totalCalls == 1 ? L10n.string("1 call") : L10n.string("\(totalCalls) calls"))
+                : nil
+            let runningCalls = calls.filter { $0.status == .running }.count
+            let failedCalls = calls.filter { $0.status == .error }.count
+
+            let outLineCount = parsedCodemodeOutput?.totalLineCount ?? 0
+            let outLinesLabel: String? = outLineCount > 0 ? Format.lineCount(outLineCount) : nil
+            let outputCap = 12_000
+            let isTruncated = (parsedCodemodeOutput?.isTruncated ?? false)
+                || ((parsedCodemodeOutput?.body?.count ?? 0) > outputCap)
+                || ((parsedCodemodeOutput?.consoleOutput?.count ?? 0) > outputCap)
+
+            codemodePayload = WebCodemodePayload(
+                code: displayCode,
+                codeLineCount: codeLineCount,
+                codeLinesLabel: codeLineCount > 0 ? Format.lineCount(codeLineCount) : nil,
+                codeTruncated: codeTruncated,
+                output: parsedCodemodeOutput?.body.map { cappedPreview(stripANSI($0), limit: outputCap) },
+                consoleOutput: parsedCodemodeOutput?.consoleOutput.map { cappedPreview(stripANSI($0), limit: outputCap) },
+                scriptError: parsedCodemodeOutput?.scriptError.map { cappedPreview(stripANSI($0), limit: 4000) },
+                outputLineCount: outLineCount,
+                outputLinesLabel: outLinesLabel,
+                outputPreview: parsedCodemodeOutput?.previewLine.map(stripANSI),
+                isTruncated: isTruncated,
+                fullOutputPath: parsedCodemodeOutput?.fullOutputPath ?? item.fullOutputPath,
+                totalCalls: totalCalls,
+                callsLabel: callsLabel,
+                runningCalls: runningCalls,
+                failedCalls: failedCalls
+            )
         } else {
             nestedCalls = []
             nestedOmitted = 0
+            codemodePayload = nil
         }
 
-        let fileExt: String?
-        if let path = item.toolFilePath, family == .read || family == .edit {
-            let ext = (path as NSString).pathExtension.lowercased()
-            fileExt = ext.isEmpty ? nil : ext
+        let fileIcon: String?
+        if let path = item.toolFilePath, !path.isEmpty, family == .read || family == .edit {
+            fileIcon = FileIconResolver.iconName(for: path)
         } else {
-            fileExt = nil
+            fileIcon = nil
         }
 
         let stepOpensToolDiff = subID == nil && !isCodemode && SessionWriteDiffBuilder.isFileWriteTool(item.toolName)
+        var stepDiffPaths: [String] = []
+        var seenDiffPaths = Set<String>()
+        for change in changes where !change.path.isEmpty {
+            if seenDiffPaths.insert(change.path).inserted {
+                stepDiffPaths.append(change.path)
+            }
+        }
+        if isCodemode {
+            for call in nestedCalls where call.opensToolDiff {
+                if let path = call.filePath, !path.isEmpty, seenDiffPaths.insert(path).inserted {
+                    stepDiffPaths.append(path)
+                }
+            }
+        } else if stepOpensToolDiff, let path = item.toolFilePath, !path.isEmpty,
+                  seenDiffPaths.insert(path).inserted {
+            stepDiffPaths.append(path)
+        }
+        let stepIsCommand = family == .command || item.commandText != nil
+        let stepOpenablePath = openableFilePath(for: item, allowRead: family == .read || stepOpensToolDiff)
+        let stepStartLine = startLine(for: item.toolArguments)
+        let stepDirectoryHint = (family == .read || family == .edit) ? compactDirectoryHint(for: item.toolFilePath) : nil
+        let stepMetaBadge = standaloneMetaBadge(for: item, family: family)
+        let stepToolDetail = (!isCodemode && subID == nil)
+            ? buildToolDetail(for: item, openablePath: stepOpenablePath, startLine: stepStartLine)
+            : nil
 
         return WebActivityStep(
             id: item.id,
             kind: isCodemode ? "codemode" : "tool",
             icon: QuietFamily.stepIcon(for: item),
-            fileExt: fileExt,
+            fileIcon: fileIcon,
             label: QuietFamily.stepLabel(for: item),
             summary: summary,
+            directoryHint: stepDirectoryHint,
+            metaBadge: stepMetaBadge,
+            isCommand: stepIsCommand,
             status: statusString,
             durationText: durationText,
             additions: hasDiff ? additions : nil,
@@ -951,14 +1347,208 @@ enum TranscriptWebPayloadBuilder {
             images: serializeImages(item.images, ownerID: item.id),
             subagentId: subID,
             opensToolDiff: stepOpensToolDiff,
-            filePath: openableFilePath(for: item, opensToolDiff: stepOpensToolDiff),
+            diffPaths: stepDiffPaths,
+            filePath: stepOpenablePath,
+            startLine: stepStartLine,
             nestedCalls: nestedCalls,
-            nestedOmitted: nestedOmitted
+            nestedOmitted: nestedOmitted,
+            codemode: codemodePayload,
+            toolDetail: stepToolDetail
         )
     }
 
-    private static func openableFilePath(for item: TranscriptItem, opensToolDiff: Bool) -> String? {
-        guard opensToolDiff, let path = item.toolFilePath, !path.isEmpty else { return nil }
+    private static func buildToolDetail(
+        for item: TranscriptItem,
+        openablePath: String?,
+        startLine: Int?
+    ) -> WebToolDetailPayload? {
+        let isErr = item.toolStatus == .failure
+        switch InspectorArtifactRendering.content(for: item) {
+        case .terminal(let command, let output):
+            let cleanOutput = output.map { stripANSI($0).trimmingCharacters(in: .newlines) }.flatMap { $0.isEmpty ? nil : $0 }
+            let cap = 12_000
+            let truncated = (cleanOutput?.count ?? 0) > cap
+            let body = cleanOutput.map { cappedPreview($0, limit: cap) }
+            guard command != nil || body != nil else { return nil }
+            let lines = body.map { TranscriptItem.lineCount($0) } ?? 0
+            return WebToolDetailPayload(
+                kind: "terminal",
+                command: command,
+                language: "sh",
+                code: nil,
+                arguments: nil,
+                output: body,
+                details: nil,
+                isError: isErr,
+                isTruncated: truncated,
+                filePath: nil,
+                startLine: nil,
+                lineCountLabel: lines > 0 ? Format.lineCount(lines) : nil
+            )
+
+        case .diff(let diff):
+            let trimmed = diff.trimmingCharacters(in: .newlines)
+            guard !trimmed.isEmpty else { return nil }
+            let cap = 16_000
+            let truncated = trimmed.count > cap
+            let lines = TranscriptItem.lineCount(trimmed)
+            return WebToolDetailPayload(
+                kind: "diff",
+                command: nil,
+                language: "diff",
+                code: cappedPreview(trimmed, limit: cap),
+                arguments: nil,
+                output: nil,
+                details: nil,
+                isError: isErr,
+                isTruncated: truncated,
+                filePath: openablePath,
+                startLine: startLine,
+                lineCountLabel: Format.lineCount(lines)
+            )
+
+        case .code(let text, _):
+            let clean = stripANSI(text).trimmingCharacters(in: .newlines)
+            guard !clean.isEmpty else { return nil }
+            let cap = 14_000
+            let truncated = clean.count > cap
+            let lines = TranscriptItem.lineCount(clean)
+            let lang = codeHighlightLanguage(forPath: item.toolFilePath, text: clean)
+            return WebToolDetailPayload(
+                kind: "code",
+                command: nil,
+                language: lang,
+                code: cappedPreview(clean, limit: cap),
+                arguments: nil,
+                output: nil,
+                details: nil,
+                isError: isErr,
+                isTruncated: truncated,
+                filePath: openablePath,
+                startLine: startLine,
+                lineCountLabel: Format.lineCount(lines)
+            )
+
+        case .generic(let arguments, let output, let details):
+            let cleanOut = output.map { stripANSI($0).trimmingCharacters(in: .newlines) }.flatMap { $0.isEmpty ? nil : $0 }
+            let cleanArgs = arguments.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+            let cleanDetails = (cleanOut == nil)
+                ? details.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+                : nil
+            guard cleanArgs != nil || cleanOut != nil || cleanDetails != nil else { return nil }
+            let outCap = 12_000
+            let truncated = (cleanOut?.count ?? 0) > outCap || (cleanDetails?.count ?? 0) > 6_000
+            let lang = cleanOut.flatMap { codeHighlightLanguage(forPath: nil, text: $0) }
+            let lines = (cleanOut ?? cleanDetails).map { TranscriptItem.lineCount($0) } ?? 0
+            return WebToolDetailPayload(
+                kind: "generic",
+                command: nil,
+                language: lang,
+                code: nil,
+                arguments: cleanArgs.map { cappedPreview($0, limit: 4_000) },
+                output: cleanOut.map { cappedPreview($0, limit: outCap) },
+                details: cleanDetails.map { cappedPreview($0, limit: 6_000) },
+                isError: isErr,
+                isTruncated: truncated,
+                filePath: openablePath,
+                startLine: startLine,
+                lineCountLabel: lines > 0 ? Format.lineCount(lines) : nil
+            )
+
+        case .codemode, .running:
+            return nil
+
+        case .empty(let message, let isFailure):
+            guard isFailure else { return nil }
+            return WebToolDetailPayload(
+                kind: "generic",
+                command: nil,
+                language: nil,
+                code: nil,
+                arguments: nil,
+                output: message,
+                details: nil,
+                isError: true,
+                isTruncated: false,
+                filePath: nil,
+                startLine: nil,
+                lineCountLabel: nil
+            )
+        }
+    }
+
+    private static func startLine(for arguments: JSONValue?) -> Int? {
+        for key in ["offset", "start_line", "line"] {
+            if let v = arguments?.int(key), v > 0 { return v }
+        }
+        return nil
+    }
+
+    private static func compactDirectoryHint(for rawPath: String?) -> String? {
+        guard let rawPath, !rawPath.isEmpty else { return nil }
+        var normalized = rawPath
+        while normalized.hasPrefix("./") { normalized.removeFirst(2) }
+        let dir = (normalized as NSString).deletingLastPathComponent
+        guard !dir.isEmpty, dir != ".", dir != "/" else { return nil }
+        let parts = dir.split(separator: "/").map(String.init)
+        guard !parts.isEmpty else { return nil }
+        if parts.count <= 2 {
+            return parts.joined(separator: "/") + "/"
+        }
+        return "…/" + parts.suffix(2).joined(separator: "/") + "/"
+    }
+
+    private static func standaloneMetaBadge(for item: TranscriptItem, family: QuietFamily?) -> String? {
+        if family == .read {
+            let offset = item.toolArguments?.int("offset").flatMap { $0 > 0 ? $0 : nil }
+            let limit = item.toolArguments?.int("limit").flatMap { $0 > 0 ? $0 : nil }
+            if let offset, let limit {
+                let end = offset + limit - 1
+                return end <= offset ? "L\(offset)" : "L\(offset)–\(end)"
+            }
+            if let start = item.toolArguments?.int("start_line"), start > 0,
+               let end = item.toolArguments?.int("end_line"), end >= start {
+                return end == start ? "L\(start)" : "L\(start)–\(end)"
+            }
+            if let offset { return "L\(offset)+" }
+            if let limit { return "L1–\(limit)" }
+        }
+        if family == .edit, let edits = item.toolArguments?.array("edits"), edits.count > 1 {
+            return L10n.string("\(edits.count) hunks")
+        }
+        return nil
+    }
+
+    private static func codeHighlightLanguage(forPath path: String?, text: String) -> String {
+        if let path, !path.isEmpty {
+            let ext = (path as NSString).pathExtension.lowercased()
+            if !ext.isEmpty { return ext }
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (trimmed.hasPrefix("{") && trimmed.hasSuffix("}"))
+            || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")) {
+            return "json"
+        }
+        return "plain"
+    }
+
+    private static let ansiRegex = try? NSRegularExpression(
+        pattern: #"\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))"#
+    )
+
+    private static func stripANSI(_ text: String) -> String {
+        guard text.contains("\u{001B}"), let regex = ansiRegex else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+    }
+
+    private static func cappedPreview(_ text: String, limit: Int) -> String {
+        guard text.count > limit else { return text }
+        return String(text.prefix(limit)) + "\n…"
+    }
+
+    private static func openableFilePath(for item: TranscriptItem, allowRead: Bool) -> String? {
+        guard allowRead, let path = item.toolFilePath, !path.isEmpty else { return nil }
         let nonReadChanges = item.fileChanges.filter { $0.kind != .read }
         if !nonReadChanges.isEmpty && nonReadChanges.allSatisfy({ $0.kind == .deleted }) {
             return nil
@@ -1045,7 +1635,7 @@ enum TranscriptWebPayloadBuilder {
         turnID: String,
         response: TranscriptResponseMetadata,
         showTurnMetadata: Bool,
-        gitChanges: [GitFileChange],
+        gitChangeIndex: [String: GitFileChange],
         projectPath: String,
         bottomGap: Double
     ) -> TranscriptWebRow {
@@ -1069,18 +1659,14 @@ enum TranscriptWebPayloadBuilder {
 
         let files: [WebFileChange] = showTurnMetadata ? response.modifiedFiles.map { rawChange in
             var change = rawChange
-            if (change.additions ?? 0) == 0 && (change.deletions ?? 0) == 0 && !gitChanges.isEmpty {
-                let targetCanonical = CanonicalPath.of(
-                    change.path.isAbsolutePath
+            if (change.additions ?? 0) == 0 && (change.deletions ?? 0) == 0 && !gitChangeIndex.isEmpty {
+                let match: GitFileChange? = gitChangeIndex[change.path] ?? {
+                    let abs = change.path.isAbsolutePath
                         ? change.path
                         : (projectPath as NSString).appendingPathComponent(change.path)
-                )
-                if let match = gitChanges.first(where: { candidate in
-                    let abs = candidate.path.isAbsolutePath
-                        ? candidate.path
-                        : (projectPath as NSString).appendingPathComponent(candidate.path)
-                    return candidate.path == change.path || CanonicalPath.of(abs) == targetCanonical
-                }) {
+                    return gitChangeIndex[CanonicalPath.of(abs)]
+                }()
+                if let match {
                     if let add = match.additions, add > 0 { change.additions = add }
                     if let del = match.deletions, del > 0 { change.deletions = del }
                 }
@@ -1095,6 +1681,7 @@ enum TranscriptWebPayloadBuilder {
             return WebFileChange(
                 path: change.path,
                 displayName: (change.path as NSString).lastPathComponent,
+                fileIcon: FileIconResolver.iconName(for: change.path),
                 kind: kindStr,
                 additions: change.additions,
                 deletions: change.deletions

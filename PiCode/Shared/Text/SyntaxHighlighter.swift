@@ -311,9 +311,21 @@ enum SyntaxHighlighter {
     /// produces distinct highlighted strings.
     private static let cache = RenderCache<AttributedString>(totalCostLimit: 3_000_000)
 
-    static func highlight(_ code: String, language: SyntaxLanguage, theme: SyntaxTheme? = nil) -> AttributedString {
+    static func highlight(
+        _ code: String,
+        language: SyntaxLanguage,
+        theme: SyntaxTheme? = nil,
+        useCache: Bool = true
+    ) -> AttributedString {
         let effectiveTheme = theme ?? SyntaxTheme.active
-        return cache.value(forKey: "\(effectiveTheme.id)\u{1F}\(language.family.rawValue)\u{1F}\(code)", cost: code.count) {
+        guard useCache else {
+            return highlightUncached(code, language: language, theme: effectiveTheme)
+        }
+        let key = RenderCache<AttributedString>.compactKey(
+            prefix: "\(effectiveTheme.id)\u{1F}\(language.family.rawValue)",
+            content: code
+        )
+        return cache.value(forKey: key, cost: code.utf8.count) {
             highlightUncached(code, language: language, theme: effectiveTheme)
         }
     }
@@ -327,9 +339,34 @@ enum SyntaxHighlighter {
             return attributed
         }
 
-        for token in tokens(in: code, language: language) {
-            guard let range = Range(token.range, in: attributed) else { continue }
-            attributed[range].foregroundColor = theme.color(for: token.kind)
+        let tokenList = tokens(in: code, language: language)
+        guard !tokenList.isEmpty else { return attributed }
+
+        // Convert monotonically ordered UTF-16 NSRanges to AttributedString indices in a
+        // single O(N) forward scan rather than O(tokens * N) random Range lookups.
+        let utf16 = code.utf16
+        let totalUTF16 = utf16.count
+        var cursorIdx = utf16.startIndex
+        var cursorPos = 0
+
+        for token in tokenList {
+            let loc = token.range.location
+            let len = token.range.length
+            let end = loc + len
+            guard len > 0, end <= totalUTF16 else { continue }
+            if loc < cursorPos {
+                cursorIdx = utf16.startIndex
+                cursorPos = 0
+            }
+            let startIdx = utf16.index(cursorIdx, offsetBy: loc - cursorPos)
+            let endIdx = utf16.index(startIdx, offsetBy: len)
+            cursorIdx = endIdx
+            cursorPos = end
+            if let attrStart = AttributedString.Index(startIdx, within: attributed),
+               let attrEnd = AttributedString.Index(endIdx, within: attributed),
+               attrStart < attrEnd {
+                attributed[attrStart..<attrEnd].foregroundColor = theme.color(for: token.kind)
+            }
         }
         return attributed
     }

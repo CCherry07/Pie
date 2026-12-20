@@ -48,6 +48,27 @@ final class RenderCache<Value> {
         cache.setObject(Entry(value), forKey: nsKey, cost: max(cost, 1))
         return value
     }
+
+    /// Builds a compact, fixed-length cache key (`prefix + byteCount + 128-bit digest`)
+    /// so `NSCache` does not retain duplicate copies of multi-kilobyte source strings
+    /// inside its key table.
+    static func compactKey(prefix: String, content: String) -> String {
+        // Short strings stay inline (no hashing needed and zero collision surface).
+        let utf8 = content.utf8
+        if utf8.count <= 96 {
+            return "\(prefix)\u{1F}\(content)"
+        }
+        // Dual independent 64-bit FNV-1a hashes (128-bit digest) + exact byte count.
+        var h1: UInt64 = 14_695_981_039_346_656_037
+        var h2: UInt64 = 0x6C62272E07BB0142
+        for byte in utf8 {
+            h1 ^= UInt64(byte)
+            h1 &*= 1_099_511_628_211
+            h2 &*= 0x100000001B3
+            h2 ^= UInt64(byte) &+ 0x9E
+        }
+        return "\(prefix)\u{1F}#\(utf8.count):\(String(h1, radix: 16)):\(String(h2, radix: 16))"
+    }
 }
 
 extension RenderCache: @unchecked Sendable where Value: Sendable {}

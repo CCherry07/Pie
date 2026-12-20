@@ -35,30 +35,48 @@ final class NativePluginsModel {
         lastError = nil
         defer { isLoading = false }
 
-        do {
-            globalPlugins = try await PiPluginService.list(
-                scope: .global,
-                projectPath: projectPath,
-                installation: installation
-            )
-        } catch {
-            lastError = error.localizedDescription
+        let shouldLoadProject: Bool
+        if let projectPath {
+            shouldLoadProject = await Task.detached(priority: .userInitiated) {
+                ProjectTrustService().effectiveTrust(cwd: projectPath)
+            }.value
+        } else {
+            shouldLoadProject = false
         }
 
-        if let projectPath, ProjectTrustService().effectiveTrust(cwd: projectPath) {
+        async let globalResult: Result<[PiPluginService.InstalledPlugin], Error> = {
             do {
-                projectPlugins = try await PiPluginService.list(
+                return .success(try await PiPluginService.list(
+                    scope: .global,
+                    projectPath: projectPath,
+                    installation: installation
+                ))
+            } catch {
+                return .failure(error)
+            }
+        }()
+
+        async let projectResult: [PiPluginService.InstalledPlugin] = {
+            guard shouldLoadProject, let projectPath else { return [] }
+            do {
+                return try await PiPluginService.list(
                     scope: .project,
                     projectPath: projectPath,
                     installation: installation
                 )
             } catch {
                 // Project plugin listing may fail if untrusted or no lockfile; keep global list visible.
-                projectPlugins = []
+                return []
             }
-        } else {
-            projectPlugins = []
+        }()
+
+        switch await globalResult {
+        case .success(let plugins):
+            globalPlugins = plugins
+        case .failure(let error):
+            lastError = error.localizedDescription
         }
+        projectPlugins = await projectResult
     }
 
     func install(
