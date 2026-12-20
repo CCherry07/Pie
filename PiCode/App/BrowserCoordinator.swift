@@ -61,7 +61,8 @@ final class BrowserCoordinator {
         }
         app.terminalSessions.onDetectedLocalURLs = { [weak self] sessionKey, urls in
             guard let self, let app = self.app, app.preferences.detectTerminalDevServerURLs else { return }
-            self.sessions.recordDetectedDevURLs(urls, forSessionKey: sessionKey)
+            let targetKey = app.inspector.owningWorkspaceKey(forTerminalSessionKey: sessionKey) ?? sessionKey
+            self.sessions.recordDetectedDevURLs(urls, forSessionKey: targetKey)
         }
     }
 

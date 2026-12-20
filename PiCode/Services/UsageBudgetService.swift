@@ -58,23 +58,29 @@ struct UsageBudgetConfigStore: Sendable {
 
     @discardableResult
     func update(_ mutate: (inout UsageBudgetConfig) throws -> Void) throws -> UsageBudgetConfig {
-        let state = loadState()
-        if case .malformed(let detail) = state {
-            throw UsageBudgetServiceError.malformedConfig(detail)
+        let lockURL = URL(fileURLWithPath: url.path + ".lock")
+        return try PiFileLock.withExclusiveLock(lockURL: lockURL, domain: "PiCode.Budget") {
+            let state = loadState()
+            if case .malformed(let detail) = state {
+                throw UsageBudgetServiceError.malformedConfig(detail)
+            }
+            var next = state.config ?? UsageBudgetConfig()
+            try mutate(&next)
+            try next.validate()
+            try writeAtomically(next)
+            return next
         }
-        var next = state.config ?? UsageBudgetConfig()
-        try mutate(&next)
-        try next.validate()
-        try writeAtomically(next)
-        return next
     }
 
     /// Explicitly replaces a malformed or existing `budget.json` after user confirmation.
     @discardableResult
     func replaceConfig(_ config: UsageBudgetConfig) throws -> UsageBudgetConfig {
         try config.validate()
-        try writeAtomically(config)
-        return config
+        let lockURL = URL(fileURLWithPath: url.path + ".lock")
+        return try PiFileLock.withExclusiveLock(lockURL: lockURL, domain: "PiCode.Budget") {
+            try writeAtomically(config)
+            return config
+        }
     }
 
     private func writeAtomically(_ config: UsageBudgetConfig) throws {
@@ -151,6 +157,15 @@ struct UsageBudgetLedgerReader: Sendable {
         }
         defer { sqlite3_close(handle) }
         sqlite3_busy_timeout(handle, 3_000)
+
+        // Read all three ledger tables inside a single read snapshot so
+        // concurrent WAL writes from `pi-rs` cannot yield torn cross-table reads.
+        let inTransaction = sqlite3_exec(handle, "BEGIN DEFERRED;", nil, nil, nil) == SQLITE_OK
+        defer {
+            if inTransaction {
+                sqlite3_exec(handle, "COMMIT;", nil, nil, nil)
+            }
+        }
 
         let events = try readEvents(from: handle, sinceMs: sinceMs)
         let calibrations = try readCalibrations(from: handle)

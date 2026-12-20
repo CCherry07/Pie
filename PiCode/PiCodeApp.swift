@@ -96,6 +96,7 @@ final class PiCodeAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
 
     func applicationWillTerminate(_ notification: Notification) {
         onWillTerminate?()
+        state?.flushPersistence()
         state?.terminalSessions.stopAll()
         state?.browserSessions.stopAll()
         state?.stopAllSessions()
@@ -127,7 +128,8 @@ struct PiCodeApp: App {
     }
 
     var body: some Scene {
-        Window("PiCode", id: MainWindowScene.id) {
+        let _ = state?.preferences.effectiveLocale
+        Window("Pie", id: MainWindowScene.id) {
             if let state {
                 RootView(state: state)
                     .frame(minWidth: 900, minHeight: 560)
@@ -146,7 +148,7 @@ struct PiCodeApp: App {
             }
         }
 
-        Window("Settings", id: SettingsWindowScene.id) {
+        Window(L10n.string("Settings"), id: SettingsWindowScene.id) {
             if let state {
                 SettingsView(state: state)
                     .frame(minWidth: 780, idealWidth: 880, minHeight: 540, idealHeight: 640)
@@ -161,7 +163,7 @@ struct PiCodeApp: App {
         .windowToolbarStyle(.unified)
         .windowResizability(.contentMinSize)
 
-        Window("Sidecar", id: SidecarWindowScene.id) {
+        Window(L10n.string("Sidecar"), id: SidecarWindowScene.id) {
             if let state {
                 SidecarWindowView(state: state)
                     .frame(minWidth: 380, idealWidth: 460, minHeight: 420, idealHeight: 620)
@@ -176,7 +178,7 @@ struct PiCodeApp: App {
         .windowToolbarStyle(.unified)
         .windowResizability(.contentMinSize)
 
-        Window("Browser", id: BrowserWindowScene.id) {
+        Window(L10n.string("Browser"), id: BrowserWindowScene.id) {
             if let state {
                 BrowserWindowView(state: state)
                     .frame(minWidth: 420, idealWidth: 1080, minHeight: 420, idealHeight: 760)

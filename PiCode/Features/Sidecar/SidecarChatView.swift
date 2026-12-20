@@ -29,6 +29,7 @@ struct SidecarChatView: View {
     var mode: Mode
     var threadID: UUID? = nil
     var overlayHost: SidecarOverlayHost = .mainPane
+    var initialPaneWidth: CGFloat? = nil
     var onHeaderDragChanged: ((CGSize) -> Void)? = nil
     var onHeaderDragEnded: ((CGSize) -> Void)? = nil
 
@@ -79,7 +80,10 @@ struct SidecarChatView: View {
         state.isSidecarLinkedToMain(for: resolvedThreadID)
     }
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         VStack(spacing: 0) {
             headerBar
 
@@ -91,6 +95,7 @@ struct SidecarChatView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(AppTheme.background)
         }
+        .background(mode == .inspectorTab ? AppTheme.background : Color.clear)
         .onAppear {
             if isCurrentActivePresentation {
                 syncedFocusTick = state.sidecarComposerFocusTick
@@ -479,7 +484,8 @@ struct SidecarChatView: View {
                 state: state,
                 controller: sidecar,
                 composerFocusTick: syncedFocusTick,
-                role: .sidecar
+                role: .sidecar,
+                initialPaneWidth: initialPaneWidth
             )
         } else if state.activeController != nil {
             VStack(spacing: 8) {

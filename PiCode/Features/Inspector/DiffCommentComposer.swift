@@ -125,7 +125,10 @@ struct DiffCommentComposer: View {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
 
         VStack(alignment: .leading, spacing: 0) {
@@ -362,7 +365,10 @@ struct DiffCommentCard: View {
         max(1, comment.endLineNumber - comment.lineNumber + 1)
     }
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
 
         VStack(alignment: .leading, spacing: 6) {

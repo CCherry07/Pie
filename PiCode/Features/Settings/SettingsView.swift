@@ -183,19 +183,6 @@ struct GeneralSettings: View {
                     }
                     .buttonStyle(.settingsPill)
                 }
-                SettingsRow(
-                    "Keep transcript built",
-                    detail: "Screens of messages kept above and below the view. Fewer uses less memory in long chats."
-                ) {
-                    Dropdown(
-                        selection: Binding(
-                            get: { state.preferences.transcriptOffscreenScreens },
-                            set: { state.preferences.transcriptOffscreenScreens = $0; state.preferences.persist() }
-                        ),
-                        values: PreferencesStore.transcriptOffscreenScreenChoices,
-                        label: { L10n.string("\($0) screens") }
-                    )
-                }
                 VStack(alignment: .leading, spacing: 0) {
                     SettingsRow("System notifications for background sessions") {
                         Toggle("", isOn: Binding(
@@ -451,14 +438,17 @@ struct ComposerSettings: View {
                             get: { state.preferences.defaultThinkingLevel ?? "" },
                             set: { state.preferences.defaultThinkingLevel = $0.isEmpty ? nil : $0; state.preferences.persist() }
                         ),
-                        values: ["", "off", "low", "medium", "high"],
+                        values: ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
                         label: { level in
                             switch level {
                             case "": return L10n.string("Pi's default")
                             case "off": return L10n.string("Off")
+                            case "minimal": return L10n.string("Minimal")
                             case "low": return L10n.string("Low")
                             case "medium": return L10n.string("Medium")
                             case "high": return L10n.string("High")
+                            case "xhigh": return L10n.string("Extra High")
+                            case "max": return L10n.string("Max")
                             default: return level
                             }
                         }

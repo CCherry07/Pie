@@ -12,7 +12,10 @@ struct InstallLogSheet: View {
     var harnessID: HarnessID
     var onClose: () -> Void
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         let run = state.installs.run(for: harnessID)
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -150,7 +153,10 @@ extension AppState {
 struct UpdateAllHarnessesButton: View {
     @Bindable var state: AppState
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         let pending = state.harnessesWithUpdates
         let isUpdating = pending.contains { state.updatingHarnesses.contains($0.id) || state.installs.isInstalling($0.id) }
         if !pending.isEmpty {

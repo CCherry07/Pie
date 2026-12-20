@@ -64,11 +64,16 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         queue.async { [weak self] in self?.saveLocked(snapshot) }
     }
 
+    /// Waits for any queued catalog writes to finish (used on app termination).
+    func flush() {
+        queue.sync {}
+    }
+
     // MARK: - Connection
 
     private static let schemaVersion: Int32 = 3
 
-    private func open() {
+    private func open(allowRebuildOnCorruption: Bool = true) {
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -77,14 +82,46 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
         guard sqlite3_open_v2(url.path, &handle, flags, nil) == SQLITE_OK else {
             sqlite3_close(handle)
+            if allowRebuildOnCorruption {
+                removeCorruptedDatabaseFiles()
+                open(allowRebuildOnCorruption: false)
+            }
             return
         }
         database = handle
         sqlite3_busy_timeout(handle, 5_000)
-        execute("PRAGMA journal_mode=WAL;")
+
+        let walResult = sqlite3_exec(handle, "PRAGMA journal_mode=WAL;", nil, nil, nil)
+        if allowRebuildOnCorruption && (walResult == SQLITE_CORRUPT || walResult == SQLITE_NOTADB || !quickCheckOK()) {
+            sqlite3_close(handle)
+            database = nil
+            removeCorruptedDatabaseFiles()
+            open(allowRebuildOnCorruption: false)
+            return
+        }
+
         execute("PRAGMA synchronous=NORMAL;")
         migrateIfNeeded()
         execute(Self.schema)
+    }
+
+    private func quickCheckOK() -> Bool {
+        guard let database else { return false }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "PRAGMA quick_check(1);", -1, &statement, nil) == SQLITE_OK else {
+            return false
+        }
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW,
+              let result = text(statement, 0) else { return false }
+        return result.lowercased() == "ok"
+    }
+
+    private func removeCorruptedDatabaseFiles() {
+        let fm = FileManager.default
+        try? fm.removeItem(at: url)
+        try? fm.removeItem(atPath: url.path + "-wal")
+        try? fm.removeItem(atPath: url.path + "-shm")
     }
 
     private func migrateIfNeeded() {
@@ -95,18 +132,22 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         guard currentVersion < Self.schemaVersion
             || (sessionsExists && (!hasFormatColumn || !hasFileSizeColumn)) else { return }
 
+        var migrated = true
         if sessionsExists {
             if hasFormatColumn && !hasFileSizeColumn {
                 // Lightweight v2 -> v3 migration: add `file_size` without rewriting the table.
-                _ = executeOK("ALTER TABLE sessions ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0;")
+                migrated = executeOK("ALTER TABLE sessions ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0;")
             } else {
-                rebuildSessionsTable()
+                migrated = rebuildSessionsTable()
             }
         }
-        execute("PRAGMA user_version = \(Self.schemaVersion);")
+        if migrated {
+            execute("PRAGMA user_version = \(Self.schemaVersion);")
+        }
     }
 
-    private func rebuildSessionsTable() {
+    @discardableResult
+    private func rebuildSessionsTable() -> Bool {
         let requiredLegacyColumns: Set<String> = [
             "id", "session_id", "file_path", "name", "cwd", "created_at", "updated_at",
             "message_count", "first_user_message", "parent_session", "harness_id", "is_pinned"
@@ -131,13 +172,14 @@ final class SessionCatalogDatabase: @unchecked Sendable {
                 COMMIT;
                 """
             if executeOK(rebuildSQL) {
-                return
+                return true
             }
             execute("ROLLBACK;")
         }
-        execute("DROP TABLE IF EXISTS sessions_legacy;")
-        execute("DROP TABLE IF EXISTS sessions;")
-        execute("DROP TABLE IF EXISTS projects;")
+        let droppedLegacy = executeOK("DROP TABLE IF EXISTS sessions_legacy;")
+        let droppedSessions = executeOK("DROP TABLE IF EXISTS sessions;")
+        let droppedProjects = executeOK("DROP TABLE IF EXISTS projects;")
+        return droppedLegacy && droppedSessions && droppedProjects
     }
 
     private func execute(_ sql: String) {
@@ -317,18 +359,18 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         guard database != nil else { return }
         guard executeOK("BEGIN IMMEDIATE;") else { return }
         guard executeOK("DELETE FROM sessions;"),
-              executeOK("DELETE FROM projects;") else {
+              executeOK("DELETE FROM projects;"),
+              insertSessions(projects),
+              insertProjects(projects) else {
             execute("ROLLBACK;")
             return
         }
-        insertSessions(projects)
-        insertProjects(projects)
         if !executeOK("COMMIT;") {
             execute("ROLLBACK;")
         }
     }
 
-    private func insertSessions(_ projects: [ProjectGroup]) {
+    private func insertSessions(_ projects: [ProjectGroup]) -> Bool {
         let sql = """
             INSERT OR REPLACE INTO sessions
             (id, session_id, file_path, name, cwd, created_at, updated_at, message_count,
@@ -336,7 +378,7 @@ final class SessionCatalogDatabase: @unchecked Sendable {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return }
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return false }
         defer { sqlite3_finalize(statement) }
 
         for project in projects {
@@ -357,18 +399,19 @@ final class SessionCatalogDatabase: @unchecked Sendable {
                 bind(statement, 12, session.isPinned ? 1 : 0)
                 bind(statement, 13, session.formatVersion.rawValue)
                 sqlite3_bind_int64(statement, 14, session.fileSize)
-                sqlite3_step(statement)
+                guard sqlite3_step(statement) == SQLITE_DONE else { return false }
             }
         }
+        return true
     }
 
-    private func insertProjects(_ projects: [ProjectGroup]) {
+    private func insertProjects(_ projects: [ProjectGroup]) -> Bool {
         let sql = """
             INSERT OR REPLACE INTO projects (path, name, working_directory, is_pinned, updated_at)
             VALUES (?, ?, ?, ?, ?);
             """
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return }
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return false }
         defer { sqlite3_finalize(statement) }
 
         for project in projects {
@@ -379,8 +422,9 @@ final class SessionCatalogDatabase: @unchecked Sendable {
             bind(statement, 3, project.workingDirectory)
             bind(statement, 4, project.isPinned ? 1 : 0)
             bind(statement, 5, project.mostRecentActivity.timeIntervalSince1970)
-            sqlite3_step(statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { return false }
         }
+        return true
     }
 
     // MARK: - Column binding helpers

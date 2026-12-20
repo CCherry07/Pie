@@ -10,6 +10,7 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 
 /// Pending confirmation before closing the last tab holding unsaved editor changes.
 struct PendingDirtyFileClose: Identifiable, Equatable {
@@ -428,6 +429,23 @@ final class InspectorCoordinator {
         "inspector-terminal:\(tabID.uuidString)"
     }
 
+    /// Resolves an inspector-hosted terminal session key (`inspector-terminal:<UUID>`)
+    /// back to the owning chat workspace key so dev-server URL detection routes to
+    /// that workspace's browser tabs instead of an orphaned key.
+    func owningWorkspaceKey(forTerminalSessionKey terminalKey: String) -> String? {
+        let prefix = "inspector-terminal:"
+        guard terminalKey.hasPrefix(prefix),
+              let tabID = UUID(uuidString: String(terminalKey.dropFirst(prefix.count))) else {
+            return nil
+        }
+        for (workspaceKey, workspace) in workspaces {
+            if workspace.openTabs.contains(.terminal(id: tabID)) {
+                return workspaceKey
+            }
+        }
+        return nil
+    }
+
     func terminalTitle(for tabID: UUID) -> String {
         let key = Self.terminalSessionKey(for: tabID)
         if let title = app?.terminalSessions.existingSession(for: key)?.title.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -628,11 +646,16 @@ final class InspectorCoordinator {
         guard let app else { return }
         var ws = workspace(for: key)
         ws.close(tab)
-        workspaces[key] = ws
-
         if case .sidecar(let threadID) = tab {
-            app.sidecar.handleClosedInspectorSidecarTab(threadID, in: key, updatedWorkspace: ws)
+            let animation = SidecarCoordinator.presentationAnimation(
+                reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            )
+            withAnimation(animation) {
+                workspaces[key] = ws
+                app.sidecar.handleClosedInspectorSidecarTab(threadID, in: key, updatedWorkspace: ws)
+            }
         } else {
+            workspaces[key] = ws
             app.sidecar.teardownOverlay(forInspectorTabID: tab.id, in: key)
         }
 

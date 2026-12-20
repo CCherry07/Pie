@@ -511,6 +511,7 @@ enum TranscriptWebTemplate {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src pie-asset: data: blob:;">
 <style>
 :root {
   color-scheme: light;
@@ -2361,10 +2362,10 @@ html.reduce-motion .tool-badge.active::after {
   function rowHasLiveTimer(row) {
     if (!row) return false;
     if (row.kind === 'thinkingIndicator') {
-      return !!(row.thinkingIndicator && row.thinkingIndicator.startMs > 0);
+      return !!(row.thinkingStartedMs && row.thinkingStartedMs > 0);
     }
     if (row.kind === 'activityGroup') {
-      return !!(row.activityGroup && row.activityGroup.isLive && row.activityGroup.liveStartMs > 0);
+      return !!(row.activityGroup && row.activityGroup.isActive && row.activityGroup.liveStartMs > 0);
     }
     return false;
   }
@@ -3679,6 +3680,11 @@ html.reduce-motion .tool-badge.active::after {
     const tailProtectStart = Math.max(0, count - WINDOWING_KEEP_TAIL);
     const editingId = state.editingUser ? state.editingUser.itemId : null;
 
+    // Two-phase batch: measure all row rects before applying DOM writes so
+    // scroll-driven windowing never causes interleaved layout thrashing.
+    const toUnvirtualize = [];
+    const toVirtualize = [];
+
     for (let i = 0; i < count; i++) {
       const el = state.rowEls[i];
       const row = state.rows[i];
@@ -3693,19 +3699,25 @@ html.reduce-motion .tool-badge.active::after {
 
       if (inWindow) {
         if (el.dataset.virtualized === '1') {
-          unvirtualizeRowAt(i);
+          toUnvirtualize.push(i);
         }
-      } else {
-        if (el.dataset.virtualized !== '1') {
-          const h = rect.height || el.offsetHeight;
-          if (h > 0) {
-            el.style.minHeight = h + 'px';
-            el.dataset.virtualized = '1';
-            el.innerHTML = '';
-            el._renderedSig = '';
-          }
+      } else if (el.dataset.virtualized !== '1') {
+        const h = rect.height || el.offsetHeight;
+        if (h > 0) {
+          toVirtualize.push([el, h]);
         }
       }
+    }
+
+    for (let i = 0; i < toUnvirtualize.length; i++) {
+      unvirtualizeRowAt(toUnvirtualize[i]);
+    }
+    for (let i = 0; i < toVirtualize.length; i++) {
+      const [el, h] = toVirtualize[i];
+      el.style.minHeight = h + 'px';
+      el.dataset.virtualized = '1';
+      el.innerHTML = '';
+      el._renderedSig = '';
     }
   }
 
@@ -4430,6 +4442,9 @@ html.reduce-motion .tool-badge.active::after {
 
   window.__pie = {
     applyTheme(theme) {
+      const prevTheme = state.theme;
+      const stringsChanged = JSON.stringify(prevTheme && prevTheme.strings) !== JSON.stringify(theme && theme.strings);
+      const modeChanged = !prevTheme || prevTheme.isSidecar !== theme.isSidecar || prevTheme.isReadOnly !== theme.isReadOnly;
       state.theme = theme;
       const root = document.documentElement;
       root.classList.toggle('dark', !!theme.isDark);
@@ -4456,6 +4471,16 @@ html.reduce-motion .tool-badge.active::after {
         root.style.setProperty('--syn-fn', theme.syntax.fn);
         root.style.setProperty('--syn-prop', theme.syntax.prop);
       }
+      if ((stringsChanged || modeChanged) && state.rows.length > 0) {
+        for (let i = 0; i < state.rowEls.length; i++) {
+          const el = state.rowEls[i];
+          const row = state.rows[i];
+          if (!el || !row || el.dataset.virtualized === '1') continue;
+          el._renderedSig = '';
+          renderRowInto(el, row);
+        }
+        syncTimerLoop();
+      }
       if (state.isPinned) scheduleFollowBottom();
     },
 
@@ -4480,6 +4505,7 @@ html.reduce-motion .tool-badge.active::after {
         state.expandedUserContexts.clear();
         state.expandedNotices.clear();
         state.editingUser = null;
+        state.pendingEditCallbacks.clear();
       }
 
       if (typeof patch.hasEarlierTranscript === 'boolean') {

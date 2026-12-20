@@ -100,8 +100,8 @@ final class SidecarSessionStore {
         at path: String,
         sidecarSessionsRoot: URL = PiPaths.sidecarSessionsDirectory
     ) {
-        let target = URL(fileURLWithPath: path).standardizedFileURL
-        let root = sidecarSessionsRoot.standardizedFileURL
+        let target = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+        let root = sidecarSessionsRoot.resolvingSymlinksInPath().standardizedFileURL
         guard target.path.hasPrefix(root.path + "/") else { return }
         try? fileManager.removeItem(at: target)
     }
@@ -144,6 +144,11 @@ final class SidecarSessionStore {
     }
 
     private static let persistenceQueue = DispatchQueue(label: "dev.picode.sidecar-session-store", qos: .utility)
+
+    /// Waits for any queued Sidecar binding writes to complete (used on app termination).
+    func flush() {
+        Self.persistenceQueue.sync {}
+    }
 
     private func save() {
         let snapshot = bindings

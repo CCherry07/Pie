@@ -337,6 +337,7 @@ final class UsageBudgetModel {
 
 struct UsageBudgetSettingsView: View {
     @Bindable var state: AppState
+    @Environment(\.locale) private var locale
     @State private var model = UsageBudgetModel()
     @State private var editingRuleTarget: RuleSheetTarget?
     @State private var isSyncSheetPresented = false
@@ -361,6 +362,7 @@ struct UsageBudgetSettingsView: View {
     }
 
     var body: some View {
+        let _ = locale
         SettingsPage {
             headerToolbar
             alertsSection
@@ -706,7 +708,7 @@ struct UsageBudgetSettingsView: View {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text(verbatim: UsageBudgetFormatting.formatUSD(model.snapshot.meteredCostUsd))
                                 .font(.system(size: 26, weight: .semibold).monospacedDigit())
-                            Text(verbatim: "\(UsageBudgetFormatting.formatCompactTokens(model.snapshot.meteredTokens.totalTokens)) tokens")
+                            Text(verbatim: L10n.string("\(UsageBudgetFormatting.formatCompactTokens(model.snapshot.meteredTokens.totalTokens)) tokens"))
                                 .font(.system(size: 14, weight: .medium).monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
@@ -784,7 +786,7 @@ struct UsageBudgetSettingsView: View {
                     .font(.system(size: 11.5).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            Text(verbatim: "\(calls) calls")
+            Text(verbatim: L10n.string("\(calls) calls"))
                 .font(.system(size: 12).monospacedDigit())
                 .foregroundStyle(.tertiary)
         }
@@ -869,7 +871,7 @@ struct UsageBudgetSettingsView: View {
                                     StatusPill(text: "Unpriced", systemImage: "alert-01", tint: .orange)
                                 }
                                 Spacer(minLength: 8)
-                                Text(verbatim: "\(row.calls) calls")
+                                Text(verbatim: L10n.string("\(row.calls) calls"))
                                     .font(.system(size: 11.5).monospacedDigit())
                                     .foregroundStyle(.tertiary)
                                 Text(
@@ -1250,7 +1252,8 @@ struct UsageBudgetSettingsView: View {
     private func cycleBadge(for resolved: UsageBudgetResolvedCycle, nowMs: Int64) -> some View {
         switch resolved {
         case .active(let cycle):
-            Text(verbatim: "\(cycle.startLabel) ~ \(cycle.endLabel) · \(cycle.daysLeft(from: nowMs))d left")
+            let daysLeft = cycle.daysLeft(from: nowMs)
+            Text(verbatim: L10n.string("\(cycle.startLabel) ~ \(cycle.endLabel) · \(daysLeft)d left"))
                 .font(.system(size: 11.5).monospacedDigit())
                 .foregroundStyle(.secondary)
         case .scheduled(_, let startLabel):
@@ -1307,6 +1310,7 @@ private struct BudgetRuleSheet: View {
     var onSave: (UsageBudgetRule, String?) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
 
     @State private var providerIdText: String = ""
     @State private var startDate: String = ""
@@ -1319,6 +1323,7 @@ private struct BudgetRuleSheet: View {
     @State private var validationError: String?
 
     var body: some View {
+        let _ = locale
         VStack(alignment: .leading, spacing: 18) {
             HStack {
                 Text(sheetTitle)
@@ -1357,7 +1362,8 @@ private struct BudgetRuleSheet: View {
                         Text("Start (YYYY-MM-DD)")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(.secondary)
-                        TextField("2026-12-01", text: $startDate)
+                        TextField(text: $startDate, prompt: Text(verbatim: "2026-12-01")) { EmptyView() }
+                            .labelsHidden()
                             .textFieldStyle(.roundedBorder)
                             .font(.system(.callout, design: .monospaced))
                     }
@@ -1365,7 +1371,8 @@ private struct BudgetRuleSheet: View {
                         Text("End (inclusive)")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(.secondary)
-                        TextField("2026-12-31", text: $endDate)
+                        TextField(text: $endDate, prompt: Text(verbatim: "2026-12-31")) { EmptyView() }
+                            .labelsHidden()
                             .textFieldStyle(.roundedBorder)
                             .font(.system(.callout, design: .monospaced))
                     }
@@ -1390,7 +1397,8 @@ private struct BudgetRuleSheet: View {
                     Text("Cycle limit (USD)")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(.secondary)
-                    TextField("200", text: $limitUsdText)
+                    TextField(text: $limitUsdText, prompt: Text(verbatim: "200")) { EmptyView() }
+                        .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .font(.system(.callout, design: .monospaced))
                 }
@@ -1408,7 +1416,8 @@ private struct BudgetRuleSheet: View {
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(.secondary)
                             HStack(spacing: 6) {
-                                TextField("7d", text: $windowLengthText)
+                                TextField(text: $windowLengthText, prompt: Text(verbatim: "7d")) { EmptyView() }
+                                    .labelsHidden()
                                     .textFieldStyle(.roundedBorder)
                                     .font(.system(.callout, design: .monospaced))
                                 Menu("Preset") {
@@ -1423,7 +1432,8 @@ private struct BudgetRuleSheet: View {
                             Text("Window limit (USD)")
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(.secondary)
-                            TextField("50", text: $windowLimitText)
+                            TextField(text: $windowLimitText, prompt: Text(verbatim: "50")) { EmptyView() }
+                                .labelsHidden()
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(.callout, design: .monospaced))
                         }
@@ -1541,6 +1551,7 @@ private struct BudgetSyncSheet: View {
     var onSync: (Double, String?) async -> Bool
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
 
     @State private var selectedScopeKey: String = ""
     @State private var actualUsdText: String = ""
@@ -1564,6 +1575,7 @@ private struct BudgetSyncSheet: View {
     }
 
     var body: some View {
+        let _ = locale
         VStack(alignment: .leading, spacing: 16) {
             Text("Sync Cycle Spend to Invoice")
                 .font(.system(size: 16, weight: .semibold))

@@ -1549,6 +1549,10 @@ struct ScopedWindowKeyMonitor: NSViewRepresentable {
     func updateNSView(_ nsView: ScopedWindowKeyMonitorNSView, context: Context) {
         nsView.onKeyDown = onKeyDown
     }
+
+    static func dismantleNSView(_ nsView: ScopedWindowKeyMonitorNSView, coordinator: ()) {
+        nsView.tearDownMonitors()
+    }
 }
 
 final class ScopedWindowKeyMonitorNSView: NSView {
@@ -1595,6 +1599,16 @@ final class ScopedWindowKeyMonitorNSView: NSView {
                 return event
             }
         }
+    }
+
+    func tearDownMonitors() {
+        removeMonitors()
+        onKeyDown = nil
+        lastClickInside = false
+    }
+
+    isolated deinit {
+        removeMonitors()
     }
 
     private func removeMonitors() {

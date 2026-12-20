@@ -75,7 +75,7 @@ enum PiMCPService {
             case "pending": self = .pending
             case "connected": self = .connected
             case "disconnected": self = .disconnected
-            case "needsauth", "needs_auth", "needs sign-in": self = .needsAuth
+            case "needs-auth", "needsauth", "needs_auth", "needs sign-in": self = .needsAuth
             case "disabled": self = .disabled
             case "failed": self = .failed
             default: self = .configured
@@ -140,6 +140,11 @@ enum PiMCPService {
         var error: String?
         /// Optional parsed draft fields from `mcp.json` to pre-fill the editor sheet.
         var draft: ServerDraft?
+
+        /// Effective scope whose `mcp.json` owns this server's policy (`enabled`/`exposure`).
+        /// When a project `.pi/mcp.json` overrides a global server's policy, mutations must
+        /// patch the project file rather than `~/.pi/agent/mcp.json`.
+        var managementScope: Scope { projectOverridePath != nil ? .project : scope }
 
         var id: String { "\(scope.rawValue):\(name)" }
     }
@@ -460,6 +465,10 @@ enum PiMCPService {
         guard !name.contains(where: \.isWhitespace) else {
             throw MCPError.invalidDraft(L10n.string("Server name cannot contain spaces."))
         }
+        guard !name.hasPrefix("-"),
+              name.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else {
+            throw MCPError.invalidDraft(L10n.string("Server name must contain only letters, digits, hyphens, and underscores."))
+        }
 
         var args = ["mcp", "add", name]
         if draft.scope == .project {
@@ -592,50 +601,50 @@ enum PiMCPService {
             throw MCPError.missingProject
         }
 
-        var root: [String: Any] = ["version": 1, "mcpServers": [String: Any]()]
-        if FileManager.default.fileExists(atPath: url.path) {
-            let data = try Data(contentsOf: url)
-            guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw MCPError.invalidConfig(L10n.string("Invalid JSON in \(url.lastPathComponent)."))
+        // Matches `pi-rs` `McpLibrary::save_document` sibling lock file `.mcp.json.lock`.
+        let lockURL = url.deletingLastPathComponent().appendingPathComponent(".mcp.json.lock")
+        try PiFileLock.withExclusiveLock(lockURL: lockURL, domain: "PiCode.MCP") {
+            var root: [String: Any] = ["version": 1, "mcpServers": [String: Any]()]
+            if FileManager.default.fileExists(atPath: url.path) {
+                let data = try Data(contentsOf: url)
+                guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw MCPError.invalidConfig(L10n.string("Invalid JSON in \(url.lastPathComponent)."))
+                }
+                root = parsed
             }
-            root = parsed
-        }
 
-        var servers = (root["mcpServers"] as? [String: Any]) ?? [:]
-        guard var server = servers[name] as? [String: Any] else {
-            throw MCPError.invalidConfig(L10n.string("Server “\(name)” was not found in \(url.lastPathComponent)."))
-        }
-
-        let isOverride = server["command"] == nil && server["url"] == nil && server["type"] == nil
-        if let enabled {
-            if enabled && !isOverride {
-                server.removeValue(forKey: "enabled")
-            } else {
-                server["enabled"] = enabled
+            var servers = (root["mcpServers"] as? [String: Any]) ?? [:]
+            guard var server = servers[name] as? [String: Any] else {
+                throw MCPError.invalidConfig(L10n.string("Server “\(name)” was not found in \(url.lastPathComponent)."))
             }
-        }
-        if let exposure {
-            if exposure == .codemode && !isOverride {
-                server.removeValue(forKey: "exposure")
-            } else {
-                server["exposure"] = exposure.rawValue
+
+            let isOverride = server["command"] == nil && server["url"] == nil && server["type"] == nil
+            if let enabled {
+                if enabled && !isOverride {
+                    server.removeValue(forKey: "enabled")
+                } else {
+                    server["enabled"] = enabled
+                }
             }
+            if let exposure {
+                if exposure == .codemode && !isOverride {
+                    server.removeValue(forKey: "exposure")
+                } else {
+                    server["exposure"] = exposure.rawValue
+                }
+            }
+
+            servers[name] = server
+            root["mcpServers"] = servers
+
+            let encoded = try JSONSerialization.data(
+                withJSONObject: root,
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            )
+            var withNewline = encoded
+            withNewline.append(0x0A)
+            try PiFileLock.writeAtomically(withNewline, to: url, permissions: 0o600, fsync: true)
         }
-
-        servers[name] = server
-        root["mcpServers"] = servers
-
-        let encoded = try JSONSerialization.data(
-            withJSONObject: root,
-            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        )
-        var withNewline = encoded
-        withNewline.append(0x0A)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try withNewline.write(to: url, options: .atomic)
     }
 
     // MARK: - Parsing helpers
@@ -733,11 +742,33 @@ enum PiMCPService {
         let combined = combinedOutput(result)
         guard result.exitCode == 0 else {
             throw MCPError.commandFailed(
-                command: arguments.joined(separator: " "),
+                command: redactedArgumentsForDisplay(arguments).joined(separator: " "),
                 output: combined
             )
         }
         return combined
+    }
+
+    private static func redactedArgumentsForDisplay(_ arguments: [String]) -> [String] {
+        var redacted: [String] = []
+        redacted.reserveCapacity(arguments.count)
+        var redactNext = false
+        for arg in arguments {
+            if redactNext {
+                if let eq = arg.firstIndex(of: "=") {
+                    redacted.append("\(arg[..<eq])=<redacted>")
+                } else {
+                    redacted.append("<redacted>")
+                }
+                redactNext = false
+            } else if arg == "--env" || arg == "--header" {
+                redacted.append(arg)
+                redactNext = true
+            } else {
+                redacted.append(arg)
+            }
+        }
+        return redacted
     }
 
     private static func runRaw(

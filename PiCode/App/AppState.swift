@@ -54,7 +54,10 @@ final class AppState {
     /// Whether the popped-out standalone Browser window floats above other windows.
     var isBrowserAlwaysOnTop: Bool {
         get { preferences.browserAlwaysOnTop }
-        set { preferences.browserAlwaysOnTop = newValue }
+        set {
+            preferences.browserAlwaysOnTop = newValue
+            preferences.persist()
+        }
     }
     /// Bundle-guarded macOS system notification delivery service.
     let systemNotifications = SystemNotificationService()
@@ -415,7 +418,10 @@ final class AppState {
     var lastExpandedSidecarPresentation: SidecarPresentation { sidecar.lastExpandedPresentation }
     var isSidecarAlwaysOnTop: Bool {
         get { preferences.sidecarAlwaysOnTop }
-        set { preferences.sidecarAlwaysOnTop = newValue }
+        set {
+            preferences.sidecarAlwaysOnTop = newValue
+            preferences.persist()
+        }
     }
     var sidecarPanelSize: CGSize {
         get { sidecar.panelSize }
@@ -894,6 +900,7 @@ final class AppState {
         terminalSessions.migrate(from: oldKey, to: newKey)
         browserSessions.migrate(from: oldKey, to: newKey)
         sidecar.migrate(from: oldKey, to: newKey)
+        subagents.migrate(from: oldKey, to: newKey)
         recordControllerKeyMigration(from: oldKey, to: newKey)
     }
 
@@ -1406,6 +1413,15 @@ final class AppState {
         subagents.stopAll()
         lastAccess.removeAll()
         inspector.releaseAllWorkspaces()
+    }
+
+    /// Synchronously flushes all debounced/async local stores before termination.
+    func flushPersistence() {
+        preferences.persist()
+        drafts.flush()
+        sidecarStore.flush()
+        browserSessions.flushHistorySynchronously()
+        catalog.flush()
     }
 
     // MARK: - Read-Only Subagent Facade

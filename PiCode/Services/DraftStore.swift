@@ -158,18 +158,36 @@ final class DraftStore {
         let snapshot = drafts
         let url = fileURL
         Self.persistenceQueue.async {
-            do {
-                try FileManager.default.createDirectory(
-                    at: url.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                let encoder = JSONEncoder()
-                encoder.dateEncodingStrategy = .iso8601
-                let data = try encoder.encode(snapshot)
-                try data.write(to: url, options: .atomic)
-            } catch {
-                // Draft persistence is best effort; the draft stays in memory.
+            Self.writeSnapshot(snapshot, to: url)
+        }
+    }
+
+    /// Synchronously flushes any debounced or queued draft writes (used on app termination).
+    func flush() {
+        let hadPending = saveTask != nil
+        saveTask?.cancel()
+        saveTask = nil
+        let snapshot = drafts
+        let url = fileURL
+        Self.persistenceQueue.sync {
+            if hadPending {
+                Self.writeSnapshot(snapshot, to: url)
             }
+        }
+    }
+
+    private nonisolated static func writeSnapshot(_ snapshot: [String: Draft], to url: URL) {
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let data = try encoder.encode(snapshot)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            // Draft persistence is best effort; the draft stays in memory.
         }
     }
 

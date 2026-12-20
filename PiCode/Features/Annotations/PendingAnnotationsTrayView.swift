@@ -24,7 +24,10 @@ struct PendingAnnotationsTrayView: View {
         controller.reviewAnnotations
     }
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         if usesFloatingGlassChrome {
             GlassEffectContainer(spacing: 6) {
                 VStack(spacing: 6) {

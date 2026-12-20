@@ -330,8 +330,14 @@ final class PreferencesStore {
     @ObservationIgnored private var lastPersisted: PersistedSnapshot?
     @ObservationIgnored internal private(set) var lastPersistWriteCount: Int = 0
 
+    /// Incremented whenever the macOS system locale changes while `language == .system`
+    /// so SwiftUI views immediately re-evaluate `effectiveLocale`.
+    private(set) var systemLocaleRevision: Int = 0
+    @ObservationIgnored private var systemLocaleObserver: (any NSObjectProtocol)?
+
     var effectiveLocale: Locale {
         _ = language
+        _ = systemLocaleRevision
         return AppLocalization.effectiveLocale
     }
 
@@ -430,8 +436,25 @@ final class PreferencesStore {
         }
         if defaults === UserDefaults.standard {
             applyAppearanceSettings(bumpRevision: false)
+            systemLocaleObserver = NotificationCenter.default.addObserver(
+                forName: NSLocale.currentLocaleDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    AppLocalization.invalidateSystemLocaleCache()
+                    guard let self, self.language == .system else { return }
+                    self.systemLocaleRevision &+= 1
+                }
+            }
         }
         lastPersisted = currentSnapshot()
+    }
+
+    isolated deinit {
+        if let systemLocaleObserver {
+            NotificationCenter.default.removeObserver(systemLocaleObserver)
+        }
     }
 
     private func currentSnapshot() -> PersistedSnapshot {

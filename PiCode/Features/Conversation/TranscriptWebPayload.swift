@@ -606,25 +606,57 @@ final class TranscriptWebRowCache {
         var thinkingMode: PreferencesStore.ThinkingDisplayMode
         var showTurnMetadata: Bool
         var bottomGap: Double
-        var subagentCount: Int
-        var gitChangesCount: Int
+        var localeID: String
+        var subagentsFingerprint: Int
+        var gitChangesFingerprint: Int
         var row: TranscriptWebRow?
     }
 
     private struct CachedStepEntry {
         var source: TranscriptItem
-        var subagentCount: Int
+        var localeID: String
+        var subagentsFingerprint: Int
         var step: WebActivityStep
     }
 
     private var entries: [String: CachedEntry] = [:]
     private var stepEntries: [String: CachedStepEntry] = [:]
 
+    static func fingerprint(subagents: [String: SubagentSessionSummary]) -> Int {
+        guard !subagents.isEmpty else { return 0 }
+        var hasher = Hasher()
+        hasher.combine(subagents.count)
+        for key in subagents.keys.sorted() {
+            guard let summary = subagents[key] else { continue }
+            hasher.combine(key)
+            hasher.combine(summary.state)
+            hasher.combine(summary.outcome)
+            hasher.combine(summary.childPath)
+            hasher.combine(summary.lastReportSummary)
+            hasher.combine(summary.profileName)
+        }
+        return hasher.finalize()
+    }
+
+    static func fingerprint(gitChanges: [GitFileChange]) -> Int {
+        guard !gitChanges.isEmpty else { return 0 }
+        var hasher = Hasher()
+        hasher.combine(gitChanges.count)
+        for change in gitChanges {
+            hasher.combine(change.path)
+            hasher.combine(change.additions)
+            hasher.combine(change.deletions)
+            hasher.combine(change.status)
+        }
+        return hasher.finalize()
+    }
+
     /// Caches settled steps inside live streaming `activityGroup` rows so a
     /// 30-step agentic run does not re-serialize 29 finished steps every 33ms.
     func step(
         for item: TranscriptItem,
-        subagentCount: Int,
+        localeID: String,
+        subagentsFingerprint: Int,
         build: () -> WebActivityStep
     ) -> WebActivityStep {
         let isSettled = !item.isStreaming
@@ -632,7 +664,8 @@ final class TranscriptWebRowCache {
             && item.toolStatus != .pending
         if isSettled,
            let cached = stepEntries[item.id],
-           cached.subagentCount == subagentCount,
+           cached.localeID == localeID,
+           cached.subagentsFingerprint == subagentsFingerprint,
            cached.source == item {
             return cached.step
         }
@@ -643,7 +676,8 @@ final class TranscriptWebRowCache {
             }
             stepEntries[item.id] = CachedStepEntry(
                 source: item,
-                subagentCount: subagentCount,
+                localeID: localeID,
+                subagentsFingerprint: subagentsFingerprint,
                 step: built
             )
         }
@@ -655,31 +689,32 @@ final class TranscriptWebRowCache {
         thinkingMode: PreferencesStore.ThinkingDisplayMode,
         showTurnMetadata: Bool,
         bottomGap: Double,
-        subagents: [String: SubagentSessionSummary],
-        gitChangesCount: Int = 0,
+        localeID: String,
+        subagentsFingerprint: Int,
+        gitChangesFingerprint: Int = 0,
         build: () -> TranscriptWebRow?
     ) -> TranscriptWebRow? {
         // Scope invalidation keys strictly to row kinds that depend on them:
         // only `.activityGroup` uses subagents/thinkingMode, and only `.turnFooter`
-        // uses gitChangesCount/showTurnMetadata.
-        let relevantSubagentCount: Int
-        let relevantGitChangesCount: Int
+        // uses gitChanges/showTurnMetadata; all localized rows depend on localeID.
+        let relevantSubagentsFingerprint: Int
+        let relevantGitChangesFingerprint: Int
         let relevantThinkingMode: PreferencesStore.ThinkingDisplayMode
         let relevantShowTurnMetadata: Bool
         switch entry {
         case .activityGroup:
-            relevantSubagentCount = subagents.count
-            relevantGitChangesCount = 0
+            relevantSubagentsFingerprint = subagentsFingerprint
+            relevantGitChangesFingerprint = 0
             relevantThinkingMode = thinkingMode
             relevantShowTurnMetadata = false
         case .turnFooter:
-            relevantSubagentCount = 0
-            relevantGitChangesCount = gitChangesCount
+            relevantSubagentsFingerprint = 0
+            relevantGitChangesFingerprint = gitChangesFingerprint
             relevantThinkingMode = .summary
             relevantShowTurnMetadata = showTurnMetadata
         case .userPrompt, .assistantProse, .notice:
-            relevantSubagentCount = 0
-            relevantGitChangesCount = 0
+            relevantSubagentsFingerprint = 0
+            relevantGitChangesFingerprint = 0
             relevantThinkingMode = .summary
             relevantShowTurnMetadata = false
         }
@@ -687,11 +722,12 @@ final class TranscriptWebRowCache {
         // Never cache live streaming/running entries that mutate every tick.
         if !entry.isStreamingTail,
            let cached = entries[entry.id],
+           cached.localeID == localeID,
            cached.thinkingMode == relevantThinkingMode,
            cached.showTurnMetadata == relevantShowTurnMetadata,
            abs(cached.bottomGap - bottomGap) < 0.1,
-           cached.subagentCount == relevantSubagentCount,
-           cached.gitChangesCount == relevantGitChangesCount,
+           cached.subagentsFingerprint == relevantSubagentsFingerprint,
+           cached.gitChangesFingerprint == relevantGitChangesFingerprint,
            cached.source == entry {
             return cached.row
         }
@@ -702,8 +738,9 @@ final class TranscriptWebRowCache {
                 thinkingMode: relevantThinkingMode,
                 showTurnMetadata: relevantShowTurnMetadata,
                 bottomGap: bottomGap,
-                subagentCount: relevantSubagentCount,
-                gitChangesCount: relevantGitChangesCount,
+                localeID: localeID,
+                subagentsFingerprint: relevantSubagentsFingerprint,
+                gitChangesFingerprint: relevantGitChangesFingerprint,
                 row: built
             )
         }
@@ -772,6 +809,9 @@ enum TranscriptWebPayloadBuilder {
         let isBusy = controller.runtime.isBusy
         let subagents = controller.subagentsByID
         let gitChanges = controller.git.changes
+        let localeID = AppLocalization.effectiveLocale.identifier
+        let subagentsFingerprint = TranscriptWebRowCache.fingerprint(subagents: subagents)
+        let gitChangesFingerprint = TranscriptWebRowCache.fingerprint(gitChanges: gitChanges)
         let projectPath = controller.projectPath
         let spacing = Double(rowSpacing)
 
@@ -842,6 +882,8 @@ enum TranscriptWebPayloadBuilder {
                         row: row,
                         thinkingDisplayMode: thinkingDisplayMode,
                         subagents: subagents,
+                        localeID: localeID,
+                        subagentsFingerprint: subagentsFingerprint,
                         bottomGap: gap,
                         rowCache: rowCache
                     )
@@ -866,8 +908,9 @@ enum TranscriptWebPayloadBuilder {
                     thinkingMode: thinkingDisplayMode,
                     showTurnMetadata: showTurnMetadata,
                     bottomGap: gap,
-                    subagents: subagents,
-                    gitChangesCount: gitChanges.count,
+                    localeID: localeID,
+                    subagentsFingerprint: subagentsFingerprint,
+                    gitChangesFingerprint: gitChangesFingerprint,
                     build: buildBlock
                 )
             } else {
@@ -1002,6 +1045,8 @@ enum TranscriptWebPayloadBuilder {
         row: TranscriptRow,
         thinkingDisplayMode: PreferencesStore.ThinkingDisplayMode,
         subagents: [String: SubagentSessionSummary],
+        localeID: String,
+        subagentsFingerprint: Int,
         bottomGap: Double,
         rowCache: TranscriptWebRowCache? = nil
     ) -> TranscriptWebRow? {
@@ -1039,10 +1084,9 @@ enum TranscriptWebPayloadBuilder {
             settledDurationText = nil
         }
 
-        let subagentCount = subagents.count
         let serializedSteps: [WebActivityStep] = steps.map { item in
             if let rowCache {
-                return rowCache.step(for: item, subagentCount: subagentCount) {
+                return rowCache.step(for: item, localeID: localeID, subagentsFingerprint: subagentsFingerprint) {
                     serializeActivityStep(item, subagents: subagents)
                 }
             }
@@ -1754,10 +1798,20 @@ enum TranscriptWebPayloadBuilder {
         for (idx, block) in blocks.enumerated() {
             guard let data = block.imageData, !data.isEmpty else { continue }
             let mime = block.imageMimeType ?? "image/png"
-            let key = "\(ownerID)-\(idx)-\(data.utf8.count)"
+            let hash = fnv1a64(data.utf8)
+            let key = "\(ownerID)-\(idx)-\(data.utf8.count)-\(String(hash, radix: 16))"
             let url = TranscriptImageAssetStore.shared.register(id: key, mimeType: mime, base64Data: data)
             items.append(WebImageItem(url: url))
         }
         return items
+    }
+
+    private static func fnv1a64(_ bytes: String.UTF8View) -> UInt64 {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in bytes {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return hash
     }
 }

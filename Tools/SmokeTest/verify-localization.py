@@ -137,29 +137,55 @@ def main() -> int:
 
     translated_count = 0
     untranslated_skipped = 0
+
+    def iter_zh_units(loc_obj: dict) -> list[dict]:
+        if "stringUnit" in loc_obj:
+            return [loc_obj["stringUnit"]]
+        units: list[dict] = []
+        variations = loc_obj.get("variations")
+        if isinstance(variations, dict):
+            for category_map in variations.values():
+                if isinstance(category_map, dict):
+                    for variant in category_map.values():
+                        if isinstance(variant, dict):
+                            units.extend(iter_zh_units(variant))
+        return units
+
     for key, entry in sorted(strings.items()):
         if entry.get("shouldTranslate") is False:
             untranslated_skipped += 1
             continue
         loc = entry.get("localizations", {}).get("zh-Hans", {})
-        unit = loc.get("stringUnit", {})
-        state = unit.get("state")
-        value = unit.get("value")
-        if state != "translated" or not isinstance(value, str) or not value.strip():
+        units = iter_zh_units(loc)
+        if not units:
             errors.append(f"missing or untranslated zh-Hans for key: {key!r}")
             continue
-        translated_count += 1
-
         src_slots, src_err = extract_positional_specifiers(key)
-        dst_slots, dst_err = extract_positional_specifiers(value)
         if src_err:
             errors.append(f"invalid source specifiers for {key!r}: {src_err}")
-        elif dst_err:
-            errors.append(f"invalid zh-Hans specifiers for {key!r}: {dst_err} ({value!r})")
-        elif src_slots != dst_slots:
-            errors.append(
-                f"format specifier mismatch for {key!r}: en={src_slots} vs zh-Hans={dst_slots} ({value!r})"
-            )
+            continue
+
+        all_valid = True
+        for unit in units:
+            state = unit.get("state")
+            value = unit.get("value")
+            if state != "translated" or not isinstance(value, str) or not value.strip():
+                errors.append(f"missing or untranslated zh-Hans for key: {key!r}")
+                all_valid = False
+                break
+            dst_slots, dst_err = extract_positional_specifiers(value)
+            if dst_err:
+                errors.append(f"invalid zh-Hans specifiers for {key!r}: {dst_err} ({value!r})")
+                all_valid = False
+                break
+            if dst_slots != src_slots and not (len(units) > 1 and set(dst_slots.items()).issubset(set(src_slots.items()))):
+                errors.append(
+                    f"format specifier mismatch for {key!r}: en={src_slots} vs zh-Hans={dst_slots} ({value!r})"
+                )
+                all_valid = False
+                break
+        if all_valid:
+            translated_count += 1
 
     if errors:
         print(f"FAIL: {len(errors)} localization validation error(s):", file=sys.stderr)

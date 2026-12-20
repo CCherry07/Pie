@@ -18,18 +18,38 @@ struct JSONLDecoder {
     /// Guards against an unbounded buffer if a peer never emits a delimiter.
     static let maxRecordBytes = 32 * 1024 * 1024
 
+    let maxRecordBytes: Int
     private var bytes: [UInt8] = []
     private var cursor = 0
     private var overflowed = false
+    private var discardingUntilNewline = false
+
+    init(maxRecordBytes: Int = JSONLDecoder.maxRecordBytes) {
+        self.maxRecordBytes = max(1, maxRecordBytes)
+    }
 
     /// Appends raw bytes and returns every complete record.
     mutating func append(_ data: Data) -> [Data] {
-        bytes.append(contentsOf: data)
+        var slice = data[...]
+        if discardingUntilNewline {
+            if let nl = slice.firstIndex(of: 0x0A) {
+                discardingUntilNewline = false
+                slice = slice[slice.index(after: nl)...]
+            } else {
+                return []
+            }
+        }
+        guard !slice.isEmpty else { return [] }
+        bytes.append(contentsOf: slice)
 
         var records: [Data] = []
         while true {
             guard let newline = nextNewlineIndex(from: cursor) else { break }
-            records.append(makeRecord(from: cursor, to: newline))
+            if newline - cursor > maxRecordBytes {
+                overflowed = true
+            } else {
+                records.append(makeRecord(from: cursor, to: newline))
+            }
             cursor = newline + 1
         }
 
@@ -45,11 +65,13 @@ struct JSONLDecoder {
             }
         }
 
-        if bytes.count - cursor > Self.maxRecordBytes {
-            // Drop the oversized record rather than growing without bound.
+        if bytes.count - cursor > maxRecordBytes {
+            // Drop the oversized partial record and discard remaining bytes
+            // until the next LF delimiter so the tail cannot be misparsed.
             bytes.removeAll(keepingCapacity: false)
             cursor = 0
             overflowed = true
+            discardingUntilNewline = true
         }
 
         return records
@@ -57,6 +79,12 @@ struct JSONLDecoder {
 
     /// Returns any trailing record without a delimiter. Used when a stream ends.
     mutating func flush() -> Data? {
+        if discardingUntilNewline {
+            discardingUntilNewline = false
+            bytes.removeAll(keepingCapacity: false)
+            cursor = 0
+            return nil
+        }
         guard cursor < bytes.count else {
             bytes.removeAll(keepingCapacity: false)
             cursor = 0

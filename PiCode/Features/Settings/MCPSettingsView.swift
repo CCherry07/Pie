@@ -178,7 +178,7 @@ final class MCPSettingsModel {
         do {
             try PiMCPService.patchPolicy(
                 name: server.name,
-                scope: server.scope,
+                scope: server.managementScope,
                 projectPath: projectPath,
                 enabled: enabled
             )
@@ -205,7 +205,7 @@ final class MCPSettingsModel {
         do {
             try PiMCPService.patchPolicy(
                 name: server.name,
-                scope: server.scope,
+                scope: server.managementScope,
                 projectPath: projectPath,
                 exposure: exposure
             )

@@ -11,6 +11,7 @@
 import AppKit
 import Foundation
 import Observation
+import Security
 
 @Observable
 @MainActor
@@ -34,7 +35,7 @@ final class AppUpdater {
 
     private(set) var state: State = .idle
 
-    private let latestReleaseURL = URL(string: "https://api.github.com/repos/hieunc229/Pie/releases/latest")!
+    private let latestReleaseURL = URL(string: "https://api.github.com/repos/CCherry07/Pie/releases/latest")!
     private let checkInterval: Duration = .seconds(6 * 3600)
     private var checkTask: Task<Void, Never>?
     private var installTask: Task<Void, Never>?
@@ -143,8 +144,9 @@ final class AppUpdater {
             guard Bundle(url: newApp)?.bundleIdentifier == Bundle.main.bundleIdentifier else {
                 throw UpdateError(L10n.string("The download is a different app."))
             }
-            try await Self.shell("/usr/bin/codesign", ["--verify", "--deep", "--strict", newApp.path])
-            // Downloaded by us, but be explicit so Gatekeeper never prompts on relaunch.
+            try await verifyDownloadedSignature(newApp: newApp, release: release)
+            // Downloaded and verified against our signing identity; clear quarantine
+            // so Gatekeeper does not block the relaunched signed bundle.
             _ = try? await Self.shell("/usr/bin/xattr", ["-dr", "com.apple.quarantine", newApp.path])
 
             try launchSwapScript(newApp: newApp, destination: destination, work: work)
@@ -190,6 +192,41 @@ final class AppUpdater {
                 .split(separator: " ").first.map(String.init)
             guard actual == expected else { throw UpdateError(L10n.string("Checksum mismatch.")) }
         }
+    }
+
+    /// Verifies that `newApp` is validly signed AND matches the running app's
+    /// Apple Team Identifier. Rejects cross-team or ad-hoc replacements on
+    /// signed builds; on unsigned/ad-hoc local builds requires a verified
+    /// SHA-256 release digest.
+    private func verifyDownloadedSignature(newApp: URL, release: Release) async throws {
+        if let teamID = Self.currentBundleTeamIdentifier() {
+            let requirement = "anchor apple generic and certificate leaf[subject.OU] = \"\(teamID)\""
+            try await Self.shell(
+                "/usr/bin/codesign",
+                ["--verify", "--deep", "--strict", "-R", requirement, newApp.path]
+            )
+        } else {
+            guard let expected = release.sha256, expected.count == 64 else {
+                throw UpdateError(L10n.string("Update verification failed: missing signing team and release checksum."))
+            }
+            try await Self.shell("/usr/bin/codesign", ["--verify", "--deep", "--strict", newApp.path])
+        }
+    }
+
+    nonisolated private static func currentBundleTeamIdentifier() -> String? {
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &staticCode) == errSecSuccess,
+              let code = staticCode else {
+            return nil
+        }
+        var infoCF: CFDictionary?
+        guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &infoCF) == errSecSuccess,
+              let info = infoCF as? [String: Any],
+              let teamID = info[kSecCodeInfoTeamIdentifier as String] as? String,
+              teamID.range(of: #"^[A-Z0-9]{10}$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        return teamID
     }
 
     /// Waits for this process to exit, swaps the bundle, and reopens it. Runs detached

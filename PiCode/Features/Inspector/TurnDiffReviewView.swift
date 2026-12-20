@@ -547,7 +547,10 @@ struct TurnDiffReviewView: View {
         return cachedSearchMatches[safeIndex]
     }
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         let _ = state.preferences.appearanceRevision
         let reviewItems = activeReviewItems
         GeometryReader { geometry in

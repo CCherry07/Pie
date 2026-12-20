@@ -155,40 +155,53 @@ enum PiProviderService {
 
     // MARK: Writing credentials
 
-    /// Stores an API key the way `/login` does. OAuth entries and unknown fields
-    /// in the file are preserved; only this provider's `api_key` entry changes.
+    /// Stores an API key the way `/login` does. Acquires `auth.json.lock`
+    /// (matching `pi-rs`'s OAuth refresh lock), preserves unrelated providers,
+    /// and clears stale OAuth secret fields when converting an entry to `api_key`.
     static func setAPIKey(_ key: String, for provider: String, at url: URL = PiPaths.authFile) throws {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw CredentialError.emptyKey }
-        var root = try mutableRoot(at: url)
-        var entry = root[provider]?.objectValue ?? [:]
-        entry["type"] = .string("api_key")
-        entry["key"] = .string(trimmed)
-        root[provider] = .object(entry)
-        try write(.object(root), to: url)
+        let lockURL = URL(fileURLWithPath: url.path + ".lock")
+        try PiFileLock.withExclusiveLock(lockURL: lockURL, domain: "PiCode.Auth") {
+            var root = try mutableRoot(at: url)
+            var entry = root[provider]?.objectValue ?? [:]
+            entry.removeValue(forKey: "access")
+            entry.removeValue(forKey: "refresh")
+            entry.removeValue(forKey: "expires")
+            entry["type"] = .string("api_key")
+            entry["key"] = .string(trimmed)
+            root[provider] = .object(entry)
+            try write(.object(root), to: url)
+        }
     }
 
     static func removeCredential(for provider: String, at url: URL = PiPaths.authFile) throws {
-        var root = try mutableRoot(at: url)
-        guard root[provider] != nil else { throw CredentialError.providerMissing(provider) }
-        root.removeValue(forKey: provider)
-        try write(.object(root), to: url)
+        let lockURL = URL(fileURLWithPath: url.path + ".lock")
+        try PiFileLock.withExclusiveLock(lockURL: lockURL, domain: "PiCode.Auth") {
+            var root = try mutableRoot(at: url)
+            guard root[provider] != nil else { throw CredentialError.providerMissing(provider) }
+            root.removeValue(forKey: provider)
+            try write(.object(root), to: url)
+        }
     }
 
     /// Drops entries Pi cannot read. Offered as an explicit repair because a
     /// single bad entry disables every provider; the user still chooses it.
     @discardableResult
     static func removeUnreadableEntries(at url: URL = PiPaths.authFile) throws -> [String] {
-        let broken = Set(problems(at: url).map(\.provider))
-        guard !broken.isEmpty else { return [] }
-        var root = try mutableRoot(at: url)
-        // A file that is not an object at all cannot be repaired selectively.
-        guard root.isEmpty || !broken.contains(url.lastPathComponent) else {
-            throw CredentialError.unreadableFile(url.lastPathComponent)
+        let lockURL = URL(fileURLWithPath: url.path + ".lock")
+        return try PiFileLock.withExclusiveLock(lockURL: lockURL, domain: "PiCode.Auth") {
+            let broken = Set(problems(at: url).map(\.provider))
+            guard !broken.isEmpty else { return [] }
+            var root = try mutableRoot(at: url)
+            // A file that is not an object at all cannot be repaired selectively.
+            guard root.isEmpty || !broken.contains(url.lastPathComponent) else {
+                throw CredentialError.unreadableFile(url.lastPathComponent)
+            }
+            for provider in broken where root[provider] != nil { root.removeValue(forKey: provider) }
+            try write(.object(root), to: url)
+            return broken.sorted()
         }
-        for provider in broken where root[provider] != nil { root.removeValue(forKey: provider) }
-        try write(.object(root), to: url)
-        return broken.sorted()
     }
 
     private static func mutableRoot(at url: URL) throws -> [String: JSONValue] {
@@ -227,10 +240,14 @@ enum PiProviderService {
     static let supportedAPIs = [
         "openai-completions",
         "openai-responses",
+        "openai-codex-responses",
         "anthropic-messages",
         "google-generative-ai",
+        "google-vertex",
+        "azure-openai-responses",
         "mistral-conversations",
-        "bedrock-converse-stream"
+        "bedrock-converse-stream",
+        "pi-messages"
     ]
 
     static func customProviders(at url: URL = PiPaths.modelsFile) -> [CustomProvider] {
@@ -269,8 +286,16 @@ enum PiProviderService {
                 problems.append(Problem(provider: id, reason: "the entry is not an object"))
                 continue
             }
-            let modelAPIs = (entry["models"]?.arrayValue ?? []).compactMap { $0.objectValue?["api"]?.stringValue }
+            let modelsArray = entry["models"]?.arrayValue ?? []
+            let modelAPIs = modelsArray.compactMap { $0.objectValue?["api"]?.stringValue }
             let hasAPI = entry["api"]?.stringValue != nil || !modelAPIs.isEmpty
+            let isBuiltInOverride = modelsArray.isEmpty
+                && (entry["headers"]?.objectValue != nil
+                    || entry["modelOverrides"]?.objectValue != nil
+                    || entry["apiKey"]?.stringValue != nil)
+            if isBuiltInOverride {
+                continue
+            }
             if entry["baseUrl"]?.stringValue == nil {
                 problems.append(Problem(provider: id, reason: "baseUrl is required for a custom provider"))
             } else if !hasAPI {

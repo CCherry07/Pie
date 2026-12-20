@@ -34,7 +34,11 @@ final class PiProcess: @unchecked Sendable {
 
     /// Delivered on `callbackQueue` (a private serial queue), never on the main
     /// thread. Owners hop to the main actor themselves.
-    var onEvent: (@Sendable (Event) -> Void)?
+    private var _onEvent: (@Sendable (Event) -> Void)?
+    var onEvent: (@Sendable (Event) -> Void)? {
+        get { stateLock.withLock { _onEvent } }
+        set { stateLock.withLock { _onEvent = newValue } }
+    }
 
     private let configuration: Configuration
     private let callbackQueue = DispatchQueue(label: "dev.picode.pi-process.callbacks")
@@ -45,17 +49,33 @@ final class PiProcess: @unchecked Sendable {
     private let stdoutPipe = Pipe()
     private let stderrPipe = Pipe()
 
-    private var stdoutDecoder = JSONLDecoder()
+    private var stdoutDecoder: JSONLDecoder
     private var stderrAccumulator = LineAccumulator()
     private var stdinClosed = false
     private var finished = false
     private var killEscalationWorkItem: DispatchWorkItem?
     private let stateLock = NSLock()
 
-    private(set) var isRunning = false
+    private var _isRunning = false
+    var isRunning: Bool {
+        stateLock.withLock { _isRunning }
+    }
 
     init(configuration: Configuration) {
         self.configuration = configuration
+        self.stdoutDecoder = JSONLDecoder(maxRecordBytes: configuration.maxRecordBytes)
+    }
+
+    deinit {
+        let pendingKill: DispatchWorkItem? = stateLock.withLock {
+            let item = killEscalationWorkItem
+            killEscalationWorkItem = nil
+            return item
+        }
+        pendingKill?.cancel()
+        if process.isRunning {
+            process.terminate()
+        }
     }
 
     var processIdentifier: Int32 { process.processIdentifier }
@@ -112,24 +132,49 @@ final class PiProcess: @unchecked Sendable {
             guard let self else { return }
             self.stdoutPipe.fileHandleForReading.readabilityHandler = nil
             self.stderrPipe.fileHandleForReading.readabilityHandler = nil
+
+            // Drain any remaining unread bytes buffered in the kernel pipes
+            // before flushing decoders so trailing JSONL records are never dropped.
+            let unreadStdout = (try? self.stdoutPipe.fileHandleForReading.readToEnd()) ?? Data()
+            let unreadStderr = (try? self.stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
+            try? self.stdoutPipe.fileHandleForReading.close()
+            try? self.stderrPipe.fileHandleForReading.close()
+
             self.stateLock.lock()
+            var drainedRecords: [Data] = []
+            var drainedOverflow = false
+            if !unreadStdout.isEmpty {
+                drainedRecords = self.stdoutDecoder.append(unreadStdout)
+                drainedOverflow = self.stdoutDecoder.consumeOverflowFlag()
+            }
             let remaining = self.stdoutDecoder.flush()
+            var drainedStderr: [String] = []
+            if !unreadStderr.isEmpty {
+                drainedStderr = self.stderrAccumulator.append(unreadStderr)
+            }
             let trailing = self.stderrAccumulator.flush()
             self.finished = true
-            self.isRunning = false
+            self._isRunning = false
             let pendingKill = self.killEscalationWorkItem
             self.killEscalationWorkItem = nil
             self.stateLock.unlock()
             pendingKill?.cancel()
-            var events: [Event] = []
+
+            var events: [Event] = drainedRecords.map { .stdoutRecord($0) }
+            if drainedOverflow { events.append(.protocolOverflow) }
             if let remaining, !remaining.isEmpty { events.append(.stdoutRecord(remaining)) }
+            events.append(contentsOf: drainedStderr.map { .stderrLine($0) })
             events.append(contentsOf: trailing.map { .stderrLine($0) })
             events.append(.exited(code: process.terminationStatus, reason: process.terminationReason))
             self.emit(events)
         }
 
         try process.run()
-        isRunning = true
+        stateLock.withLock {
+            if !finished {
+                _isRunning = true
+            }
+        }
     }
 
     /// Serializes one JSONL record to stdin. All writes funnel through a single
@@ -203,9 +248,9 @@ final class PiProcess: @unchecked Sendable {
     }
 
     private func emit(_ events: [Event]) {
-        guard !events.isEmpty, let onEvent else { return }
+        guard !events.isEmpty, let handler = onEvent else { return }
         callbackQueue.async {
-            for event in events { onEvent(event) }
+            for event in events { handler(event) }
         }
     }
 }

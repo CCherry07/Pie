@@ -57,7 +57,10 @@ struct HarnessAPISettingsView: View {
     @Bindable var state: AppState
     var descriptor: HarnessDescriptor
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         PiHarnessAPISettingsView()
     }
 }
@@ -67,7 +70,10 @@ private struct PiHarnessAPISettingsView: View {
     @State private var isAddingCredential = false
     @State private var pendingRemoval: String?
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 16) {
                 SettingsLabel(
@@ -142,7 +148,10 @@ private struct HarnessCredentialSheet: View {
     @State private var key = ""
     @Environment(\.dismiss) private var dismiss
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         VStack(alignment: .leading, spacing: 12) {
             Text("Set a Pi API key").font(.headline)
             TextField("Provider", text: $provider, prompt: Text("anthropic"))

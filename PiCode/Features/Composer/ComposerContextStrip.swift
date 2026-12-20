@@ -17,7 +17,10 @@ struct ComposerContextStrip: View {
     @State private var showsBranches = false
     @State private var branches: [String] = []
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         HStack(spacing: 22) {
             chip("folder-02", controller.projectName, help: controller.projectPath.abbreviatingHomeDirectory) {
                 showsProjects.toggle()

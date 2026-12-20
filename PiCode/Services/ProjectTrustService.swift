@@ -33,11 +33,34 @@ struct ProjectTrustService {
 
     private static let trustCache = Mutex<TrustFileCache>(TrustFileCache())
     private let fileManager = FileManager.default
+    private let customAgentDirectory: URL?
 
-    /// Resource names under `.pi` that Pi gates behind trust.
+    init(agentDirectory: URL? = nil) {
+        self.customAgentDirectory = agentDirectory
+    }
+
+    private var agentDirectory: URL {
+        customAgentDirectory ?? PiPaths.agentDirectory
+    }
+
+    private var trustFileURL: URL {
+        agentDirectory.appendingPathComponent("trust.json")
+    }
+
+    private var settingsFileURL: URL {
+        agentDirectory.appendingPathComponent("settings.json")
+    }
+
+    /// Resource names under `.pi` that `pi-rs` gates behind project trust.
+    /// Kept in sync with `pi-rs/domains/coding/src/host/trust/discovery.rs`.
     static let trustRequiringResources = [
+        "mcp.json",
         "settings.json",
         "extensions",
+        "plugins",
+        "plugins.json",
+        "plugins.lock",
+        "agents",
         "skills",
         "prompts",
         "themes",
@@ -52,14 +75,50 @@ struct ProjectTrustService {
         let userAgentsSkills = URL(fileURLWithPath: home)
             .appendingPathComponent(".agents/skills").path
 
-        var current = CanonicalPath.of(cwd)
-        let configDirectory = URL(fileURLWithPath: current).appendingPathComponent(".pi")
+        let canonicalCwd = CanonicalPath.of(cwd)
+        let configDirectory = URL(fileURLWithPath: canonicalCwd).appendingPathComponent(".pi")
         for resource in Self.trustRequiringResources where fileManager.fileExists(
             atPath: configDirectory.appendingPathComponent(resource).path
         ) {
             return true
         }
 
+        // Locate nearest `.git` root (if any) to match `pi-rs`'s `.hermes/skills`
+        // and ancestor `.pi/agents` discovery rules.
+        var gitRoot: String?
+        do {
+            var cursor = canonicalCwd
+            while true {
+                if fileManager.fileExists(atPath: URL(fileURLWithPath: cursor).appendingPathComponent(".git").path) {
+                    gitRoot = cursor
+                    break
+                }
+                let parent = (cursor as NSString).deletingLastPathComponent
+                if parent == cursor || parent.isEmpty { break }
+                cursor = parent
+            }
+        }
+
+        if let gitRoot,
+           fileManager.fileExists(atPath: URL(fileURLWithPath: gitRoot).appendingPathComponent(".hermes/skills").path) {
+            return true
+        }
+
+        // Ancestor `.pi/agents` up to the Git root (mirrors `pi-rs` discovery.rs).
+        do {
+            var cursor = canonicalCwd
+            while true {
+                if fileManager.fileExists(atPath: URL(fileURLWithPath: cursor).appendingPathComponent(".pi/agents").path) {
+                    return true
+                }
+                if let gitRoot, cursor == gitRoot { break }
+                let parent = (cursor as NSString).deletingLastPathComponent
+                if parent == cursor || parent.isEmpty { break }
+                cursor = parent
+            }
+        }
+
+        var current = canonicalCwd
         while true {
             let agentsSkills = URL(fileURLWithPath: current)
                 .appendingPathComponent(".agents/skills").path
@@ -78,7 +137,7 @@ struct ProjectTrustService {
     /// Cached by POSIX `(mtime, size, inode)` so `AppState.decorate` does not
     /// re-read and re-parse `trust.json` once per sidebar project.
     func trustStore() -> [String: Bool] {
-        let trustPath = PiPaths.trustFile.path
+        let trustPath = trustFileURL.path
         var st = stat()
         guard stat(trustPath, &st) == 0 else {
             return [:]
@@ -99,7 +158,7 @@ struct ProjectTrustService {
             return cached
         }
 
-        guard let data = try? Data(contentsOf: PiPaths.trustFile),
+        guard let data = try? Data(contentsOf: trustFileURL),
               let json = try? JSONCoding.decode(data),
               let object = json.objectValue else { return [:] }
         var result: [String: Bool] = [:]
@@ -131,7 +190,7 @@ struct ProjectTrustService {
 
     /// Global `defaultProjectTrust` setting from Pi's settings file.
     func defaultProjectTrust() -> String {
-        guard let data = try? Data(contentsOf: PiPaths.settingsFile),
+        guard let data = try? Data(contentsOf: settingsFileURL),
               let json = try? JSONCoding.decode(data) else { return "ask" }
         return json.string("defaultProjectTrust") ?? "ask"
     }
@@ -156,10 +215,18 @@ struct ProjectTrustService {
         }
     }
 
-    /// Arguments that pin Pi's trust behavior for one RPC run so the session
-    /// always matches the trust state shown in the UI.
+    /// Arguments that pin Pi's trust behavior for one RPC/CLI run without ever
+    /// granting implicit `--approve` to projects that have no explicit positive
+    /// trust decision (defense-in-depth against resource discovery drift and
+    /// `pi-rs`'s `evaluate_resource_access` guard).
     func launchArguments(cwd: String) -> [String] {
-        effectiveTrust(cwd: cwd) ? ["--approve"] : ["--no-approve"]
+        if let saved = savedDecision(cwd: cwd) {
+            return [saved.decision ? "--approve" : "--no-approve"]
+        }
+        if defaultProjectTrust() == "always" {
+            return ["--approve"]
+        }
+        return hasTrustRequiringResources(cwd: cwd) ? ["--no-approve"] : []
     }
 
     // MARK: - Writing
@@ -170,7 +237,7 @@ struct ProjectTrustService {
     func setDecision(cwd: String, decision: Bool?) throws -> Bool {
         let path = CanonicalPath.of(cwd)
         return try withTrustLock {
-            var store = trustStore()
+            var store = try readTrustStoreLocked()
             if let decision {
                 store[path] = decision
             } else {
@@ -189,12 +256,53 @@ struct ProjectTrustService {
         let parent = (child as NSString).deletingLastPathComponent
         guard parent != child, !parent.isEmpty else { return false }
         return try withTrustLock {
-            var store = trustStore()
+            var store = try readTrustStoreLocked()
             store[parent] = true
             store.removeValue(forKey: child)
             try write(store: store)
             return true
         }
+    }
+
+    /// Reads `trust.json` directly from disk while holding `trust.json.lock`.
+    /// Missing file returns `[:]`; unreadable or malformed JSON fails closed so
+    /// an update can never wipe existing project trust decisions.
+    private func readTrustStoreLocked() throws -> [String: Bool] {
+        let url = trustFileURL
+        guard fileManager.fileExists(atPath: url.path) else {
+            return [:]
+        }
+        let data = try Data(contentsOf: url)
+        let json: JSONValue
+        do {
+            json = try JSONCoding.decode(data)
+        } catch {
+            throw NSError(
+                domain: "PiCode.Trust",
+                code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey: L10n.string(
+                        "Pi's trust store at \(url.path) contains invalid JSON and was not modified."
+                    )
+                ]
+            )
+        }
+        guard let object = json.objectValue else {
+            throw NSError(
+                domain: "PiCode.Trust",
+                code: 2,
+                userInfo: [
+                    NSLocalizedDescriptionKey: L10n.string(
+                        "Pi's trust store at \(url.path) must be a JSON object."
+                    )
+                ]
+            )
+        }
+        var result: [String: Bool] = [:]
+        for (key, value) in object {
+            if let decision = value.boolValue { result[key] = decision }
+        }
+        return result
     }
 
     private func write(store: [String: Bool]) throws {
@@ -206,18 +314,14 @@ struct ProjectTrustService {
         var data = Data(JSONScanner.serialize(.object(object), pretty: true).utf8)
         data.append(0x0A)
         try FileManager.default.createDirectory(
-            at: PiPaths.agentDirectory,
+            at: agentDirectory,
             withIntermediateDirectories: true
         )
-        try data.write(to: PiPaths.trustFile, options: .atomic)
+        try data.write(to: trustFileURL, options: .atomic)
+        Self.trustCache.withLock { $0 = TrustFileCache() }
     }
 
     // MARK: - Locking
-
-    /// Calls libc `flock(2)` directly because `Darwin.flock` resolves to the
-    /// `struct flock` type in Swift on macOS.
-    @_silgen_name("flock")
-    private static func posixFlock(_ fd: Int32, _ operation: Int32) -> Int32
 
     /// Matches `pi-rs`'s `ProjectTrustStore::with_lock`: holds an exclusive
     /// POSIX `flock()` on `<agent>/trust.json.lock` as a regular file and never
@@ -226,7 +330,7 @@ struct ProjectTrustService {
     /// `rmdir` before opening the regular lock file. Non-empty directories fail
     /// loudly instead of deleting unknown files.
     private func withTrustLock<T>(_ body: () throws -> T) throws -> T {
-        let lockURL = URL(fileURLWithPath: PiPaths.trustFile.path + ".lock")
+        let lockURL = URL(fileURLWithPath: trustFileURL.path + ".lock")
         let lockPath = lockURL.path
         try FileManager.default.createDirectory(
             at: lockURL.deletingLastPathComponent(),
@@ -246,7 +350,7 @@ struct ProjectTrustService {
             )
         }
 
-        while Self.posixFlock(fd, LOCK_EX) != 0 {
+        while piPosixFlock(fd, LOCK_EX) != 0 {
             let code = errno
             if code == EINTR { continue }
             _ = Darwin.close(fd)
@@ -259,7 +363,7 @@ struct ProjectTrustService {
         }
 
         defer {
-            _ = Self.posixFlock(fd, LOCK_UN)
+            _ = piPosixFlock(fd, LOCK_UN)
             _ = Darwin.close(fd)
         }
         return try body()

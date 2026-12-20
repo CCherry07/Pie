@@ -38,36 +38,40 @@ enum PiAgentModesService {
 
     static func save(_ modes: Modes, agentDirectory: URL = PiPaths.agentDirectory) throws {
         let url = agentDirectory.appendingPathComponent("settings.json")
-        var root: [String: Any] = [:]
-        if FileManager.default.fileExists(atPath: url.path) {
-            let data = try Data(contentsOf: url)
-            if let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        let lockURL = URL(fileURLWithPath: url.path + ".lock")
+        try PiFileLock.withExclusiveLock(lockURL: lockURL, domain: "PiCode.Settings") {
+            var root: [String: Any] = [:]
+            if FileManager.default.fileExists(atPath: url.path) {
+                let data = try Data(contentsOf: url)
+                guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw NSError(
+                        domain: "PiCode.Settings",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: L10n.string("Could not parse settings.json.")]
+                    )
+                }
                 root = parsed
             }
+
+            root["steeringMode"] = normalizedQueueMode(modes.steeringMode)
+            root["followUpMode"] = normalizedQueueMode(modes.followUpMode)
+
+            var compaction = (root["compaction"] as? [String: Any]) ?? [:]
+            compaction["enabled"] = modes.autoCompactionEnabled
+            root["compaction"] = compaction
+
+            var retry = (root["retry"] as? [String: Any]) ?? [:]
+            retry["enabled"] = modes.autoRetryEnabled
+            root["retry"] = retry
+
+            let encoded = try JSONSerialization.data(
+                withJSONObject: root,
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            )
+            var withNewline = encoded
+            withNewline.append(0x0A)
+            try PiFileLock.writeAtomically(withNewline, to: url, permissions: 0o644, fsync: true)
         }
-
-        root["steeringMode"] = normalizedQueueMode(modes.steeringMode)
-        root["followUpMode"] = normalizedQueueMode(modes.followUpMode)
-
-        var compaction = (root["compaction"] as? [String: Any]) ?? [:]
-        compaction["enabled"] = modes.autoCompactionEnabled
-        root["compaction"] = compaction
-
-        var retry = (root["retry"] as? [String: Any]) ?? [:]
-        retry["enabled"] = modes.autoRetryEnabled
-        root["retry"] = retry
-
-        let encoded = try JSONSerialization.data(
-            withJSONObject: root,
-            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        )
-        var withNewline = encoded
-        withNewline.append(0x0A)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try withNewline.write(to: url, options: .atomic)
     }
 
     private static func normalizedQueueMode(_ raw: String?) -> String {

@@ -24,7 +24,10 @@ struct ConversationView: View {
 
     @State private var canvasStatus = TranscriptCanvasStatus()
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         TranscriptWebView(
             state: state,
             controller: controller,
@@ -35,14 +38,17 @@ struct ConversationView: View {
         )
         .background(AppTheme.background)
         .opacity(canvasStatus.isOpeningSession ? 0 : 1)
+        .animation(.easeOut(duration: 0.14), value: canvasStatus.isOpeningSession)
         .allowsHitTesting(!canvasStatus.isOpeningSession)
         .overlay {
-            if canvasStatus.isOpeningSession {
+            if canvasStatus.isOpeningSession && canvasStatus.showsLoadingIndicator {
                 ProgressView("Loading conversation…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(AppTheme.background)
+                    .transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.14), value: canvasStatus.showsLoadingIndicator)
         .overlay(alignment: .bottom) {
             if !canvasStatus.isOpeningSession, !canvasStatus.isPinnedToBottom {
                 Button {

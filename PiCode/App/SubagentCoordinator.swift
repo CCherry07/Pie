@@ -164,12 +164,12 @@ final class SubagentCoordinator {
         }
 
         reloadTasks[key]?.cancel()
-        reloadTasks[key] = Task { [weak self, weak readOnly] in
+        reloadTasks[key] = Task { [weak self, weak readOnly, weak mainController] in
             if debounceMs > 0 {
                 try? await Task.sleep(nanoseconds: debounceMs * 1_000_000)
                 guard !Task.isCancelled else { return }
             }
-            guard let self, let readOnly else { return }
+            guard let self, let readOnly, let mainController else { return }
             await readOnly.loadReadOnlySubagentSession(summary: summary, fallbackEvents: fallbackEvents)
             guard !Task.isCancelled else { return }
             self.syncFileWatcher(
@@ -238,6 +238,33 @@ final class SubagentCoordinator {
         }
     }
 
+    /// Re-keys cached read-only subagent controllers, watchers, and reload tasks
+    /// when a main session migrates (e.g. ephemeral chat saved to disk or forked).
+    func migrate(from oldKey: String, to newKey: String) {
+        guard oldKey != newKey else { return }
+        let oldPrefix = "\(oldKey)::"
+        let matchingKeys = Set(controllersByKey.keys)
+            .union(fileWatchers.keys)
+            .union(reloadTasks.keys)
+            .union(lastAccessByKey.keys)
+            .filter { $0.hasPrefix(oldPrefix) }
+
+        for key in matchingKeys {
+            let agentID = String(key.dropFirst(oldPrefix.count))
+            let migratedKey = cacheKey(mainKey: newKey, agentID: agentID)
+            if let controller = controllersByKey.removeValue(forKey: key) {
+                controllersByKey[migratedKey] = controller
+            }
+            if let accessed = lastAccessByKey.removeValue(forKey: key) {
+                lastAccessByKey[migratedKey] = accessed
+            }
+            reloadTasks.removeValue(forKey: key)?.cancel()
+            // Cancel the watcher bound to `oldKey` so a fresh watcher is attached
+            // with `newKey` on next reload (avoiding stale closure keys).
+            fileWatchers.removeValue(forKey: key)?.cancel()
+        }
+    }
+
     func teardownTab(agentID: String, in mainKey: String) {
         let key = cacheKey(mainKey: mainKey, agentID: agentID)
         reloadTasks.removeValue(forKey: key)?.cancel()
@@ -268,5 +295,11 @@ final class SubagentCoordinator {
         for sub in controllersByKey.values { sub.stop() }
         controllersByKey.removeAll()
         lastAccessByKey.removeAll()
+    }
+
+    isolated deinit {
+        for source in fileWatchers.values { source.cancel() }
+        for task in reloadTasks.values { task.cancel() }
+        for sub in controllersByKey.values { sub.stop() }
     }
 }

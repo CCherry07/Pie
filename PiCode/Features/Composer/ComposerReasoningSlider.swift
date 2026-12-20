@@ -47,7 +47,10 @@ struct ComposerReasoningSlider: View {
         return raw != "off" && raw != "none"
     }
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         VStack(alignment: .leading, spacing: 10) {
             if levels.isEmpty {
                 HStack(spacing: 10) {

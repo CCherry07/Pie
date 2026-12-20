@@ -70,7 +70,7 @@ final class HarnessUpdateChecker {
         let line = current.preLabel
         var best: (tag: String, version: SemVer, text: String)?
         for (tag, text) in tags {
-            guard let version = SemVer(text) else { continue }
+            guard isSafeNpmDistTag(tag), let version = SemVer(text) else { continue }
             let eligible = tag == "latest"
                 || (line != nil && version.preLabel == line)
             guard eligible, best == nil || version > best!.version else { continue }
@@ -115,15 +115,17 @@ final class HarnessUpdateChecker {
             return nil
         }
         guard let npm = descriptor.installMethods.first(where: { $0.kind == .npm }),
-              let package = npmPackage(of: descriptor) else {
+              let package = npmPackage(of: descriptor),
+              isSafeNpmPackageName(package) else {
             return descriptor.installMethods.first
         }
-        let target = tag.map { "\(package)@\($0)" } ?? "\(package)@latest"
+        let safeTag = tag.flatMap { isSafeNpmDistTag($0) ? $0 : nil } ?? "latest"
+        let quotedTarget = shellSingleQuote("\(package)@\(safeTag)")
         if installation?.installSource == .bun {
-            return HarnessInstallMethod(kind: .bun, label: "bun", command: "bun install -g \(target)")
+            return HarnessInstallMethod(kind: .bun, label: "bun", command: "bun install -g \(quotedTarget)")
         }
         let flags = npm.command.contains("--ignore-scripts") ? " --ignore-scripts" : ""
-        return HarnessInstallMethod(kind: .npm, label: "npm", command: "npm install --global\(flags) \(target)")
+        return HarnessInstallMethod(kind: .npm, label: "npm", command: "npm install --global\(flags) \(quotedTarget)")
     }
 
     nonisolated static func npmPackage(of descriptor: HarnessDescriptor) -> String? {
@@ -131,9 +133,16 @@ final class HarnessUpdateChecker {
             .command.split(separator: " ").last.map(String.init)
     }
 
-    /// The first dotted number in a version banner, e.g. "pi 0.4.2 (abc)" → [0, 4, 2].
-    private nonisolated static func components(_ text: String) -> [Int]? {
-        guard let range = text.range(of: #"\d+(\.\d+)+"#, options: .regularExpression) else { return nil }
-        return text[range].split(separator: ".").compactMap { Int($0) }
+    nonisolated static func isSafeNpmDistTag(_ tag: String) -> Bool {
+        !tag.isEmpty && tag.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil
+    }
+
+    nonisolated private static func isSafeNpmPackageName(_ package: String) -> Bool {
+        !package.isEmpty
+            && package.range(of: #"^(@[A-Za-z0-9._-]+/)?[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil
+    }
+
+    nonisolated private static func shellSingleQuote(_ value: String) -> String {
+        "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 }

@@ -53,6 +53,9 @@ struct SidecarPresentationTransition: Equatable, Sendable {
     var from: SidecarPresentation
     var to: SidecarPresentation
     var revision: Int
+    /// True when the transition originated from an in-tab overlay floating inside
+    /// a right-Inspector tab rather than from the main conversation pane.
+    var fromInspectorTabOverlay: Bool = false
 
     static let initial = SidecarPresentationTransition(from: .hidden, to: .hidden, revision: 0)
 
@@ -67,6 +70,14 @@ struct SidecarPresentationTransition: Equatable, Sendable {
             return .inspectorEdge
         }
         return .appearDismiss
+    }
+
+    var isExpandingOverlayMorph: Bool {
+        from == .minimizedPill && to == .dockedFloating
+    }
+
+    var isCollapsingOverlayMorph: Bool {
+        from == .dockedFloating && to == .minimizedPill
     }
 }
 

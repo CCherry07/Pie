@@ -34,7 +34,10 @@ struct ComposerModelPicker: View {
     @State private var cachedModelGroups: [(provider: String, models: [PiModel])] = []
     @FocusState private var isSearchFocused: Bool
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         ZStack(alignment: .top) {
             if let outgoingLevel {
                 content(for: outgoingLevel)

@@ -136,8 +136,9 @@ final class PerformanceRegressionTests: XCTestCase {
                     thinkingMode: .summary,
                     showTurnMetadata: true,
                     bottomGap: 16,
-                    subagents: [:],
-                    gitChangesCount: pass // unrelated git change must not invalidate assistantProse
+                    localeID: "en",
+                    subagentsFingerprint: 0,
+                    gitChangesFingerprint: pass // unrelated git change must not invalidate assistantProse
                 ) {
                     buildCount += 1
                     return TranscriptWebRow(id: entry.id, kind: "assistantProse", scrollTargets: [entry.id], bottomGap: 16)

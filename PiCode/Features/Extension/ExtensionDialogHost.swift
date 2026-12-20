@@ -15,7 +15,10 @@ import SwiftUI
 struct ExtensionDialogHost: View {
     @Bindable var state: AppState
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         if let controller = state.activeController, let dialog = controller.activeDialog {
             ZStack {
                 Color.black.opacity(0.18)
@@ -39,7 +42,10 @@ struct ExtensionDialogView: View {
     @State private var text: String = ""
     @State private var selection: String?
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 HugeIcon(name: icon)

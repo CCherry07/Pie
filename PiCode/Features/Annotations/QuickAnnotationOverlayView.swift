@@ -43,7 +43,10 @@ struct QuickAnnotationOverlayView: View {
         }
     }
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         ZStack {
             Color.black.opacity(0.14)
                 .ignoresSafeArea()

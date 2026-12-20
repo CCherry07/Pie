@@ -9,6 +9,7 @@
 //
 
 import AppKit
+import QuartzCore
 import SwiftUI
 
 enum MainWindowScene {
@@ -33,6 +34,11 @@ final class AppSceneRouter {
     private let windowsProvider: () -> [NSWindow]
     private let isHiddenProvider: () -> Bool
     private let unhideHandler: () -> Void
+    private var sidecarCloseGeneration = 0
+    private var isFadingOutSidecarWindow = false
+
+    private static let isRunningUnitTests =
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     init(
         windowsProvider: @escaping () -> [NSWindow] = { NSApp.windows },
@@ -107,17 +113,31 @@ final class AppSceneRouter {
     }
 
     var isSidecarWindowVisible: Bool {
-        guard let window = findSidecarWindow() else { return false }
+        guard !isFadingOutSidecarWindow, let window = findSidecarWindow() else { return false }
         return window.isVisible && !window.isMiniaturized
     }
 
     /// Brings the standalone popped-out Sidecar window to front, or opens it via `openWindow`.
     func openSidecarWindow() {
+        sidecarCloseGeneration += 1
+        isFadingOutSidecarWindow = false
         if isHiddenProvider() {
             unhideHandler()
         }
         NSApp.activate()
         if let window = findSidecarWindow() {
+            window.ignoresMouseEvents = false
+            if window.alphaValue < 0.99 {
+                if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || Self.isRunningUnitTests {
+                    window.alphaValue = 1
+                } else {
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = 0.16
+                        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                        window.animator().alphaValue = 1
+                    }
+                }
+            }
             if window.isMiniaturized {
                 window.deminiaturize(nil)
             }
@@ -127,10 +147,39 @@ final class AppSceneRouter {
         openWindowHandler?(SidecarWindowScene.id)
     }
 
-    /// Closes the standalone Sidecar companion window (without stopping the underlying session).
+    /// Closes the standalone Sidecar companion window (without stopping the underlying session),
+    /// fading smoothly out when visible and Reduce Motion is disabled.
     func closeSidecarWindow() {
         guard let window = findSidecarWindow() else { return }
-        window.close()
+        sidecarCloseGeneration += 1
+        let generation = sidecarCloseGeneration
+        let shouldAnimate = window.isVisible
+            && !window.isMiniaturized
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            && !Self.isRunningUnitTests
+        guard shouldAnimate else {
+            isFadingOutSidecarWindow = false
+            window.ignoresMouseEvents = false
+            window.alphaValue = 1
+            window.close()
+            return
+        }
+        isFadingOutSidecarWindow = true
+        window.ignoresMouseEvents = true
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.15
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            window.animator().alphaValue = 0
+        }, completionHandler: { [weak self, weak window] in
+            Task { @MainActor [weak self, weak window] in
+                guard let self, self.sidecarCloseGeneration == generation else { return }
+                self.isFadingOutSidecarWindow = false
+                guard let window else { return }
+                window.close()
+                window.alphaValue = 1
+                window.ignoresMouseEvents = false
+            }
+        })
     }
 
     var isBrowserWindowVisible: Bool {

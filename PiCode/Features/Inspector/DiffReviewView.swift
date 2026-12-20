@@ -200,7 +200,10 @@ struct DiffReviewView: View {
         return "\(sourcePathKey)::\(change.status.rawValue)::\(change.hasStagedChanges)::\(change.hasUnstagedChanges)::\(change.additions ?? -1)::\(change.deletions ?? -1)::\(fileScopeToken)"
     }
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         let _ = state.preferences.appearanceRevision
         GeometryReader { geometry in
             let availableWidth = geometry.size.width

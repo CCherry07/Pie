@@ -52,14 +52,47 @@ final class PiRPCClient: AgentRuntime, @unchecked Sendable {
     private var requestCounter = 0
 
     /// Raw RPC records, for the diagnostics log. Never enabled by default.
-    var recordsPayloads = false
+    private var _recordsPayloads = false
+    var recordsPayloads: Bool {
+        get { lock.withLock { _recordsPayloads } }
+        set { lock.withLock { _recordsPayloads = newValue } }
+    }
 
-    var onEvent: ((PiEvent, JSONValue) -> Void)?
-    var onResponseWithoutID: ((RPCResponse) -> Void)?
-    var onStderr: ((String) -> Void)?
-    var onExit: ((Int32, Process.TerminationReason) -> Void)?
-    var onProtocolError: ((String) -> Void)?
-    var onPayloadRecord: ((String) -> Void)?
+    private var _onEvent: ((PiEvent, JSONValue) -> Void)?
+    var onEvent: ((PiEvent, JSONValue) -> Void)? {
+        get { lock.withLock { _onEvent } }
+        set { lock.withLock { _onEvent = newValue } }
+    }
+
+    private var _onResponseWithoutID: ((RPCResponse) -> Void)?
+    var onResponseWithoutID: ((RPCResponse) -> Void)? {
+        get { lock.withLock { _onResponseWithoutID } }
+        set { lock.withLock { _onResponseWithoutID = newValue } }
+    }
+
+    private var _onStderr: ((String) -> Void)?
+    var onStderr: ((String) -> Void)? {
+        get { lock.withLock { _onStderr } }
+        set { lock.withLock { _onStderr = newValue } }
+    }
+
+    private var _onExit: ((Int32, Process.TerminationReason) -> Void)?
+    var onExit: ((Int32, Process.TerminationReason) -> Void)? {
+        get { lock.withLock { _onExit } }
+        set { lock.withLock { _onExit = newValue } }
+    }
+
+    private var _onProtocolError: ((String) -> Void)?
+    var onProtocolError: ((String) -> Void)? {
+        get { lock.withLock { _onProtocolError } }
+        set { lock.withLock { _onProtocolError = newValue } }
+    }
+
+    private var _onPayloadRecord: ((String) -> Void)?
+    var onPayloadRecord: ((String) -> Void)? {
+        get { lock.withLock { _onPayloadRecord } }
+        set { lock.withLock { _onPayloadRecord = newValue } }
+    }
 
     init(executableURL: URL,
          workingDirectory: URL,
@@ -104,30 +137,43 @@ final class PiRPCClient: AgentRuntime, @unchecked Sendable {
             throw PiRPCError.encodingFailed(String(describing: error))
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            if isStopped {
-                lock.unlock()
-                continuation.resume(throwing: PiRPCError.notRunning)
-                return
-            }
-            pending[id] = continuation
-            lock.unlock()
-
-            if timeout.isFinite {
-                let work = DispatchWorkItem { [weak self] in
-                    self?.failPending(id: id, error: .timeout(command: name))
-                }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                var scheduledTimeout: DispatchWorkItem?
                 lock.lock()
-                timeouts[id] = work
+                if isStopped {
+                    lock.unlock()
+                    continuation.resume(throwing: PiRPCError.notRunning)
+                    return
+                }
+                if Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                pending[id] = continuation
+                if timeout.isFinite {
+                    let work = DispatchWorkItem { [weak self] in
+                        self?.failPending(id: id, error: PiRPCError.timeout(command: name))
+                    }
+                    timeouts[id] = work
+                    scheduledTimeout = work
+                }
+                let shouldRecord = _recordsPayloads
+                let recordCallback = _onPayloadRecord
                 lock.unlock()
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: work)
-            }
 
-            if recordsPayloads {
-                onPayloadRecord?("→ \(payload.prettyDescription)")
+                if let scheduledTimeout {
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: scheduledTimeout)
+                }
+
+                if shouldRecord {
+                    recordCallback?("→ \(payload.prettyDescription)")
+                }
+                process.write(data)
             }
-            process.write(data)
+        } onCancel: { [weak self] in
+            self?.failPending(id: id, error: CancellationError())
         }
     }
 
@@ -145,7 +191,15 @@ final class PiRPCClient: AgentRuntime, @unchecked Sendable {
     }
 
     func stop() {
-        failAllPending(error: .notRunning)
+        lock.lock()
+        isStopped = true
+        let continuations = pending.values
+        let workItems = timeouts.values
+        pending.removeAll()
+        timeouts.removeAll()
+        lock.unlock()
+        for item in workItems { item.cancel() }
+        for continuation in continuations { continuation.resume(throwing: PiRPCError.notRunning) }
         process.closeStdin()
         process.terminate()
     }
@@ -215,7 +269,7 @@ final class PiRPCClient: AgentRuntime, @unchecked Sendable {
         }
     }
 
-    private func failPending(id: String, error: PiRPCError) {
+    private func failPending(id: String, error: Error) {
         lock.lock()
         let continuation = pending.removeValue(forKey: id)
         let timeout = timeouts.removeValue(forKey: id)

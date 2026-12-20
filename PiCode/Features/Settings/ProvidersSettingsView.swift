@@ -182,17 +182,23 @@ struct CustomProviderSheet: View {
     @State private var baseURL = ""
     @State private var api = PiProviderService.supportedAPIs[0]
     @State private var apiKey = ""
+    @State private var existingLiteralKey: String?
     @State private var modelIDs = ""
     @State private var contextWindow = ""
+    @State private var initialContextWindow = ""
     @State private var reasoning = false
+    @State private var initialReasoning = false
     @State private var acceptsImages = false
+    @State private var initialAcceptsImages = false
     @State private var presetID = "custom"
     @State private var isLoadingModels = false
     @State private var loadMessage: String?
     @State private var loadError: String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
 
     var body: some View {
+        let _ = locale
         VStack(alignment: .leading, spacing: 12) {
             let sheetTitle: LocalizedStringKey = provider == nil
                 ? "Add a provider"
@@ -222,7 +228,11 @@ struct CustomProviderSheet: View {
                 LabeledContent("API") {
                     Dropdown(selection: $api, values: PiProviderService.supportedAPIs, label: { $0 })
                 }
-                TextField("API key", text: $apiKey, prompt: Text(keyPlaceholder))
+                if apiKey.hasPrefix("$") || apiKey.hasPrefix("!") {
+                    TextField("API key", text: $apiKey, prompt: Text(keyPlaceholder))
+                } else {
+                    SecureField("API key", text: $apiKey, prompt: Text(keyPlaceholder))
+                }
                 HStack(spacing: 8) {
                     TextField("Model ids", text: $modelIDs, prompt: Text("deepseek-chat, deepseek-reasoner"))
                     Button {
@@ -273,15 +283,37 @@ struct CustomProviderSheet: View {
             id = provider.id
             baseURL = provider.baseURL ?? ""
             api = provider.api ?? PiProviderService.supportedAPIs[0]
-            apiKey = provider.apiKey ?? ""
+            if let storedKey = provider.apiKey, !storedKey.isEmpty {
+                if storedKey.hasPrefix("$") || storedKey.hasPrefix("!") || storedKey == "no-key-required" {
+                    apiKey = storedKey
+                    existingLiteralKey = nil
+                } else {
+                    // Keep stored literal secrets write-only; show only a masked fingerprint
+                    // in the placeholder and retain the existing key if left blank.
+                    apiKey = ""
+                    existingLiteralKey = storedKey
+                }
+            } else {
+                apiKey = ""
+                existingLiteralKey = nil
+            }
             modelIDs = provider.models.map(\.id).joined(separator: ", ")
-            contextWindow = provider.models.first?.contextWindow.map(String.init) ?? ""
-            reasoning = provider.models.first?.reasoning ?? false
-            acceptsImages = provider.models.first?.acceptsImages ?? false
+            let initialWindow = provider.models.first?.contextWindow.map(String.init) ?? ""
+            let initialReason = provider.models.first?.reasoning ?? false
+            let initialImages = provider.models.first?.acceptsImages ?? false
+            contextWindow = initialWindow
+            initialContextWindow = initialWindow
+            reasoning = initialReason
+            initialReasoning = initialReason
+            acceptsImages = initialImages
+            initialAcceptsImages = initialImages
         }
     }
 
     private var keyPlaceholder: String {
+        if let existingLiteralKey {
+            return L10n.string("Saved (\(PiProviderService.fingerprint(of: existingLiteralKey))) — leave blank to keep")
+        }
         if let provider, let match = ProviderPresets.matching(baseURL: provider.baseURL, providerID: provider.id) {
             return match.keyPlaceholder
         }
@@ -315,7 +347,7 @@ struct CustomProviderSheet: View {
             let result = try await PiProviderDiscovery.discover(
                 baseURL: baseURL,
                 api: api,
-                apiKey: apiKey
+                apiKey: apiKey.isEmpty ? (existingLiteralKey ?? "") : apiKey
             )
             modelIDs = result.models.map(\.id).joined(separator: ", ")
             if let first = result.models.first {
@@ -331,13 +363,30 @@ struct CustomProviderSheet: View {
     }
 
     private func save() {
+        let existingModelsByID = Dictionary(
+            uniqueKeysWithValues: (provider?.models ?? []).map { ($0.id, $0) }
+        )
+        let contextWindowEdited = provider == nil || contextWindow != initialContextWindow
+        let reasoningEdited = provider == nil || reasoning != initialReasoning
+        let acceptsImagesEdited = provider == nil || acceptsImages != initialAcceptsImages
+
         let models = modelIDs
             .split(whereSeparator: { $0 == "," || $0 == "\n" })
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-            .map { name in
-                ProviderModelConfiguration(
-                    id: name,
+            .map { modelID in
+                if let existing = existingModelsByID[modelID] {
+                    return ProviderModelConfiguration(
+                        id: modelID,
+                        name: existing.name,
+                        reasoning: reasoningEdited ? reasoning : existing.reasoning,
+                        acceptsImages: acceptsImagesEdited ? acceptsImages : existing.acceptsImages,
+                        contextWindow: contextWindowEdited ? Int(contextWindow) : existing.contextWindow,
+                        maxTokens: existing.maxTokens
+                    )
+                }
+                return ProviderModelConfiguration(
+                    id: modelID,
                     name: nil,
                     reasoning: reasoning,
                     acceptsImages: acceptsImages,
@@ -345,11 +394,22 @@ struct CustomProviderSheet: View {
                     maxTokens: nil
                 )
             }
+
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedKey: String?
+        if !trimmedKey.isEmpty {
+            resolvedKey = trimmedKey
+        } else if let existingLiteralKey {
+            resolvedKey = existingLiteralKey
+        } else {
+            resolvedKey = models.isEmpty ? nil : "no-key-required"
+        }
+
         onSave(ProviderConfiguration(
             id: id.trimmingCharacters(in: .whitespaces),
             baseURL: baseURL.trimmingCharacters(in: .whitespaces),
             api: api,
-            apiKey: apiKey.isEmpty ? (models.isEmpty ? nil : "no-key-required") : apiKey,
+            apiKey: resolvedKey,
             models: models,
             // Editing keeps fields PiCode does not expose, such as compat,
             // headers, samplingParams, and thinkingLevelMap.

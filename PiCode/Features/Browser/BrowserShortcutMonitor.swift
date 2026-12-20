@@ -39,6 +39,10 @@ struct BrowserShortcutMonitor: NSViewRepresentable {
         nsView.isEnabled = isEnabled
         nsView.handlers = handlers
     }
+
+    static func dismantleNSView(_ nsView: BrowserShortcutMonitorNSView, coordinator: ()) {
+        nsView.tearDownMonitors()
+    }
 }
 
 final class BrowserShortcutMonitorNSView: NSView {
@@ -89,6 +93,16 @@ final class BrowserShortcutMonitorNSView: NSView {
                 return self.handleKeyDown(event, handlers: handlers) ? nil : event
             }
         }
+    }
+
+    func tearDownMonitors() {
+        removeMonitors()
+        handlers = nil
+        lastClickInside = false
+    }
+
+    isolated deinit {
+        removeMonitors()
     }
 
     private func removeMonitors() {

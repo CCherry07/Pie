@@ -51,6 +51,10 @@ struct SessionView: View {
     var controller: PiSessionController
     var composerFocusTick: Int
     var role: SessionPresentationRole = .main
+    /// Optional known starting pane width (e.g. Sidecar floating panel or Inspector width)
+    /// so Frame 1 already uses the final responsive padding and composer layout tier
+    /// without a Frame 2 layout snap mid-transition.
+    var initialPaneWidth: CGFloat? = nil
 
     @State private var composerHeight: CGFloat = 0
     @State private var composerTop: CGFloat = 0
@@ -75,20 +79,30 @@ struct SessionView: View {
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    private var effectivePaneWidth: CGFloat {
+        paneWidth > 0 ? paneWidth : (initialPaneWidth ?? 0)
+    }
+
+    private var effectiveComposerHeight: CGFloat {
+        composerHeight > 0 ? composerHeight : (role.isCompactPane ? 96 : 104)
+    }
+
     private var responsiveHorizontalPadding: CGFloat {
         ConversationLayout.responsiveHorizontalPadding(
-            forPaneWidth: paneWidth,
+            forPaneWidth: effectivePaneWidth,
             isSidecar: role.isCompactPane
         )
     }
 
     private var responsiveComposerTier: ComposerLayoutTier {
-        let effectiveWidth = paneWidth > 0 ? max(0, paneWidth - responsiveHorizontalPadding * 2) : (role.isCompactPane ? 406 : 680)
+        let effectiveWidth = effectivePaneWidth > 0
+            ? max(0, effectivePaneWidth - responsiveHorizontalPadding * 2)
+            : (role.isCompactPane ? 406 : 680)
         return ComposerLayoutTier.resolve(availableWidth: effectiveWidth, isSidecar: role.isCompactPane)
     }
 
     private var composerBottomPadding: CGFloat {
-        (role.isCompactPane || (paneWidth > 0 && paneWidth < 460)) ? 12 : 16
+        (role.isCompactPane || (effectivePaneWidth > 0 && effectivePaneWidth < 460)) ? 12 : 16
     }
 
     var body: some View {
@@ -101,7 +115,7 @@ struct SessionView: View {
             }
 
             ConversationView(state: state, controller: controller,
-                             bottomInset: role.isReadOnly ? 16 : (composerHeight + composerBottomPadding),
+                             bottomInset: role.isReadOnly ? 16 : (effectiveComposerHeight + composerBottomPadding),
                              role: role)
                 // Keep the warm WKWebView alive across session switches so changing
                 // chats reuses the running WebContent process instead of cold-booting

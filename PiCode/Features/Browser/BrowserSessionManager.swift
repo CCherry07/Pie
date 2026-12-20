@@ -147,10 +147,20 @@ final class ManagedBrowserTab: Identifiable {
         self.projectPath = projectPath
         self.profileMode = profileMode
 
-        let config = existingConfiguration ?? Self.makeConfiguration(
-            projectPath: projectPath,
-            profileMode: profileMode
-        )
+        let config: WKWebViewConfiguration
+        if let existingConfiguration {
+            // Popup `WKWebViewConfiguration` shares its opener's `WKUserContentController`.
+            // Assign an isolated controller before constructing the popup WKWebView so
+            // script message handler registration cannot throw `NSInvalidArgumentException`
+            // and closing the popup cannot strip handlers from its opener tab.
+            config = existingConfiguration
+            config.userContentController = WKUserContentController()
+        } else {
+            config = Self.makeConfiguration(
+                projectPath: projectPath,
+                profileMode: profileMode
+            )
+        }
 
         let view = PiWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
         self.webView = view
@@ -159,9 +169,10 @@ final class ManagedBrowserTab: Identifiable {
         self.coordinator = coordinator
 
         let weakHandler = WeakScriptMessageHandler(coordinator)
-        config.userContentController.addUserScript(BrowserScripts.telemetryUserScript)
-        config.userContentController.add(weakHandler, contentWorld: BrowserScripts.telemetryWorld, name: BrowserScripts.telemetryHandlerName)
-        config.userContentController.add(weakHandler, contentWorld: BrowserScripts.inspectorWorld, name: BrowserScripts.inspectorHandlerName)
+        let contentController = view.configuration.userContentController
+        contentController.addUserScript(BrowserScripts.telemetryUserScript)
+        contentController.add(weakHandler, contentWorld: BrowserScripts.telemetryWorld, name: BrowserScripts.telemetryHandlerName)
+        contentController.add(weakHandler, contentWorld: BrowserScripts.inspectorWorld, name: BrowserScripts.inspectorHandlerName)
 
         view.navigationDelegate = coordinator
         view.uiDelegate = coordinator
@@ -465,7 +476,8 @@ final class ManagedBrowserTab: Identifiable {
         let w = (raw["width"] as? Double) ?? 0
         let h = (raw["height"] as? Double) ?? 0
 
-        let viewRect = CGRect(x: x, y: max(0, webView.bounds.height - y - h), width: max(1, w), height: max(1, h))
+        let adjustedY = webView.isFlipped ? y : max(0, webView.bounds.height - y - h)
+        let viewRect = CGRect(x: x, y: max(0, adjustedY), width: max(1, w), height: max(1, h))
         let screenRect: CGRect
         if let window = webView.window {
             let inWindow = webView.convert(viewRect, to: nil)
@@ -984,8 +996,7 @@ final class BrowserSessionManager: BrowserAutomationHost {
     }
 
     func stopAll() {
-        saveHistoryTask?.cancel()
-        saveHistoryTask = nil
+        flushHistorySynchronously()
         let active = Array(tabsByID.values)
         tabsByID.removeAll()
         tabOrder.removeAll()
@@ -1073,6 +1084,8 @@ final class BrowserSessionManager: BrowserAutomationHost {
 
     // MARK: - Persistence
 
+    private static let historyWriteQueue = DispatchQueue(label: "dev.picode.browser-history.io", qos: .utility)
+
     private func scheduleSaveHistory() {
         saveHistoryTask?.cancel()
         saveHistoryTask = Task { [weak self] in
@@ -1085,17 +1098,35 @@ final class BrowserSessionManager: BrowserAutomationHost {
     private func saveHistoryNow() {
         let snapshot = recentURLsByProject
         let url = historyFileURL
-        DispatchQueue.global(qos: .utility).async {
-            do {
-                try FileManager.default.createDirectory(
-                    at: url.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                let data = try JSONEncoder.piCode.encode(snapshot)
-                try data.write(to: url, options: .atomic)
-            } catch {
-                // Best-effort history cache.
+        Self.historyWriteQueue.async {
+            Self.writeHistory(snapshot, to: url)
+        }
+    }
+
+    /// Synchronously flushes any pending debounced browser history write (used on app termination).
+    func flushHistorySynchronously() {
+        let hadPending = saveHistoryTask != nil
+        saveHistoryTask?.cancel()
+        saveHistoryTask = nil
+        let snapshot = recentURLsByProject
+        let url = historyFileURL
+        Self.historyWriteQueue.sync {
+            if hadPending {
+                Self.writeHistory(snapshot, to: url)
             }
+        }
+    }
+
+    private nonisolated static func writeHistory(_ snapshot: [String: [String]], to url: URL) {
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            let data = try JSONEncoder.piCode.encode(snapshot)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            // Best-effort history cache.
         }
     }
 

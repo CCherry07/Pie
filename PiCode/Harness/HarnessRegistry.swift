@@ -115,6 +115,8 @@ final class HarnessRegistry {
             installations[id] = nil
             missingDetail[id] = detail
         }
+        lastRefreshedAt = Date()
+        persistCachedInstallations()
     }
 
     #if DEBUG

@@ -22,7 +22,10 @@ struct RenameSessionSheet: View {
     @State private var isSaving = false
     @FocusState private var isFocused: Bool
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         SheetScaffold(
             title: "Rename Session",
             message: "Pi stores the name in the session file, so other Pi clients see it too.",
@@ -70,7 +73,10 @@ struct CompactSessionSheet: View {
     @State private var instructions = ""
     @State private var isRunning = false
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         SheetScaffold(
             title: "Compact with Instructions",
             message: "Pi summarizes the conversation, keeping what you describe here. Your existing messages stay in the session file.",
@@ -102,7 +108,10 @@ struct ForkSessionSheet: View {
     @State private var selectedId: String?
     @State private var isForking = false
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         SheetScaffold(
             title: "Fork Session",
             message: "Forking starts a new session from a message in this conversation. The original session is left untouched.",
@@ -177,7 +186,10 @@ struct DeleteSessionSheet: View {
     var session: SessionRef
     var onFinish: () -> Void
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         SheetScaffold(
             title: "Delete Session?",
             verbatimMessage: message,
@@ -250,7 +262,10 @@ struct DeleteProjectSheet: View {
         return "Remove"
     }
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         SheetScaffold(
             title: "Delete Project?",
             verbatimMessage: L10n.string("Remove “\(project.name)” from the sidebar. Your local files stay on disk unless you opt in below."),
@@ -424,7 +439,10 @@ struct ProjectSettingsSheet: View {
     @State private var cachedCustomModelsByProvider: [String: [String]] = [:]
     @State private var hasAppendSystemPromptFile = false
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         SheetScaffold(
             title: "Project Settings",
             message: "Stored on this Mac only. PiCode never writes Pi's configuration or edits session files.",

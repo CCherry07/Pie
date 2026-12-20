@@ -53,6 +53,7 @@ final class SidecarCoordinator {
     /// Per-main-session map of right-Inspector `InspectorTab.id` -> most recent overlay transition.
     private(set) var tabOverlayTransitionsByMainKey: [String: [String: SidecarPresentationTransition]] = [:]
     @ObservationIgnored private var suppressOverlayTransitionRecording = false
+    @ObservationIgnored private var isApplyingPresentationTransition = false
     /// Live Sidecar controllers keyed by unique `SidecarThread.id`.
     private var controllersByID: [UUID: PiSessionController] = [:]
     /// Last access timestamp per Sidecar thread ID for LRU idle process pruning.
@@ -108,24 +109,86 @@ final class SidecarCoordinator {
 
     static func presentationAnimation(reduceMotion: Bool) -> Animation {
         reduceMotion
-            ? .easeOut(duration: 0.14)
-            : .spring(response: 0.28, dampingFraction: 0.88)
+            ? .easeOut(duration: 0.16)
+            : .spring(duration: 0.36, bounce: 0.04)
     }
 
-    private func animatePresentationChange(_ updates: () -> Void) {
-        let animation = Self.presentationAnimation(
-            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        )
+    static func presentationAnimation(
+        for transition: SidecarPresentationTransition,
+        reduceMotion: Bool
+    ) -> Animation {
+        if reduceMotion {
+            return .easeOut(duration: 0.16)
+        }
+        switch transition.motionKind {
+        case .overlayMorph:
+            if transition.isExpandingOverlayMorph {
+                return .spring(duration: 0.42, bounce: 0.06)
+            }
+            return .spring(duration: 0.34, bounce: 0.0)
+        case .inspectorEdge:
+            return .spring(duration: 0.38, bounce: 0.04)
+        case .standaloneWindow:
+            return .spring(duration: 0.34, bounce: 0.04)
+        case .appearDismiss:
+            return transition.to == .hidden
+                ? .spring(duration: 0.28, bounce: 0.0)
+                : .spring(duration: 0.34, bounce: 0.04)
+        }
+    }
+
+    static func pillContentAnimation(reduceMotion: Bool) -> Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.14)
+            : .spring(duration: 0.28, bounce: 0.0)
+    }
+
+    private func animatePresentationChange(
+        for target: SidecarPresentation? = nil,
+        from origin: SidecarPresentation? = nil,
+        _ updates: () -> Void
+    ) {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let animation: Animation
+        if let target {
+            let preview = SidecarPresentationTransition(
+                from: origin ?? presentation,
+                to: target,
+                revision: lastTransition.revision + 1
+            )
+            animation = Self.presentationAnimation(for: preview, reduceMotion: reduceMotion)
+        } else {
+            animation = Self.presentationAnimation(reduceMotion: reduceMotion)
+        }
+        let wasApplying = isApplyingPresentationTransition
+        isApplyingPresentationTransition = true
+        defer { isApplyingPresentationTransition = wasApplying }
         withAnimation(animation, updates)
     }
 
-    private func recordEffectiveTransitionOrigin(_ origin: SidecarPresentation, to target: SidecarPresentation) {
+    private func prewarmTranscriptWebViewIfNeeded() {
+        TranscriptWebViewPool.shared.prewarmIfNeeded()
+    }
+
+    private func recordEffectiveTransitionOrigin(
+        _ origin: SidecarPresentation,
+        to target: SidecarPresentation,
+        fromInspectorTabOverlay: Bool = false
+    ) {
         guard origin != target else { return }
         if lastTransition.to == target && lastTransition.from == .hidden && origin != .hidden {
             lastTransition = SidecarPresentationTransition(
                 from: origin,
                 to: target,
-                revision: lastTransition.revision
+                revision: lastTransition.revision,
+                fromInspectorTabOverlay: fromInspectorTabOverlay
+            )
+        } else if lastTransition.to == target && fromInspectorTabOverlay && !lastTransition.fromInspectorTabOverlay {
+            lastTransition = SidecarPresentationTransition(
+                from: lastTransition.from,
+                to: target,
+                revision: lastTransition.revision,
+                fromInspectorTabOverlay: true
             )
         }
     }
@@ -391,16 +454,28 @@ final class SidecarCoordinator {
         }
         if presentation != .inspectorTab {
             let wasPoppedOut = presentation == .poppedOutWindow
-            animatePresentationChange {
+            animatePresentationChange(for: .inspectorTab, from: detachedPresentation ?? presentation) {
                 presentation = .inspectorTab
                 if let detachedPresentation {
-                    recordEffectiveTransitionOrigin(detachedPresentation, to: .inspectorTab)
+                    recordEffectiveTransitionOrigin(
+                        detachedPresentation,
+                        to: .inspectorTab,
+                        fromInspectorTabOverlay: true
+                    )
                 }
             }
             if wasPoppedOut {
                 app.sceneRouter.closeSidecarWindow()
             }
+        } else if !isApplyingPresentationTransition,
+                  lastTransition.from != .inspectorTab || lastTransition.to != .inspectorTab {
+            lastTransition = SidecarPresentationTransition(
+                from: .inspectorTab,
+                to: .inspectorTab,
+                revision: lastTransition.revision
+            )
         }
+        prewarmTranscriptWebViewIfNeeded()
         lastExpandedPresentation = .inspectorTab
         controllersByID[threadID]?.markAttentionRead()
     }
@@ -787,7 +862,7 @@ final class SidecarCoordinator {
         if openInInspector {
             mainIDByMainKey[mainKey] = thread.id
             let wasPoppedOut = presentation == .poppedOutWindow
-            animatePresentationChange {
+            animatePresentationChange(for: .inspectorTab) {
                 presentation = .inspectorTab
                 lastExpandedPresentation = .inspectorTab
                 app.inspector.openTab(.sidecar(id: thread.id), line: nil)
@@ -798,13 +873,14 @@ final class SidecarCoordinator {
             }
         } else if targetPresentation == .poppedOutWindow {
             mainIDByMainKey[mainKey] = thread.id
-            animatePresentationChange {
+            animatePresentationChange(for: .poppedOutWindow) {
                 presentation = .poppedOutWindow
                 lastExpandedPresentation = .poppedOutWindow
             }
             app.sceneRouter.openSidecarWindow()
         } else if let resolvedAnchorTabID {
-            animatePresentationChange {
+            let currentTabPres = tabOverlaysByMainKey[mainKey]?[resolvedAnchorTabID]?.presentation ?? .hidden
+            animatePresentationChange(for: .dockedFloating, from: currentTabPres) {
                 var overlays = tabOverlaysByMainKey[mainKey] ?? [:]
                 overlays[resolvedAnchorTabID] = TabSidecarOverlayState(
                     presentation: .dockedFloating,
@@ -815,7 +891,7 @@ final class SidecarCoordinator {
         } else {
             mainIDByMainKey[mainKey] = thread.id
             let wasPoppedOut = presentation == .poppedOutWindow
-            animatePresentationChange {
+            animatePresentationChange(for: .dockedFloating) {
                 presentation = .dockedFloating
                 lastExpandedPresentation = .dockedFloating
             }
@@ -824,6 +900,7 @@ final class SidecarCoordinator {
                 app.sceneRouter.showMainWindow()
             }
         }
+        prewarmTranscriptWebViewIfNeeded()
 
         let controller = await makeAndStartController(
             for: thread,
@@ -938,7 +1015,19 @@ final class SidecarCoordinator {
         guard let app, app.activeController != nil else { return }
         let mainThreadID = overlayThreadID(for: .mainPane)
         var shouldOpenSidecarWindow = false
-        animatePresentationChange {
+        let expectedTarget: SidecarPresentation = {
+            switch presentation {
+            case .hidden:
+                return defaultPresentation(for: origin)
+            case .minimizedPill:
+                return lastExpandedPresentation.isExpanded
+                    ? lastExpandedPresentation
+                    : defaultPresentation(for: origin)
+            case .dockedFloating, .inspectorTab, .poppedOutWindow:
+                return presentation
+            }
+        }()
+        animatePresentationChange(for: expectedTarget) {
             switch presentation {
             case .hidden:
                 shouldOpenSidecarWindow = applyExpandedTarget(defaultPresentation(for: origin), mainThreadID: mainThreadID)
@@ -951,6 +1040,13 @@ final class SidecarCoordinator {
                 lastExpandedPresentation = .dockedFloating
             case .inspectorTab:
                 lastExpandedPresentation = .inspectorTab
+                if lastTransition.from != .inspectorTab || lastTransition.to != .inspectorTab {
+                    lastTransition = SidecarPresentationTransition(
+                        from: .inspectorTab,
+                        to: .inspectorTab,
+                        revision: lastTransition.revision
+                    )
+                }
                 if let mainThreadID {
                     app.inspector.openTab(.sidecar(id: mainThreadID), line: nil)
                 }
@@ -959,6 +1055,7 @@ final class SidecarCoordinator {
                 shouldOpenSidecarWindow = true
             }
         }
+        prewarmTranscriptWebViewIfNeeded()
         if shouldOpenSidecarWindow {
             app.sceneRouter.openSidecarWindow()
         }
@@ -1018,11 +1115,12 @@ final class SidecarCoordinator {
             guard let mainKey = app?.selectedSessionKey,
                   var overlays = tabOverlaysByMainKey[mainKey],
                   var state = overlays[tabID] else { return }
-            animatePresentationChange {
+            animatePresentationChange(for: .dockedFloating, from: state.presentation) {
                 state.presentation = .dockedFloating
                 overlays[tabID] = state
                 tabOverlaysByMainKey[mainKey] = overlays
             }
+            prewarmTranscriptWebViewIfNeeded()
             activeIDByMainKey[mainKey] = state.activeThreadID
             controllersByID[state.activeThreadID]?.markAttentionRead()
             if focusComposer {
@@ -1043,7 +1141,7 @@ final class SidecarCoordinator {
         guard let app, let mainKey = app.selectedSessionKey, app.activeController != nil else { return }
         let wasPoppedOut = presentation == .poppedOutWindow
         let resolvedID = threadID ?? overlayThreadID(for: .mainPane) ?? activeID
-        animatePresentationChange {
+        animatePresentationChange(for: .inspectorTab) {
             var detachedPresentation: SidecarPresentation?
             if let resolvedID {
                 detachedPresentation = detachThreadFromTabOverlay(resolvedID, in: mainKey)
@@ -1052,7 +1150,11 @@ final class SidecarCoordinator {
             }
             presentation = .inspectorTab
             if let detachedPresentation {
-                recordEffectiveTransitionOrigin(detachedPresentation, to: .inspectorTab)
+                recordEffectiveTransitionOrigin(
+                    detachedPresentation,
+                    to: .inspectorTab,
+                    fromInspectorTabOverlay: true
+                )
             }
             lastExpandedPresentation = .inspectorTab
             if let resolvedID {
@@ -1060,6 +1162,7 @@ final class SidecarCoordinator {
                 controllersByID[resolvedID]?.markAttentionRead()
             }
         }
+        prewarmTranscriptWebViewIfNeeded()
         if wasPoppedOut {
             app.sceneRouter.closeSidecarWindow()
             app.sceneRouter.showMainWindow()
@@ -1089,14 +1192,14 @@ final class SidecarCoordinator {
             guard let mainKey = app.selectedSessionKey,
                   var overlays = tabOverlaysByMainKey[mainKey],
                   var state = overlays[tabID] else { return }
-            animatePresentationChange {
+            animatePresentationChange(for: .minimizedPill, from: state.presentation) {
                 state.presentation = .minimizedPill
                 overlays[tabID] = state
                 tabOverlaysByMainKey[mainKey] = overlays
             }
         case .mainPane:
             let wasPoppedOut = presentation == .poppedOutWindow
-            animatePresentationChange {
+            animatePresentationChange(for: .minimizedPill) {
                 if presentation.isExpanded {
                     lastExpandedPresentation = presentation
                 }
@@ -1146,7 +1249,8 @@ final class SidecarCoordinator {
         case .inspectorTab(let tabID):
             guard let mainKey = app.selectedSessionKey,
                   var overlays = tabOverlaysByMainKey[mainKey] else { return }
-            animatePresentationChange {
+            let previousTabPres = overlays[tabID]?.presentation ?? .hidden
+            animatePresentationChange(for: .hidden, from: previousTabPres) {
                 overlays.removeValue(forKey: tabID)
                 if overlays.isEmpty {
                     tabOverlaysByMainKey.removeValue(forKey: mainKey)
@@ -1157,7 +1261,7 @@ final class SidecarCoordinator {
         case .mainPane:
             let wasPoppedOut = presentation == .poppedOutWindow
             let wasInspectorTab = presentation == .inspectorTab
-            animatePresentationChange {
+            animatePresentationChange(for: .hidden) {
                 if wasInspectorTab {
                     app.inspector.removeSidecarTabsFromActiveWorkspace()
                 }
@@ -1183,7 +1287,7 @@ final class SidecarCoordinator {
     func popOut(threadID: UUID? = nil) {
         guard let app, let mainKey = app.selectedSessionKey, app.activeController != nil else { return }
         let resolvedID = threadID ?? overlayThreadID(for: .mainPane) ?? activeID
-        animatePresentationChange {
+        animatePresentationChange(for: .poppedOutWindow) {
             var detachedPresentation: SidecarPresentation?
             if let resolvedID {
                 detachedPresentation = detachThreadFromTabOverlay(resolvedID, in: mainKey)
@@ -1193,10 +1297,15 @@ final class SidecarCoordinator {
             }
             presentation = .poppedOutWindow
             if let detachedPresentation {
-                recordEffectiveTransitionOrigin(detachedPresentation, to: .poppedOutWindow)
+                recordEffectiveTransitionOrigin(
+                    detachedPresentation,
+                    to: .poppedOutWindow,
+                    fromInspectorTabOverlay: true
+                )
             }
             lastExpandedPresentation = .poppedOutWindow
         }
+        prewarmTranscriptWebViewIfNeeded()
         if let resolvedID {
             controllersByID[resolvedID]?.markAttentionRead()
         }
@@ -1211,7 +1320,7 @@ final class SidecarCoordinator {
         guard let app else { return }
         let wasPoppedOut = presentation == .poppedOutWindow
         let resolvedID = threadID ?? overlayThreadID(for: .mainPane) ?? activeID
-        animatePresentationChange {
+        animatePresentationChange(for: .dockedFloating) {
             var detachedPresentation: SidecarPresentation?
             if let mainKey = app.selectedSessionKey, let resolvedID {
                 detachedPresentation = detachThreadFromTabOverlay(resolvedID, in: mainKey)
@@ -1223,10 +1332,15 @@ final class SidecarCoordinator {
             }
             presentation = .dockedFloating
             if let detachedPresentation {
-                recordEffectiveTransitionOrigin(detachedPresentation, to: .dockedFloating)
+                recordEffectiveTransitionOrigin(
+                    detachedPresentation,
+                    to: .dockedFloating,
+                    fromInspectorTabOverlay: true
+                )
             }
             lastExpandedPresentation = .dockedFloating
         }
+        prewarmTranscriptWebViewIfNeeded()
         if wasPoppedOut {
             app.sceneRouter.closeSidecarWindow()
         }
@@ -1237,7 +1351,7 @@ final class SidecarCoordinator {
     func handleWindowDidClose() {
         guard let app else { return }
         if presentation == .poppedOutWindow {
-            animatePresentationChange {
+            animatePresentationChange(for: .hidden) {
                 if let remainingTabID = app.inspector.activeWorkspace.openTabs.compactMap(\.sidecarThreadID).last {
                     if let mainKey = app.selectedSessionKey {
                         activeIDByMainKey[mainKey] = remainingTabID

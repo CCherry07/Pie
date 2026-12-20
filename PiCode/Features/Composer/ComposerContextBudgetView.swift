@@ -23,7 +23,10 @@ struct ComposerContextBudgetChip: View {
     @State private var hoverTask: Task<Void, Never>?
     @Environment(\.composerLayoutTier) private var layoutTier
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         let rounded = snapshot.roundedPercent
         let progress = min(max(snapshot.percent / 100, 0), 1)
         let tint = chipTint
@@ -163,7 +166,10 @@ struct ComposerContextBudgetPopover: View {
     @State private var isHoveringOpenContext = false
     @State private var isHoveringBudgetButton = false
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         VStack(alignment: .leading, spacing: 10) {
             header
             progressCard

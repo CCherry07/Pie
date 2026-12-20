@@ -45,12 +45,12 @@ struct InspectorView: View {
                         .clipped()
                         .overlay {
                             if let activeTab = workspace.activeTab,
-                               canHostTabSidecarOverlay(for: activeTab),
-                               state.sidecarOverlayPresentation(for: .inspectorTab(tabID: activeTab.id)) != .hidden {
+                               canHostTabSidecarOverlay(for: activeTab) {
                                 SidecarFloatingPanelView(
                                     state: state,
                                     host: .inspectorTab(tabID: activeTab.id)
                                 )
+                                .id(activeTab.id)
                             }
                         }
                 }
@@ -82,18 +82,25 @@ struct InspectorView: View {
 
     private var sidecarTabTransition: AnyTransition {
         if reduceMotion { return .opacity }
+        let transition = state.sidecarPresentationTransition
         let insertion: AnyTransition
-        switch state.sidecarPresentationTransition.from {
-        case .dockedFloating, .minimizedPill:
-            insertion = .offset(x: -18).combined(with: .opacity)
-        case .poppedOutWindow:
-            insertion = .offset(y: -12)
-                .combined(with: .scale(scale: 0.96, anchor: .top))
+        if transition.fromInspectorTabOverlay {
+            insertion = .offset(y: 12)
+                .combined(with: .scale(scale: 0.95, anchor: .bottomTrailing))
                 .combined(with: .opacity)
-        case .hidden:
-            insertion = .offset(x: 12).combined(with: .opacity)
-        case .inspectorTab:
-            insertion = .identity
+        } else {
+            switch transition.from {
+            case .dockedFloating, .minimizedPill:
+                insertion = .offset(x: -22).combined(with: .opacity)
+            case .poppedOutWindow:
+                insertion = .offset(y: -14)
+                    .combined(with: .scale(scale: 0.97, anchor: .top))
+                    .combined(with: .opacity)
+            case .hidden:
+                insertion = .offset(x: 14).combined(with: .opacity)
+            case .inspectorTab:
+                insertion = .identity
+            }
         }
         return .asymmetric(insertion: insertion, removal: .opacity)
     }
@@ -111,9 +118,15 @@ struct InspectorView: View {
                     .id(tabID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .sidecar(let threadID):
-                SidecarChatView(state: state, mode: .inspectorTab, threadID: threadID)
+                SidecarChatView(
+                    state: state,
+                    mode: .inspectorTab,
+                    threadID: threadID,
+                    initialPaneWidth: state.inspectorWidth
+                )
                     .id(threadID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .zIndex(1)
                     .transition(sidecarTabTransition)
             case .subagent(let agentID):
                 SubagentSessionView(state: state, agentID: agentID)

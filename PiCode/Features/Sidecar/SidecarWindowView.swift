@@ -19,10 +19,12 @@ struct SidecarWindowView: View {
         SidecarChatView(
             state: state,
             mode: .poppedOutWindow,
-            threadID: state.sidecarOverlayThreadID(for: .mainPane)
+            threadID: state.sidecarOverlayThreadID(for: .mainPane),
+            initialPaneWidth: 460
         )
+            .scaleEffect(isRevealed || reduceMotion ? 1.0 : 0.985, anchor: .center)
             .opacity(isRevealed ? 1 : 0)
-            .offset(y: isRevealed || reduceMotion ? 0 : 8)
+            .background(AppTheme.background)
             .background(
                 SidecarWindowConfigurator(
                     isAlwaysOnTop: state.isSidecarAlwaysOnTop,
@@ -38,7 +40,7 @@ struct SidecarWindowView: View {
                 }
                 let revealAnimation: Animation = reduceMotion
                     ? .easeOut(duration: 0.14)
-                    : .spring(response: 0.24, dampingFraction: 0.90)
+                    : .spring(duration: 0.30, bounce: 0.03)
                 withAnimation(revealAnimation) {
                     isRevealed = true
                 }

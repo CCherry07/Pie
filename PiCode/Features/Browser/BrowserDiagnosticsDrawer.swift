@@ -68,7 +68,10 @@ struct BrowserDiagnosticsDrawer: View {
         tab.errorCount > 0
     }
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         VStack(spacing: 0) {
             resizeHandle
             headerBar

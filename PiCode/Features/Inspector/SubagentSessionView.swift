@@ -47,7 +47,10 @@ struct SubagentSessionView: View {
         return false
     }
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         VStack(spacing: 0) {
             headerBar
             Divider().opacity(0.55)

@@ -478,3 +478,188 @@ actor ProjectFileIndex {
         return entries
     }
 }
+
+// MARK: - Cross-process POSIX File Locking & Safe Atomic Writers
+
+/// Calls libc `flock(2)` directly because `Darwin.flock` resolves to the
+/// `struct flock` type in Swift on macOS. Declared once at top level as a
+/// free function so Whole Module Optimization (Release) never sees conflicting
+/// `@convention(method)` receiver types for the same C symbol.
+@_silgen_name("flock")
+func piPosixFlock(_ fd: Int32, _ operation: Int32) -> Int32
+
+enum PiFileLock {
+    /// Holds an exclusive POSIX `flock(2)` on `lockURL` (a regular `0600` file
+    /// that is never unlinked, matching `pi-rs`'s `fs2::FileExt::lock_exclusive`
+    /// protocol).
+    static func withExclusiveLock<T>(
+        lockURL: URL,
+        domain: String = "PiCode.FileLock",
+        _ body: () throws -> T
+    ) throws -> T {
+        let lockPath = lockURL.path
+        try FileManager.default.createDirectory(
+            at: lockURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+
+        let fd = Darwin.open(lockPath, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else {
+            let code = errno
+            let message = String(cString: strerror(code))
+            throw NSError(
+                domain: domain,
+                code: Int(code),
+                userInfo: [NSLocalizedDescriptionKey: "Could not open lock file at \(lockPath): \(message)"]
+            )
+        }
+
+        while piPosixFlock(fd, LOCK_EX) != 0 {
+            let code = errno
+            if code == EINTR { continue }
+            _ = Darwin.close(fd)
+            let message = String(cString: strerror(code))
+            throw NSError(
+                domain: domain,
+                code: Int(code),
+                userInfo: [NSLocalizedDescriptionKey: "Could not lock \(lockPath): \(message)"]
+            )
+        }
+
+        defer {
+            _ = piPosixFlock(fd, LOCK_UN)
+            _ = Darwin.close(fd)
+        }
+        return try body()
+    }
+
+    /// Atomically writes `data` to `url` via a sibling temporary file created
+    /// directly with `permissions` (eliminating any `0644` TOCTOU exposure window
+    /// for secret files), `fsync`s the file before atomic rename, and re-asserts
+    /// `permissions` on the final path.
+    static func writeAtomically(
+        _ data: Data,
+        to url: URL,
+        permissions: mode_t = 0o600,
+        directoryPermissions: Int? = nil,
+        fsync: Bool = true
+    ) throws {
+        let fm = FileManager.default
+        let directory = url.deletingLastPathComponent()
+        if let directoryPermissions {
+            try fm.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: directoryPermissions]
+            )
+        } else {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+
+        let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).pie-\(UUID().uuidString)")
+        let fd = Darwin.open(temporary.path, O_CREAT | O_EXCL | O_WRONLY, permissions)
+        guard fd >= 0 else {
+            let code = errno
+            throw NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(code),
+                userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(code))]
+            )
+        }
+        var closed = false
+        defer {
+            if !closed { _ = Darwin.close(fd) }
+        }
+
+        do {
+            try data.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return }
+                var offset = 0
+                let count = rawBuffer.count
+                while offset < count {
+                    let written = Darwin.write(fd, base.advanced(by: offset), count - offset)
+                    if written < 0 {
+                        let code = errno
+                        if code == EINTR { continue }
+                        throw NSError(
+                            domain: NSPOSIXErrorDomain,
+                            code: Int(code),
+                            userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(code))]
+                        )
+                    }
+                    offset += written
+                }
+            }
+            _ = Darwin.fchmod(fd, permissions)
+            if fsync {
+                _ = Darwin.fsync(fd)
+            }
+            _ = Darwin.close(fd)
+            closed = true
+
+            if Darwin.rename(temporary.path, url.path) != 0 {
+                let code = errno
+                throw NSError(
+                    domain: NSPOSIXErrorDomain,
+                    code: Int(code),
+                    userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(code))]
+                )
+            }
+            _ = Darwin.chmod(url.path, permissions)
+        } catch {
+            try? fm.removeItem(at: temporary)
+            throw error
+        }
+    }
+}
+
+/// Strips `//` line comments and `/* ... */` block comments outside JSON strings
+/// so `pi-rs` JSONC config files (`models.json`) decode cleanly without data loss.
+enum JSONCStripper {
+    static func strip(_ data: Data) -> Data {
+        let bytes = Array(data)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var i = 0
+        var inString = false
+        var escaped = false
+
+        while i < bytes.count {
+            let b = bytes[i]
+            if inString {
+                out.append(b)
+                if escaped {
+                    escaped = false
+                } else if b == 0x5C { // '\'
+                    escaped = true
+                } else if b == 0x22 { // '"'
+                    inString = false
+                }
+                i += 1
+                continue
+            }
+
+            if b == 0x22 { // '"'
+                inString = true
+                out.append(b)
+                i += 1
+            } else if b == 0x2F, i + 1 < bytes.count, bytes[i + 1] == 0x2F { // '//'
+                i += 2
+                while i < bytes.count && bytes[i] != 0x0A {
+                    i += 1
+                }
+            } else if b == 0x2F, i + 1 < bytes.count, bytes[i + 1] == 0x2A { // '/*'
+                i += 2
+                while i + 1 < bytes.count && !(bytes[i] == 0x2A && bytes[i + 1] == 0x2F) {
+                    if bytes[i] == 0x0A { out.append(0x0A) }
+                    i += 1
+                }
+                i = min(i + 2, bytes.count)
+            } else {
+                out.append(b)
+                i += 1
+            }
+        }
+        return Data(out)
+    }
+}

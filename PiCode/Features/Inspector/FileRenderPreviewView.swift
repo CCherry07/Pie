@@ -23,7 +23,10 @@ import WebKit
 struct FileViewModeControl: View {
     @Binding var selection: FileViewMode
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         DiffSegmentedControl(
             selection: $selection,
             options: [
@@ -45,7 +48,10 @@ struct FileRenderPreviewView: View {
     var isCompact: Bool = false
     var onSwitchToRaw: () -> Void
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         switch kind {
         case .markdown:
             MarkdownDocumentPreviewView(

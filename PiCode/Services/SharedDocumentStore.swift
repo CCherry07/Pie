@@ -141,7 +141,16 @@ final class SharedDocumentStore {
 
         let url = URL(fileURLWithPath: canonical)
         let data = Data(buffer.text.utf8)
-        try data.write(to: url, options: .atomic)
+
+        // Preserve the existing file's POSIX permissions (e.g. `0755` executable scripts
+        // or `0600` secret files) across atomic replacement.
+        var existingStat = stat()
+        if stat(canonical, &existingStat) == 0 {
+            let mode = mode_t(existingStat.st_mode & 0o7777)
+            try PiFileLock.writeAtomically(data, to: url, permissions: mode, fsync: false)
+        } else {
+            try data.write(to: url, options: .atomic)
+        }
 
         let statInfo = Self.statInfo(atPath: canonical)
         buffer.savedSnapshot = buffer.text

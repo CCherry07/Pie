@@ -48,8 +48,7 @@ struct RootView: View {
                 }
                 .overlay {
                     if state.phase == .ready,
-                       state.activeController != nil,
-                       state.sidecarOverlayPresentation(for: .mainPane) != .hidden {
+                       state.activeController != nil {
                         SidecarFloatingPanelView(state: state, host: .mainPane)
                     }
                 }

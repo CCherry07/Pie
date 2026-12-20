@@ -21,6 +21,7 @@ import WebKit
 @MainActor
 final class TranscriptCanvasStatus {
     var isOpeningSession = true
+    var showsLoadingIndicator = false
     var isPinnedToBottom = true
     @ObservationIgnored var jumpToLatestHandler: (() -> Void)?
 
@@ -54,7 +55,8 @@ struct TranscriptWebView: NSViewRepresentable {
             router: router,
             horizontalPadding: horizontalPadding,
             isDark: colorScheme == .dark,
-            reduceMotion: reduceMotion
+            reduceMotion: reduceMotion,
+            localeIdentifier: locale.identifier
         )
     }
 
@@ -72,31 +74,13 @@ struct TranscriptWebView: NSViewRepresentable {
             router: router,
             horizontalPadding: horizontalPadding,
             isDark: colorScheme == .dark,
-            reduceMotion: reduceMotion
+            reduceMotion: reduceMotion,
+            localeIdentifier: locale.identifier
         )
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
         coordinator.teardown()
-    }
-
-    // MARK: - Weak Script Message Proxy (Zero Retain Cycle)
-
-    private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
-        weak var delegate: Coordinator?
-
-        init(delegate: Coordinator) {
-            self.delegate = delegate
-        }
-
-        func userContentController(
-            _ userContentController: WKUserContentController,
-            didReceive message: WKScriptMessage
-        ) {
-            MainActor.assumeIsolated {
-                delegate?.handleWebMessage(message.body)
-            }
-        }
     }
 
     // MARK: - Coordinator
@@ -114,6 +98,7 @@ struct TranscriptWebView: NSViewRepresentable {
         private var horizontalPadding: CGFloat
         private var isDark: Bool
         private var reduceMotion: Bool
+        private var localeIdentifier: String
 
         private var webView: TranscriptWKWebView?
         private var pooledEntry: TranscriptWebViewPool.PooledEntry?
@@ -139,6 +124,7 @@ struct TranscriptWebView: NSViewRepresentable {
         private var observationToken = UUID()
         private var syncScheduled = false
         private var openingFallbackTask: Task<Void, Never>?
+        private var loadingSpinnerTask: Task<Void, Never>?
         private var prependCooldownTask: Task<Void, Never>?
 
         private let encoder: JSONEncoder = {
@@ -155,7 +141,8 @@ struct TranscriptWebView: NSViewRepresentable {
             router: TranscriptActionRouter,
             horizontalPadding: CGFloat,
             isDark: Bool,
-            reduceMotion: Bool
+            reduceMotion: Bool,
+            localeIdentifier: String
         ) {
             self.state = state
             self.controller = controller
@@ -166,6 +153,7 @@ struct TranscriptWebView: NSViewRepresentable {
             self.horizontalPadding = horizontalPadding
             self.isDark = isDark
             self.reduceMotion = reduceMotion
+            self.localeIdentifier = localeIdentifier
             self.lastObservedSessionFile = controller.sessionFile
             self.lastObservedOpenRevision = state.sessionOpenRevision
             self.lastObservedScrollRevision = state.transcriptScrollRevision
@@ -202,15 +190,18 @@ struct TranscriptWebView: NSViewRepresentable {
             router: TranscriptActionRouter,
             horizontalPadding: CGFloat,
             isDark: Bool,
-            reduceMotion: Bool
+            reduceMotion: Bool,
+            localeIdentifier: String
         ) {
             let controllerChanged = self.controller !== controller
             let stateChanged = self.state !== state
+            let localeChanged = self.localeIdentifier != localeIdentifier
             let themeInputsChanged = abs(self.bottomInset - bottomInset) > 0.5
                 || abs(self.horizontalPadding - horizontalPadding) > 0.5
                 || self.isDark != isDark
                 || self.reduceMotion != reduceMotion
-            let bottomOnlyChanged = !controllerChanged && !stateChanged
+                || localeChanged
+            let bottomOnlyChanged = !controllerChanged && !stateChanged && !localeChanged
                 && abs(self.bottomInset - bottomInset) > 0.5
                 && abs(self.horizontalPadding - horizontalPadding) <= 0.5
                 && self.isDark == isDark
@@ -225,6 +216,7 @@ struct TranscriptWebView: NSViewRepresentable {
             self.horizontalPadding = horizontalPadding
             self.isDark = isDark
             self.reduceMotion = reduceMotion
+            self.localeIdentifier = localeIdentifier
 
             status.jumpToLatestHandler = { [weak self] in
                 self?.jumpToLatest(animated: true)
@@ -246,6 +238,15 @@ struct TranscriptWebView: NSViewRepresentable {
                 return
             }
 
+            if localeChanged {
+                rowCache.clear()
+                if isWebReady {
+                    pushThemeIfNeeded(force: true)
+                    syncRows(forceFull: true)
+                }
+                return
+            }
+
             // Observation loop owns row syncing; `updateFromSwiftUI` only forwards
             // theme/environment changes so arbitrary SwiftUI body passes never
             // double-sync rows or rebuild localized theme strings on streaming ticks.
@@ -257,8 +258,11 @@ struct TranscriptWebView: NSViewRepresentable {
         func teardown() {
             isTornDown = true
             observationToken = UUID()
+            syncScheduled = false
             openingFallbackTask?.cancel()
             openingFallbackTask = nil
+            loadingSpinnerTask?.cancel()
+            loadingSpinnerTask = nil
             prependCooldownTask?.cancel()
             prependCooldownTask = nil
             inFlightPatch = false
@@ -281,6 +285,9 @@ struct TranscriptWebView: NSViewRepresentable {
         private func startObservationLoop() {
             let token = UUID()
             observationToken = token
+            // Reset any in-flight scheduled sync from the previous session/token so
+            // switching sessions mid-stream can never wedge `syncScheduled` at `true`.
+            syncScheduled = false
             observeNextTick(token: token)
         }
 
@@ -300,6 +307,7 @@ struct TranscriptWebView: NSViewRepresentable {
                 _ = state.preferences.showTurnMetadata
                 _ = state.preferences.transcriptDensity
                 _ = state.preferences.appearanceRevision
+                _ = state.preferences.language
                 _ = state.sessionOpenRevision
                 _ = state.sessionOpenCompletedRevision
                 _ = state.transcriptScrollRevision
@@ -351,8 +359,16 @@ struct TranscriptWebView: NSViewRepresentable {
 
             guard isWebReady else { return }
 
-            pushThemeIfNeeded()
-            syncRows(forceFull: false)
+            let currentLocaleID = AppLocalization.effectiveLocale.identifier
+            if localeIdentifier != currentLocaleID {
+                localeIdentifier = currentLocaleID
+                rowCache.clear()
+                pushThemeIfNeeded(force: true)
+                syncRows(forceFull: true)
+            } else {
+                pushThemeIfNeeded()
+                syncRows(forceFull: false)
+            }
 
             if role == .main, state.transcriptScrollRevision != lastObservedScrollRevision {
                 lastObservedScrollRevision = state.transcriptScrollRevision
@@ -377,8 +393,25 @@ struct TranscriptWebView: NSViewRepresentable {
             !controller.items.isEmpty || (!isWaitingForOpen && !controller.isLoadingTranscriptHistory)
         }
 
+        private func revealTranscriptIfReady() {
+            guard canRevealTranscript else { return }
+            openingFallbackTask?.cancel()
+            openingFallbackTask = nil
+            loadingSpinnerTask?.cancel()
+            loadingSpinnerTask = nil
+            if status.showsLoadingIndicator {
+                status.showsLoadingIndicator = false
+            }
+            if status.isOpeningSession {
+                status.isOpeningSession = false
+            }
+        }
+
         private func beginOpeningSession() {
             openingFallbackTask?.cancel()
+            openingFallbackTask = nil
+            loadingSpinnerTask?.cancel()
+            loadingSpinnerTask = nil
             prependCooldownTask?.cancel()
             isPrepending = false
             rowCache.clear()
@@ -390,15 +423,31 @@ struct TranscriptWebView: NSViewRepresentable {
             if status.isPinnedToBottom != true {
                 status.isPinnedToBottom = true
             }
+            if status.showsLoadingIndicator {
+                status.showsLoadingIndicator = false
+            }
 
-            // Already-loaded session or empty new chat on a warm WebView: swap DOM
-            // in-place (~8ms) without flashing the loading overlay!
+            // Already-loaded session or empty new chat on a warm WebView:
+            // - Empty chat reveals immediately (SessionView shows landing hero).
+            // - Populated chat holds the clean background curtain (~8ms) without
+            //   flashing a spinner until `applyPatch` settles, avoiding any blank DOM pop.
             if isWebReady && canRevealTranscript {
+                if controller.items.isEmpty {
+                    pushThemeIfNeeded(force: true)
+                    syncRows(forceFull: true)
+                    revealTranscriptIfReady()
+                    return
+                }
+                if !status.isOpeningSession {
+                    status.isOpeningSession = true
+                }
+                openingFallbackTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 160_000_000)
+                    guard let self, !self.isTornDown else { return }
+                    self.revealTranscriptIfReady()
+                }
                 pushThemeIfNeeded(force: true)
                 syncRows(forceFull: true)
-                if status.isOpeningSession {
-                    status.isOpeningSession = false
-                }
                 return
             }
 
@@ -406,13 +455,21 @@ struct TranscriptWebView: NSViewRepresentable {
                 status.isOpeningSession = true
             }
 
+            // Delay the loading spinner briefly so fast transitions (<180ms) never flash
+            // a spinner mid-morph while genuine cold boots / large loads still give feedback.
+            loadingSpinnerTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                guard let self, !self.isTornDown else { return }
+                if self.status.isOpeningSession && !self.status.showsLoadingIndicator {
+                    self.status.showsLoadingIndicator = true
+                }
+            }
+
             // Safety valve so the loading overlay can never stall.
             openingFallbackTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 guard let self, !self.isTornDown else { return }
-                if self.status.isOpeningSession, self.canRevealTranscript {
-                    self.status.isOpeningSession = false
-                }
+                self.revealTranscriptIfReady()
             }
 
             if isWebReady {
@@ -488,10 +545,7 @@ struct TranscriptWebView: NSViewRepresentable {
                 resetExpansion: resetExpansion,
                 hasEarlierTranscript: controller.hasEarlierTranscript
             ) else {
-                if status.isOpeningSession && canRevealTranscript {
-                    openingFallbackTask?.cancel()
-                    status.isOpeningSession = false
-                }
+                revealTranscriptIfReady()
                 return
             }
 
@@ -509,6 +563,9 @@ struct TranscriptWebView: NSViewRepresentable {
                 MainActor.assumeIsolated {
                     guard let self, !self.isTornDown else { return }
                     self.inFlightPatch = false
+                    if self.status.isOpeningSession {
+                        self.revealTranscriptIfReady()
+                    }
                     if self.hasPendingSync {
                         let nextForce = self.pendingForceFull
                         self.hasPendingSync = false
@@ -542,14 +599,12 @@ struct TranscriptWebView: NSViewRepresentable {
                 pooledEntry?.isReady = true
                 pushThemeIfNeeded(force: true)
                 syncRows(forceFull: true)
+                DispatchQueue.main.async {
+                    TranscriptWebViewPool.shared.prewarmIfNeeded()
+                }
 
             case "settled":
-                if canRevealTranscript {
-                    openingFallbackTask?.cancel()
-                    if status.isOpeningSession {
-                        status.isOpeningSession = false
-                    }
-                }
+                revealTranscriptIfReady()
 
             case "pinnedChanged":
                 if let pinned = dict["isPinned"] as? Bool, status.isPinnedToBottom != pinned {
@@ -771,24 +826,61 @@ final class TranscriptWebViewPool {
 
     final class MutableScriptMessageProxy: NSObject, WKScriptMessageHandler {
         weak var delegate: TranscriptWebView.Coordinator?
+        var onIdleReady: (() -> Void)?
 
         func userContentController(
             _ userContentController: WKUserContentController,
             didReceive message: WKScriptMessage
         ) {
-            delegate?.handleWebMessage(message.body)
+            if let delegate {
+                delegate.handleWebMessage(message.body)
+            } else if let dict = message.body as? [String: Any],
+                      dict["type"] as? String == "ready" {
+                onIdleReady?()
+            }
         }
     }
 
     private var idle: [PooledEntry] = []
-    private let maxIdleCount = 2
+    private let maxIdleCount = 3
+    private static let defaultBridgeName = "pieBridge"
+    private static let isRunningUnitTests =
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
+    /// Pre-warms a spare `WKWebView` in the background so morphing Sidecar between
+    /// floating panel, right-Inspector tab, and popped-out window never cold-boots
+    /// WebKit mid-animation.
+    func prewarmIfNeeded(targetIdleCount: Int = 1) {
+        guard !Self.isRunningUnitTests else { return }
+        let cappedTarget = min(max(0, targetIdleCount), maxIdleCount)
+        while idle.count < cappedTarget {
+            let entry = makeFreshEntry(bridgeName: Self.defaultBridgeName, delegate: nil)
+            entry.messageProxy.onIdleReady = { [weak entry] in
+                entry?.isReady = true
+            }
+            idle.append(entry)
+        }
+    }
 
     func acquire(bridgeName: String, delegate: TranscriptWebView.Coordinator) -> PooledEntry {
-        if let entry = idle.popLast() {
+        if let readyIndex = idle.lastIndex(where: { $0.isReady }) {
+            let entry = idle.remove(at: readyIndex)
+            entry.messageProxy.onIdleReady = nil
             entry.messageProxy.delegate = delegate
             return entry
         }
+        if let entry = idle.popLast() {
+            entry.messageProxy.onIdleReady = nil
+            entry.messageProxy.delegate = delegate
+            return entry
+        }
+        return makeFreshEntry(bridgeName: bridgeName, delegate: delegate)
+    }
 
+    private func makeFreshEntry(
+        bridgeName: String,
+        delegate: TranscriptWebView.Coordinator?
+    ) -> PooledEntry {
         let config = WKWebViewConfiguration()
         let userContent = WKUserContentController()
         let proxy = MutableScriptMessageProxy()
@@ -814,11 +906,15 @@ final class TranscriptWebViewPool {
 
     func recycle(_ entry: PooledEntry) {
         entry.messageProxy.delegate = nil
+        entry.messageProxy.onIdleReady = { [weak entry] in
+            entry?.isReady = true
+        }
         entry.webView.navigationDelegate = nil
         entry.webView.uiDelegate = nil
         entry.webView.removeFromSuperview()
 
         guard entry.isReady, idle.count < maxIdleCount else {
+            entry.messageProxy.onIdleReady = nil
             entry.webView.stopLoading()
             entry.webView.configuration.userContentController.removeAllScriptMessageHandlers()
             return

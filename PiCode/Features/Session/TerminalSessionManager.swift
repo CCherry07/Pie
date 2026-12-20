@@ -134,6 +134,17 @@ final class PiTerminalView: LocalProcessTerminalView {
         installCursorColorOSCHandlers()
     }
 
+    func cancelPendingSniff() {
+        sniffTask?.cancel()
+        sniffTask = nil
+        sniffTailBytes.removeAll(keepingCapacity: false)
+        sniffTailDirty = false
+    }
+
+    isolated deinit {
+        sniffTask?.cancel()
+    }
+
     /// Work around SwiftTerm 1.21.0's `TerminalDelegate` signature mismatch:
     /// `Terminal` dispatches OSC 12 / OSC 112 to 2-arg `setCursorColor(source:color:)`,
     /// which hits the no-op protocol extension default because `TerminalView` only
@@ -576,8 +587,15 @@ final class ManagedPTYSession: Identifiable {
         let pid = launchedPID > 0 ? launchedPID : terminalView.process.shellPid
         let shouldTerminateProcess = terminalView.process.running || (!hasExited && pid > 0)
 
+        directoryVerifyTask?.cancel()
+        directoryVerifyTask = nil
+        terminalView.cancelPendingSniff()
         terminalView.processDelegate = nil
         terminalView.onAppearanceChanged = nil
+        terminalView.onOpenLink = nil
+        terminalView.onDetectedLocalURLs = nil
+        terminalView.shouldSniffLocalURLs = nil
+        terminalView.onSelectionContextAction = nil
         viewDelegate = nil
         processBridge = nil
         isRunning = false
@@ -608,6 +626,10 @@ final class ManagedPTYSession: Identifiable {
             Self.reapOrEscalate(pid: pid)
         }
         return nil
+    }
+
+    isolated deinit {
+        stopProcess()
     }
 
     /// Decodes the raw POSIX `waitpid` status that SwiftTerm 1.21.0 passes to

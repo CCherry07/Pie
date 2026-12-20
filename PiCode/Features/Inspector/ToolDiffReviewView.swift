@@ -141,7 +141,10 @@ struct ToolDiffReviewView: View {
 
     // MARK: - Body
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
+        let _ = locale
         let _ = state.preferences.appearanceRevision
         if let scoped = scopedDiff {
             GeometryReader { geometry in

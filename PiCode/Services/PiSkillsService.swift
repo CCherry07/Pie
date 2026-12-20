@@ -163,7 +163,13 @@ enum PiSkillsService {
         roots.append((homeDirectory.appendingPathComponent(".agents/skills", isDirectory: true), .userAgents, true))
 
         // Additional plain directory/file paths from settings.json `skills` array.
-        for path in configuredPlainSkillPaths(projectPath: projectPath, agentDirectory: agentDirectory) {
+        // Only read `<project>/.pi/settings.json` when the project is trusted so an
+        // untrusted repository cannot redirect scanning to arbitrary host paths.
+        for path in configuredPlainSkillPaths(
+            projectPath: projectPath,
+            projectTrusted: projectTrusted,
+            agentDirectory: agentDirectory
+        ) {
             roots.append((URL(fileURLWithPath: path), .configured, false))
         }
 
@@ -281,6 +287,7 @@ enum PiSkillsService {
 
     private static func configuredPlainSkillPaths(
         projectPath: String?,
+        projectTrusted: Bool,
         agentDirectory: URL
     ) -> [String] {
         var result: [String] = []
@@ -302,7 +309,7 @@ enum PiSkillsService {
             }
         }
 
-        if let projectPath {
+        if let projectPath, projectTrusted {
             let projectBase = URL(fileURLWithPath: CanonicalPath.of(projectPath)).appendingPathComponent(".pi")
             appendFrom(settingsURL: projectBase.appendingPathComponent("settings.json"), baseDir: projectBase)
         }
@@ -559,6 +566,10 @@ enum PiSkillsService {
             guard sourceURL.pathExtension.lowercased() == "md" else {
                 throw SkillError.invalidImport(L10n.string("Select a skill folder containing SKILL.md or a Markdown (.md) file."))
             }
+            if let fileSize = (try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize),
+               Int64(fileSize) > maxImportBytes {
+                throw SkillError.invalidImport(L10n.string("Skill folder exceeds the 32 MB import limit."))
+            }
             let parsed = parseSkillFile(at: sourceURL)
             let baseName = parsed.name ?? sourceURL.deletingPathExtension().lastPathComponent
             let slug = slugify(baseName)
@@ -606,26 +617,25 @@ enum PiSkillsService {
 
     static func setEnableSkillCommands(_ enabled: Bool, agentDirectory: URL = PiPaths.agentDirectory) throws {
         let url = agentDirectory.appendingPathComponent("settings.json")
-        var root: [String: Any] = [:]
-        if FileManager.default.fileExists(atPath: url.path) {
-            let data = try Data(contentsOf: url)
-            guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw SkillError.io(L10n.string("Could not parse settings.json."))
+        let lockURL = URL(fileURLWithPath: url.path + ".lock")
+        try PiFileLock.withExclusiveLock(lockURL: lockURL, domain: "PiCode.Settings") {
+            var root: [String: Any] = [:]
+            if FileManager.default.fileExists(atPath: url.path) {
+                let data = try Data(contentsOf: url)
+                guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw SkillError.io(L10n.string("Could not parse settings.json."))
+                }
+                root = parsed
             }
-            root = parsed
+            root["enableSkillCommands"] = enabled
+            let encoded = try JSONSerialization.data(
+                withJSONObject: root,
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            )
+            var withNewline = encoded
+            withNewline.append(0x0A)
+            try PiFileLock.writeAtomically(withNewline, to: url, permissions: 0o644, fsync: true)
         }
-        root["enableSkillCommands"] = enabled
-        let encoded = try JSONSerialization.data(
-            withJSONObject: root,
-            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        )
-        var withNewline = encoded
-        withNewline.append(0x0A)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try withNewline.write(to: url, options: .atomic)
     }
 
     // MARK: - Utilities

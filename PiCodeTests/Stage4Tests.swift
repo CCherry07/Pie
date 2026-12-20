@@ -1574,15 +1574,20 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(tabCollapse.from, .dockedFloating)
         XCTAssertEqual(tabCollapse.to, .minimizedPill)
         XCTAssertEqual(tabCollapse.motionKind, .overlayMorph)
+        XCTAssertTrue(tabCollapse.isCollapsingOverlayMorph)
+        XCTAssertFalse(tabCollapse.isExpandingOverlayMorph)
 
         state.expandSidecarOverlay(in: host)
         let tabExpand = state.sidecarOverlayTransition(for: host)
         XCTAssertEqual(tabExpand.from, .minimizedPill)
         XCTAssertEqual(tabExpand.to, .dockedFloating)
         XCTAssertEqual(tabExpand.motionKind, .overlayMorph)
+        XCTAssertTrue(tabExpand.isExpandingOverlayMorph)
+        XCTAssertFalse(tabExpand.isCollapsingOverlayMorph)
 
         // Docking the in-tab floating Sidecar into a fixed right tab records both the
-        // tab overlay exit and the effective floating -> inspectorTab arrival.
+        // tab overlay exit and the effective floating -> inspectorTab arrival marked as
+        // originating from an in-tab overlay.
         state.dockSidecarInInspector(threadID: anchoredID)
         let tabExit = state.sidecarOverlayTransition(for: host)
         XCTAssertEqual(tabExit.from, .dockedFloating)
@@ -1590,5 +1595,68 @@ final class Stage4Tests: XCTestCase {
         XCTAssertEqual(state.sidecarPresentationTransition.from, .dockedFloating)
         XCTAssertEqual(state.sidecarPresentationTransition.to, .inspectorTab)
         XCTAssertEqual(state.sidecarPresentationTransition.motionKind, .inspectorEdge)
+        XCTAssertTrue(state.sidecarPresentationTransition.fromInspectorTabOverlay)
+
+        // Switching away to another Inspector tab and clicking back to the Sidecar tab
+        // clears stale cross-mode `from` so normal tab switches stay instant (.identity).
+        state.openInspectorTab(diffTab)
+        if let anchoredID {
+            state.openInspectorTab(.sidecar(id: anchoredID))
+        }
+        XCTAssertEqual(state.sidecarPresentationTransition.from, .inspectorTab)
+        XCTAssertEqual(state.sidecarPresentationTransition.to, .inspectorTab)
+        XCTAssertFalse(state.sidecarPresentationTransition.fromInspectorTabOverlay)
+    }
+
+    func testSidecarOverlayMotionSpecsPreserveSpatialDirectionAndReduceMotion() {
+        // Inspector edge glides horizontally toward/from the trailing Inspector column.
+        let inspectorPanelExit = SidecarFloatingPanelView.motionSpec(
+            for: .inspectorEdge,
+            isPill: false,
+            isExit: true,
+            reduceMotion: false
+        )
+        XCTAssertGreaterThan(inspectorPanelExit.offset.width, 0)
+        XCTAssertEqual(inspectorPanelExit.offset.height, 0)
+        XCTAssertEqual(inspectorPanelExit.anchor, .trailing)
+
+        // Standalone window lifts up and toward top-trailing.
+        let windowPanelExit = SidecarFloatingPanelView.motionSpec(
+            for: .standaloneWindow,
+            isPill: false,
+            isExit: true,
+            reduceMotion: false
+        )
+        XCTAssertGreaterThan(windowPanelExit.offset.width, 0)
+        XCTAssertLessThan(windowPanelExit.offset.height, 0)
+        XCTAssertEqual(windowPanelExit.anchor, .topTrailing)
+
+        // Appear/dismiss settles softly along the bottom-trailing vertical axis.
+        let appearPill = SidecarFloatingPanelView.motionSpec(
+            for: .appearDismiss,
+            isPill: true,
+            isExit: false,
+            reduceMotion: false
+        )
+        XCTAssertEqual(appearPill.offset.width, 0)
+        XCTAssertGreaterThan(appearPill.offset.height, 0)
+        XCTAssertEqual(appearPill.anchor, .bottomTrailing)
+
+        // Reduce Motion strips spatial displacement and scale for pure opacity fades.
+        for kind in [
+            SidecarPresentationTransition.MotionKind.overlayMorph,
+            .inspectorEdge,
+            .standaloneWindow,
+            .appearDismiss
+        ] {
+            let reduced = SidecarFloatingPanelView.motionSpec(
+                for: kind,
+                isPill: false,
+                isExit: true,
+                reduceMotion: true
+            )
+            XCTAssertEqual(reduced.offset, .zero)
+            XCTAssertEqual(reduced.scale, 1.0)
+        }
     }
 }

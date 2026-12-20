@@ -650,19 +650,34 @@ final class PiSessionController {
 
     // MARK: - Lifecycle
 
+    @ObservationIgnored private var clientGeneration: UInt64 = 0
+
     func start() async {
         guard !isReadOnlySubagent else { return }
         #if DEBUG
         if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return }
         #endif
-        guard !connection.isConnected else { return }
+        guard !connection.isConnected, connection != .starting else { return }
         let startSignpost = PiPerfSignpost.begin("session.start")
         defer { PiPerfSignpost.end("session.start", startSignpost) }
+
+        clientGeneration &+= 1
+        let generation = clientGeneration
+        connection = .starting
+        runtime = .starting
+        lastError = nil
+        exitReason = nil
+        stderrBuffer = ""
+        stderrDiagnostic = nil
+
         if harness.id == .pi, let sessionFile {
             let format = await Task.detached(priority: .userInitiated) {
                 PiSessionJSONLDecoder.detectFormat(fileURL: URL(fileURLWithPath: sessionFile))
             }.value
+            guard clientGeneration == generation else { return }
             if format == .legacyV3 {
+                connection = .idle
+                runtime = .disconnected
                 record(kind: .sessionChange,
                        title: L10n.string("Skipped opening a legacy v3 session"),
                        detail: L10n.string("Session format v3 is unsupported by pi-rs"))
@@ -670,13 +685,16 @@ final class PiSessionController {
                 return
             }
         }
-        connection = .starting
-        runtime = .starting
-        lastError = nil
-        exitReason = nil
-        stderrBuffer = ""
-        stderrDiagnostic = nil
         let isNewSession = sessionFile == nil
+
+        // Ensure no prior client leaks if a previous instance remained attached.
+        if let existing = self.client {
+            detachCallbacks(from: existing)
+            existing.stop()
+            self.client = nil
+        }
+
+        let parsedExtraArgs = PiMCPService.parseShellArguments(preferences.extraLaunchArguments)
 
         let client = AgentRuntimeFactory.make(
             descriptor: harness,
@@ -689,9 +707,7 @@ final class PiSessionController {
                 ? modelOverride ?? preferences.defaultModelByHarness[harness.id.rawValue]
                 : nil,
             trustArguments: trustLaunchArguments(),
-            extraArguments: preferences.extraLaunchArguments
-                .split(whereSeparator: \.isWhitespace)
-                .map(String.init),
+            extraArguments: parsedExtraArgs,
             environment: HarnessDiscoveryService.launchEnvironment(
                 executable: installation.executableURL,
                 shellPath: installation.shellPath
@@ -699,19 +715,34 @@ final class PiSessionController {
         )
         client.recordsPayloads = preferences.recordRPCPayloads
         client.onEvent = { [weak self] event, raw in
-            Self.deliver { self?.handle(event: event, raw: raw) }
+            Self.deliver {
+                guard let self, self.clientGeneration == generation else { return }
+                self.handle(event: event, raw: raw)
+            }
         }
         client.onExit = { [weak self] code, reason in
-            Self.deliver { self?.handleExit(code: code, reason: reason) }
+            Self.deliver {
+                guard let self, self.clientGeneration == generation else { return }
+                self.handleExit(code: code, reason: reason)
+            }
         }
         client.onStderr = { [weak self] line in
-            Self.deliver { self?.handleStderr(line) }
+            Self.deliver {
+                guard let self, self.clientGeneration == generation else { return }
+                self.handleStderr(line)
+            }
         }
         client.onProtocolError = { [weak self] message in
-            Self.deliver { self?.handleProtocolError(message) }
+            Self.deliver {
+                guard let self, self.clientGeneration == generation else { return }
+                self.handleProtocolError(message)
+            }
         }
         client.onResponseWithoutID = { [weak self] response in
-            Self.deliver { self?.handleUnmatchedResponse(response) }
+            Self.deliver {
+                guard let self, self.clientGeneration == generation else { return }
+                self.handleUnmatchedResponse(response)
+            }
         }
         client.onPayloadRecord = { message in
             PiDiagnosticsLog.shared.append(message)
@@ -719,11 +750,17 @@ final class PiSessionController {
 
         self.client = client
         await client.prepare()
-        guard self.client === client else { return }
+        guard self.client === client, self.clientGeneration == generation else {
+            detachCallbacks(from: client)
+            client.stop()
+            return
+        }
 
         do {
             try client.start()
         } catch {
+            detachCallbacks(from: client)
+            if self.client === client { self.client = nil }
             connection = .failed(message: error.localizedDescription)
             runtime = .disconnected
             lastError = error.localizedDescription
@@ -745,6 +782,15 @@ final class PiSessionController {
         if isNewSession { await applyDefaultThinkingLevel() }
     }
 
+    private func detachCallbacks(from client: any AgentRuntime) {
+        client.onEvent = nil
+        client.onExit = nil
+        client.onStderr = nil
+        client.onProtocolError = nil
+        client.onResponseWithoutID = nil
+        client.onPayloadRecord = nil
+    }
+
     /// `--model` restores the last model, but no launch flag carries the
     /// effort, so a new chat would start at the harness default. Resumed chats
     /// keep their own level.
@@ -757,6 +803,7 @@ final class PiSessionController {
     }
 
     func stop() {
+        clientGeneration &+= 1
         localHistoryTask?.cancel()
         localHistoryTask = nil
         recomposeTask?.cancel()
@@ -764,6 +811,10 @@ final class PiSessionController {
         pendingRecompose = false
         titleTask?.cancel()
         titleTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        catalogFollowUpTask?.cancel()
+        catalogFollowUpTask = nil
         for task in dialogTimeouts.values { task.cancel() }
         dialogTimeouts = [:]
         entriesRefreshGeneration += 1
@@ -774,8 +825,12 @@ final class PiSessionController {
         needsAnotherEntriesRefresh = false
         isLoadingEntries = false
         gitRefreshTask?.cancel()
-        client?.stop()
-        client = nil
+        gitRefreshTask = nil
+        if let activeClient = client {
+            detachCallbacks(from: activeClient)
+            activeClient.stop()
+            client = nil
+        }
         connection = .disconnected(reason: L10n.string("Stopped"))
         runtime = .disconnected
     }
@@ -2233,15 +2288,19 @@ final class PiSessionController {
         }
     }
 
+    private func appendNotification(_ notification: ExtensionNotification) {
+        notifications.append(notification)
+        if notifications.count > 200 {
+            notifications.removeFirst(notifications.count - 200)
+        }
+    }
+
     private func report(_ error: Error, context: LocalizedStringResource) {
         let localizedContext = L10n.string(context)
         let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         lastError = message
         record(kind: .error, title: localizedContext, detail: message, isError: true)
-        notifications.append(ExtensionNotification(message: "\(localizedContext): \(message)", level: .error))
-        if notifications.count > 200 {
-            notifications.removeFirst(notifications.count - 200)
-        }
+        appendNotification(ExtensionNotification(message: "\(localizedContext): \(message)", level: .error))
         onAgentFailed?(message)
     }
 
@@ -2474,7 +2533,7 @@ final class PiSessionController {
             runtime = willRetry ? .working : .idle
             if let errorMessage {
                 record(kind: .error, title: L10n.string("Compaction failed"), detail: errorMessage, isError: true)
-                notifications.append(ExtensionNotification(message: L10n.string("Compaction failed: \(errorMessage)"), level: .error))
+                appendNotification(ExtensionNotification(message: L10n.string("Compaction failed: \(errorMessage)"), level: .error))
                 onAgentFailed?(errorMessage)
             } else if aborted {
                 record(kind: .compaction, title: L10n.string("Compaction aborted"), detail: L10n.string("Reason: \(reason)"))
@@ -2498,7 +2557,7 @@ final class PiSessionController {
             record(kind: .retry, title: L10n.string("Retrying after a transient error"),
                    detail: errorMessage?.oneLinePreview(limit: 240))
             if let errorMessage {
-                notifications.append(ExtensionNotification(
+                appendNotification(ExtensionNotification(
                     message: L10n.string("Retrying (\(attempt)/\(maxAttempts)): \(errorMessage.oneLinePreview(limit: 160))"),
                     level: .warning
                 ))
@@ -2514,7 +2573,7 @@ final class PiSessionController {
                 isStreaming = false
                 let detail = finalError ?? L10n.string("Pi stopped retrying.")
                 record(kind: .error, title: L10n.string("Retry failed"), detail: detail, isError: true)
-                notifications.append(ExtensionNotification(message: detail, level: .error))
+                appendNotification(ExtensionNotification(message: detail, level: .error))
                 onAgentFailed?(detail)
             }
 
@@ -2541,7 +2600,7 @@ final class PiSessionController {
             let name = extensionPath.map { ($0 as NSString).lastPathComponent } ?? L10n.string("extension")
             record(kind: .extensionError, title: L10n.string("\(name) reported an error"),
                    detail: "\(event ?? L10n.string("unknown event")): \(error)", isError: true)
-            notifications.append(ExtensionNotification(
+            appendNotification(ExtensionNotification(
                 message: "\(name): \(error.oneLinePreview(limit: 200))",
                 level: .error,
                 extensionPath: extensionPath
@@ -2795,7 +2854,7 @@ final class PiSessionController {
             let level = ExtensionNotification.Level(rawValue: request.notifyType ?? "info") ?? .info
             let message = request.message ?? request.text ?? ""
             guard !message.isEmpty else { break }
-            notifications.append(ExtensionNotification(message: message, level: level))
+            appendNotification(ExtensionNotification(message: message, level: level))
             record(kind: .notify, title: message.oneLinePreview(limit: 160))
 
         case .setStatus:
