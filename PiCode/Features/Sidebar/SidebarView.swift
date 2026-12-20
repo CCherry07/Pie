@@ -130,11 +130,6 @@ enum SidebarStyle {
     /// `NSColor` there resolves against whichever appearance the body is
     /// evaluated in — which is how these glyphs came out black on a dark sidebar.
     static let actionIdleOpacity = 0.55
-    /// The rendered symbol inside sidebar action controls.
-    static let topBarIconSize: CGFloat = 13
-    /// The button's inset from the sidebar's trailing edge, the same margin the
-    /// footer uses so the icon's edge lines up with the column.
-    static var topBarTrailingInset: CGFloat { sidebarMargin }
 }
 
 /// The highlight pill behind a sidebar row. Every row paints it through here, so a

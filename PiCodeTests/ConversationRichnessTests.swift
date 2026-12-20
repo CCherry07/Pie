@@ -1643,12 +1643,18 @@ final class ConversationRichnessTests: XCTestCase {
         XCTAssertEqual(webTheme.syntax.str, "#9ece6a")
 
         let mdHost = NSHostingView(
-            rootView: MarkdownView(text: items[1].text, isStreaming: false)
-                .environment(\.transcriptRouter, routerA)
+            rootView: FileRenderPreviewView(
+                filePath: "/tmp/notes.md",
+                kind: .markdown,
+                text: items[1].text,
+                isCompact: false,
+                onSwitchToRaw: {}
+            )
         )
         mdHost.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
         mdHost.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(mdHost.fittingSize.height, 0)
+        XCTAssertEqual(mdHost.bounds.width, 640)
+        XCTAssertEqual(mdHost.bounds.height, 480)
     }
 
     func testTranscriptStoreSegmentEntriesIsolateEarlierSegmentsInSameActiveTurn() {

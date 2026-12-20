@@ -4,7 +4,7 @@
 //
 //  Inline file-reference linking helpers shared by `MarkdownFileLinkPreprocessor`
 //  to turn plain-text `path/to/file.swift:42` spans into `picode://` links before
-//  Textual parses transcript Markdown.
+//  the WebView Markdown renderer parses transcript or preview Markdown.
 //
 
 import Foundation

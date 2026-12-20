@@ -2,9 +2,8 @@
 //  TranscriptActionRouter.swift
 //  PiCode
 //
-//  Single unified, Equatable action router injected once at `ConversationView`
-//  for every transcript click/navigation/annotation intent (replacing 8 separate
-//  `PiCodeOpen*Action` EnvironmentKeys previously living inside `MarkdownView.swift`).
+//  Single unified, Equatable action router passed to `TranscriptWebView`
+//  for every transcript click/navigation intent.
 //
 //  Equality is keyed by `identity` (e.g. `ObjectIdentifier(controller)`) so
 //  streaming environment refreshes never invalidate `Equatable` transcript rows.
@@ -44,41 +43,4 @@ struct TranscriptActionRouter: Equatable, Sendable {
     @MainActor func openTool(_ itemId: String) { openToolHandler(itemId) }
     @MainActor func openToolDiff(_ itemId: String, nestedCallId: String? = nil) { openToolDiffHandler(itemId, nestedCallId) }
     @MainActor func openSubagent(_ agentID: String) { openSubagentHandler(agentID) }
-}
-
-private struct TranscriptActionRouterKey: EnvironmentKey {
-    static let defaultValue = TranscriptActionRouter.disabled
-}
-
-extension EnvironmentValues {
-    var transcriptRouter: TranscriptActionRouter {
-        get { self[TranscriptActionRouterKey.self] }
-        set { self[TranscriptActionRouterKey.self] = newValue }
-    }
-}
-
-/// Routes `picode://file?path=…&line=…` links to the Inspector and http(s) links
-/// through the app's browser link-routing policy.
-struct PiCodeLinkHandler: ViewModifier {
-    @Environment(\.transcriptRouter) private var router
-
-    func body(content: Content) -> some View {
-        content.environment(\.openURL, OpenURLAction { url in
-            guard url.scheme == "picode" else {
-                router.openWebURL(url)
-                return .handled
-            }
-            let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            let path = components?.queryItems?.first(where: { $0.name == "path" })?.value
-            let line = components?.queryItems?.first(where: { $0.name == "line" })?.value.flatMap(Int.init)
-            if let path {
-                router.openFile(path, line: line)
-            }
-            return .handled
-        })
-    }
-}
-
-extension View {
-    func handlesPiCodeLinks() -> some View { modifier(PiCodeLinkHandler()) }
 }

@@ -1,5 +1,5 @@
 {
-  "originHash" : "82e9c5b147294b03bd8dfbbfe6737781c6725c37cd319b4314b19e1355fd9754",
+  "originHash" : "aeff2932f8f4bc6abc57b7553974097bc3c79fe66e5b568496809a13b7edef96",
   "pins" : [
     {
       "identity" : "codeeditlanguages",
@@ -101,15 +101,6 @@
       }
     },
     {
-      "identity" : "swift-concurrency-extras",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/pointfreeco/swift-concurrency-extras",
-      "state" : {
-        "revision" : "8a4260f7373493435bd21194585c95b72bfdd401",
-        "version" : "1.4.3"
-      }
-    },
-    {
       "identity" : "swiftlintplugin",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/lukepistrol/SwiftLintPlugin",
@@ -137,15 +128,6 @@
       }
     },
     {
-      "identity" : "swiftui-math",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/gonzalezreal/swiftui-math",
-      "state" : {
-        "revision" : "0b5c2cfaaec8d6193db206f675048eeb5ce95f71",
-        "version" : "0.1.0"
-      }
-    },
-    {
       "identity" : "textformation",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ChimeHQ/TextFormation",
@@ -161,15 +143,6 @@
       "state" : {
         "revision" : "a52db1a2eca74d37c8c19bf3165416941632ed45",
         "version" : "0.9.2"
-      }
-    },
-    {
-      "identity" : "textual",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/gonzalezreal/textual",
-      "state" : {
-        "revision" : "01b51875a5406eefc95f52a058cb059e7bc94dc4",
-        "version" : "0.5.0"
       }
     },
     {

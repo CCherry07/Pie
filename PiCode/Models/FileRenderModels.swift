@@ -675,4 +675,224 @@ enum FileHTMLPreviewDocument {
         </html>
         """
     }
+
+    struct MarkdownPreviewOptions: Equatable, Sendable {
+        var isDark: Bool
+        var baseFontSize: Double = 14
+        var codeFontFamily: String? = nil
+        var syntaxPaletteID: String = "standard"
+        var isCompact: Bool = false
+        var copyLabel: String = "Copy"
+        var copiedLabel: String = "Copied"
+    }
+
+    private struct MarkdownPreviewPayload: Encodable {
+        var markdown: String
+        var copy: String
+        var copied: String
+    }
+
+    /// Builds a self-contained, nonce-locked HTML document for static `.md`
+    /// file previews reusing `TranscriptWebTemplate`'s GFM Markdown & syntax
+    /// highlighting core and `SyntaxPaletteSpec` colors.
+    static func markdownDocument(
+        markdown: String,
+        options: MarkdownPreviewOptions
+    ) -> String {
+        let preprocessed = MarkdownBlockSplitter.cachedPreprocess(markdown)
+        let palette = SyntaxPaletteSpec.spec(forID: options.syntaxPaletteID).variant(isDark: options.isDark)
+        let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-\(nonce)'; img-src data: blob:; font-src data:;"
+
+        let payload = MarkdownPreviewPayload(
+            markdown: preprocessed,
+            copy: options.copyLabel,
+            copied: options.copiedLabel
+        )
+        let encodedPayload: String
+        if let data = try? JSONEncoder().encode(payload),
+           let raw = String(data: data, encoding: .utf8) {
+            // Prevent any literal `</script>` sequence or line separator from breaking out of JSON tag.
+            encodedPayload = raw
+                .replacingOccurrences(of: "</", with: "<\\/")
+                .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+                .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+        } else {
+            encodedPayload = #"{"markdown":"","copy":"Copy","copied":"Copied"}"#
+        }
+
+        let codeFontCSS: String
+        if let custom = options.codeFontFamily?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            let safe = custom.replacingOccurrences(of: "\"", with: "")
+            codeFontCSS = "\"\(safe)\", \"SF Mono\", ui-monospace, Menlo, monospace"
+        } else {
+            codeFontCSS = "\"SF Mono\", ui-monospace, Menlo, Monaco, Consolas, monospace"
+        }
+
+        let baseSize = max(11, options.baseFontSize)
+        let codeSize = max(10, baseSize - 1)
+        let noticeSize = max(11, baseSize - 1)
+        let padX = options.isCompact ? 14 : 22
+        let padY = options.isCompact ? 12 : 18
+        let darkClass = options.isDark ? " class=\"dark\"" : ""
+
+        return """
+        <!doctype html>
+        <html lang="en"\(darkClass)>
+        <head>
+        <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="\(csp)">
+        <style>
+        :root {
+          color-scheme: light;
+          --bg: #ffffff;
+          --fg: rgba(0, 0, 0, 0.88);
+          --fg-2: rgba(0, 0, 0, 0.56);
+          --fg-3: rgba(0, 0, 0, 0.36);
+          --border: rgba(0, 0, 0, 0.09);
+          --border-subtle: rgba(0, 0, 0, 0.06);
+          --hover-bg: rgba(0, 0, 0, 0.055);
+          --code-bg: #f6f7f9;
+          --code-header-bg: rgba(0, 0, 0, 0.032);
+          --inline-code-bg: rgba(0, 0, 0, 0.055);
+          --accent: #007aff;
+          --accent-soft: rgba(0, 122, 255, 0.12);
+          --added: #268547;
+          --removed: #b83338;
+          --syn-kw: \(SyntaxPaletteVariant.hex(palette.keyword));
+          --syn-str: \(SyntaxPaletteVariant.hex(palette.string));
+          --syn-num: \(SyntaxPaletteVariant.hex(palette.number));
+          --syn-com: \(SyntaxPaletteVariant.hex(palette.comment));
+          --syn-type: \(SyntaxPaletteVariant.hex(palette.type));
+          --syn-fn: \(SyntaxPaletteVariant.hex(palette.function));
+          --syn-prop: \(SyntaxPaletteVariant.hex(palette.attribute));
+          --font-size: \(baseSize)px;
+          --code-size: \(codeSize)px;
+          --notice-size: \(noticeSize)px;
+          --code-font: \(codeFontCSS);
+        }
+        html.dark {
+          color-scheme: dark;
+          --bg: #171717;
+          --fg: rgba(255, 255, 255, 0.90);
+          --fg-2: rgba(255, 255, 255, 0.58);
+          --fg-3: rgba(255, 255, 255, 0.36);
+          --border: rgba(255, 255, 255, 0.10);
+          --border-subtle: rgba(255, 255, 255, 0.06);
+          --hover-bg: rgba(255, 255, 255, 0.08);
+          --code-bg: #1e1e1e;
+          --code-header-bg: rgba(255, 255, 255, 0.04);
+          --inline-code-bg: rgba(255, 255, 255, 0.08);
+          --accent: #3b9eff;
+          --accent-soft: rgba(59, 158, 255, 0.16);
+          --added: #63b07a;
+          --removed: #cc666b;
+        }
+        *, *::before, *::after { box-sizing: border-box; }
+        html, body {
+          margin: 0;
+          padding: 0;
+          width: 100%;
+          min-height: 100%;
+          background: var(--bg);
+          color: var(--fg);
+          font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
+          font-size: var(--font-size);
+          line-height: 1.62;
+          -webkit-font-smoothing: antialiased;
+          text-rendering: optimizeLegibility;
+        }
+        .ico {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 15px;
+          height: 15px;
+          flex-shrink: 0;
+        }
+        .ico svg { width: 100%; height: 100%; display: block; }
+        .ico-sm { width: 13px; height: 13px; }
+        #doc {
+          max-width: 820px;
+          padding: \(padY)px \(padX)px;
+          user-select: text;
+          -webkit-user-select: text;
+          word-break: break-word;
+        }
+        \(TranscriptWebTemplate.markdownCSS)
+        /* Document-grade heading hierarchy for standalone Markdown files */
+        #doc.md-block h1 {
+          font-size: calc(var(--font-size) + 5px);
+          font-weight: 700;
+          margin: 20px 0 10px 0;
+          padding-bottom: 6px;
+          border-bottom: 1px solid var(--border-subtle);
+        }
+        #doc.md-block h2 {
+          font-size: calc(var(--font-size) + 2.5px);
+          font-weight: 650;
+          margin: 18px 0 8px 0;
+          padding-bottom: 4px;
+          border-bottom: 1px solid var(--border-subtle);
+        }
+        #doc.md-block h3 {
+          font-size: calc(var(--font-size) + 1px);
+          font-weight: 650;
+          margin: 14px 0 6px 0;
+        }
+        #doc.md-block > :first-child { margin-top: 0; }
+        </style>
+        </head>
+        <body>
+        <article id="doc" class="md-block"></article>
+        <script type="application/json" id="pie-md-payload">\(encodedPayload)</script>
+        <script nonce="\(nonce)">
+        (() => {
+          'use strict';
+          const payload = JSON.parse(document.getElementById('pie-md-payload').textContent || '{}');
+          const ICONS = {
+            'copy-01': '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+            'checkmark-circle-01': '<circle cx="12" cy="12" r="9"/><polyline points="8.5 12.5 11 15 15.8 9.5"/>'
+          };
+          function iconHtml(name, cls) {
+            const body = ICONS[name] || ICONS['copy-01'];
+            return '<span class="ico ' + (cls || '') + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg></span>';
+          }
+          function str(key, fallback) {
+            return payload[key] || fallback;
+          }
+        \(TranscriptWebTemplate.markdownRendererJS)
+          const doc = document.getElementById('doc');
+          doc.innerHTML = renderMarkdown(payload.markdown || '');
+
+          // Generate GitHub-style heading anchors so in-document #links work.
+          for (const h of doc.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+            const slug = (h.textContent || '').trim().toLowerCase()
+              .replace(/[^\\p{L}\\p{N}\\s-]/gu, '')
+              .replace(/\\s+/g, '-');
+            if (slug && !h.id) h.id = slug;
+          }
+
+          doc.addEventListener('click', (e) => {
+            const copyBtn = e.target.closest('[data-action="copy-code"]');
+            if (copyBtn) {
+              const codeEl = copyBtn.closest('.code-card')?.querySelector('pre code');
+              const text = codeEl ? codeEl.textContent : '';
+              try {
+                window.webkit?.messageHandlers?.pieMarkdownBridge?.postMessage({ type: 'copyCode', text });
+              } catch (_) {}
+              copyBtn.classList.add('copied');
+              copyBtn.innerHTML = iconHtml('checkmark-circle-01', 'ico-sm') + '<span>' + escapeHtml(str('copied', 'Copied')) + '</span>';
+              setTimeout(() => {
+                copyBtn.classList.remove('copied');
+                copyBtn.innerHTML = iconHtml('copy-01', 'ico-sm') + '<span>' + escapeHtml(str('copy', 'Copy')) + '</span>';
+              }, 1400);
+            }
+          });
+        })();
+        </script>
+        </body>
+        </html>
+        """
+    }
 }

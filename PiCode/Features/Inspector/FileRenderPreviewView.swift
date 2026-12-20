@@ -3,7 +3,8 @@
 //  PiCode
 //
 //  Shared file rendering surface for dual-mode (`Preview` / `Raw`) files:
-//  - Markdown (`.md`, `.markdown`, `.mdx`) via `MarkdownView`
+//  - Markdown (`.md`, `.markdown`, `.mdx`) via sandboxed `WKWebView` sharing
+//    `TranscriptWebTemplate`'s GFM renderer & syntax palettes
 //  - SVG (`.svg`) via Retina-crisp sandboxed `WKWebView` with backdrop switcher
 //  - HTML (`.html`, `.htm`, `.xhtml`) via static script-disabled `WKWebView`
 //  - JSON / JSONL (`.json`, `.jsonl`, `.ndjson`, `.geojson`) via searchable,
@@ -47,6 +48,7 @@ struct FileRenderPreviewView: View {
         switch kind {
         case .markdown:
             MarkdownDocumentPreviewView(
+                filePath: filePath,
                 text: text,
                 isCompact: isCompact,
                 onSwitchToRaw: onSwitchToRaw
@@ -84,9 +86,13 @@ struct FileRenderPreviewView: View {
 private struct MarkdownDocumentPreviewView: View {
     private static let maxPreviewBytes = 400_000
 
+    var filePath: String
     var text: String
     var isCompact: Bool
     var onSwitchToRaw: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(AppState.self) private var state: AppState?
 
     private var previewSlice: (content: String, truncated: Bool) {
         if text.utf8.count <= Self.maxPreviewBytes {
@@ -95,6 +101,18 @@ private struct MarkdownDocumentPreviewView: View {
         let endIdx = text.utf8.index(text.startIndex, offsetBy: Self.maxPreviewBytes, limitedBy: text.endIndex) ?? text.endIndex
         let safeIdx = String.Index(endIdx, within: text) ?? text.endIndex
         return (String(text[..<safeIdx]), true)
+    }
+
+    private var previewOptions: FileHTMLPreviewDocument.MarkdownPreviewOptions {
+        FileHTMLPreviewDocument.MarkdownPreviewOptions(
+            isDark: colorScheme == .dark,
+            baseFontSize: Double(Typography.baseSize),
+            codeFontFamily: Typography.codeFontFamilyName,
+            syntaxPaletteID: state?.preferences.syntaxPalette.rawValue ?? SyntaxTheme.active.id,
+            isCompact: isCompact,
+            copyLabel: L10n.string("Copy"),
+            copiedLabel: L10n.string("Copied")
+        )
     }
 
     var body: some View {
@@ -119,16 +137,180 @@ private struct MarkdownDocumentPreviewView: View {
                         .frame(height: 1)
                 }
 
-                ScrollView {
-                    MarkdownView(text: slice.content, isStreaming: false)
-                        .equatable()
-                        .frame(maxWidth: 820, alignment: .leading)
-                        .padding(.horizontal, isCompact ? 14 : 22)
-                        .padding(.vertical, isCompact ? 12 : 18)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .background(AppTheme.background)
+                MarkdownWebPreviewView(
+                    markdown: slice.content,
+                    options: previewOptions,
+                    onOpenFile: { rawPath, line in
+                        openReferencedFile(rawPath, line: line)
+                    },
+                    onOpenWebURL: { url in
+                        if let state {
+                            state.openWebURL(url)
+                        } else {
+                            WorkspaceLauncher.openWebURL(url.absoluteString)
+                        }
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .background(AppTheme.background)
+        }
+    }
+
+    private func openReferencedFile(_ rawPath: String, line: Int?) {
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        let candidates: [String]
+        if expanded.hasPrefix("/") {
+            candidates = [expanded]
+        } else {
+            var list: [String] = []
+            let parentDir = (filePath as NSString).deletingLastPathComponent
+            if !parentDir.isEmpty {
+                list.append((parentDir as NSString).appendingPathComponent(expanded))
+            }
+            if let root = state?.selectedProject?.path {
+                list.append((root as NSString).appendingPathComponent(expanded))
+            }
+            candidates = list
+        }
+        if let resolved = candidates.first(where: { FileManager.default.fileExists(atPath: $0) }) {
+            state?.openInInspector(path: resolved, line: line)
+        } else {
+            state?.showToast(L10n.string("File not found: \(rawPath)"))
+        }
+    }
+}
+
+private struct MarkdownWebPreviewView: NSViewRepresentable {
+    var markdown: String
+    var options: FileHTMLPreviewDocument.MarkdownPreviewOptions
+    var onOpenFile: @MainActor (String, Int?) -> Void
+    var onOpenWebURL: @MainActor (URL) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onOpenFile: onOpenFile, onOpenWebURL: onOpenWebURL)
+    }
+
+    func makeNSView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.userContentController.add(
+            WeakBridgeHandler(coordinator: context.coordinator),
+            name: Coordinator.bridgeName
+        )
+
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.setValue(false, forKey: "drawsBackground")
+        context.coordinator.update(markdown: markdown, options: options, into: webView)
+        return webView
+    }
+
+    func updateNSView(_ nsView: WKWebView, context: Context) {
+        context.coordinator.onOpenFile = onOpenFile
+        context.coordinator.onOpenWebURL = onOpenWebURL
+        context.coordinator.update(markdown: markdown, options: options, into: nsView)
+    }
+
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: Coordinator.bridgeName)
+        nsView.navigationDelegate = nil
+    }
+
+    private final class WeakBridgeHandler: NSObject, WKScriptMessageHandler {
+        weak var coordinator: Coordinator?
+
+        init(coordinator: Coordinator) {
+            self.coordinator = coordinator
+        }
+
+        func userContentController(
+            _ userContentController: WKUserContentController,
+            didReceive message: WKScriptMessage
+        ) {
+            MainActor.assumeIsolated {
+                coordinator?.handleMessage(message.body)
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        static let bridgeName = "pieMarkdownBridge"
+
+        var onOpenFile: @MainActor (String, Int?) -> Void
+        var onOpenWebURL: @MainActor (URL) -> Void
+
+        private var lastMarkdown: String?
+        private var lastOptions: FileHTMLPreviewDocument.MarkdownPreviewOptions?
+
+        init(
+            onOpenFile: @escaping @MainActor (String, Int?) -> Void,
+            onOpenWebURL: @escaping @MainActor (URL) -> Void
+        ) {
+            self.onOpenFile = onOpenFile
+            self.onOpenWebURL = onOpenWebURL
+        }
+
+        func update(
+            markdown: String,
+            options: FileHTMLPreviewDocument.MarkdownPreviewOptions,
+            into webView: WKWebView
+        ) {
+            guard lastMarkdown != markdown || lastOptions != options else { return }
+            lastMarkdown = markdown
+            lastOptions = options
+            let html = FileHTMLPreviewDocument.markdownDocument(markdown: markdown, options: options)
+            webView.loadHTMLString(html, baseURL: nil)
+        }
+
+        func handleMessage(_ body: Any) {
+            guard let dict = body as? [String: Any],
+                  (dict["type"] as? String) == "copyCode",
+                  let text = dict["text"] as? String else { return }
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            preferences: WKWebpagePreferences,
+            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
+        ) {
+            if navigationAction.navigationType == .other {
+                let scheme = navigationAction.request.url?.scheme?.lowercased()
+                if scheme == nil || scheme == "about" || scheme == "data" {
+                    decisionHandler(.allow, preferences)
+                    return
+                }
+                decisionHandler(.cancel, preferences)
+                return
+            }
+
+            if navigationAction.navigationType == .linkActivated,
+               let url = navigationAction.request.url {
+                if url.scheme == "about", url.fragment != nil {
+                    decisionHandler(.allow, preferences)
+                    return
+                }
+                let scheme = url.scheme?.lowercased()
+                if scheme == "picode" {
+                    let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                    let path = components?.queryItems?.first(where: { $0.name == "path" })?.value
+                    let line = components?.queryItems?.first(where: { $0.name == "line" })?.value.flatMap(Int.init)
+                    if let path {
+                        onOpenFile(path, line)
+                    }
+                } else if scheme == "http" || scheme == "https" {
+                    onOpenWebURL(url)
+                } else if scheme == "mailto" {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            decisionHandler(.cancel, preferences)
         }
     }
 }

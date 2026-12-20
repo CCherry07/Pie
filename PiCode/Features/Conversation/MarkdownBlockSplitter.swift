@@ -22,7 +22,7 @@ struct MarkdownBlockSplit: Equatable, Sendable {
 
 enum MarkdownBlockSplitter {
     /// Threshold above which even completed responses are chunked along top-level
-    /// block boundaries so massive replies avoid monolithic Textual layouts.
+    /// block boundaries so massive replies stay incremental in the WebView DOM.
     static let settledChunkThreshold = 2_400
     private static let targetSettledChunkSize = 1_600
 

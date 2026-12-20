@@ -149,7 +149,6 @@ struct SkillsSettingsView: View {
 
     @State private var model = SkillsSettingsModel()
     @State private var isCreatingSkill = false
-    @State private var pendingImportScope: PiSkillsService.DestinationScope?
     @State private var pendingTrash: PiSkillsService.SkillItem?
 
     var body: some View {

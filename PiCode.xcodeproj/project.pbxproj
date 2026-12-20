@@ -8,7 +8,6 @@
 
 /* Begin PBXBuildFile section */
 		04C124823057E23900CFC5C2 /* STTextView in Frameworks */ = {isa = PBXBuildFile; productRef = 04C124813057E23900CFC5C2 /* STTextView */; };
-		04C126023057E40000CFC5C2 /* Textual in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126013057E40000CFC5C2 /* Textual */; };
 		04C126123057E40000CFC5C2 /* CodeEditSourceEditor in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126113057E40000CFC5C2 /* CodeEditSourceEditor */; };
 		04C126223057E40000CFC5C2 /* CodeEditLanguages in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126213057E40000CFC5C2 /* CodeEditLanguages */; };
 		04C126323057E40000CFC5C2 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126313057E40000CFC5C2 /* SwiftTerm */; };
@@ -62,7 +61,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				04C124823057E23900CFC5C2 /* STTextView in Frameworks */,
-				04C126023057E40000CFC5C2 /* Textual in Frameworks */,
 				04C126123057E40000CFC5C2 /* CodeEditSourceEditor in Frameworks */,
 				04C126223057E40000CFC5C2 /* CodeEditLanguages in Frameworks */,
 				04C126323057E40000CFC5C2 /* SwiftTerm in Frameworks */,
@@ -119,7 +117,6 @@
 			name = PiCode;
 			packageProductDependencies = (
 				04C124813057E23900CFC5C2 /* STTextView */,
-				04C126013057E40000CFC5C2 /* Textual */,
 				04C126113057E40000CFC5C2 /* CodeEditSourceEditor */,
 				04C126213057E40000CFC5C2 /* CodeEditLanguages */,
 				04C126313057E40000CFC5C2 /* SwiftTerm */,
@@ -183,7 +180,6 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				04C124803057E23900CFC5C2 /* XCRemoteSwiftPackageReference "STTextView" */,
-				04C126003057E40000CFC5C2 /* XCRemoteSwiftPackageReference "textual" */,
 				04C126103057E40000CFC5C2 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */,
 				04C126203057E40000CFC5C2 /* XCRemoteSwiftPackageReference "CodeEditLanguages" */,
 				04C126303057E40000CFC5C2 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
@@ -507,14 +503,6 @@
 				minimumVersion = 2.4.1;
 			};
 		};
-		04C126003057E40000CFC5C2 /* XCRemoteSwiftPackageReference "textual" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/gonzalezreal/textual";
-			requirement = {
-				kind = upToNextMinorVersion;
-				minimumVersion = 0.5.0;
-			};
-		};
 		04C126103057E40000CFC5C2 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/CodeEditApp/CodeEditSourceEditor";
@@ -554,11 +542,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 04C124803057E23900CFC5C2 /* XCRemoteSwiftPackageReference "STTextView" */;
 			productName = STTextView;
-		};
-		04C126013057E40000CFC5C2 /* Textual */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 04C126003057E40000CFC5C2 /* XCRemoteSwiftPackageReference "textual" */;
-			productName = Textual;
 		};
 		04C126113057E40000CFC5C2 /* CodeEditSourceEditor */ = {
 			isa = XCSwiftPackageProductDependency;

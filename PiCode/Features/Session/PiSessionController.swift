@@ -2643,9 +2643,9 @@ final class PiSessionController {
         pendingRecompose = true
         guard recomposeTask == nil else { return }
         recomposeTask = Task { [weak self] in
-            // Coalesce high-frequency streaming deltas to ~30 Hz (33ms). With
-            // 240ms per-glyph reveal fade this stays visually fluid while
-            // halving main-thread Textual Markdown re-parsing & layout work.
+            // Coalesce high-frequency streaming deltas to ~30 Hz (33ms) so the
+            // WebView transcript receives smooth incremental block patches without
+            // excessive main-thread churn.
             try? await Task.sleep(nanoseconds: 33_000_000)
             guard let self else { return }
             self.recomposeTask = nil

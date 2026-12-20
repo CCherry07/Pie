@@ -133,7 +133,7 @@ final class AnnotationSurfaceRegistry {
 
     /// Captures the active text selection inside `window` using Tier 1 structured
     /// adapters first (zero clipboard touch), then read-only `NSTextView`, then
-    /// an atomic clipboard-preserving responder probe for `Textual` / SwiftUI text.
+    /// an atomic clipboard-preserving responder probe for SwiftUI selectable text.
     func captureCurrentSelection(
         in window: NSWindow,
         pointerScreenPoint: CGPoint? = nil,
@@ -174,7 +174,7 @@ final class AnnotationSurfaceRegistry {
             }
         }
 
-        // 5. Atomic clipboard-preserving responder probe (Textual / SwiftUI Text selection)
+        // 5. Atomic clipboard-preserving responder probe (SwiftUI Text selection)
         if extractedText == nil, allowClipboardProbe {
             extractedText = ClipboardPreservingSelectionProbe.extractSelectionText(in: window)
         }
@@ -315,9 +315,8 @@ final class AnnotationSurfaceRegistry {
 
 @MainActor
 enum ClipboardPreservingSelectionProbe {
-    /// Extracts the current selection from non-NSTextView responders (e.g. Textual's
-    /// `AppKitTextInteractionOverlay` or SwiftUI `.textSelection(.enabled)` views) by
-    /// snapshotting `NSPasteboard.general`, invoking `#selector(NSText.copy(_:))`,
+    /// Extracts the current selection from non-NSTextView responders (e.g. SwiftUI
+    /// `.textSelection(.enabled)` views) by snapshotting `NSPasteboard.general`, invoking `#selector(NSText.copy(_:))`,
     /// reading the copied string, and immediately restoring the user's exact clipboard.
     static func extractSelectionText(in window: NSWindow) -> String? {
         guard window.isKeyWindow || window.isMainWindow else { return nil }

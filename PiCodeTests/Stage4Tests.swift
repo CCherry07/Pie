@@ -1116,10 +1116,25 @@ final class Stage4Tests: XCTestCase {
         let smooth = true
         ```
         """
-        let mdHost = NSHostingView(rootView: MarkdownView(text: sampleMarkdown, isStreaming: false))
+        let mdHost = NSHostingView(
+            rootView: FileRenderPreviewView(
+                filePath: "/tmp/README.md",
+                kind: .markdown,
+                text: sampleMarkdown,
+                isCompact: false,
+                onSwitchToRaw: {}
+            )
+        )
         window.contentView = mdHost
         window.layoutIfNeeded()
-        XCTAssertGreaterThan(mdHost.fittingSize.height, 40)
+        XCTAssertGreaterThan(mdHost.bounds.width, 0)
+        XCTAssertGreaterThan(mdHost.bounds.height, 0)
+        let html = FileHTMLPreviewDocument.markdownDocument(
+            markdown: sampleMarkdown,
+            options: .init(isDark: false)
+        )
+        XCTAssertTrue(html.contains("renderMarkdown"))
+        XCTAssertTrue(html.contains("let smooth = true"))
         window.contentView = nil
     }
 

@@ -187,4 +187,37 @@ final class FileRenderModelsTests: XCTestCase {
         XCTAssertFalse(wrappedHTML.contains("evil()"))
         XCTAssertTrue(wrappedHTML.contains("<h1>Hi</h1>"))
     }
+
+    func testMarkdownDocumentUsesNonceCSPSharedSyntaxPaletteAndSafePayloadEscaping() {
+        let md = """
+        # Architecture
+
+        See Sources/App.swift:42 and </script><script>alert(1)</script>
+
+        ```swift
+        let ok = true
+        ```
+        """
+        let doc = FileHTMLPreviewDocument.markdownDocument(
+            markdown: md,
+            options: .init(
+                isDark: true,
+                baseFontSize: 15,
+                codeFontFamily: "JetBrains Mono",
+                syntaxPaletteID: "tokyoNight",
+                isCompact: false
+            )
+        )
+        XCTAssertTrue(doc.contains("Content-Security-Policy"))
+        XCTAssertTrue(doc.contains("default-src 'none'"))
+        XCTAssertTrue(doc.contains("script-src 'nonce-"))
+        // Tokyo Night dark keyword & string hexes from SyntaxPaletteSpec
+        XCTAssertTrue(doc.contains("--syn-kw: #bb9af7"))
+        XCTAssertTrue(doc.contains("--syn-str: #9ece6a"))
+        // Raw closing script tags must be escaped inside the JSON payload
+        XCTAssertFalse(doc.contains("</script><script>alert(1)</script>"))
+        XCTAssertTrue(doc.contains("<\\/script>"))
+        // File paths are preprocessed into clickable picode://file links (JSON escapes `/` as `\/`)
+        XCTAssertTrue(doc.contains(#"picode:\/\/file?path=Sources\/App.swift&line=42"#))
+    }
 }
