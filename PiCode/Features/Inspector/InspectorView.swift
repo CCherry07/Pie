@@ -750,6 +750,8 @@ struct InspectorTabBar: View {
         case .workingTree: return nil
         case .staged: return L10n.string("Staged")
         case .sessionWrite: return L10n.string("Session")
+        case .branchDiff: return L10n.string("Branch")
+        case .commitDiff: return L10n.string("Commit")
         }
     }
 

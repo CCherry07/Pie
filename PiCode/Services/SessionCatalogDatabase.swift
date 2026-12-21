@@ -295,27 +295,7 @@ final class SessionCatalogDatabase: @unchecked Sendable {
 
     private func loadLocked() -> [ProjectGroup] {
         let refs = loadRefsLocked()
-        var byPath: [String: [SessionRef]] = [:]
-        var canonicalCache: [String: String] = [:]
-        for ref in refs {
-            let canonical: String
-            if let hit = canonicalCache[ref.cwd] {
-                canonical = hit
-            } else {
-                let resolved = CanonicalPath.of(ref.cwd)
-                canonicalCache[ref.cwd] = resolved
-                canonical = resolved
-            }
-            byPath[canonical, default: []].append(ref)
-        }
-        var groups = byPath.map { path, sessions in
-            ProjectGroup(
-                id: path,
-                path: path,
-                name: URL(fileURLWithPath: path).lastPathComponent,
-                sessions: sessions.sorted { $0.updatedAt > $1.updatedAt }
-            )
-        }
+        var groups = SessionIndex.groupByProject(refs)
         overlayProjects(into: &groups)
         return groups
     }

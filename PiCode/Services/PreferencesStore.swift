@@ -167,6 +167,7 @@ final class PreferencesStore {
     static let readingFontSizeChoices = [12, 13, 14, 15, 16, 17, 18]
     static let editorTabWidthChoices = [2, 4, 8]
     static let gitMaxDiffKBChoices = [512, 1024, 2048, 5120, 10240]
+    static let checkpointMaxUntrackedFileMBChoices = [1, 2, 5, 10]
 
     // MARK: - Git & Diff defaults
 
@@ -184,6 +185,18 @@ final class PreferencesStore {
     var gitMaxDiffKB: Int
     /// Whether reverting a single unstaged hunk prompts for confirmation.
     var confirmBeforeRevertHunk: Bool
+    /// Default workspace isolation strategy for newly started sessions in Git repositories.
+    var defaultNewSessionWorkspaceMode: NewSessionWorkspaceMode
+    /// Whether newly created session worktrees automatically initialize Git submodules.
+    var worktreeCheckoutSubmodules: Bool
+    /// Whether Pie captures hidden Git-ref workspace checkpoints before and after agent turns.
+    var checkpointEnabled: Bool
+    /// Maximum size (in MB) for an untracked file to be included in a turn checkpoint.
+    var checkpointMaxUntrackedFileMB: Int
+
+    var checkpointMaxUntrackedFileBytes: Int {
+        max(checkpointMaxUntrackedFileMB, 1) * 1024 * 1024
+    }
 
     var resolvedGitExecutableURL: URL {
         let trimmed = gitExecutablePath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -291,6 +304,10 @@ final class PreferencesStore {
         var gitExecutablePath: String
         var gitMaxDiffKB: Int
         var confirmBeforeRevertHunk: Bool
+        var defaultNewSessionWorkspaceMode: NewSessionWorkspaceMode
+        var worktreeCheckoutSubmodules: Bool
+        var checkpointEnabled: Bool
+        var checkpointMaxUntrackedFileMB: Int
         var language: AppLanguage
         var sendKey: SendKey
         var showInspector: Bool
@@ -368,6 +385,15 @@ final class PreferencesStore {
         let storedMaxDiffKB = defaults.object(forKey: Keys.gitMaxDiffKB) as? Int ?? 2048
         gitMaxDiffKB = Self.gitMaxDiffKBChoices.contains(storedMaxDiffKB) ? storedMaxDiffKB : 2048
         confirmBeforeRevertHunk = defaults.object(forKey: Keys.confirmBeforeRevertHunk) as? Bool ?? true
+        defaultNewSessionWorkspaceMode = NewSessionWorkspaceMode(
+            rawValue: defaults.string(forKey: Keys.defaultNewSessionWorkspaceMode) ?? ""
+        ) ?? .local
+        worktreeCheckoutSubmodules = defaults.object(forKey: Keys.worktreeCheckoutSubmodules) as? Bool ?? true
+        checkpointEnabled = defaults.object(forKey: Keys.checkpointEnabled) as? Bool ?? true
+        let storedMaxUntrackedMB = defaults.object(forKey: Keys.checkpointMaxUntrackedFileMB) as? Int ?? 2
+        checkpointMaxUntrackedFileMB = Self.checkpointMaxUntrackedFileMBChoices.contains(storedMaxUntrackedMB)
+            ? storedMaxUntrackedMB
+            : 2
         let storedLanguage = AppLanguage(rawValue: defaults.string(forKey: AppLocalization.preferenceKey) ?? "") ?? .system
         language = storedLanguage
         AppLocalization.setLanguage(storedLanguage)
@@ -475,6 +501,10 @@ final class PreferencesStore {
             gitExecutablePath: gitExecutablePath,
             gitMaxDiffKB: gitMaxDiffKB,
             confirmBeforeRevertHunk: confirmBeforeRevertHunk,
+            defaultNewSessionWorkspaceMode: defaultNewSessionWorkspaceMode,
+            worktreeCheckoutSubmodules: worktreeCheckoutSubmodules,
+            checkpointEnabled: checkpointEnabled,
+            checkpointMaxUntrackedFileMB: checkpointMaxUntrackedFileMB,
             language: language,
             sendKey: sendKey,
             showInspector: showInspector,
@@ -545,6 +575,10 @@ final class PreferencesStore {
         if prev?.gitExecutablePath != next.gitExecutablePath { defaults.set(next.gitExecutablePath, forKey: Keys.gitExecutablePath); writes += 1 }
         if prev?.gitMaxDiffKB != next.gitMaxDiffKB { defaults.set(next.gitMaxDiffKB, forKey: Keys.gitMaxDiffKB); writes += 1 }
         if prev?.confirmBeforeRevertHunk != next.confirmBeforeRevertHunk { defaults.set(next.confirmBeforeRevertHunk, forKey: Keys.confirmBeforeRevertHunk); writes += 1 }
+        if prev?.defaultNewSessionWorkspaceMode != next.defaultNewSessionWorkspaceMode { defaults.set(next.defaultNewSessionWorkspaceMode.rawValue, forKey: Keys.defaultNewSessionWorkspaceMode); writes += 1 }
+        if prev?.worktreeCheckoutSubmodules != next.worktreeCheckoutSubmodules { defaults.set(next.worktreeCheckoutSubmodules, forKey: Keys.worktreeCheckoutSubmodules); writes += 1 }
+        if prev?.checkpointEnabled != next.checkpointEnabled { defaults.set(next.checkpointEnabled, forKey: Keys.checkpointEnabled); writes += 1 }
+        if prev?.checkpointMaxUntrackedFileMB != next.checkpointMaxUntrackedFileMB { defaults.set(next.checkpointMaxUntrackedFileMB, forKey: Keys.checkpointMaxUntrackedFileMB); writes += 1 }
         if prev?.language != next.language { AppLocalization.apply(next.language, to: defaults); writes += 1 }
         if prev?.sendKey != next.sendKey { defaults.set(next.sendKey.rawValue, forKey: Keys.sendKey); writes += 1 }
         if prev?.showInspector != next.showInspector { defaults.set(next.showInspector, forKey: Keys.showInspector); writes += 1 }
@@ -681,6 +715,10 @@ final class PreferencesStore {
         static let gitExecutablePath = "gitExecutablePath"
         static let gitMaxDiffKB = "gitMaxDiffKB"
         static let confirmBeforeRevertHunk = "confirmBeforeRevertHunk"
+        static let defaultNewSessionWorkspaceMode = "defaultNewSessionWorkspaceMode"
+        static let worktreeCheckoutSubmodules = "worktreeCheckoutSubmodules"
+        static let checkpointEnabled = "checkpointEnabled"
+        static let checkpointMaxUntrackedFileMB = "checkpointMaxUntrackedFileMB"
         static let sendKey = "sendKey"
         static let showInspector = "showInspector"
         static let showSidebar = "showSidebar"

@@ -17,6 +17,7 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
     var copyMessage: String
     var copyResponse: String
     var editMessage: String
+    var restoreFiles: String
     var askSidecar: String
     var branchFromResponse: String
     var quoteInMain: String
@@ -75,6 +76,7 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
             copyMessage: L10n.string("Copy this message"),
             copyResponse: L10n.string("Copy Response"),
             editMessage: L10n.string("Edit and branch from this message"),
+            restoreFiles: L10n.string("Restore files to before this turn"),
             askSidecar: L10n.string("Ask Sidecar about this response"),
             branchFromResponse: L10n.string("Branch from this response"),
             quoteInMain: L10n.string("Quote in Main Chat"),
@@ -366,6 +368,7 @@ struct WebUserPromptPayload: Equatable, Codable, Sendable {
     var contexts: [WebPromptContextChip]
     var timestampText: String?
     var forkEntryId: String?
+    var checkpointId: String?
     var images: [WebImageItem]
 }
 
@@ -890,8 +893,16 @@ enum TranscriptWebPayloadBuilder {
             visibleEntries.append(entry)
         }
 
+        var userTurnCounter = 0
         for idx in visibleEntries.indices {
             let entry = visibleEntries[idx]
+            let currentUserTurnIndex: Int
+            if case .userPrompt = entry {
+                currentUserTurnIndex = userTurnCounter
+                userTurnCounter += 1
+            } else {
+                currentUserTurnIndex = userTurnCounter
+            }
             let nextEntry = idx + 1 < visibleEntries.count ? visibleEntries[idx + 1] : nil
             let gap: Double
             if case .turnFooter(_, _, _, let hasPreceding) = nextEntry, hasPreceding {
@@ -954,7 +965,13 @@ enum TranscriptWebPayloadBuilder {
             } else {
                 builtRow = buildBlock()
             }
-            if let builtRow {
+            if var builtRow {
+                if case .userPrompt(_, let item) = entry {
+                    builtRow.userPrompt?.checkpointId = controller.checkpointID(
+                        forUserPromptItem: item,
+                        turnIndex: currentUserTurnIndex
+                    )
+                }
                 rows.append(builtRow)
             }
         }
@@ -1073,6 +1090,7 @@ enum TranscriptWebPayloadBuilder {
                 contexts: webContexts,
                 timestampText: item.timestamp.map { Format.timestamp($0) },
                 forkEntryId: item.forkEntryId,
+                checkpointId: nil,
                 images: serializeImages(item.images, ownerID: item.id)
             )
         )

@@ -11,6 +11,10 @@ import Foundation
 
 enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case newSession
+    case newWorktreeSession
+    case removeWorktree
+    case gitCommitPush
+    case workOnPR
     case createProject
     case addProject
     case deleteProject
@@ -61,6 +65,10 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     var englishTitle: String {
         switch self {
         case .newSession: return "New Session"
+        case .newWorktreeSession: return "New Worktree Session…"
+        case .removeWorktree: return "Remove Session Worktree…"
+        case .gitCommitPush: return "Commit, Push & Pull Request…"
+        case .workOnPR: return "Work on Pull Request…"
         case .createProject: return "New Project…"
         case .addProject: return "Open Project Folder…"
         case .deleteProject: return "Delete Project…"
@@ -107,6 +115,10 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .newSession: return L10n.string("New Session")
+        case .newWorktreeSession: return L10n.string("New Worktree Session…")
+        case .removeWorktree: return L10n.string("Remove Session Worktree…")
+        case .gitCommitPush: return L10n.string("Commit, Push & Pull Request…")
+        case .workOnPR: return L10n.string("Work on Pull Request…")
         case .createProject: return L10n.string("New Project…")
         case .addProject: return L10n.string("Open Project Folder…")
         case .deleteProject: return L10n.string("Delete Project…")
@@ -164,6 +176,10 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     var systemImage: String {
         switch self {
         case .newSession: return "message-add-01"
+        case .newWorktreeSession: return "git-branch"
+        case .removeWorktree: return "delete-01"
+        case .gitCommitPush: return "git-branch"
+        case .workOnPR: return "git-branch"
         case .createProject: return "folder-add"
         case .addProject: return "folder-02"
         case .deleteProject: return "delete-01"
@@ -208,7 +224,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     /// Actions that only make sense with a live session.
     var requiresSession: Bool {
         switch self {
-        case .newSession, .createProject, .addProject, .deleteProject, .refreshSessions, .toggleInspector, .toggleSidebar,
+        case .newSession, .newWorktreeSession, .workOnPR, .createProject, .addProject, .deleteProject, .refreshSessions, .toggleInspector, .toggleSidebar,
              .toggleTerminal, .openSettings, .appearanceSettings, .mcpSettings, .skillsSettings,
              .pluginsSettings, .gitSettings, .providersSettings, .usageBudgetSettings, .packages, .showPiSetup,
              .checkForPiUpdates, .revealPiDirectory:
@@ -255,7 +271,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
 
     var group: Group {
         switch self {
-        case .newSession, .createProject, .addProject, .deleteProject, .refreshSessions, .renameSession, .cloneSession,
+        case .newSession, .newWorktreeSession, .removeWorktree, .gitCommitPush, .workOnPR, .createProject, .addProject, .deleteProject, .refreshSessions, .renameSession, .cloneSession,
              .forkLatest, .compactContext, .compactWithInstructions, .exportSession, .deleteSession:
             return .session
         case .focusComposer, .interrupt, .abortRun, .cycleModel, .cycleThinkingLevel:

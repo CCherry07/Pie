@@ -15,6 +15,8 @@ struct GitSettingsView: View {
 
     @State private var envInfo: GitEnvironmentInfo?
     @State private var isCheckingGit = false
+    @State private var ghEnvInfo: GitHubEnvironmentInfo?
+    @State private var isCheckingGH = false
     @State private var repoIdentity: GitRepositoryIdentity?
     @State private var isLoadingRepo = false
     @State private var isEditingIdentity = false
@@ -32,9 +34,11 @@ struct GitSettingsView: View {
         let _ = locale
 
         SettingsPage {
+            worktreeAndCheckpointSection
             diffDefaultsSection
             safetySection
             gitEnvironmentSection
+            gitHubCLISection
             currentRepositorySection
 
             if let statusMessage {
@@ -51,6 +55,7 @@ struct GitSettingsView: View {
         }
         .task {
             await refreshGitEnvironment()
+            await refreshGitHubEnvironment()
             await refreshRepositoryIdentity()
         }
         .onChange(of: state.selectedProjectPath) { _, _ in
@@ -77,6 +82,75 @@ struct GitSettingsView: View {
     }
 
     // MARK: - Sections
+
+    private var worktreeAndCheckpointSection: some View {
+        SettingsSection("Worktrees & Checkpoints") {
+            SettingsRow(
+                "Default workspace for new chats",
+                detail: "Run new Git sessions directly in the project folder or isolate each chat in its own Git worktree."
+            ) {
+                Dropdown(
+                    selection: Binding(
+                        get: { state.preferences.defaultNewSessionWorkspaceMode },
+                        set: {
+                            state.preferences.defaultNewSessionWorkspaceMode = $0
+                            state.preferences.persist()
+                        }
+                    ),
+                    values: NewSessionWorkspaceMode.allCases,
+                    label: { $0.label }
+                )
+            }
+
+            SettingsRow(
+                "Initialize submodules in new worktrees",
+                detail: "Automatically run git submodule update --init --recursive when creating a session worktree."
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { state.preferences.worktreeCheckoutSubmodules },
+                    set: {
+                        state.preferences.worktreeCheckoutSubmodules = $0
+                        state.preferences.persist()
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            SettingsRow(
+                "Capture turn file checkpoints",
+                detail: "Store hidden Git-ref snapshots before and after agent turns so you can restore files cleanly without touching git log."
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { state.preferences.checkpointEnabled },
+                    set: {
+                        state.preferences.checkpointEnabled = $0
+                        state.preferences.persist()
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+
+            SettingsRow(
+                "Maximum untracked file size in checkpoints",
+                detail: "Untracked files larger than this cap are skipped so large build artifacts or datasets never bloat .git/objects."
+            ) {
+                Dropdown(
+                    selection: Binding(
+                        get: { state.preferences.checkpointMaxUntrackedFileMB },
+                        set: {
+                            state.preferences.checkpointMaxUntrackedFileMB = $0
+                            state.preferences.persist()
+                        }
+                    ),
+                    values: PreferencesStore.checkpointMaxUntrackedFileMBChoices,
+                    label: { "\($0) MB" }
+                )
+            }
+            .disabled(!state.preferences.checkpointEnabled)
+        }
+    }
 
     private var diffDefaultsSection: some View {
         SettingsSection("Diff Viewer") {
@@ -249,6 +323,38 @@ struct GitSettingsView: View {
         }
     }
 
+    private var gitHubCLISection: some View {
+        SettingsSection("GitHub CLI (gh)") {
+            SettingsRow(
+                "Pull Requests & Issues",
+                detail: "Used for Commit / PR workflows, Work on PR worktrees, and # PR/Issue composer mentions. Uses your local `gh auth login` session."
+            ) {
+                HStack(spacing: 8) {
+                    if isCheckingGH {
+                        ProgressView().controlSize(.mini)
+                    } else if let ghEnvInfo {
+                        if ghEnvInfo.isReady {
+                            StatusPill(
+                                verbatim: ghEnvInfo.accountSummary.map { "@\($0)" } ?? L10n.string("Signed in"),
+                                systemImage: "checkmark-circle-01",
+                                tint: .green
+                            )
+                        } else if let error = ghEnvInfo.error {
+                            Label(verbatim: error, huge: "alert-01")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .lineLimit(2)
+                        }
+                    }
+                    Button("Verify") {
+                        Task { await refreshGitHubEnvironment() }
+                    }
+                    .buttonStyle(.settingsPill)
+                }
+            }
+        }
+    }
+
     private var currentRepositorySection: some View {
         SettingsSection("Current Repository") {
             if state.selectedProjectPath == nil {
@@ -301,6 +407,12 @@ struct GitSettingsView: View {
         isCheckingGit = true
         defer { isCheckingGit = false }
         envInfo = await activeGitService.environmentInfo()
+    }
+
+    private func refreshGitHubEnvironment() async {
+        isCheckingGH = true
+        defer { isCheckingGH = false }
+        ghEnvInfo = await GitHubCLIService().environmentInfo()
     }
 
     private func refreshRepositoryIdentity() async {

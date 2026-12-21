@@ -27,6 +27,16 @@ struct GitRepositoryIdentity: Equatable, Sendable {
     var localUserEmail: String?
 }
 
+/// Summary of one local Git commit surfaced in the Commits diff picker.
+struct GitCommitSummary: Identifiable, Equatable, Hashable, Sendable {
+    var id: String { sha }
+    let sha: String
+    let shortSHA: String
+    let subject: String
+    let authorName: String
+    let relativeDate: String
+}
+
 struct GitStatusService {
     var executable: URL = URL(fileURLWithPath: "/usr/bin/git")
     /// Diff output is truncated for display; the full text stays available
@@ -301,7 +311,7 @@ struct GitStatusService {
                 }
             }
             return result
-        case .sessionWrite:
+        case .sessionWrite, .branchDiff, .commitDiff:
             return ""
         }
     }
@@ -341,9 +351,198 @@ struct GitStatusService {
             }
             return Self.splitFileLines(result.stdout)
 
-        case .sessionWrite:
+        case .sessionWrite, .branchDiff, .commitDiff:
             return nil
         }
+    }
+
+    /// Reads the full UTF-8 lines of `path` at a specific Git ref/commit for
+    /// expanding unchanged gap lines in Branch or Commit diffs.
+    func fileLines(directory: String, path: String, atRef ref: String) async -> [String]? {
+        let relative = Self.relativePath(of: path, from: directory)
+        let result = await git(
+            ["-C", directory, "--no-optional-locks", "show", "\(ref):\(relative)"],
+            timeout: 15,
+            maxOutputBytes: maxDiffBytes + 1024
+        )
+        guard result.exitCode == 0,
+              !result.wasTruncated,
+              result.stdout.utf8.count < maxDiffBytes,
+              !result.stdout.utf8.prefix(8192).contains(0) else {
+            return nil
+        }
+        return Self.splitFileLines(result.stdout)
+    }
+
+    // MARK: - Branch vs Base & Commit History Diffs
+
+    /// Resolves the default comparison base branch (`origin/HEAD` → `main` → `master` → `origin/main` → `origin/master`).
+    func resolveDefaultBaseRef(directory: String) async -> String {
+        let originHead = await git(["-C", directory, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
+        if originHead.exitCode == 0 {
+            let ref = originHead.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !ref.isEmpty { return ref }
+        }
+        for candidate in ["main", "master", "origin/main", "origin/master"] {
+            let check = await git(["-C", directory, "rev-parse", "--verify", "--quiet", "\(candidate)^{commit}"])
+            if check.exitCode == 0 {
+                return candidate
+            }
+        }
+        return "HEAD"
+    }
+
+    /// Resolves the merge-base commit between `baseRef` and `HEAD`.
+    func mergeBase(directory: String, baseRef: String) async -> String? {
+        let result = await git(["-C", directory, "--no-optional-locks", "merge-base", baseRef, "HEAD"])
+        guard result.exitCode == 0 else { return nil }
+        let sha = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return sha.isEmpty ? nil : sha
+    }
+
+    /// Returns all file changes introduced on the current branch relative to `baseRef` (`merge-base..HEAD`).
+    func branchChanges(directory: String, baseRef: String) async -> [GitFileChange] {
+        guard let baseCommit = await mergeBase(directory: directory, baseRef: baseRef) else {
+            return []
+        }
+        async let nameStatus = git([
+            "-C", directory, "--no-optional-locks",
+            "diff", "--name-status", "-z", baseCommit, "HEAD"
+        ])
+        async let numstat = git([
+            "-C", directory, "--no-optional-locks",
+            "diff", "--numstat", "-z", baseCommit, "HEAD"
+        ])
+        let statusOutput = await nameStatus
+        guard statusOutput.exitCode == 0 else { return [] }
+        let stats = Self.parseNumstat(await numstat.stdout)
+        return Self.parseNameStatusZ(statusOutput.stdout, numstat: stats)
+    }
+
+    /// Returns unified diff for one file between `merge-base(baseRef, HEAD)` and `HEAD`.
+    func branchDiff(
+        directory: String,
+        baseRef: String,
+        path: String,
+        ignoreWhitespace: Bool = false
+    ) async -> String {
+        guard let baseCommit = await mergeBase(directory: directory, baseRef: baseRef) else {
+            return ""
+        }
+        var args = ["-C", directory, "--no-optional-locks", "diff", "--no-color"]
+        if ignoreWhitespace { args.append("-w") }
+        args.append(contentsOf: [baseCommit, "HEAD", "--", path])
+        let result = await git(args, timeout: 30, maxOutputBytes: maxDiffBytes + 4096)
+        if result.exitCode != 0, !result.stderr.isEmpty {
+            return L10n.string("Could not read the diff for \(path):\n\(result.stderr)")
+        }
+        return truncate(result.stdout, wasProcessTruncated: result.wasTruncated)
+    }
+
+    /// Returns up to `limit` newest local commits on the current branch.
+    func recentCommits(directory: String, limit: Int = 100) async -> [GitCommitSummary] {
+        let clamped = max(1, min(limit, 200))
+        let result = await git([
+            "-C", directory, "--no-optional-locks",
+            "log", "-n", "\(clamped)", "--format=%H%x1f%h%x1f%s%x1f%an%x1f%cr%x1e"
+        ])
+        guard result.exitCode == 0 else { return [] }
+        return Self.parseCommitLog(result.stdout)
+    }
+
+    /// Returns all files modified in a specific commit `sha`.
+    func commitChanges(directory: String, sha: String) async -> [GitFileChange] {
+        async let nameStatus = git([
+            "-C", directory, "--no-optional-locks",
+            "diff-tree", "--no-commit-id", "--name-status", "-r", "--root", "-z", sha
+        ])
+        async let numstat = git([
+            "-C", directory, "--no-optional-locks",
+            "diff-tree", "--no-commit-id", "--numstat", "-r", "--root", "-z", sha
+        ])
+        let statusOutput = await nameStatus
+        guard statusOutput.exitCode == 0 else { return [] }
+        let stats = Self.parseNumstat(await numstat.stdout)
+        return Self.parseNameStatusZ(statusOutput.stdout, numstat: stats)
+    }
+
+    /// Returns unified diff for one file in commit `sha`.
+    func commitDiff(
+        directory: String,
+        sha: String,
+        path: String,
+        ignoreWhitespace: Bool = false
+    ) async -> String {
+        var args = ["-C", directory, "--no-optional-locks", "show", "--no-color", "--format="]
+        if ignoreWhitespace { args.append("-w") }
+        args.append(contentsOf: [sha, "--", path])
+        let result = await git(args, timeout: 30, maxOutputBytes: maxDiffBytes + 4096)
+        if result.exitCode != 0, !result.stderr.isEmpty {
+            return L10n.string("Could not read the diff for \(path):\n\(result.stderr)")
+        }
+        return truncate(result.stdout, wasProcessTruncated: result.wasTruncated)
+    }
+
+    /// Parses `git log --format=%H%x1f%h%x1f%s%x1f%an%x1f%cr%x1e` output.
+    static func parseCommitLog(_ output: String) -> [GitCommitSummary] {
+        var commits: [GitCommitSummary] = []
+        for rawRecord in output.split(separator: "\u{1E}", omittingEmptySubsequences: true) {
+            let trimmed = String(rawRecord).trimmingCharacters(in: .newlines)
+            guard !trimmed.isEmpty else { continue }
+            let fields = trimmed.split(separator: "\u{1F}", omittingEmptySubsequences: false).map(String.init)
+            guard fields.count >= 5, !fields[0].isEmpty else { continue }
+            commits.append(GitCommitSummary(
+                sha: fields[0],
+                shortSHA: fields[1],
+                subject: fields[2],
+                authorName: fields[3],
+                relativeDate: fields[4]
+            ))
+        }
+        return commits
+    }
+
+    /// Parses `git diff --name-status -z` or `git diff-tree --name-status -r -z` output.
+    static func parseNameStatusZ(
+        _ output: String,
+        numstat: [String: (additions: Int, deletions: Int)] = [:]
+    ) -> [GitFileChange] {
+        var tokens = output.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
+        if tokens.last?.isEmpty == true { tokens.removeLast() }
+
+        var changes: [GitFileChange] = []
+        var idx = 0
+        while idx < tokens.count {
+            let codeToken = tokens[idx]
+            idx += 1
+            guard let firstChar = codeToken.first else { continue }
+            let code = String(firstChar)
+            var oldPath: String?
+            let path: String
+            if code == "R" || code == "C" {
+                guard idx + 1 < tokens.count else { break }
+                oldPath = tokens[idx]
+                path = tokens[idx + 1]
+                idx += 2
+            } else {
+                guard idx < tokens.count else { break }
+                path = tokens[idx]
+                idx += 1
+            }
+            guard !path.isEmpty else { continue }
+            let stat = numstat[path]
+            changes.append(GitFileChange(
+                path: path,
+                oldPath: oldPath,
+                status: Self.status(from: code),
+                isStaged: false,
+                hasStagedChanges: false,
+                hasUnstagedChanges: false,
+                additions: stat?.additions,
+                deletions: stat?.deletions
+            ))
+        }
+        return changes.sorted { $0.path < $1.path }
     }
 
     /// Applies a single-hunk unified patch using `git apply`.

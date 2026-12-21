@@ -147,6 +147,8 @@ final class ComposerTokenHighlightPlugin: STPlugin {
                         style = palette.command
                     case .fileMention:
                         style = palette.fileMention
+                    case .gitHubReference:
+                        style = palette.gitHubReference
                     }
 
                     tlm.addRenderingAttribute(.foregroundColor, value: style.foreground, for: textRange)
@@ -169,6 +171,7 @@ private struct TokenStyle {
 private struct TokenPalette {
     let command: TokenStyle
     let fileMention: TokenStyle
+    let gitHubReference: TokenStyle
 
     /// Materializes concrete sRGB colors for `appearance` so CoreText/TextKit 2
     /// never holds stale dynamic colors across light/dark mode switches.
@@ -182,6 +185,8 @@ private struct TokenPalette {
         let commandBackground: NSColor
         let fileForeground: NSColor
         let fileBackground: NSColor
+        let refForeground: NSColor
+        let refBackground: NSColor
 
         if isDark {
             // Tuned for contrast against AppTheme.composerFill (#343434).
@@ -189,17 +194,22 @@ private struct TokenPalette {
             commandBackground = resolvedAccent.withAlphaComponent(0.20)
             fileForeground = NSColor(srgbRed: 0.48, green: 0.83, blue: 0.76, alpha: 1)
             fileBackground = NSColor(srgbRed: 0.48, green: 0.83, blue: 0.76, alpha: 0.16)
+            refForeground = NSColor(srgbRed: 0.78, green: 0.65, blue: 0.98, alpha: 1)
+            refBackground = NSColor(srgbRed: 0.78, green: 0.65, blue: 0.98, alpha: 0.16)
         } else {
             // Tuned for contrast against AppTheme.composerFill (#FFFFFF).
             commandForeground = resolvedAccent.blended(withFraction: 0.15, of: .black) ?? resolvedAccent
             commandBackground = resolvedAccent.withAlphaComponent(0.11)
             fileForeground = NSColor(srgbRed: 0.06, green: 0.45, blue: 0.38, alpha: 1)
             fileBackground = NSColor(srgbRed: 0.06, green: 0.45, blue: 0.38, alpha: 0.10)
+            refForeground = NSColor(srgbRed: 0.44, green: 0.24, blue: 0.74, alpha: 1)
+            refBackground = NSColor(srgbRed: 0.44, green: 0.24, blue: 0.74, alpha: 0.10)
         }
 
         return TokenPalette(
             command: TokenStyle(foreground: commandForeground, background: commandBackground),
-            fileMention: TokenStyle(foreground: fileForeground, background: fileBackground)
+            fileMention: TokenStyle(foreground: fileForeground, background: fileBackground),
+            gitHubReference: TokenStyle(foreground: refForeground, background: refBackground)
         )
     }
 }

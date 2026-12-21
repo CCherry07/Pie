@@ -24,6 +24,8 @@ struct TurnDiffReviewView: View {
     private enum WorkspaceTab: String, Hashable {
         case session
         case git
+        case branch
+        case commits
     }
 
     private enum GitFilter: String, Hashable {
@@ -89,6 +91,13 @@ struct TurnDiffReviewView: View {
     @State private var workspaceTab: WorkspaceTab = .session
     @State private var didResolveInitialWorkspaceTab = false
     @State private var gitFilter: GitFilter = .all
+    @State private var branchBaseRef: String = ""
+    @State private var availableBaseRefs: [String] = []
+    @State private var branchFileChanges: [GitFileChange] = []
+    @State private var recentCommits: [GitCommitSummary] = []
+    @State private var selectedCommitSHA: String? = nil
+    @State private var commitFileChanges: [GitFileChange] = []
+    @State private var isLoadingScopeMetadata = false
     @State private var selectedSource: DiffSource = .workingTree
     @State private var didResolveInitialSource = false
     @State private var entries: [FileDiffEntry] = []
@@ -491,6 +500,14 @@ struct TurnDiffReviewView: View {
                     }
                     return ReviewFileTreeItem(path: change.path, change: change, source: src)
                 }
+            case .branch:
+                return branchFileChanges.map { change in
+                    ReviewFileTreeItem(path: change.path, change: change, source: .branchDiff)
+                }
+            case .commits:
+                return commitFileChanges.map { change in
+                    ReviewFileTreeItem(path: change.path, change: change, source: .commitDiff)
+                }
             }
         case .turn(let paths, _):
             return paths.map { path in
@@ -525,7 +542,10 @@ struct TurnDiffReviewView: View {
             let fingerprint = activeReviewItems.map { item in
                 "\(item.path):\(item.change.status.rawValue):\(item.source.rawValue):\(item.change.additions ?? -1):\(item.change.deletions ?? -1)"
             }.joined(separator: "|")
-            return "\(ObjectIdentifier(controller))::ws::\(workspaceTab.rawValue)::\(gitFilter.rawValue)::\(fingerprint)::\(ignoreWhitespace)::\(refreshGeneration)"
+            let extraScope = workspaceTab == .branch
+                ? branchBaseRef
+                : (workspaceTab == .commits ? (selectedCommitSHA ?? "") : "")
+            return "\(ObjectIdentifier(controller))::ws::\(workspaceTab.rawValue)::\(gitFilter.rawValue)::\(extraScope)::\(fingerprint)::\(ignoreWhitespace)::\(refreshGeneration)"
         case .turn(let paths, _):
             let sourcePart = didResolveInitialSource ? selectedSource.rawValue : "auto"
             return "\(ObjectIdentifier(controller))::\(paths.joined(separator: "|"))::\(sourcePart)::\(ignoreWhitespace)::\(refreshGeneration)"
@@ -535,10 +555,17 @@ struct TurnDiffReviewView: View {
     private var scopeIdentityKey: String {
         switch scope {
         case .workspace:
-            return "\(ObjectIdentifier(controller))::ws::\(workspaceTab.rawValue)::\(gitFilter.rawValue)"
+            let extraScope = workspaceTab == .branch
+                ? branchBaseRef
+                : (workspaceTab == .commits ? (selectedCommitSHA ?? "") : "")
+            return "\(ObjectIdentifier(controller))::ws::\(workspaceTab.rawValue)::\(gitFilter.rawValue)::\(extraScope)"
         case .turn(let paths, _):
             return "\(ObjectIdentifier(controller))::\(paths.joined(separator: "|"))"
         }
+    }
+
+    private var workspaceMetadataKey: String {
+        "\(ObjectIdentifier(controller))::\(workspaceTab.rawValue)::\(branchBaseRef)::\(selectedCommitSHA ?? "")::\(controller.git.branch ?? "")::\(refreshGeneration)"
     }
 
     private var activeGlobalMatch: TurnSearchMatch? {
@@ -717,6 +744,10 @@ struct TurnDiffReviewView: View {
             dismissInlineEditors()
             rowFrameTracker.reset()
         }
+        .task(id: workspaceMetadataKey) {
+            guard isWorkspaceScope else { return }
+            await loadWorkspaceScopeMetadataIfNeeded()
+        }
         .task(id: loadKey) {
             resolveInitialWorkspaceTabIfNeeded()
             await loadAllDiffs()
@@ -740,6 +771,30 @@ struct TurnDiffReviewView: View {
                         title: "No files touched yet",
                         message: "Files Pi edits during this session appear here."
                     )
+                } else if isWorkspaceScope && workspaceTab == .branch {
+                    if isLoadingScopeMetadata {
+                        ProgressView("Loading branch diff…")
+                            .controlSize(.small)
+                    } else {
+                        EmptyStateView(
+                            systemImage: "git-branch",
+                            title: "No branch changes",
+                            message: branchBaseRef.isEmpty
+                                ? "Current branch has no committed differences from the base branch."
+                                : "No committed differences between \(branchBaseRef) and HEAD."
+                        )
+                    }
+                } else if isWorkspaceScope && workspaceTab == .commits {
+                    if isLoadingScopeMetadata {
+                        ProgressView("Loading commits…")
+                            .controlSize(.small)
+                    } else {
+                        EmptyStateView(
+                            systemImage: "clock-01",
+                            title: "No commit changes",
+                            message: "Select a commit to inspect its diff."
+                        )
+                    }
                 } else if isWorkspaceScope {
                     EmptyStateView(
                         systemImage: "checkmark-circle-01",
@@ -1874,6 +1929,10 @@ struct TurnDiffReviewView: View {
             return "No patch output was recorded for this turn in the current session."
         case .workingTree:
             return "No working-tree changes remain for this turn. Try Session Write or Staged."
+        case .branchDiff:
+            return "No branch diff is available for this selection."
+        case .commitDiff:
+            return "No commit diff is available for this selection."
         }
     }
 
@@ -1942,15 +2001,26 @@ struct TurnDiffReviewView: View {
             HStack(spacing: 7) {
                 DiffSegmentedControl(
                     selection: workspaceTabBinding,
-                    options: [
-                        DiffSegmentedOption(value: WorkspaceTab.session, title: "Session"),
-                        DiffSegmentedOption(value: WorkspaceTab.git, title: "Git")
-                    ],
+                    options: controller.git.isRepository
+                        ? [
+                            DiffSegmentedOption(value: WorkspaceTab.session, title: "Session"),
+                            DiffSegmentedOption(value: WorkspaceTab.git, title: "Git"),
+                            DiffSegmentedOption(value: WorkspaceTab.branch, title: "Branch"),
+                            DiffSegmentedOption(value: WorkspaceTab.commits, title: "Commits")
+                        ]
+                        : [
+                            DiffSegmentedOption(value: WorkspaceTab.session, title: "Session"),
+                            DiffSegmentedOption(value: WorkspaceTab.git, title: "Git")
+                        ],
                     expandsHorizontally: false,
                     style: .embedded
                 )
 
-                if workspaceTab == .git {
+                if workspaceTab == .branch {
+                    branchBasePickerPill
+                } else if workspaceTab == .commits {
+                    commitPickerPill
+                } else if workspaceTab == .git {
                     if let branch = controller.git.branch, !branch.isEmpty {
                         HStack(spacing: 4) {
                             HugeIcon(name: "git-branch", size: 11.5)
@@ -2050,6 +2120,24 @@ struct TurnDiffReviewView: View {
         totalWidth: CGFloat
     ) -> some View {
         HStack(spacing: 5) {
+            if isWorkspaceScope && controller.git.isRepository {
+                Button {
+                    state.run(.gitCommitPush)
+                } label: {
+                    HStack(spacing: 4) {
+                        HugeIcon(name: "git-branch", size: 11)
+                        Text("Commit / PR")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Commit, push, or create a Pull Request")
+            }
+
             if stats.additions != nil || stats.deletions != nil {
                 DiffStatView(additions: stats.additions, deletions: stats.deletions)
             }
@@ -2505,13 +2593,33 @@ struct TurnDiffReviewView: View {
                 let idx = item.index
                 let change = item.change
                 let source = item.source
+                let activeBaseRef = branchBaseRef
+                let activeCommitSHA = selectedCommitSHA
                 group.addTask {
                     func fetchNormalized(for src: DiffSource) async -> String {
-                        let rawText = await controller.diff(
-                            for: change,
-                            source: src,
-                            ignoreWhitespace: src == .sessionWrite ? false : ignoreWS
-                        )
+                        let rawText: String
+                        switch src {
+                        case .branchDiff:
+                            guard !activeBaseRef.isEmpty else { return "" }
+                            rawText = await controller.branchDiff(
+                                baseRef: activeBaseRef,
+                                path: change.path,
+                                ignoreWhitespace: ignoreWS
+                            )
+                        case .commitDiff:
+                            guard let activeCommitSHA, !activeCommitSHA.isEmpty else { return "" }
+                            rawText = await controller.commitDiff(
+                                sha: activeCommitSHA,
+                                path: change.path,
+                                ignoreWhitespace: ignoreWS
+                            )
+                        default:
+                            rawText = await controller.diff(
+                                for: change,
+                                source: src,
+                                ignoreWhitespace: src == .sessionWrite ? false : ignoreWS
+                            )
+                        }
                         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
                         let hasDiffHunk = trimmed.contains("@@") || trimmed.hasPrefix("diff ") || trimmed.hasPrefix("--- ")
                         if trimmed.isEmpty {
@@ -2636,10 +2744,21 @@ struct TurnDiffReviewView: View {
                 let idx = item.index
                 let path = item.path
                 let resolvedSrc = diffsByIndex[item.index]?.source ?? item.source
+                let commitRef = selectedCommitSHA
                 group.addTask {
-                    var lines = await activeController.diffFileLines(for: path, source: resolvedSrc)
-                    if lines == nil && resolvedSrc != .workingTree {
-                        lines = await activeController.diffFileLines(for: path, source: .workingTree)
+                    var lines: [String]?
+                    switch resolvedSrc {
+                    case .branchDiff:
+                        lines = await activeController.diffFileLines(for: path, atRef: "HEAD")
+                    case .commitDiff:
+                        if let commitRef {
+                            lines = await activeController.diffFileLines(for: path, atRef: commitRef)
+                        }
+                    default:
+                        lines = await activeController.diffFileLines(for: path, source: resolvedSrc)
+                        if lines == nil && resolvedSrc != .workingTree {
+                            lines = await activeController.diffFileLines(for: path, source: .workingTree)
+                        }
                     }
                     return (idx, lines)
                 }
@@ -2763,6 +2882,141 @@ struct TurnDiffReviewView: View {
             clearSearchIndex()
         }
         isLoading = false
+    }
+
+    // MARK: - Branch & Commit Scope Pickers
+
+    private var branchBasePickerPill: some View {
+        Menu {
+            ForEach(availableBaseRefs, id: \.self) { ref in
+                Button {
+                    branchBaseRef = ref
+                } label: {
+                    HStack {
+                        Text(verbatim: ref)
+                        if branchBaseRef == ref {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                HugeIcon(name: "git-branch", size: 11)
+                    .foregroundStyle(.tertiary)
+                Text(verbatim: branchBaseRef.isEmpty ? "base" : "vs \(branchBaseRef)")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2.5)
+            .background(Color.primary.opacity(0.05), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Compare current branch against base ref")
+    }
+
+    private var selectedCommitSummary: GitCommitSummary? {
+        guard let selectedCommitSHA else { return recentCommits.first }
+        return recentCommits.first { $0.sha == selectedCommitSHA } ?? recentCommits.first
+    }
+
+    private var commitPickerPill: some View {
+        Menu {
+            ForEach(recentCommits) { commit in
+                Button {
+                    selectedCommitSHA = commit.sha
+                } label: {
+                    HStack {
+                        Text(verbatim: "\(commit.shortSHA) · \(commit.subject.oneLinePreview(limit: 46)) (\(commit.relativeDate))")
+                        if selectedCommitSummary?.sha == commit.sha {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if let commit = selectedCommitSummary {
+                    Text(verbatim: commit.shortSHA)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.primary)
+                    Text(verbatim: commit.subject.oneLinePreview(limit: 26))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text("Commits")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(Color.primary.opacity(0.05), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Inspect a local commit")
+    }
+
+    private func loadWorkspaceScopeMetadataIfNeeded() async {
+        guard controller.git.isRepository else {
+            branchFileChanges = []
+            commitFileChanges = []
+            return
+        }
+        switch workspaceTab {
+        case .session, .git:
+            return
+        case .branch:
+            isLoadingScopeMetadata = true
+            defer { isLoadingScopeMetadata = false }
+            let defaultBase = await controller.resolveDefaultBaseRef()
+            let localBranches = await controller.branches()
+            var candidates: [String] = []
+            if !defaultBase.isEmpty { candidates.append(defaultBase) }
+            for b in localBranches where !candidates.contains(b) {
+                candidates.append(b)
+            }
+            availableBaseRefs = candidates
+            let effectiveBase = branchBaseRef.isEmpty ? defaultBase : branchBaseRef
+            if branchBaseRef != effectiveBase {
+                branchBaseRef = effectiveBase
+            }
+            guard !effectiveBase.isEmpty else {
+                branchFileChanges = []
+                return
+            }
+            branchFileChanges = await controller.branchChanges(baseRef: effectiveBase)
+        case .commits:
+            isLoadingScopeMetadata = true
+            defer { isLoadingScopeMetadata = false }
+            let commits = await controller.recentCommits(limit: 100)
+            recentCommits = commits
+            let targetSHA: String?
+            if let existing = selectedCommitSHA, commits.contains(where: { $0.sha == existing }) {
+                targetSHA = existing
+            } else {
+                targetSHA = commits.first?.sha
+                selectedCommitSHA = targetSHA
+            }
+            guard let targetSHA else {
+                commitFileChanges = []
+                return
+            }
+            commitFileChanges = await controller.commitChanges(sha: targetSHA)
+        }
     }
 
     private func resolvedGitChange(for path: String) -> GitFileChange {

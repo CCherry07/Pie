@@ -102,6 +102,9 @@ struct ConversationView: View {
             },
             openSubagentHandler: { agentID in
                 state.openSubagentSession(agentID)
+            },
+            restoreCheckpointHandler: { checkpointID in
+                state.presentRestoreCheckpoint(checkpointID: checkpointID, in: controller)
             }
         )
     }

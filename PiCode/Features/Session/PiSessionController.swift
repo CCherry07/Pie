@@ -25,6 +25,13 @@ final class PiSessionController {
 
     /// Canonical working directory for this session.
     let projectPath: String
+    /// Non-nil when `projectPath` is a linked Git worktree (resolved once at init
+    /// from `<projectPath>/.git` without spawning a subprocess).
+    let worktreeIdentity: WorktreeIdentity?
+    /// Canonical main repository root for sidebar grouping, trust inheritance, and
+    /// display naming; equals `projectPath` for regular non-worktree checkouts.
+    var mainProjectPath: String { worktreeIdentity?.mainRepositoryRoot ?? projectPath }
+    var isWorktreeSession: Bool { worktreeIdentity != nil }
     /// Project system prompt to append on launch, or `nil` when the project has
     /// none. Read once at init: changing it takes effect in the next process,
     /// which is exactly when Pi re-reads its system prompt anyway.
@@ -56,6 +63,23 @@ final class PiSessionController {
             executable: preferences.resolvedGitExecutableURL,
             maxDiffBytes: preferences.gitMaxDiffBytes
         )
+    }
+    private var checkpointService: GitCheckpointService {
+        GitCheckpointService(
+            executable: preferences.resolvedGitExecutableURL,
+            maxUntrackedFileBytes: preferences.checkpointMaxUntrackedFileBytes
+        )
+    }
+    private let checkpointCatalog = CheckpointCatalogStore()
+
+    /// Turn-level hidden Git-ref checkpoints captured for this session.
+    private(set) var checkpoints: [TurnCheckpointRecord] = []
+    /// Most recent `beforeRestore` snapshot allowing one-click Undo after restoring files.
+    private(set) var lastUndoCheckpoint: CheckpointSnapshot?
+    @ObservationIgnored private var pendingTurnCheckpoint: TurnCheckpointRecord?
+
+    var checkpointSessionKey: String {
+        sessionFile ?? sessionId ?? "ephemeral:\(projectPath)"
     }
 
     private(set) var sessionFile: String?
@@ -473,6 +497,7 @@ final class PiSessionController {
          initialTrustState: ProjectTrustState = .unknown,
          harness: HarnessDescriptor = HarnessDescriptor.descriptor(for: .pi)) {
         self.projectPath = CanonicalPath.of(projectPath)
+        self.worktreeIdentity = GitWorktreeLocator.identity(for: self.projectPath)
         self.sessionFile = sessionFile
         self.sessionDirectory = sessionDirectory
         self.isSidecar = isSidecar
@@ -489,6 +514,9 @@ final class PiSessionController {
         self.piVersion = installation.version
         self.sessionId = sessionFile.flatMap { Self.sessionID(fromFile: $0) }
         self.trustState = initialTrustState
+        if !isSidecar && !isReadOnlySubagent {
+            self.checkpoints = checkpointCatalog.load(sessionKey: self.checkpointSessionKey)
+        }
         // The session file is on disk and Pi's process is not: reading it here
         // puts the transcript on screen immediately, while Pi is still booting.
         if sessionFile != nil, !isReadOnlySubagent {
@@ -664,7 +692,7 @@ final class PiSessionController {
         return name.split(separator: "_").last.map { String($0).replacingOccurrences(of: ".jsonl", with: "") }
     }
 
-    var projectName: String { URL(fileURLWithPath: projectPath).lastPathComponent }
+    var projectName: String { URL(fileURLWithPath: mainProjectPath).lastPathComponent }
 
     var displayTitle: String {
         if let sessionName, !sessionName.isEmpty { return sessionName }
@@ -695,6 +723,8 @@ final class PiSessionController {
 
         let trustServiceSnapshot = trustService
         let cwdSnapshot = projectPath
+        let mainProjectSnapshot = mainProjectPath
+        let isWorktreeSnapshot = isWorktreeSession
         let overrideSnapshot = trustOverride
         let shouldProbeFormat = harness.id == .pi && sessionFile != nil
         let sessionFileSnapshot = sessionFile
@@ -709,12 +739,24 @@ final class PiSessionController {
             } else {
                 .unknown
             }
-            let resolvedTrustState = trustServiceSnapshot.state(for: cwdSnapshot)
+            var resolvedTrustState = trustServiceSnapshot.state(for: cwdSnapshot)
+            var trustLookupPath = cwdSnapshot
+            // Linked worktrees inherit an explicit trust decision from their main
+            // repository when the worktree folder itself has no dedicated entry.
+            if isWorktreeSnapshot,
+               mainProjectSnapshot != cwdSnapshot,
+               !resolvedTrustState.isDecided {
+                let parentTrust = trustServiceSnapshot.state(for: mainProjectSnapshot)
+                if parentTrust.isDecided {
+                    resolvedTrustState = parentTrust
+                    trustLookupPath = mainProjectSnapshot
+                }
+            }
             let resolvedTrustArgs: [String]
             if let overrideSnapshot {
                 resolvedTrustArgs = [overrideSnapshot ? "--approve" : "--no-approve"]
             } else {
-                resolvedTrustArgs = trustServiceSnapshot.launchArguments(cwd: cwdSnapshot)
+                resolvedTrustArgs = trustServiceSnapshot.launchArguments(cwd: trustLookupPath)
             }
             return (format, resolvedTrustState, resolvedTrustArgs)
         }.value
@@ -1037,6 +1079,9 @@ final class PiSessionController {
         let queuesForLater = busy || delivery != .automatic
         if !queuesForLater {
             addOptimisticUserItem(text: body, images: images)
+            if !isSidecar && !isReadOnlySubagent && preferences.checkpointEnabled {
+                await captureBeforeTurnCheckpoint(promptText: userBody)
+            }
         }
 
         do {
@@ -1070,6 +1115,13 @@ final class PiSessionController {
                 drafts.setContexts(composerContexts, for: draftKey)
             }
             removeOptimisticUserItem(matching: body)
+            if let aborted = pendingTurnCheckpoint {
+                pendingTurnCheckpoint = nil
+                let service = checkpointService
+                let dir = aborted.directory
+                let ref = aborted.beforeRef
+                Task { await service.deleteRef(directory: dir, refName: ref) }
+            }
             report(error, context: "Sending the prompt failed")
             return false
         }
@@ -2095,7 +2147,47 @@ final class PiSessionController {
                 status: change.status,
                 ignoreWhitespace: ignoreWhitespace
             )
+        case .branchDiff, .commitDiff:
+            return ""
         }
+    }
+
+    func resolveDefaultBaseRef() async -> String {
+        await gitService.resolveDefaultBaseRef(directory: projectPath)
+    }
+
+    func branchChanges(baseRef: String) async -> [GitFileChange] {
+        await gitService.branchChanges(directory: projectPath, baseRef: baseRef)
+    }
+
+    func branchDiff(baseRef: String, path: String, ignoreWhitespace: Bool = false) async -> String {
+        await gitService.branchDiff(
+            directory: projectPath,
+            baseRef: baseRef,
+            path: path,
+            ignoreWhitespace: ignoreWhitespace
+        )
+    }
+
+    func recentCommits(limit: Int = 100) async -> [GitCommitSummary] {
+        await gitService.recentCommits(directory: projectPath, limit: limit)
+    }
+
+    func commitChanges(sha: String) async -> [GitFileChange] {
+        await gitService.commitChanges(directory: projectPath, sha: sha)
+    }
+
+    func commitDiff(sha: String, path: String, ignoreWhitespace: Bool = false) async -> String {
+        await gitService.commitDiff(
+            directory: projectPath,
+            sha: sha,
+            path: path,
+            ignoreWhitespace: ignoreWhitespace
+        )
+    }
+
+    func diffFileLines(for path: String, atRef ref: String) async -> [String]? {
+        await gitService.fileLines(directory: projectPath, path: path, atRef: ref)
     }
 
     func diffFileLines(for path: String, source: DiffSource) async -> [String]? {
@@ -2458,6 +2550,184 @@ final class PiSessionController {
         onAgentFailed?(message)
     }
 
+    // MARK: - Turn Checkpoints
+
+    func checkpoint(id: String) -> TurnCheckpointRecord? {
+        checkpoints.first { $0.id == id }
+    }
+
+    /// Resolves the checkpoint associated with a user prompt row in the transcript.
+    func checkpointID(forUserPromptItem item: TranscriptItem, turnIndex: Int) -> String? {
+        guard !checkpoints.isEmpty else { return nil }
+        if let entryId = item.forkEntryId,
+           let exact = checkpoints.last(where: { $0.forkEntryId == entryId }) {
+            return exact.id
+        }
+        if let byIndex = checkpoints.last(where: { $0.forkEntryId == nil && $0.turnIndex == turnIndex }) {
+            return byIndex.id
+        }
+        return nil
+    }
+
+    private func captureBeforeTurnCheckpoint(promptText: String) async {
+        let currentKey = checkpointSessionKey
+        let turnIdx = transcript.turns.count
+        let checkpointID = String(UUID().uuidString.prefix(8)).lowercased()
+        let preview = promptText.oneLinePreview(limit: 80)
+        do {
+            let snap = try await checkpointService.captureSnapshot(
+                directory: projectPath,
+                sessionKey: currentKey,
+                label: "t\(turnIdx)-\(checkpointID)-before"
+            )
+            pendingTurnCheckpoint = TurnCheckpointRecord(
+                id: checkpointID,
+                sessionKey: currentKey,
+                directory: projectPath,
+                turnIndex: turnIdx,
+                forkEntryId: nil,
+                promptPreview: preview,
+                beforeRef: snap.refName,
+                beforeTreeSHA: snap.treeSHA,
+                beforeHeadSHA: snap.headSHA,
+                afterRef: nil,
+                afterTreeSHA: nil,
+                afterHeadSHA: nil,
+                skippedLargeUntrackedPaths: snap.skippedLargeUntrackedPaths,
+                createdAt: Date()
+            )
+        } catch {
+            // Non-git folders or unborn error states silently skip checkpointing.
+            pendingTurnCheckpoint = nil
+        }
+    }
+
+    private func finalizePendingTurnCheckpoint(didModifyWorkspace: Bool) async {
+        guard var pending = pendingTurnCheckpoint else { return }
+        pendingTurnCheckpoint = nil
+
+        let currentKey = checkpointSessionKey
+        if pending.sessionKey != currentKey {
+            checkpointCatalog.migrate(from: pending.sessionKey, to: currentKey)
+        }
+        pending = TurnCheckpointRecord(
+            id: pending.id,
+            sessionKey: currentKey,
+            directory: pending.directory,
+            turnIndex: pending.turnIndex,
+            forkEntryId: forkPoints.last?.entryId ?? pending.forkEntryId,
+            promptPreview: pending.promptPreview,
+            beforeRef: pending.beforeRef,
+            beforeTreeSHA: pending.beforeTreeSHA,
+            beforeHeadSHA: pending.beforeHeadSHA,
+            afterRef: pending.afterRef,
+            afterTreeSHA: pending.afterTreeSHA,
+            afterHeadSHA: pending.afterHeadSHA,
+            skippedLargeUntrackedPaths: pending.skippedLargeUntrackedPaths,
+            createdAt: pending.createdAt
+        )
+
+        if didModifyWorkspace {
+            if let afterSnap = try? await checkpointService.captureSnapshot(
+                directory: pending.directory,
+                sessionKey: currentKey,
+                label: "t\(pending.turnIndex)-\(pending.id)-after"
+            ) {
+                pending.afterRef = afterSnap.refName
+                pending.afterTreeSHA = afterSnap.treeSHA
+                pending.afterHeadSHA = afterSnap.headSHA
+                if !afterSnap.skippedLargeUntrackedPaths.isEmpty {
+                    let merged = Array(Set(pending.skippedLargeUntrackedPaths + afterSnap.skippedLargeUntrackedPaths)).sorted()
+                    pending.skippedLargeUntrackedPaths = merged
+                }
+            }
+        } else {
+            pending.afterTreeSHA = pending.beforeTreeSHA
+            pending.afterHeadSHA = pending.beforeHeadSHA
+        }
+
+        checkpoints.append(pending)
+        let pruned = checkpointCatalog.save(checkpoints, for: currentKey)
+        if !pruned.isEmpty {
+            let service = checkpointService
+            let dir = pending.directory
+            Task {
+                for old in pruned {
+                    await service.deleteRef(directory: dir, refName: old.beforeRef)
+                    if let after = old.afterRef {
+                        await service.deleteRef(directory: dir, refName: after)
+                    }
+                }
+            }
+        }
+    }
+
+    func previewRestore(
+        checkpoint: TurnCheckpointRecord,
+        concurrentActiveSessionCount: Int
+    ) async throws -> CheckpointRestorePreview {
+        try await checkpointService.previewRestore(
+            checkpoint: checkpoint,
+            concurrentActiveSessionCount: concurrentActiveSessionCount
+        )
+    }
+
+    /// Restores working tree files to the checkpoint's `beforeTreeSHA`, synchronizes
+    /// open buffers in `SharedDocumentStore`, refreshes Git state, and optionally forks
+    /// the conversation back to the matching user turn.
+    func restoreFiles(
+        to checkpoint: TurnCheckpointRecord,
+        forkConversation: Bool
+    ) async throws -> CheckpointRestoreResult {
+        let result = try await checkpointService.restoreToTree(
+            directory: checkpoint.directory,
+            sessionKey: checkpointSessionKey,
+            targetTreeSHA: checkpoint.beforeTreeSHA,
+            captureUndoSnapshot: true
+        )
+        if let undo = result.undoSnapshot {
+            lastUndoCheckpoint = undo
+        }
+        await syncDocumentsAndGitAfterRestore(
+            directory: checkpoint.directory,
+            relativePaths: result.allTouchedPaths
+        )
+        if forkConversation, let entryId = checkpoint.forkEntryId {
+            _ = await fork(fromEntryId: entryId, prefill: true)
+        }
+        return result
+    }
+
+    func undoLastCheckpointRestore() async throws -> CheckpointRestoreResult {
+        guard let undo = lastUndoCheckpoint else {
+            return CheckpointRestoreResult(restoredPaths: [], removedPaths: [], undoSnapshot: nil)
+        }
+        let result = try await checkpointService.restoreToTree(
+            directory: projectPath,
+            sessionKey: checkpointSessionKey,
+            targetTreeSHA: undo.treeSHA,
+            captureUndoSnapshot: false
+        )
+        await checkpointService.deleteRef(directory: projectPath, refName: undo.refName)
+        lastUndoCheckpoint = nil
+        await syncDocumentsAndGitAfterRestore(
+            directory: projectPath,
+            relativePaths: result.allTouchedPaths
+        )
+        return result
+    }
+
+    private func syncDocumentsAndGitAfterRestore(directory: String, relativePaths: [String]) async {
+        if let sharedDocuments, !relativePaths.isEmpty {
+            let rootURL = URL(fileURLWithPath: CanonicalPath.of(directory))
+            let absolutePaths = relativePaths.map {
+                rootURL.appendingPathComponent($0).standardizedFileURL.path
+            }
+            await sharedDocuments.checkExternalChangesAsync(paths: absolutePaths)
+        }
+        await refreshGit(immediately: true)
+    }
+
     // MARK: - Event handling
 
     private func handle(event: PiEvent, raw: JSONValue) {
@@ -2520,6 +2790,7 @@ final class PiSessionController {
                 if shouldRefreshGit {
                     await self.refreshGit()
                 }
+                await self.finalizePendingTurnCheckpoint(didModifyWorkspace: shouldRefreshGit)
             }
 
         case .turnStart:

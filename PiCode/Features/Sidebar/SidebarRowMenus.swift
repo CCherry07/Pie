@@ -15,9 +15,21 @@ struct ProjectRowMenu: View {
     var body: some View {
         Group {
             Button {
-                Task { await state.startNewSession(projectPath: project.path) }
+                Task { await state.startNewSession(projectPath: project.path, workspaceModeOverride: .local) }
             } label: {
                 Label("New chat", huge: "add-01")
+            }
+
+            Button {
+                state.presentNewWorktree(for: project)
+            } label: {
+                Label("New Worktree Chat…", huge: "git-branch")
+            }
+
+            Button {
+                state.presentWorkOnPR(for: project)
+            } label: {
+                Label("Work on Pull Request…", huge: "git-branch")
             }
 
             Divider()
@@ -121,6 +133,23 @@ struct SessionRowMenu: View {
             }
 
             Divider()
+
+            if session.isWorktreeSession {
+                Button {
+                    WorkspaceLauncher.reveal(session.cwd)
+                } label: {
+                    Label("Reveal Worktree in Finder", huge: "folder-02")
+                }
+                .disabled(!FileManager.default.fileExists(atPath: session.cwd))
+
+                Button(role: .destructive) {
+                    state.presentRemoveWorktree(for: session)
+                } label: {
+                    Label("Remove Worktree…", huge: "git-branch")
+                }
+
+                Divider()
+            }
 
             Button(role: .destructive) {
                 state.sessionPendingDeletion = session

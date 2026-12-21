@@ -946,6 +946,13 @@ struct SessionRow: View {
                         .accessibilityLabel("Legacy v3 session")
                 }
 
+                if session.isWorktreeSession, !isHovering {
+                    HugeIcon(name: "git-branch", size: 10)
+                        .foregroundStyle(.tertiary)
+                        .help(session.worktreeBranch ?? session.cwd.abbreviatingHomeDirectory)
+                        .accessibilityLabel(L10n.string("Isolated Git worktree"))
+                }
+
                 if session.isPinned {
                     HugeIcon(name: "bookmark-02")
                         .imageScale(.small)

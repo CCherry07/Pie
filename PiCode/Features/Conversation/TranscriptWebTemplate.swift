@@ -2112,6 +2112,7 @@ html.reduce-motion .tool-badge.active::after {
     'slash': '<circle cx="12" cy="12" r="9"/><line x1="6.5" y1="6.5" x2="17.5" y2="17.5"/>',
     'alert-01': '<path d="M10.3 3.9 2.3 18a2 2 0 0 0 1.7 3h16a2 2 0 0 0 1.7-3l-8-14.1a2 2 0 0 0-3.4 0Z"/><line x1="12" y1="9.5" x2="12" y2="13.5"/><circle cx="12" cy="17" r="0.8" fill="currentColor"/>',
     'refresh': '<polyline points="20 4 20 10 14 10"/><path d="M19.5 14.5A8 8 0 1 1 18 6.5L20 10"/>',
+    'rewind': '<polyline points="4 4 4 10 10 10"/><path d="M4.5 14.5A8 8 0 1 0 6 6.5L4 10"/>',
     'message-01': '<path d="M20 12a8 8 0 0 1-8 8H5l-2 2v-5a8 8 0 1 1 17-5Z"/>',
     'pencil': '<path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z"/>',
     'review': '<rect x="4" y="3" width="16" height="18" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="12" y2="16"/>',
@@ -2585,6 +2586,9 @@ html.reduce-motion .tool-badge.active::after {
     html += '<div class="user-actions">';
     if (p.timestampText) html += '<span>' + escapeHtml(p.timestampText) + '</span>';
     html += '<button class="icon-btn has-tip" data-action="copy-user" data-item-id="' + escapeAttr(p.itemId) + '" data-tip="' + escapeAttr(str('copyMessage', 'Copy this message')) + '">' + iconHtml('copy-01', 'ico-sm') + '</button>';
+    if (p.checkpointId && !state.theme.isReadOnly) {
+      html += '<button class="icon-btn has-tip" data-action="restore-checkpoint" data-checkpoint-id="' + escapeAttr(p.checkpointId) + '" data-tip="' + escapeAttr(str('restoreFiles', 'Restore files to before this turn')) + '">' + iconHtml('rewind', 'ico-sm') + '</button>';
+    }
     if (p.forkEntryId && !state.theme.isReadOnly) {
       html += '<button class="icon-btn has-tip" data-action="edit-user" data-item-id="' + escapeAttr(p.itemId) + '" data-entry-id="' + escapeAttr(p.forkEntryId) + '" data-tip="' + escapeAttr(str('editMessage', 'Edit and branch')) + '">' + iconHtml('pencil', 'ico-sm') + '</button>';
     }
@@ -4364,6 +4368,12 @@ html.reduce-motion .tool-badge.active::after {
       const p = found.row.userPrompt;
       post('copyText', { text: p.text || p.rawText || '' });
       flashCopyButton(actionEl);
+      return;
+    }
+
+    if (action === 'restore-checkpoint') {
+      const checkpointId = actionEl.dataset.checkpointId;
+      if (checkpointId) post('restoreCheckpoint', { checkpointId });
       return;
     }
 

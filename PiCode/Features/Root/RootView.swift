@@ -199,7 +199,39 @@ struct RootView: View {
                 DeleteProjectSheet(state: state, project: project) { self.sheet = nil }
             case .createProject:
                 CreateProjectSheet(state: state) { self.sheet = nil }
+            case .newWorktree(let project):
+                NewWorktreeSessionSheet(state: state, project: project) { self.sheet = nil }
+            case .removeWorktree(let session):
+                RemoveWorktreeSheet(state: state, session: session) { self.sheet = nil }
+            case .restoreCheckpoint(let pending):
+                RestoreCheckpointSheet(state: state, pending: pending) { self.sheet = nil }
+            case .gitCommitPush:
+                if let controller = state.activeController {
+                    GitCommitPushPRSheet(state: state, controller: controller) { self.sheet = nil }
+                }
+            case .workOnPR(let project):
+                WorkOnPRSheet(state: state, project: project) { self.sheet = nil }
             }
+        }
+        .onChange(of: state.pendingNewWorktreeProject) { _, project in
+            guard let project else { return }
+            state.pendingNewWorktreeProject = nil
+            sheet = .newWorktree(project)
+        }
+        .onChange(of: state.pendingWorktreeCleanup) { _, session in
+            guard let session else { return }
+            state.pendingWorktreeCleanup = nil
+            sheet = .removeWorktree(session)
+        }
+        .onChange(of: state.pendingCheckpointRestore) { _, pending in
+            guard let pending else { return }
+            state.pendingCheckpointRestore = nil
+            sheet = .restoreCheckpoint(pending)
+        }
+        .onChange(of: state.pendingWorkOnPRProject) { _, project in
+            guard let project else { return }
+            state.pendingWorkOnPRProject = nil
+            sheet = .workOnPR(project)
         }
         .onChange(of: state.pendingProjectSettings) { _, project in
             guard let project else { return }
@@ -258,6 +290,32 @@ struct RootView: View {
         } message: { pending in
             Text("“\(pending.fileName)” has unsaved changes. Save before closing this tab?")
         }
+    }
+
+    private var activeWorktreeSessionCandidate: SessionRef? {
+        if let active = fallbackDeletionCandidate, active.isWorktreeSession {
+            return active
+        }
+        if let controller = state.activeController,
+           let wt = controller.worktreeIdentity {
+            return SessionRef(
+                id: controller.sessionId ?? wt.worktreePath,
+                sessionId: controller.sessionId,
+                filePath: controller.sessionFile,
+                name: controller.sessionName,
+                cwd: wt.worktreePath,
+                createdAt: Date(),
+                updatedAt: Date(),
+                messageCount: 0,
+                firstUserMessage: nil,
+                parentSession: nil,
+                isEphemeral: controller.sessionFile == nil,
+                harnessID: controller.harness.id,
+                mainRepositoryRoot: wt.mainRepositoryRoot,
+                worktreeBranch: wt.branch
+            )
+        }
+        return nil
     }
 
     private var sidecarToolbarHelp: LocalizedStringKey {
@@ -533,6 +591,31 @@ struct RootView: View {
         switch command {
         case .newSession:
             Task { await state.newChatInCurrentProject() }
+
+        case .newWorktreeSession:
+            Task { await state.newWorktreeChatInCurrentProject() }
+
+        case .removeWorktree:
+            if let session = state.pendingWorktreeCleanup ?? activeWorktreeSessionCandidate {
+                state.pendingWorktreeCleanup = nil
+                sheet = .removeWorktree(session)
+            } else {
+                state.showToast(L10n.string("The active session is not running in a linked Git worktree."))
+            }
+
+        case .gitCommitPush:
+            guard let controller, controller.git.isRepository else {
+                state.showToast(L10n.string("Open a Git repository session to commit or create a pull request."))
+                return
+            }
+            sheet = .gitCommitPush
+
+        case .workOnPR:
+            if let project = state.selectedProject {
+                sheet = .workOnPR(project)
+            } else {
+                state.showToast(L10n.string("Select a Git project first."))
+            }
 
         case .createProject:
             sheet = .createProject
@@ -816,6 +899,11 @@ enum RootSheet: Identifiable {
     case projectSettings(ProjectGroup)
     case deleteProject(ProjectGroup)
     case createProject
+    case newWorktree(ProjectGroup)
+    case removeWorktree(SessionRef)
+    case restoreCheckpoint(AppState.PendingCheckpointRestore)
+    case gitCommitPush
+    case workOnPR(ProjectGroup)
 
     var id: String {
         switch self {
@@ -828,6 +916,11 @@ enum RootSheet: Identifiable {
         case .projectSettings(let project): return "project-settings-\(project.id)"
         case .deleteProject(let project): return "delete-project-\(project.id)"
         case .createProject: return "create-project"
+        case .newWorktree(let project): return "new-worktree-\(project.id)"
+        case .removeWorktree(let session): return "remove-worktree-\(session.id)"
+        case .restoreCheckpoint(let pending): return "restore-checkpoint-\(pending.id.uuidString)"
+        case .gitCommitPush: return "git-commit-push"
+        case .workOnPR(let project): return "work-on-pr-\(project.id)"
         }
     }
 }

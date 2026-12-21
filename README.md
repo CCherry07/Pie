@@ -2,56 +2,49 @@
 
 # PiCode
 
-**A native macOS interface for coding agents — [Pi](https://pi.dev/), Oh My Pi, Claude Code, Codex, OpenCode, Muse Code, and DeepSeek.**
+**A native macOS 27 interface for [`pi-rs`](https://github.com/pi-rs-community/pi-rs) (Pi).**
 
-PiCode keeps each agent as the runtime and gives it a focused desktop interface for long-running coding sessions. Projects and chats stay close at hand, agent activity remains readable, and files, diffs, and command output open beside the conversation when you need them.
+PiCode keeps `pi-rs` as the authoritative coding-agent runtime and gives it a focused native macOS Liquid Glass workbench for long-running coding sessions: isolated Git worktrees, hidden-ref turn file checkpoints, multi-view diff & PR review, embedded PTY terminal, developer browser preview, universal 6-surface annotations, and a full-capability Sidecar companion chat.
 
 ![PiCode showing a project sidebar, coding conversation, and source-file inspector](assets/screenshot.png)
 
 > [!IMPORTANT]
-> PiCode is a client, not a fork or a replacement. It launches the harness executables you already have installed (for Pi: `pi --mode rpc`), uses their providers and native session files, and leaves credentials under each harness's control.
+> PiCode is a native client for `pi-rs`, not a fork or replacement. It launches your installed `pi` executable (`pi --mode rpc`), uses its native v4 JSONL session store and provider credentials directly, and keeps extensible `AgentRuntime` seams for future harnesses.
 
 ## Highlights
 
-- **Multiple harnesses** — run Pi, Oh My Pi, Claude Code, Codex, OpenCode, or DeepSeek Harness from one app. Pick a harness, provider, and model per project; install, update, and sign in from Settings.
-- **Native Mac experience** — SwiftUI interface, system light and dark appearances, familiar menus, keyboard shortcuts, and VoiceOver-friendly controls.
-- **Conversation-first workspace** — streaming Markdown responses, grouped tool activity, reasoning indicators, retries, compaction events, and errors in one transcript, with message editing and a "jump to latest" pill.
-- **Projects and sessions** — an icon rail plus a sidebar of projects and chats: search, pin, rename, resume, clone, fork, export, and delete in the background. Long lists show the ten most recent with "Show more".
-- **Review beside the chat** — inspect files, edits, diffs, reads, and command output without leaving the conversation; a workspace menu opens the terminal panel, Finder, or VS Code.
-- **Full run control** — a drill-down Harness / Provider / Model picker, a stepped reasoning control, context chips, attachments, steering, queued follow-ups, and stop.
-- **Harness-native customization** — discover commands, skills, prompt templates, extensions, custom providers, and packages from the harness itself instead of maintaining a separate catalog.
-- **Local-first state** — each harness owns its messages and sessions; PiCode stores only interface state such as recent projects, pins, drafts, and layout preferences.
+- **First-class `pi-rs` integration** — native v4 JSONL session indexing, `flock()` project trust sync, spend budget dashboard (`budget.db`), MCP / Skills / Plugins / Providers management, and zero competing session state.
+- **Native macOS 27 experience** — SwiftUI / AppKit Liquid Glass navigation and floating controls, opaque high-contrast reading surfaces, 120Hz GPU-composited transcript, MenuBarExtra status popover, global shortcuts, and full English / 简体中文 switching.
+- **Isolated Git Worktrees & Turn Checkpoints** — spin up per-session Git worktrees (`Local` or `Isolated Worktree`) grouped cleanly under their parent repository, capture zero-pollution hidden Git-ref file checkpoints before/after every turn with one-click Undo restore, and sync open editor buffers automatically.
+- **Multi-view Diff, Commit & Pull Requests** — review `Session`, `Uncommitted` (Working Tree / Staged), `Branch vs Base`, and `Commits` diffs in Unified or Split view with hunk Stage/Unstage/Revert, inline Commit / Push / `gh` PR creation & CI checks, `Work on PR` worktrees, and `#` PR/Issue mentions in the Composer.
+- **Universal Annotations & Sidecar Chat** — select text across Diff, Code Editor, Transcript, Tool Output, PTY Terminal, or the built-in WKWebView Developer Browser to annotate or route questions straight to a full-capability Sidecar thread (docked tab, floating glass panel, or standalone companion window).
+- **Full run control** — TextKit 2 (`STTextView`) composer with `/command`, `@file`, and `#PR/Issue` completion, smart paste folding, stepped reasoning slider, context chips, attachments, steering, queued follow-ups, and stop.
+- **Local-first state** — `pi-rs` owns messages, sessions, and credentials; PiCode stores only interface state such as pins, drafts, and layout preferences.
 
-## Supported harnesses
+## Runtime
 
-| Harness | Command | Transport | Notes |
+| Runtime | Command | Transport | Notes |
 | --- | --- | --- | --- |
-| **Pi** | `pi` | `pi --mode rpc` (JSONL) | Full feature set: session tree, fork, extension dialogs |
-| **Oh My Pi** | `omp` | Pi-family RPC | Session indexing and some command/event names differ from Pi |
-| **Claude Code** | `claude` | `claude --print`, stream-json | Tools stream as content blocks; session tree, fork, and extension dialogs are Pi-only |
-| **Codex** | `codex` | `codex exec --json` | Assistant text arrives per item, not per token; follow-ups resume the same thread |
-| **OpenCode** | `opencode` | `opencode run --format json` | Reuses providers from `opencode auth login`; models from the installed catalog |
-| **Muse Code** | `muse` | `muse exec --json` (MSP records) | One process per turn; follow-ups reuse `--session-id`. Sign in with `muse login` |
-| **DeepSeek Harness** | `dsh` | Newline-delimited JSON-RPC | No per-token stream; saved sessions are listed but cannot be resumed yet |
+| **Pi (`pi-rs`)** | `pi` | `pi --mode rpc` (v4 JSONL) | Full feature set: session tree, fork, compaction, extension dialogs, skills, MCP, subagents, spend budget |
 
-Capabilities differ per harness, and PiCode hides controls a harness cannot honor. Harness is chosen per project; since each runtime has its own process and session store, switching harness starts a new chat. See [SESSION_STORAGE.md](SESSION_STORAGE.md) for how sessions are discovered and resumed.
+PiCode retains the `AgentRuntime` / `HarnessDescriptor` / `AgentRuntimeFactory` extension seam so additional runtimes (such as an ACP client adapter) can be added without modifying session UI. See [SESSION_STORAGE.md](SESSION_STORAGE.md) for how sessions are discovered and resumed.
 
 ## Requirements
 
-- macOS 14 Sonoma or later
-- At least one supported harness installed and available on your login shell's `PATH` (Pi is the reference harness)
-- Xcode with macOS 14 SDK support to build from source
+- macOS 27.0 or later (Xcode 27 / Swift 6.0 to build from source)
+- [`pi-rs`](https://github.com/pi-rs-community/pi-rs) (`@pi-rs/cli`) installed and available on your login shell's `PATH`
+- Optional: GitHub CLI (`gh`) signed in via `gh auth login` for Pull Request, CI check, and `#` PR/Issue mention workflows
 
-PiCode looks for each harness through your login shell and common installation locations. Settings → Harnesses shows what is installed, offers install commands (npm, bun, brew, curl) that run through your login shell only when you click them, and checks for updates. Nothing is installed or changed automatically.
+PiCode looks for `pi` through your login shell and common installation locations. Settings → Pi shows installation status, offers install commands (`npm`, `bun`) that run through your login shell only when clicked, and checks for updates. Nothing is installed or changed automatically.
 
-For example, you can install Pi with either command below:
+For example, install `@pi-rs/cli` with:
 
 ```sh
-npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+npm install --global @pi-rs/cli
 ```
 
 ```sh
-curl -fsSL https://pi.dev/install.sh | sh
+bun install -g @pi-rs/cli
 ```
 
 Configure at least one provider using the harness's normal authentication flow before starting a chat (for example `opencode auth login`, or signing in to Claude Code or Codex). PiCode can also manage API-key credentials and custom providers from Settings when you explicitly ask it to; those changes are written to the harness's documented configuration files, not a PiCode copy.
@@ -72,8 +65,8 @@ SwiftUI views
     ↕
 PiCode state and services
     ↕ typed commands and events
-AgentRuntime adapter (Pi · Oh My Pi · Claude Code · Codex · OpenCode · DeepSeek)
-    ↕ stdin/stdout JSON (RPC, stream-json, or exec --json)
+AgentRuntime adapter (`PiRPCClient` · extensible via `AgentRuntimeFactory`)
+    ↕ stdin/stdout JSON (`pi --mode rpc`)
 harness process
     ↕
 providers · agent loop · tools · sessions · extensions

@@ -445,6 +445,7 @@ struct TranscriptWebView: NSViewRepresentable {
                 _ = controller.retryDescription
                 _ = controller.summarizationNote
                 _ = controller.sessionFile
+                _ = controller.checkpoints
                 _ = controller.currentTurnStartedAt
                 _ = state.preferences.thinkingDisplayMode
                 _ = state.preferences.showTurnMetadata
@@ -870,6 +871,11 @@ struct TranscriptWebView: NSViewRepresentable {
             case "openSubagent":
                 if let agentId = dict["agentId"] as? String {
                     router.openSubagent(agentId)
+                }
+
+            case "restoreCheckpoint":
+                if let checkpointId = dict["checkpointId"] as? String {
+                    router.restoreCheckpoint(checkpointId)
                 }
 
             case "copyText":

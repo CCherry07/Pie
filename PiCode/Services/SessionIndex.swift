@@ -47,6 +47,11 @@ enum PiPaths {
         agentDirectory.appendingPathComponent("sidecar-sessions")
     }
 
+    /// Managed Git worktrees created for isolated coding sessions.
+    static var worktreesDirectory: URL {
+        agentDirectory.appendingPathComponent("worktrees", isDirectory: true)
+    }
+
     /// Encodes a canonical project path into Pi's `--<sanitized-path>--` bucket name.
     static func workspaceBucketName(for projectPath: String) -> String {
         let canonical = CanonicalPath.of(projectPath)
@@ -65,6 +70,16 @@ enum PiPaths {
     static func sidecarSessionDirectory(for projectPath: String) -> URL {
         sidecarSessionsDirectory.appendingPathComponent(
             workspaceBucketName(for: projectPath),
+            isDirectory: true
+        )
+    }
+
+    /// Canonical per-project session bucket under `sessions/` passed to `pi --session-dir`
+    /// when a session runs inside an isolated Git worktree so its JSONL file stays beside
+    /// the main project's regular sessions and remains discoverable by CLI `pi --resume`.
+    static func sessionBucketDirectory(for mainProjectPath: String) -> URL {
+        sessionsDirectory.appendingPathComponent(
+            workspaceBucketName(for: mainProjectPath),
             isDirectory: true
         )
     }
@@ -237,11 +252,67 @@ struct SessionIndex: @unchecked Sendable {
     }
 
     func group(_ refs: [SessionRef]) -> [ProjectGroup] {
-        var byPath: [String: [SessionRef]] = [:]
-        for ref in refs {
-            let canonical = CanonicalPath.of(ref.cwd)
-            byPath[canonical, default: []].append(ref)
+        Self.groupByProject(refs)
+    }
+
+    /// Groups sessions into projects using O(1) `.git` gitfile inspection so linked
+    /// Git worktrees (live or deleted) collapse cleanly under their main repository
+    /// without needing a separate sidecar database.
+    static func groupByProject(_ refs: [SessionRef]) -> [ProjectGroup] {
+        var identityCache: [String: WorktreeIdentity?] = [:]
+        var canonicalCache: [String: String] = [:]
+        var knownProjectByBucket: [String: String] = [:]
+
+        func cachedCanonical(_ path: String) -> String {
+            if let hit = canonicalCache[path] { return hit }
+            let resolved = CanonicalPath.of(path)
+            canonicalCache[path] = resolved
+            return resolved
         }
+
+        func cachedIdentity(_ path: String) -> WorktreeIdentity? {
+            if let hit = identityCache[path] { return hit }
+            let resolved = GitWorktreeLocator.identity(for: path)
+            identityCache[path] = resolved
+            return resolved
+        }
+
+        // Pass 1: discover live main repository roots so sessions whose worktree
+        // directories were later removed still collapse via their session bucket.
+        for ref in refs {
+            if let wt = cachedIdentity(ref.cwd) {
+                let bucket = PiPaths.workspaceBucketName(for: wt.mainRepositoryRoot)
+                knownProjectByBucket[bucket] = wt.mainRepositoryRoot
+            } else {
+                let canonical = cachedCanonical(ref.cwd)
+                if FileManager.default.fileExists(atPath: canonical) {
+                    let bucket = PiPaths.workspaceBucketName(for: canonical)
+                    knownProjectByBucket[bucket] = canonical
+                }
+            }
+        }
+
+        // Pass 2: group sessions under their resolved parent project and annotate worktree metadata.
+        var byPath: [String: [SessionRef]] = [:]
+        for rawRef in refs {
+            var ref = rawRef
+            let liveIdentity = cachedIdentity(ref.cwd)
+            let canonicalCWD = cachedCanonical(ref.cwd)
+            let groupingPath = GitWorktreeLocator.resolveGroupingProjectPath(
+                cwd: canonicalCWD,
+                sessionFilePath: ref.filePath,
+                liveIdentity: liveIdentity,
+                knownProjectByBucket: knownProjectByBucket
+            )
+            if let liveIdentity {
+                ref.mainRepositoryRoot = liveIdentity.mainRepositoryRoot
+                ref.worktreeBranch = liveIdentity.branch
+            } else if groupingPath != canonicalCWD {
+                ref.mainRepositoryRoot = groupingPath
+            }
+            byPath[groupingPath, default: []].append(ref)
+        }
+
         return byPath.map { path, sessions in
             ProjectGroup(
                 id: path,

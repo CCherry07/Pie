@@ -29,6 +29,7 @@ struct TranscriptActionRouter: Equatable, Sendable {
     var openToolHandler: @MainActor @Sendable (String) -> Void = { _ in }
     var openToolDiffHandler: @MainActor @Sendable (String, String?) -> Void = { _, _ in }
     var openSubagentHandler: @MainActor @Sendable (String) -> Void = { _ in }
+    var restoreCheckpointHandler: @MainActor @Sendable (String) -> Void = { _ in }
 
     static let disabled = TranscriptActionRouter(identity: .disabled)
 
@@ -43,4 +44,5 @@ struct TranscriptActionRouter: Equatable, Sendable {
     @MainActor func openTool(_ itemId: String) { openToolHandler(itemId) }
     @MainActor func openToolDiff(_ itemId: String, nestedCallId: String? = nil) { openToolDiffHandler(itemId, nestedCallId) }
     @MainActor func openSubagent(_ agentID: String) { openSubagentHandler(agentID) }
+    @MainActor func restoreCheckpoint(_ checkpointID: String) { restoreCheckpointHandler(checkpointID) }
 }

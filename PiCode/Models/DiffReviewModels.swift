@@ -39,12 +39,16 @@ enum DiffSource: String, Codable, Hashable, Sendable {
     case workingTree
     case staged
     case sessionWrite
+    case branchDiff
+    case commitDiff
 
     var label: String {
         switch self {
         case .workingTree: return L10n.string("Working Tree")
         case .staged: return L10n.string("Staged")
         case .sessionWrite: return L10n.string("Session Write")
+        case .branchDiff: return L10n.string("Branch")
+        case .commitDiff: return L10n.string("Commit")
         }
     }
 
@@ -53,6 +57,8 @@ enum DiffSource: String, Codable, Hashable, Sendable {
         case .workingTree: return "Working Tree"
         case .staged: return "Staged"
         case .sessionWrite: return "Session Write"
+        case .branchDiff: return "Branch Diff"
+        case .commitDiff: return "Commit Diff"
         }
     }
 }

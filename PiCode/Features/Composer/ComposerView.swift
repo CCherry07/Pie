@@ -80,6 +80,9 @@ struct ComposerView: View {
     @State private var attachments: [Attachment] = []
     @State private var fileMatches: [FileNode] = []
     @State private var fileSearchTask: Task<Void, Never>?
+    @State private var gitHubReferences: [GitHubReferenceItem] = []
+    @State private var gitHubRefsLoadedForPath: String?
+    @State private var gitHubRefsTask: Task<Void, Never>?
     @State private var caretContext: ComposerCaretContext?
     @State private var pendingReplacement: ComposerRangeReplacement?
     @State private var dismissedTriggerSignature: DismissedTriggerSignature?
@@ -122,7 +125,7 @@ struct ComposerView: View {
     }
 
     private struct TriggerIdentity: Equatable {
-        enum Kind: Equatable { case command, file }
+        enum Kind: Equatable { case command, file, gitHubReference }
         var kind: Kind
         var location: Int
         var query: String
@@ -900,6 +903,11 @@ struct ComposerView: View {
             return fileMatches.prefix(40).compactMap { node in
                 ComposerSuggestion(node: node, root: controller.projectPath)
             }
+        case .gitHubReference(let query, _):
+            return gitHubReferences
+                .filter { $0.matches(query: query) }
+                .prefix(30)
+                .map { ComposerSuggestion(gitHubReference: $0) }
         }
     }
 
@@ -923,6 +931,7 @@ struct ComposerView: View {
             lastTriggerIdentity = identity
         }
         refreshFileMatchesIfNeeded()
+        refreshGitHubReferencesIfNeeded()
         updateCompletionPanel(resetSelection: triggerChanged)
     }
 
@@ -933,6 +942,22 @@ struct ComposerView: View {
             return TriggerIdentity(kind: .command, location: range.location, query: query)
         case .file(let query, let range):
             return TriggerIdentity(kind: .file, location: range.location, query: query)
+        case .gitHubReference(let query, let range):
+            return TriggerIdentity(kind: .gitHubReference, location: range.location, query: query)
+        }
+    }
+
+    private func refreshGitHubReferencesIfNeeded() {
+        guard let trigger = activeTrigger, case .gitHubReference = trigger else { return }
+        let root = CanonicalPath.of(controller.projectPath)
+        guard gitHubRefsLoadedForPath != root, gitHubRefsTask == nil else { return }
+        gitHubRefsTask = Task {
+            let refs = await GitHubCLIService().listReferences(directory: root, limit: 25)
+            guard !Task.isCancelled else { return }
+            gitHubReferences = refs
+            gitHubRefsLoadedForPath = root
+            gitHubRefsTask = nil
+            updateCompletionPanel(resetSelection: true)
         }
     }
 
@@ -998,8 +1023,11 @@ struct ComposerView: View {
         guard let trigger = activeTrigger else { return }
         let replaceRange: NSRange
         switch trigger {
-        case .command(_, let range), .file(_, let range):
+        case .command(_, let range), .file(_, let range), .gitHubReference(_, let range):
             replaceRange = range
+        }
+        if let ref = suggestion.gitHubReference, let context = ref.toPromptContext() {
+            controller.appendComposerContext(context)
         }
         pendingReplacement = ComposerRangeReplacement(
             utf16Range: replaceRange,
@@ -1038,12 +1066,14 @@ struct ComposerView: View {
 // MARK: - Suggestions list
 
 struct ComposerSuggestion: Identifiable, Equatable {
-    enum Kind: Equatable { case command, file }
+    enum Kind: Equatable { case command, file, gitHubReference }
 
     enum Group: Int, CaseIterable, Equatable, Hashable, Sendable {
         case commands = 0
         case prompts = 1
         case skills = 2
+        case pullRequests = 3
+        case issues = 4
 
         init(command: PiCommand) {
             switch command.source {
@@ -1067,6 +1097,10 @@ struct ComposerSuggestion: Identifiable, Equatable {
                 return L10n.string("Prompt Templates")
             case .skills:
                 return L10n.string("Skills")
+            case .pullRequests:
+                return L10n.string("Pull Requests")
+            case .issues:
+                return L10n.string("Issues")
             }
         }
 
@@ -1080,6 +1114,10 @@ struct ComposerSuggestion: Identifiable, Equatable {
                 return "doc.text"
             case .skills:
                 return "sparkles"
+            case .pullRequests:
+                return "arrow.triangle.pull"
+            case .issues:
+                return "exclamationmark.circle"
             }
         }
     }
@@ -1094,6 +1132,7 @@ struct ComposerSuggestion: Identifiable, Equatable {
     var insertion: String
     var systemImage: String
     var filePath: String? = nil
+    var gitHubReference: GitHubReferenceItem? = nil
 
     init(command: PiCommand) {
         let group = Group(command: command)
@@ -1131,6 +1170,21 @@ struct ComposerSuggestion: Identifiable, Equatable {
         insertion = "@" + relative + " "
         systemImage = "note-01"
         filePath = node.path
+        gitHubReference = nil
+    }
+
+    init(gitHubReference: GitHubReferenceItem) {
+        id = "gh-\(gitHubReference.id)"
+        kind = .gitHubReference
+        group = gitHubReference.isPullRequest ? .pullRequests : .issues
+        title = gitHubReference.tokenText
+        displayPrefix = "#"
+        displayName = "\(gitHubReference.number)"
+        subtitle = gitHubReference.title
+        insertion = gitHubReference.tokenText + " "
+        systemImage = gitHubReference.isPullRequest ? "arrow.triangle.pull" : "exclamationmark.circle"
+        filePath = nil
+        self.gitHubReference = gitHubReference
     }
 
     /// Filters and groups slash commands in canonical section order

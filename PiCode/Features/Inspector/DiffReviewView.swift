@@ -196,6 +196,10 @@ struct DiffReviewView: View {
                 return partial + ((entry.path == path || entry.path == normalizedPath || abs == absolutePath) ? 1 : 0)
             }
             fileScopeToken = "sw:\(matchingSessionCount)"
+        case .branchDiff:
+            fileScopeToken = "branch:\(controller.git.branch ?? ""):\(controller.git.lastUpdated?.timeIntervalSinceReferenceDate ?? 0)"
+        case .commitDiff:
+            fileScopeToken = "commit:\(controller.git.lastUpdated?.timeIntervalSinceReferenceDate ?? 0)"
         }
         return "\(sourcePathKey)::\(change.status.rawValue)::\(change.hasStagedChanges)::\(change.hasUnstagedChanges)::\(change.additions ?? -1)::\(change.deletions ?? -1)::\(fileScopeToken)"
     }
@@ -596,6 +600,10 @@ struct DiffReviewView: View {
             return "No patch output was recorded for this file in the current session."
         case .workingTree:
             return "This file is binary or unchanged in the working tree. Open the edit call itself to see the change Pi made."
+        case .branchDiff:
+            return "No branch diff is available for this file."
+        case .commitDiff:
+            return "No commit diff is available for this file."
         }
     }
 

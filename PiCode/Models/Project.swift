@@ -102,6 +102,14 @@ struct SessionRef: Identifiable, Equatable, Sendable {
     /// Disk file size in bytes when indexed, used alongside `updatedAt` (mtime)
     /// to skip re-parsing unchanged `.jsonl` files during incremental refreshes.
     var fileSize: Int64 = 0
+    /// Main repository root when `cwd` is a linked Git worktree (`nil` for normal checkouts).
+    var mainRepositoryRoot: String? = nil
+    /// Checked-out branch name read from `<gitdir>/HEAD` during indexing.
+    var worktreeBranch: String? = nil
+
+    var isWorktreeSession: Bool {
+        mainRepositoryRoot != nil
+    }
 
     var resumeIdentifier: String? {
         harnessID == .pi ? filePath : sessionId
@@ -424,6 +432,7 @@ enum ProjectTrustState: Equatable, Sendable {
     }
 
     var isTrusted: Bool { self == .trusted }
+    var isDecided: Bool { self == .trusted || self == .untrusted }
 
     var allowsProjectResources: Bool {
         switch self {

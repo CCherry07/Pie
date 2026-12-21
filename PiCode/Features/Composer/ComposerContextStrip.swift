@@ -28,7 +28,13 @@ struct ComposerContextStrip: View {
             .popover(isPresented: $showsProjects, arrowEdge: .top) { projectPicker }
 
             if controller.git.isRepository, let branch = controller.git.branch {
-                chip("git-branch", branch, help: L10n.string("Current git branch")) {
+                let branchLabel = controller.isWorktreeSession
+                    ? L10n.string("Worktree · \(branch)")
+                    : branch
+                let branchHelp = controller.isWorktreeSession
+                    ? L10n.string("Isolated Git worktree at \(controller.projectPath.abbreviatingHomeDirectory)")
+                    : L10n.string("Current git branch")
+                chip("git-branch", branchLabel, help: branchHelp) {
                     showsBranches.toggle()
                 }
                 .popover(isPresented: $showsBranches, arrowEdge: .top) { branchPicker(current: branch) }
@@ -91,10 +97,28 @@ struct ComposerContextStrip: View {
                 systemImage: "git-branch",
                 isSelected: name == current)
         }
+        let actions: [ContextPickerAction]
+        if controller.isWorktreeSession {
+            actions = [
+                ContextPickerAction(title: L10n.string("Reveal Worktree in Finder"), systemImage: "folder-02") {
+                    WorkspaceLauncher.reveal(controller.projectPath)
+                },
+                ContextPickerAction(title: L10n.string("Remove Worktree…"), systemImage: "delete-01") {
+                    state.run(.removeWorktree)
+                }
+            ]
+        } else {
+            actions = [
+                ContextPickerAction(title: L10n.string("New Worktree Chat…"), systemImage: "git-branch") {
+                    state.run(.newWorktreeSession)
+                }
+            ]
+        }
         return ContextPickerPopover(
             searchPrompt: L10n.string("Search \(controller.projectName) branches"),
             heading: L10n.string("Branches"),
             items: items,
+            actions: actions,
             onSelect: { item in
                 guard item.id != current else { return }
                 Task {

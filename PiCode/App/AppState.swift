@@ -652,7 +652,17 @@ final class AppState {
     /// Which settings tab is showing, so a command can open the relevant one.
     var settingsTab: SettingsTab = .general
     var isOnboardingPresented = false
+    struct PendingCheckpointRestore: Identifiable, Equatable {
+        let id = UUID()
+        let checkpoint: TurnCheckpointRecord
+        let controllerKey: String
+    }
+
     var sessionPendingDeletion: SessionRef?
+    var pendingNewWorktreeProject: ProjectGroup?
+    var pendingWorktreeCleanup: SessionRef?
+    var pendingCheckpointRestore: PendingCheckpointRestore?
+    var pendingWorkOnPRProject: ProjectGroup?
     var legacyV3Notice: LegacyV3Notice?
     var errorBanner: String?
     struct ToastAction {
@@ -1016,19 +1026,28 @@ final class AppState {
         }
         let path = session.resumeIdentifier
         let key = session.controllerKey
+        let canonicalCWD = CanonicalPath.of(session.cwd)
+        guard FileManager.default.fileExists(atPath: canonicalCWD) else {
+            if session.isWorktreeSession {
+                present(error: L10n.string("This session's worktree folder (\(canonicalCWD.abbreviatingHomeDirectory)) no longer exists on disk."))
+            } else {
+                present(error: L10n.string("Project folder (\(canonicalCWD.abbreviatingHomeDirectory)) no longer exists on disk."))
+            }
+            return
+        }
         migratedControllerKeys.removeValue(forKey: key)
         activeOpenStartTask?.cancel()
         activeOpenStartTask = nil
         sessionOpenRevision += 1
         let openingRevision = sessionOpenRevision
         sessionOpeningKey = key
-        let canonical = CanonicalPath.of(session.cwd)
+        let groupingProjectPath = CanonicalPath.of(session.mainRepositoryRoot ?? session.cwd)
         recordNavigation(to: key)
         // An existing session keeps the folder it was created in. Only the
         // system prompt is a property of the project rather than of the session,
         // so it follows the session when it is resumed.
-        let settings = preferences.projectSettings(for: canonical)
-        selectedProjectPath = canonical
+        let settings = preferences.projectSettings(for: groupingProjectPath)
+        selectedProjectPath = groupingProjectPath
         selectedSessionKey = key
         controllers[key]?.markAttentionRead()
         if preferences.lastProjectPath != selectedProjectPath {
@@ -1037,6 +1056,7 @@ final class AppState {
         }
         await activate(key: key,
                        projectPath: session.cwd,
+                       settingsProjectPath: groupingProjectPath,
                        sessionFile: path,
                        systemPrompt: settings.systemPrompt,
                        harness: harness,
@@ -1080,22 +1100,43 @@ final class AppState {
             let activeKey = controllerKey(for: controller) ?? resolvedKey
             recordNavigation(to: activeKey)
             selectedSessionKey = activeKey
-            selectedProjectPath = CanonicalPath.of(controller.projectPath)
+            selectedProjectPath = CanonicalPath.of(controller.mainProjectPath)
             controller.markAttentionRead()
             lastAccess[activeKey] = Date()
         }
     }
 
+    var worktreeService: GitWorktreeService {
+        GitWorktreeService(executable: preferences.resolvedGitExecutableURL)
+    }
+
     /// Starts a new chat. `harnessOverride` opens the chat on a specific runtime
     /// instead of the project/app default — used when the user picks another
     /// harness from the composer's model menu.
-    func startNewSession(projectPath: String, harnessOverride: HarnessDescriptor? = nil) async {
+    func startNewSession(
+        projectPath: String,
+        harnessOverride: HarnessDescriptor? = nil,
+        workspaceModeOverride: NewSessionWorkspaceMode? = nil
+    ) async {
         let canonical = CanonicalPath.of(projectPath)
         guard let harness = harnessOverride ?? harness(forProject: canonical) else { return }
         let settings = preferences.projectSettings(for: canonical)
         // New chats honour the project's chosen folder; the sidebar still groups
         // them under the project the user clicked.
         let launchDirectory = settings.directory.isEmpty ? canonical : CanonicalPath.of(settings.directory)
+
+        let effectiveMode = workspaceModeOverride ?? preferences.defaultNewSessionWorkspaceMode
+        if effectiveMode == .worktree,
+           let mainRoot = await worktreeService.resolveMainRepositoryRoot(for: launchDirectory) {
+            await startNewWorktreeSession(
+                projectPath: mainRoot,
+                branchName: nil,
+                baseRef: nil,
+                harnessOverride: harness
+            )
+            return
+        }
+
         let key = AppState.ephemeralKey(projectPath: canonical, id: UUID().uuidString.prefix(8).description)
         activeOpenStartTask?.cancel()
         activeOpenStartTask = nil
@@ -1112,10 +1153,155 @@ final class AppState {
         }
         await activate(key: key,
                        projectPath: launchDirectory,
+                       settingsProjectPath: canonical,
                        sessionFile: nil,
                        systemPrompt: settings.systemPrompt,
                        harness: harness,
                        cancellableAsActiveOpen: true)
+    }
+
+    /// Creates an isolated Git worktree for `projectPath` and starts a new session
+    /// inside it while keeping the JSONL file in the parent project's session bucket
+    /// so sidebar grouping and CLI `pi --resume` stay unified.
+    @discardableResult
+    func startNewWorktreeSession(
+        projectPath: String,
+        branchName: String? = nil,
+        baseRef: String? = nil,
+        harnessOverride: HarnessDescriptor? = nil
+    ) async -> Bool {
+        let canonical = CanonicalPath.of(projectPath)
+        guard let harness = harnessOverride ?? harness(forProject: canonical) else { return false }
+
+        let result: GitWorktreeCreationResult
+        do {
+            result = try await worktreeService.createWorktree(
+                repoDirectory: canonical,
+                branchName: branchName,
+                baseRef: baseRef,
+                checkoutSubmodules: preferences.worktreeCheckoutSubmodules
+            )
+        } catch {
+            present(error: error.localizedDescription)
+            return false
+        }
+
+        let mainRoot = result.mainRepositoryRoot
+        let settings = preferences.projectSettings(for: mainRoot)
+        let bucketURL = PiPaths.sessionBucketDirectory(for: mainRoot)
+        try? FileManager.default.createDirectory(at: bucketURL, withIntermediateDirectories: true)
+
+        let key = AppState.ephemeralKey(projectPath: result.worktreePath, id: UUID().uuidString.prefix(8).description)
+        activeOpenStartTask?.cancel()
+        activeOpenStartTask = nil
+        recordNavigation(to: key)
+        selectedProjectPath = mainRoot
+        selectedSessionKey = key
+        preferences.expandedProjects.insert(mainRoot)
+        if preferences.lastProjectPath != mainRoot {
+            preferences.lastProjectPath = mainRoot
+        }
+        preferences.persist()
+        if project(for: mainRoot) == nil {
+            await refreshIndex()
+        }
+        await activate(
+            key: key,
+            projectPath: result.worktreePath,
+            settingsProjectPath: mainRoot,
+            sessionFile: nil,
+            sessionDirectory: bucketURL.path,
+            systemPrompt: settings.systemPrompt,
+            harness: harness,
+            cancellableAsActiveOpen: true
+        )
+        showToast(L10n.string("Worktree ready: \(result.branch)"))
+        return true
+    }
+
+    func newWorktreeChatInCurrentProject() async {
+        if let project = selectedProject {
+            pendingNewWorktreeProject = project
+        } else if let path = selectedProjectPath ?? activeController?.mainProjectPath ?? landingProjectPath {
+            _ = await startNewWorktreeSession(projectPath: path)
+        } else {
+            await addProject()
+        }
+    }
+
+    func presentNewWorktree(for project: ProjectGroup) {
+        pendingNewWorktreeProject = project
+    }
+
+    func presentWorkOnPR(for project: ProjectGroup) {
+        pendingWorkOnPRProject = project
+    }
+
+    func presentRemoveWorktree(for session: SessionRef) {
+        pendingWorktreeCleanup = session
+    }
+
+    func presentRestoreCheckpoint(checkpointID: String, in controller: PiSessionController) {
+        guard let checkpoint = controller.checkpoint(id: checkpointID),
+              let key = controllerKey(for: controller) ?? selectedSessionKey else { return }
+        pendingCheckpointRestore = PendingCheckpointRestore(checkpoint: checkpoint, controllerKey: key)
+    }
+
+    /// Counts other running sessions (excluding `excludingKey`) operating in the same
+    /// working directory so checkpoint restore can warn against clobbering parallel work.
+    func concurrentActiveSessions(sharingDirectory directory: String, excluding excludingKey: String) -> Int {
+        let canonical = CanonicalPath.of(directory)
+        return controllers.reduce(into: 0) { count, pair in
+            guard pair.key != excludingKey else { return }
+            if CanonicalPath.of(pair.value.projectPath) == canonical, pair.value.runtime.isBusy {
+                count += 1
+            }
+        }
+    }
+
+    /// Safely tears down any active controller/terminal/browser tied to `session`'s
+    /// worktree and removes the linked worktree from Git.
+    func removeWorktree(
+        for session: SessionRef,
+        force: Bool,
+        deleteBranch: Bool
+    ) async -> String? {
+        let worktreePath = CanonicalPath.of(session.cwd)
+        let matchingKeys = controllers
+            .filter { CanonicalPath.of($0.value.projectPath) == worktreePath }
+            .map(\.key)
+        for key in matchingKeys {
+            guard confirmExclusiveDirtyBuffers(
+                forSessionKey: key,
+                singleFileDetail: { name in
+                    L10n.string("“\(name)” has unsaved changes. Save before removing this worktree?")
+                },
+                multipleFilesDetail: { summary in
+                    L10n.string("Save changes to \(summary) before removing this worktree?")
+                }
+            ) else {
+                return L10n.string("Worktree removal cancelled.")
+            }
+        }
+        for key in matchingKeys {
+            closeSession(key: key)
+            sidecar.teardown(for: key, deleteBinding: false)
+        }
+
+        do {
+            try await worktreeService.removeWorktree(
+                worktreePath: worktreePath,
+                mainRepositoryRoot: session.mainRepositoryRoot,
+                force: force,
+                deleteBranch: deleteBranch
+            )
+        } catch {
+            return error.localizedDescription
+        }
+
+        showToast(L10n.string("Removed worktree \(session.worktreeBranch ?? URL(fileURLWithPath: worktreePath).lastPathComponent)"))
+        await refreshIndex()
+        return nil
     }
 
     /// Start a chat in the project the user is already working in. The project
@@ -1125,7 +1311,7 @@ final class AppState {
     /// project at all does this fall back to the folder picker, because a picker is
     /// a different action than the button promises.
     func newChatInCurrentProject() async {
-        if let path = selectedProjectPath ?? selectedProject?.path ?? activeController?.projectPath
+        if let path = selectedProjectPath ?? selectedProject?.path ?? activeController?.mainProjectPath
             ?? landingProjectPath {
             await startNewSession(projectPath: path)
         } else {
@@ -1147,7 +1333,9 @@ final class AppState {
 
     private func activate(key: String,
                           projectPath: String,
+                          settingsProjectPath: String? = nil,
                           sessionFile: String?,
+                          sessionDirectory: String? = nil,
                           systemPrompt: String?,
                           harness: HarnessDescriptor,
                           cancellableAsActiveOpen: Bool = false) async {
@@ -1189,16 +1377,18 @@ final class AppState {
             present(error: L10n.string("\(harness.displayName) is not installed."))
             return
         }
-        let cachedTrustState = project(for: projectPath)?.trustState ?? .unknown
+        let resolvedSettingsPath = settingsProjectPath ?? projectPath
+        let cachedTrustState = project(for: resolvedSettingsPath)?.trustState ?? .unknown
         let controller = PiSessionController(
             projectPath: projectPath,
             sessionFile: sessionFile,
+            sessionDirectory: sessionDirectory,
             installation: installation,
             preferences: preferences,
             drafts: drafts,
             sharedDocuments: sharedDocuments,
             systemPrompt: systemPrompt,
-            modelOverride: qualifiedModel(for: projectPath, harness: harness),
+            modelOverride: qualifiedModel(for: resolvedSettingsPath, harness: harness),
             initialTrustState: cachedTrustState,
             harness: harness
         )
@@ -1727,6 +1917,9 @@ final class AppState {
         ) else { return }
 
         if let path = session.filePath {
+            let cwd = session.cwd
+            let checkpointService = GitCheckpointService(executable: preferences.resolvedGitExecutableURL)
+            let catalogStore = CheckpointCatalogStore()
             closeSession(key: key)
             sidecar.teardown(for: key, deleteBinding: true)
             dropFromIndex(session.id)
@@ -1735,7 +1928,11 @@ final class AppState {
             } catch {
                 present(error: L10n.string("Could not delete \(session.displayName): \(error.localizedDescription)"))
             }
-            Task { await refreshIndex() }
+            Task {
+                await checkpointService.deleteSessionRefs(directory: cwd, sessionKey: path)
+                catalogStore.remove(sessionKey: path)
+                await refreshIndex()
+            }
         } else {
             closeSession(key: key)
             if session.isEphemeral, session.controllerKey != key {

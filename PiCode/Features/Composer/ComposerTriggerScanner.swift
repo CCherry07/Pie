@@ -15,6 +15,7 @@ struct ComposerTokenMatch: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         case command
         case fileMention
+        case gitHubReference
     }
 
     let kind: Kind
@@ -24,11 +25,13 @@ struct ComposerTokenMatch: Equatable, Sendable {
 enum ComposerActiveTrigger: Equatable, Sendable {
     case command(query: String, replaceRange: NSRange)
     case file(query: String, replaceRange: NSRange)
+    case gitHubReference(query: String, replaceRange: NSRange)
 }
 
 enum ComposerTriggerScanner {
     private static let slash = UTF16.CodeUnit(UInt8(ascii: "/"))
     private static let atSign = UTF16.CodeUnit(UInt8(ascii: "@"))
+    private static let hashSign = UTF16.CodeUnit(UInt8(ascii: "#"))
 
     /// Detects the active autocomplete trigger immediately before `caretUTF16Offset`.
     ///
@@ -55,19 +58,32 @@ enum ComposerTriggerScanner {
             return .command(query: query, replaceRange: NSRange(location: 0, length: caret))
         }
 
-        guard tokenStart < caret, ns.character(at: tokenStart) == atSign else { return nil }
-        let queryLength = caret - tokenStart - 1
-        let query = queryLength > 0 ? ns.substring(with: NSRange(location: tokenStart + 1, length: queryLength)) : ""
-        return .file(query: query, replaceRange: NSRange(location: tokenStart, length: caret - tokenStart))
+        guard tokenStart < caret else { return nil }
+        let lead = ns.character(at: tokenStart)
+        if lead == atSign {
+            let queryLength = caret - tokenStart - 1
+            let query = queryLength > 0 ? ns.substring(with: NSRange(location: tokenStart + 1, length: queryLength)) : ""
+            return .file(query: query, replaceRange: NSRange(location: tokenStart, length: caret - tokenStart))
+        }
+        if lead == hashSign {
+            // Avoid triggering on Markdown heading hashes (`##` or `# ` at start of line).
+            let queryLength = caret - tokenStart - 1
+            let query = queryLength > 0 ? ns.substring(with: NSRange(location: tokenStart + 1, length: queryLength)) : ""
+            if query.hasPrefix("#") { return nil }
+            return .gitHubReference(query: query, replaceRange: NSRange(location: tokenStart, length: caret - tokenStart))
+        }
+        return nil
     }
 
-    /// Scans `text` for non-empty leading `/command` and whitespace/start-delimited
-    /// `@path` tokens. Bare `/` or `@` and email-like strings (`foo@bar.com`) are excluded.
+    /// Scans `text` for non-empty leading `/command`, whitespace/start-delimited
+    /// `@path`, and numeric `#123` PR/Issue reference tokens.
     static func highlightTokens(in text: String) -> [ComposerTokenMatch] {
         guard !text.isEmpty else { return [] }
-        // Fast bail-out: if text neither starts with `/` nor contains `@`, there can be zero tokens.
+        // Fast bail-out: if text has none of `/`, `@`, or `#`, there can be zero tokens.
         let utf8 = text.utf8
-        if utf8.first != UInt8(ascii: "/") && !utf8.contains(UInt8(ascii: "@")) {
+        if utf8.first != UInt8(ascii: "/")
+            && !utf8.contains(UInt8(ascii: "@"))
+            && !utf8.contains(UInt8(ascii: "#")) {
             return []
         }
 
@@ -95,6 +111,19 @@ enum ComposerTriggerScanner {
                 matches.append(ComposerTokenMatch(kind: .command, utf16Range: NSRange(location: start, length: tokenLength)))
             } else if first == atSign {
                 matches.append(ComposerTokenMatch(kind: .fileMention, utf16Range: NSRange(location: start, length: tokenLength)))
+            } else if first == hashSign {
+                // Only highlight `#<digits>` (e.g. `#42`) so Markdown headings (`##`) stay plain.
+                var allDigits = true
+                for pos in (start + 1)..<index {
+                    let ch = ns.character(at: pos)
+                    if ch < UInt16(UInt8(ascii: "0")) || ch > UInt16(UInt8(ascii: "9")) {
+                        allDigits = false
+                        break
+                    }
+                }
+                if allDigits {
+                    matches.append(ComposerTokenMatch(kind: .gitHubReference, utf16Range: NSRange(location: start, length: tokenLength)))
+                }
             }
         }
 
