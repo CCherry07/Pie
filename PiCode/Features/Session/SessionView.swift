@@ -301,6 +301,10 @@ struct SessionView: View {
     /// composer's tray: one light, borderless band tucked behind the box.
     private var trayContent: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if !controller.pendingPermissionRequests.isEmpty {
+                PermissionApprovalBanner(controller: controller)
+            }
+
             ExtensionWidgetStrip(controller: controller, placement: .aboveEditor)
             ExtensionWidgetStrip(controller: controller, placement: .belowEditor)
 
@@ -329,7 +333,8 @@ struct SessionView: View {
     }
 
     private var hasTrayContent: Bool {
-        !(controller.extensionWidgets[.aboveEditor] ?? [:]).isEmpty
+        !controller.pendingPermissionRequests.isEmpty
+            || !(controller.extensionWidgets[.aboveEditor] ?? [:]).isEmpty
             || !(controller.extensionWidgets[.belowEditor] ?? [:]).isEmpty
             || !controller.compatibilityNotices.isEmpty
             || needsTrustDecision

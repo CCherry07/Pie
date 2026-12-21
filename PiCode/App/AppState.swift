@@ -2465,6 +2465,18 @@ final class AppState {
                 turnDuration: nil
             )
         }
+        controller.onPermissionRequest = { [weak self, weak controller] request in
+            guard let self, let controller else { return }
+            let body = request.summary.isEmpty
+                ? L10n.string("Approval needed for `\(request.toolName)`")
+                : request.summary.oneLinePreview(limit: 160)
+            self.deliverSystemNotification(
+                event: .permissionRequest,
+                for: controller,
+                body: body,
+                turnDuration: nil
+            )
+        }
         controller.onDetectedLocalURLs = { [weak self, weak controller] urls in
             guard let self, let controller, self.preferences.detectTerminalDevServerURLs else { return }
             let key = self.controllers.first(where: { $0.value === controller })?.key

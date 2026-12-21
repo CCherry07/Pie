@@ -396,7 +396,10 @@ final class SidecarCoordinator {
         let status = pillStatus(for: id)
         let activity = sidecar?.liveSidecarActivity ?? .none
         let replyPreview = SidecarPillSnapshot.sanitizePreview(sidecar?.latestAssistantResponseText, maxLength: 44)
-        let dialogTitle = SidecarPillSnapshot.sanitizePreview(sidecar?.activeDialog?.title, maxLength: 34)
+        let dialogTitle = SidecarPillSnapshot.sanitizePreview(
+            sidecar?.activeDialog?.title ?? sidecar?.activePermissionRequest?.summary,
+            maxLength: 34
+        )
         let errorPreview = sidecar?.latestErrorPreviewText
         return SidecarPillSnapshot(
             status: status,

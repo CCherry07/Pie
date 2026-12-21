@@ -15,6 +15,7 @@ enum NotificationEventKind: Equatable, Sendable {
     case completion
     case failure
     case extensionDialog
+    case permissionRequest
 }
 
 enum NotificationPolicy {
@@ -33,7 +34,7 @@ enum NotificationPolicy {
         case .completion:
             guard let turnDuration, turnDuration >= minimumCompletionDuration else { return false }
             return true
-        case .failure, .extensionDialog:
+        case .failure, .extensionDialog, .permissionRequest:
             return true
         }
     }

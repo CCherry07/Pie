@@ -34,6 +34,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case abortRun
     case cycleModel
     case cycleThinkingLevel
+    case cyclePermissionMode
 
     case toggleInspector
     case toggleSidebar
@@ -56,6 +57,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case skillsSettings
     case pluginsSettings
     case gitSettings
+    case permissionsSettings
     case providersSettings
     case usageBudgetSettings
     case packages
@@ -89,6 +91,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .abortRun: return "Stop the Agent"
         case .cycleModel: return "Cycle Model"
         case .cycleThinkingLevel: return "Cycle Thinking Level"
+        case .cyclePermissionMode: return "Cycle Permission Mode"
         case .toggleInspector: return "Toggle Inspector"
         case .toggleSidebar: return "Toggle Sidebar"
         case .toggleTerminal: return "Toggle Terminal"
@@ -108,6 +111,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .skillsSettings: return "Skills Settings…"
         case .pluginsSettings: return "Plugins & Packages…"
         case .gitSettings: return "Git Settings…"
+        case .permissionsSettings: return "Permission Rules & Mode…"
         case .providersSettings: return "Providers and Credentials…"
         case .usageBudgetSettings: return "Usage & Budget…"
         case .packages: return "Packages"
@@ -141,6 +145,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .abortRun: return L10n.string("Stop the Agent")
         case .cycleModel: return L10n.string("Cycle Model")
         case .cycleThinkingLevel: return L10n.string("Cycle Thinking Level")
+        case .cyclePermissionMode: return L10n.string("Cycle Permission Mode")
         case .toggleInspector: return L10n.string("Toggle Inspector")
         case .toggleSidebar: return L10n.string("Toggle Sidebar")
         case .toggleTerminal: return L10n.string("Toggle Terminal")
@@ -160,6 +165,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .skillsSettings: return L10n.string("Skills Settings…")
         case .pluginsSettings: return L10n.string("Plugins & Packages…")
         case .gitSettings: return L10n.string("Git Settings…")
+        case .permissionsSettings: return L10n.string("Permission Rules & Mode…")
         case .providersSettings: return L10n.string("Providers and Credentials…")
         case .usageBudgetSettings: return L10n.string("Usage & Budget…")
         case .packages: return L10n.string("Packages")
@@ -203,6 +209,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .abortRun: return "stop-circle"
         case .cycleModel: return "cpu"
         case .cycleThinkingLevel: return "bulb"
+        case .cyclePermissionMode: return "shield-01"
         case .toggleInspector: return "layout-align-right"
         case .toggleSidebar: return "layout-align-left"
         case .toggleTerminal: return "terminal"
@@ -221,6 +228,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .skillsSettings: return "bulb"
         case .pluginsSettings: return "puzzle"
         case .gitSettings: return "git-branch"
+        case .permissionsSettings: return "shield-01"
         case .providersSettings: return "key-01"
         case .usageBudgetSettings: return "chart-01"
         case .packages: return "package"
@@ -234,7 +242,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .newSession, .newWorktreeSession, .workOnPR, .runProjectScript, .toggleDictation, .createProject, .addProject, .deleteProject, .refreshSessions, .toggleInspector, .toggleSidebar,
              .toggleTerminal, .openSettings, .appearanceSettings, .mcpSettings, .skillsSettings,
-             .pluginsSettings, .gitSettings, .providersSettings, .usageBudgetSettings, .packages, .showPiSetup,
+             .pluginsSettings, .gitSettings, .permissionsSettings, .providersSettings, .usageBudgetSettings, .packages, .showPiSetup,
              .checkForPiUpdates, .revealPiDirectory:
             return false
         default:
@@ -264,6 +272,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .exportSession: return "⇧⌘E"
         case .focusComposer: return "⌘L"
         case .toggleDictation: return "⇧⌘D"
+        case .cyclePermissionMode: return "⇧⌘A"
         case .interrupt: return "esc"
         case .abortRun: return "⌘."
         case .toggleInspector: return "⌥⌘I"
@@ -283,7 +292,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .newSession, .newWorktreeSession, .removeWorktree, .gitCommitPush, .workOnPR, .createProject, .addProject, .deleteProject, .refreshSessions, .renameSession, .cloneSession,
              .forkLatest, .compactContext, .compactWithInstructions, .exportSession, .deleteSession:
             return .session
-        case .focusComposer, .toggleDictation, .runProjectScript, .interrupt, .abortRun, .cycleModel, .cycleThinkingLevel:
+        case .focusComposer, .toggleDictation, .runProjectScript, .interrupt, .abortRun, .cycleModel, .cycleThinkingLevel, .cyclePermissionMode:
             return .run
         case .toggleInspector, .toggleSidebar, .toggleTerminal, .toggleBrowser, .newBrowserTab, .toggleSidecar, .askSidecar, .packages:
             return .view
@@ -291,7 +300,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
              .revealPiDirectory:
             return .share
         case .openSettings, .appearanceSettings, .mcpSettings, .skillsSettings, .pluginsSettings,
-             .gitSettings, .providersSettings, .usageBudgetSettings, .showPiSetup, .checkForPiUpdates:
+             .gitSettings, .permissionsSettings, .providersSettings, .usageBudgetSettings, .showPiSetup, .checkForPiUpdates:
             return .app
         }
     }

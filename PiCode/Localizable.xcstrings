@@ -19515,6 +19515,809 @@
           }
         }
       }
+    },
+    "%lld declarative rule(s) active" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已启用 %lld 条声明式规则"
+          }
+        }
+      }
+    },
+    "1 of %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 1 / %lld 项"
+          }
+        }
+      }
+    },
+    "Accept Edits" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动允许编辑"
+          }
+        }
+      }
+    },
+    "Active session" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前会话"
+          }
+        }
+      }
+    },
+    "Active session mode" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前会话模式"
+          }
+        }
+      }
+    },
+    "Add Rule" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加规则"
+          }
+        }
+      }
+    },
+    "Added %@ permission rule" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已添加 %@ 权限规则"
+          }
+        }
+      }
+    },
+    "Allow" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许"
+          }
+        }
+      }
+    },
+    "Allow Once" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅允许本次"
+          }
+        }
+      }
+    },
+    "Allow for Session" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本会话允许"
+          }
+        }
+      }
+    },
+    "Allow read-only operations automatically and ask before file edits, shell writes, or external tools." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动放行只读操作；修改文件、执行写命令或调用外部工具前询问审批。"
+          }
+        }
+      }
+    },
+    "Allowed `%@` for this session" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在本会话允许 `%@`"
+          }
+        }
+      }
+    },
+    "Allowed `%@` once" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已单次允许 `%@`"
+          }
+        }
+      }
+    },
+    "Always Allow" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "始终允许"
+          }
+        }
+      }
+    },
+    "Always allowed `%@`" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将 `%@` 加入始终允许"
+          }
+        }
+      }
+    },
+    "Always block matching tool calls, even in Bypass mode." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "始终阻止匹配的工具调用，即使处于放行模式。"
+          }
+        }
+      }
+    },
+    "Always require explicit approval before executing matching tool calls." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "执行匹配的工具调用前始终要求明确审批。"
+          }
+        }
+      }
+    },
+    "Approval needed for `%@`" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "`%@` 需要审批"
+          }
+        }
+      }
+    },
+    "Ask" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "询问"
+          }
+        }
+      }
+    },
+    "Auto-approve local file edits while still asking before non-readonly shell or external calls." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动批准本地文件编辑；执行非只读 Shell 或外部工具前仍会询问。"
+          }
+        }
+      }
+    },
+    "Auto-approve routine development work while enforcing declarative rules and high-risk guardrails." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动批准常规本地开发操作，同时执行声明式规则与高危护栏。"
+          }
+        }
+      }
+    },
+    "Automatically allow matching tool calls unless blocked by a deny rule." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动放行匹配的工具调用，除非被拒绝规则拦截。"
+          }
+        }
+      }
+    },
+    "Bypass" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放行"
+          }
+        }
+      }
+    },
+    "Bypass Permissions" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放行权限"
+          }
+        }
+      }
+    },
+    "Changing the permission mode failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换权限模式失败"
+          }
+        }
+      }
+    },
+    "Controls when Pi asks before running tools or mutating files. Stored in ~/.pi/agent/settings.json so CLI, TUI, and Pie stay in sync." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "控制 Pi 在执行工具或修改文件前何时请求审批。配置保存于 ~/.pi/agent/settings.json，与 CLI、TUI 及 Pie 保持同步。"
+          }
+        }
+      }
+    },
+    "Cycle Permission Mode" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换权限模式"
+          }
+        }
+      }
+    },
+    "Declarative Tool Rules" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "声明式工具规则"
+          }
+        }
+      }
+    },
+    "Default (Ask)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认（询问）"
+          }
+        }
+      }
+    },
+    "Default mode for new sessions" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新会话默认模式"
+          }
+        }
+      }
+    },
+    "Denied `%@`" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拒绝 `%@`"
+          }
+        }
+      }
+    },
+    "Denied `%@`: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拒绝 `%1$@`：%2$@"
+          }
+        }
+      }
+    },
+    "Deny" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒绝"
+          }
+        }
+      }
+    },
+    "Don't Ask" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "静默拒绝"
+          }
+        }
+      }
+    },
+    "Evaluated in strict precedence order: Deny > Ask > Allow. Examples: `Bash(cargo test:*)`, `Bash(git push:*)`, `Write(docs/*)`, `mcp__github__*`." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按严格优先级匹配：拒绝 > 询问 > 允许。示例：`Bash(cargo test:*)`、`Bash(git push:*)`、`Write(docs/*)`、`mcp__github__*`。"
+          }
+        }
+      }
+    },
+    "Fail closed without prompting. Only read-only tools and explicit allow rules may execute." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不弹窗且默认拦截。仅只读工具和明确允许的规则可以执行。"
+          }
+        }
+      }
+    },
+    "Hide Details" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏详情"
+          }
+        }
+      }
+    },
+    "Hide Reason" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏原因"
+          }
+        }
+      }
+    },
+    "High risk" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "高风险"
+          }
+        }
+      }
+    },
+    "Legacy Pi" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旧版 Pi"
+          }
+        }
+      }
+    },
+    "Low risk" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "低风险"
+          }
+        }
+      }
+    },
+    "Manage Rules…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理规则…"
+          }
+        }
+      }
+    },
+    "No declarative rules configured" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂未配置声明式规则"
+          }
+        }
+      }
+    },
+    "No rules in this bucket." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该分组暂无规则。"
+          }
+        }
+      }
+    },
+    "Optional reason for denying this tool call…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可选：填写拒绝本次工具调用的原因…"
+          }
+        }
+      }
+    },
+    "Permission Mode" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "权限模式"
+          }
+        }
+      }
+    },
+    "Permission Rules & Mode…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "权限规则与模式…"
+          }
+        }
+      }
+    },
+    "Permission mode set to %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "权限模式已设为 %@"
+          }
+        }
+      }
+    },
+    "Permission mode switched to %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "权限模式已切换为 %@"
+          }
+        }
+      }
+    },
+    "Permission mode: %@ (⇧⌘A)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "权限模式：%@ (⇧⌘A)"
+          }
+        }
+      }
+    },
+    "Permission requested for `%@`" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "`%@` 请求权限审批"
+          }
+        }
+      }
+    },
+    "Permissions" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "权限"
+          }
+        }
+      }
+    },
+    "Pi's default (Bypass)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pi 默认（放行）"
+          }
+        }
+      }
+    },
+    "Plan" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "规划"
+          }
+        }
+      }
+    },
+    "Plan Mode" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "规划模式"
+          }
+        }
+      }
+    },
+    "Read-only analysis and planning. All file writes and mutating shell commands are blocked." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅限只读分析与规划。所有文件写入和修改类 Shell 命令均会被阻止。"
+          }
+        }
+      }
+    },
+    "Reason…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "填写原因…"
+          }
+        }
+      }
+    },
+    "Reject" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒绝"
+          }
+        }
+      }
+    },
+    "Remember allow rule for `%@`" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "记住 `%@` 的允许规则"
+          }
+        }
+      }
+    },
+    "Remember allow rule: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "记住允许规则：%@"
+          }
+        }
+      }
+    },
+    "Remove rule" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除规则"
+          }
+        }
+      }
+    },
+    "Removed %@ permission rule" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已移除 %@ 权限规则"
+          }
+        }
+      }
+    },
+    "Rule pattern, e.g. Bash(cargo test:*)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "规则模式，例如 Bash(cargo test:*)"
+          }
+        }
+      }
+    },
+    "Send Denial" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送拒绝"
+          }
+        }
+      }
+    },
+    "Skip approval prompts for local work while still enforcing explicit deny rules." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跳过本地操作审批提示，同时仍强制执行明确的拒绝规则。"
+          }
+        }
+      }
+    },
+    "Subagent permission request" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子 Agent 权限请求"
+          }
+        }
+      }
+    },
+    "Subagent requested permission for `%@`" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子 Agent 请求 `%@` 权限审批"
+          }
+        }
+      }
+    },
+    "Switches the running session immediately without restarting Pi (⇧⌘A)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即切换当前运行中会话的权限模式，无需重启 Pi (⇧⌘A)。"
+          }
+        }
+      }
+    },
+    "The connected Pi runtime does not advertise interactive RPC permissions. Rules saved below apply once you update Pi." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前连接的 Pi 运行时未声明交互式 RPC 权限能力。下方保存的规则将在升级 Pi 后生效。"
+          }
+        }
+      }
+    },
+    "The connected Pi runtime does not support interactive permission modes." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前连接的 Pi 运行时不支持交互式权限模式。"
+          }
+        }
+      }
+    },
+    "Tool permission request" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工具权限请求"
+          }
+        }
+      }
+    },
+    "Updating permission rules failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更新权限规则失败"
+          }
+        }
+      }
+    },
+    "Used when launching Pi without an explicit --permission-mode flag." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在未显式传递 --permission-mode 参数启动 Pi 时生效。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

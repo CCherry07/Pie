@@ -699,6 +699,13 @@ struct RootView: View {
         case .cycleThinkingLevel:
             Task { await controller?.cycleThinkingLevel() }
 
+        case .cyclePermissionMode:
+            if let controller, controller.supportsPermissions {
+                Task { await controller.cyclePermissionMode() }
+            } else {
+                state.showToast(L10n.string("The connected Pi runtime does not support interactive permission modes."))
+            }
+
         case .toggleInspector:
             state.toggleInspector()
 
@@ -778,6 +785,9 @@ struct RootView: View {
 
         case .gitSettings:
             state.openSettings(tab: .git)
+
+        case .permissionsSettings:
+            state.openSettings(tab: .permissions)
 
         case .providersSettings:
             state.openSettings(tab: .providers)

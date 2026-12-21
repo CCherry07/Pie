@@ -309,6 +309,9 @@ struct PiCodeCommands: Commands {
                 .disabled(state.activeController == nil)
             Button(PaletteCommand.cycleThinkingLevel.title) { state.run(.cycleThinkingLevel) }
                 .disabled(state.activeController == nil)
+            Button(PaletteCommand.cyclePermissionMode.title) { state.run(.cyclePermissionMode) }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                .disabled(state.activeController?.supportsPermissions != true)
             Divider()
             Button(PaletteCommand.refreshSessions.title) { state.run(.refreshSessions) }
                 .keyboardShortcut("r", modifiers: .command)

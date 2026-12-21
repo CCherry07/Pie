@@ -306,6 +306,11 @@ enum RPCCommand {
     case compact(customInstructions: String?)
     case exportHTML(outputPath: String?)
     case bash(command: String)
+    case getPermissionMode
+    case setPermissionMode(mode: PiPermissionMode)
+    case getPermissionRules
+    case addPermissionRule(bucket: PiPermissionRuleBucket, rule: String, persist: Bool)
+    case removePermissionRule(bucket: PiPermissionRuleBucket, rule: String, persist: Bool)
 
     enum StreamingBehavior: String {
         case steer
@@ -347,6 +352,11 @@ enum RPCCommand {
         case .compact: return "compact"
         case .exportHTML: return "export_html"
         case .bash: return "bash"
+        case .getPermissionMode: return "get_permission_mode"
+        case .setPermissionMode: return "set_permission_mode"
+        case .getPermissionRules: return "get_permission_rules"
+        case .addPermissionRule: return "add_permission_rule"
+        case .removePermissionRule: return "remove_permission_rule"
         }
     }
 
@@ -387,6 +397,16 @@ enum RPCCommand {
             object["command"] = .string(command)
         case .getEntries(let since):
             if let since { object["since"] = .string(since) }
+        case .setPermissionMode(let mode):
+            object["mode"] = .string(mode.rawValue)
+        case .addPermissionRule(let bucket, let rule, let persist):
+            object["bucket"] = .string(bucket.rawValue)
+            object["rule"] = .string(rule)
+            object["persist"] = .bool(persist)
+        case .removePermissionRule(let bucket, let rule, let persist):
+            object["bucket"] = .string(bucket.rawValue)
+            object["rule"] = .string(rule)
+            object["persist"] = .bool(persist)
         default:
             break
         }
@@ -470,6 +490,9 @@ struct PiSessionState: Equatable {
     var autoRetryEnabled = true
     var messageCount = 0
     var pendingMessageCount = 0
+    var permissionMode: PiPermissionMode?
+    var permissionRules: PiPermissionRuleSet?
+    var supportsPermissions = false
 
     init(json: JSONValue?) {
         model = json?.object("model").flatMap(PiModel.init(json:))
@@ -485,6 +508,11 @@ struct PiSessionState: Equatable {
         autoRetryEnabled = json?.bool("autoRetryEnabled") ?? true
         messageCount = json?.int("messageCount") ?? 0
         pendingMessageCount = json?.int("pendingMessageCount") ?? 0
+        permissionMode = json?.string("permissionMode").flatMap(PiPermissionMode.init(wireValue:))
+        if let rulesJSON = json?.object("permissionRules") {
+            permissionRules = PiPermissionRuleSet(json: rulesJSON)
+        }
+        supportsPermissions = json?.object("capabilities")?.bool("permissions") ?? (permissionMode != nil)
     }
 }
 

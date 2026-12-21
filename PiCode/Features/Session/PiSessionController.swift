@@ -96,6 +96,8 @@ final class PiSessionController {
     var onAgentFailed: ((String) -> Void)?
     /// Called when an extension presents an interactive dialog awaiting user input.
     var onExtensionDialog: ((ExtensionDialog) -> Void)?
+    /// Called when a tool call requires inline owner permission approval.
+    var onPermissionRequest: ((PiPermissionApprovalRequest) -> Void)?
     /// Called when a `bash` tool emits a local development server URL.
     var onDetectedLocalURLs: (([URL]) -> Void)?
     var onSessionForked: (() -> Void)?
@@ -425,10 +427,10 @@ final class PiSessionController {
 
     private var storedAttention: SessionAttention = .none
 
-    /// Live attention priority for sidebar badges. Pending extension dialogs
-    /// always take precedence over stored unread completion or failure states.
+    /// Live attention priority for sidebar badges. Pending extension dialogs or
+    /// tool permission requests always take precedence over stored states.
     var sessionAttention: SessionAttention {
-        if activeDialog != nil { return .needsInput }
+        if activeDialog != nil || !pendingPermissionRequests.isEmpty { return .needsInput }
         return storedAttention
     }
 
@@ -456,6 +458,21 @@ final class PiSessionController {
     var composerPrefill: String?
 
     var activeDialog: ExtensionDialog? { dialogs.first }
+
+    // MARK: - Interactive Permissions
+
+    /// True when the connected `pi` runtime advertises Stage 7 permission support.
+    private(set) var supportsPermissions = false
+    /// Active interactive permission mode for this session.
+    private(set) var permissionMode: PiPermissionMode = .bypass
+    /// Declarative `allow` / `ask` / `deny` rules active for this session.
+    private(set) var permissionRules = PiPermissionRuleSet()
+    /// FIFO queue of inline tool approval requests awaiting the user's decision.
+    private(set) var pendingPermissionRequests: [PiPermissionApprovalRequest] = []
+
+    var activePermissionRequest: PiPermissionApprovalRequest? {
+        pendingPermissionRequests.first
+    }
 
     // MARK: - Activity
 
@@ -537,7 +554,11 @@ final class PiSessionController {
         items: [TranscriptItem] = [],
         git: GitRepositoryState = GitRepositoryState(isRepository: false),
         recentFileChanges: [FileChange] = [],
-        isStreaming: Bool = false
+        isStreaming: Bool = false,
+        supportsPermissions: Bool = false,
+        permissionMode: PiPermissionMode = .default,
+        permissionRules: PiPermissionRuleSet = PiPermissionRuleSet(),
+        pendingPermissionRequests: [PiPermissionApprovalRequest] = []
     ) {
         self.sessionName = sessionName
         if let sessionId { self.sessionId = sessionId }
@@ -550,7 +571,16 @@ final class PiSessionController {
         sessionState.sessionId = self.sessionId
         sessionState.isStreaming = isStreaming
         sessionState.messageCount = items.filter { $0.kind.isMessage }.count
+        sessionState.supportsPermissions = supportsPermissions
+        if supportsPermissions {
+            sessionState.permissionMode = permissionMode
+            sessionState.permissionRules = permissionRules
+        }
         self.state = sessionState
+        self.supportsPermissions = supportsPermissions
+        self.permissionMode = permissionMode
+        self.permissionRules = permissionRules
+        self.pendingPermissionRequests = pendingPermissionRequests
         self.availableModels = availableModels
         self.thinkingLevels = thinkingLevels
         self.git = git
@@ -936,6 +966,7 @@ final class PiSessionController {
         catalogFollowUpTask = nil
         for task in dialogTimeouts.values { task.cancel() }
         dialogTimeouts = [:]
+        pendingPermissionRequests = []
         entriesRefreshGeneration += 1
         entriesRefreshTask?.cancel()
         entriesRefreshTask = nil
@@ -1298,6 +1329,7 @@ final class PiSessionController {
     func abort() async {
         guard runtime.isBusy else { return }
         runtime = .stopping
+        pendingPermissionRequests = []
         do {
             try await request(.abort, timeout: 120)
             record(kind: .agentEnd, title: L10n.string("Aborted by you"))
@@ -1653,6 +1685,124 @@ final class PiSessionController {
         }
     }
 
+    // MARK: - Interactive permissions
+
+    func setPermissionMode(_ mode: PiPermissionMode) async {
+        guard supportsPermissions else { return }
+        do {
+            let response = try await request(.setPermissionMode(mode: mode))
+            if let confirmed = response.data?.string("mode").flatMap(PiPermissionMode.init(wireValue:)) {
+                permissionMode = confirmed
+            } else {
+                permissionMode = mode
+            }
+            record(
+                kind: .permission,
+                title: L10n.string("Permission mode set to \(permissionMode.title)")
+            )
+        } catch {
+            report(error, context: "Changing the permission mode failed")
+        }
+    }
+
+    func cyclePermissionMode() async {
+        guard supportsPermissions else { return }
+        await setPermissionMode(permissionMode.nextCycledMode)
+    }
+
+    func refreshPermissionRules() async {
+        guard supportsPermissions else { return }
+        guard let response = try? await request(.getPermissionRules) else { return }
+        if let mode = response.data?.string("mode").flatMap(PiPermissionMode.init(wireValue:)) {
+            permissionMode = mode
+        }
+        if let rulesJSON = response.data?.object("rules") {
+            permissionRules = PiPermissionRuleSet(json: rulesJSON)
+        }
+    }
+
+    @discardableResult
+    func addPermissionRule(
+        _ rule: String,
+        to bucket: PiPermissionRuleBucket,
+        persist: Bool = true
+    ) async -> Bool {
+        let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard supportsPermissions, !trimmed.isEmpty else { return false }
+        do {
+            let response = try await request(.addPermissionRule(bucket: bucket, rule: trimmed, persist: persist))
+            if let rulesJSON = response.data?.object("rules") {
+                permissionRules = PiPermissionRuleSet(json: rulesJSON)
+            } else {
+                permissionRules.add(trimmed, to: bucket)
+            }
+            record(
+                kind: .permission,
+                title: L10n.string("Added \(bucket.title) permission rule"),
+                detail: trimmed
+            )
+            return response.data?.bool("added") ?? true
+        } catch {
+            report(error, context: "Updating permission rules failed")
+            return false
+        }
+    }
+
+    @discardableResult
+    func removePermissionRule(
+        _ rule: String,
+        from bucket: PiPermissionRuleBucket,
+        persist: Bool = true
+    ) async -> Bool {
+        let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard supportsPermissions, !trimmed.isEmpty else { return false }
+        do {
+            let response = try await request(.removePermissionRule(bucket: bucket, rule: trimmed, persist: persist))
+            if let rulesJSON = response.data?.object("rules") {
+                permissionRules = PiPermissionRuleSet(json: rulesJSON)
+            } else {
+                permissionRules.remove(trimmed, from: bucket)
+            }
+            record(
+                kind: .permission,
+                title: L10n.string("Removed \(bucket.title) permission rule"),
+                detail: trimmed
+            )
+            return response.data?.bool("removed") ?? true
+        } catch {
+            report(error, context: "Updating permission rules failed")
+            return false
+        }
+    }
+
+    /// Sends an inline, non-blocking approval decision to `pi --mode rpc` and pops the prompt.
+    func respondToPermission(_ request: PiPermissionApprovalRequest, decision: PiPermissionDecision) {
+        client?.sendRaw(decision.responseJSON(requestId: request.id))
+        pendingPermissionRequests.removeAll { $0.id == request.id }
+
+        let actionTitle: String
+        switch decision {
+        case .allowOnce:
+            actionTitle = L10n.string("Allowed `\(request.toolName)` once")
+        case .allowSession:
+            actionTitle = L10n.string("Allowed `\(request.toolName)` for this session")
+        case .allowAlways(let rule):
+            let resolvedRule = rule ?? request.suggestedRule ?? request.toolName
+            actionTitle = L10n.string("Always allowed `\(resolvedRule)`")
+            permissionRules.add(resolvedRule, to: .allow)
+            Task { [weak self] in
+                await self?.refreshPermissionRules()
+            }
+        case .reject(let reason):
+            if let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                actionTitle = L10n.string("Denied `\(request.toolName)`: \(reason)")
+            } else {
+                actionTitle = L10n.string("Denied `\(request.toolName)`")
+            }
+        }
+        record(kind: .permission, title: actionTitle, detail: request.summary)
+    }
+
     // MARK: - Extension dialog responses
 
     func respond(to dialog: ExtensionDialog, value: String) {
@@ -1771,6 +1921,13 @@ final class PiSessionController {
         sessionName = newState.sessionName
         isStreaming = newState.isStreaming
         isCompacting = newState.isCompacting
+        supportsPermissions = newState.supportsPermissions
+        if let mode = newState.permissionMode {
+            permissionMode = mode
+        }
+        if let rules = newState.permissionRules {
+            permissionRules = rules
+        }
         if !newState.isStreaming, case .working = runtime { runtime = .idle }
         // `isStreaming.didSet` already re-projects the active turn when liveness flips;
         // avoid redundant full recompose on cold-open steady state when nothing changed.
@@ -2484,6 +2641,7 @@ final class PiSessionController {
         isCompacting = false
         liveTurn = nil
         liveCompaction = false
+        pendingPermissionRequests = []
         recomposeItems()
         record(kind: .connection, title: L10n.string("\(harness.displayName) stopped (\(reasonText))"),
                detail: stderrDiagnostic ?? exitReason, isError: code != 0)
@@ -3033,6 +3191,31 @@ final class PiSessionController {
 
         case .extensionUIRequest(let request):
             handleExtensionRequest(request)
+
+        case .permissionRequest(let request):
+            supportsPermissions = true
+            permissionMode = request.mode
+            if !pendingPermissionRequests.contains(where: { $0.id == request.id }) {
+                pendingPermissionRequests.append(request)
+                record(
+                    kind: .permission,
+                    title: request.isSubagent
+                        ? L10n.string("Subagent requested permission for `\(request.toolName)`")
+                        : L10n.string("Permission requested for `\(request.toolName)`"),
+                    detail: request.summary
+                )
+                onPermissionRequest?(request)
+            }
+
+        case .permissionModeChanged(let mode, _):
+            supportsPermissions = true
+            if permissionMode != mode {
+                permissionMode = mode
+                record(
+                    kind: .permission,
+                    title: L10n.string("Permission mode switched to \(mode.title)")
+                )
+            }
 
         case .entryAppended(let entry):
             ingestAppendedEntry(entry)
@@ -3771,6 +3954,7 @@ final class PiSessionController {
         for task in dialogTimeouts.values { task.cancel() }
         dialogTimeouts = [:]
         dialogs = []
+        pendingPermissionRequests = []
         runtime = .idle
         recentFileChanges = []
         reviewAnnotations = []

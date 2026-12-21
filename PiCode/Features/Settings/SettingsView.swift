@@ -76,6 +76,7 @@ struct SettingsView: View {
         case .providers: ProvidersSettingsView(state: state)
         case .usageBudget: UsageBudgetSettingsView(state: state)
         case .git: GitSettingsView(state: state)
+        case .permissions: PermissionsSettingsView(state: state)
         case .sessions: SessionSettings(state: state)
         }
     }
@@ -95,6 +96,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case providers
     case usageBudget
     case git
+    case permissions
     case sessions
 
     var id: String { rawValue }
@@ -119,7 +121,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .general, .appearance, .composer, .shortcuts: return .personal
         case .mcp, .skills, .plugins: return .extensions
         case .pi, .providers, .usageBudget: return .integrations
-        case .git, .sessions: return .coding
+        case .git, .permissions, .sessions: return .coding
         }
     }
 
@@ -136,6 +138,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .providers: return L10n.string("Providers")
         case .usageBudget: return L10n.string("Usage & Budget")
         case .git: return L10n.string("Git")
+        case .permissions: return L10n.string("Permissions")
         case .sessions: return L10n.string("Sessions")
         }
     }
@@ -153,6 +156,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .providers: return "key-01"
         case .usageBudget: return "chart-01"
         case .git: return "git-branch"
+        case .permissions: return "shield-01"
         case .sessions: return "message-multiple-01"
         }
     }

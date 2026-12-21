@@ -86,6 +86,7 @@ struct ActivityEntry: Identifiable, Equatable {
         case error
         case extensionError
         case extensionRequest
+        case permission
         case notify
         case sessionChange
 
@@ -104,6 +105,7 @@ struct ActivityEntry: Identifiable, Equatable {
             case .error: return "alert-01"
             case .extensionError: return "puzzle"
             case .extensionRequest: return "message-question"
+            case .permission: return "shield-01"
             case .notify: return "notification-01"
             case .sessionChange: return "arrow-swap-horizontal"
             }

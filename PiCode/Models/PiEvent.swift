@@ -34,6 +34,8 @@ enum PiEvent: Equatable {
     case summarizationRetryFinished
     case extensionError(extensionPath: String?, event: String?, error: String)
     case extensionUIRequest(ExtensionUIRequest)
+    case permissionRequest(PiPermissionApprovalRequest)
+    case permissionModeChanged(mode: PiPermissionMode, previousMode: PiPermissionMode?)
     case entryAppended(PiSessionEntry)
     case unknown(type: String)
 
@@ -137,6 +139,19 @@ enum PiEvent: Equatable {
             )
         case "extension_ui_request":
             self = .extensionUIRequest(ExtensionUIRequest(json: json))
+        case "permission_request":
+            if let request = PiPermissionApprovalRequest(json: json) {
+                self = .permissionRequest(request)
+            } else {
+                self = .unknown(type: type)
+            }
+        case "permission_mode_changed":
+            if let mode = json.string("mode").flatMap(PiPermissionMode.init(wireValue:)) {
+                let previous = json.string("previousMode").flatMap(PiPermissionMode.init(wireValue:))
+                self = .permissionModeChanged(mode: mode, previousMode: previous)
+            } else {
+                self = .unknown(type: type)
+            }
         case "entry_appended":
             if let entry = json.object("entry") {
                 self = .entryAppended(PiSessionEntry(json: entry))
@@ -172,6 +187,8 @@ enum PiEvent: Equatable {
         case .summarizationRetryFinished: return "summarization_retry_finished"
         case .extensionError: return "extension_error"
         case .extensionUIRequest: return "extension_ui_request"
+        case .permissionRequest: return "permission_request"
+        case .permissionModeChanged: return "permission_mode_changed"
         case .entryAppended: return "entry_appended"
         case .unknown(let type): return type
         }

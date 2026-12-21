@@ -528,6 +528,10 @@ struct ComposerView: View {
             .fixedSize()
 
             ComposerAccessControl(controller: controller)
+            ComposerPermissionControl(
+                controller: controller,
+                onOpenPermissionsSettings: { state.openSettings(tab: .permissions) }
+            )
 
             Spacer(minLength: layoutTier == .regular ? 8 : 4)
 
