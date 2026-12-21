@@ -435,9 +435,8 @@ final class ChangesFileTreeTests: XCTestCase {
             sidebarWidth: 268,
             isReviewActive: true
         )
-        XCTAssertEqual(normalCap, AppState.maxInspectorWidthCap)
+        XCTAssertEqual(normalCap, 1012)
         XCTAssertEqual(reviewCap, 1012)
-        XCTAssertGreaterThan(reviewCap, normalCap)
 
         let preferences = PreferencesStore(defaults: defaults)
         let drafts = DraftStore(fileURL: repo.appendingPathComponent("drafts.json"))

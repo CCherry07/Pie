@@ -58,6 +58,8 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
     var details: String
     var diffLabel: String
     var argumentsLabel: String
+    var logFile: String
+    var stillRunning: String
 
     @MainActor
     private static var cachedLocaleID: String?
@@ -116,7 +118,9 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
             openFileHelp: L10n.string("Open file"),
             details: L10n.string("Details"),
             diffLabel: L10n.string("Diff"),
-            argumentsLabel: L10n.string("Arguments")
+            argumentsLabel: L10n.string("Arguments"),
+            logFile: L10n.string("Log file"),
+            stillRunning: L10n.string("Still running")
         )
         cachedLocaleID = localeID
         cachedValue = built
@@ -404,14 +408,30 @@ struct WebAssistantProsePayload: Equatable, Codable, Sendable {
     var images: [WebImageItem]
 }
 
+struct WebBackgroundTaskNotice: Equatable, Codable, Sendable {
+    var taskId: String
+    var kind: String // "shell" | "codemode"
+    var subkind: String
+    var status: String // "completed" | "failed" | "timed_out" | "interrupted"
+    var statusLabel: String
+    var subjectLabel: String
+    var command: String
+    var commandPreview: String
+    var elapsedText: String?
+    var outputPath: String?
+    var previewTail: String?
+    var remainingRunning: [String]
+}
+
 struct WebNoticePayload: Equatable, Codable, Sendable {
     var itemId: String
-    var noticeKind: String // "system" | "error" | "compaction" | "retry" | "turnDuration" | "subagentParent"
+    var noticeKind: String // "system" | "error" | "compaction" | "retry" | "turnDuration" | "subagentParent" | "backgroundTask"
     var title: String?
     var text: String
     var blocks: [WebMarkdownBlock]
     var stopReason: String?
     var isStreaming: Bool
+    var backgroundTask: WebBackgroundTaskNotice? = nil
 }
 
 struct WebTurnFooterPayload: Equatable, Codable, Sendable {
@@ -1844,6 +1864,7 @@ enum TranscriptWebPayloadBuilder {
         var title: String? = nil
         var text = item.text
         var blocks: [WebMarkdownBlock] = []
+        var backgroundTask: WebBackgroundTaskNotice? = nil
 
         switch item.kind {
         case .error:
@@ -1868,8 +1889,14 @@ enum TranscriptWebPayloadBuilder {
             title = L10n.string("Main session")
             blocks = makeMarkdownBlocks(item.text, isStreaming: false)
         default:
-            noticeKind = "system"
-            blocks = makeMarkdownBlocks(item.text, isStreaming: false)
+            if let parsed = parseBackgroundTaskNotice(from: item) {
+                noticeKind = "backgroundTask"
+                title = "\(parsed.taskId) · \(parsed.statusLabel)"
+                backgroundTask = parsed
+            } else {
+                noticeKind = "system"
+                blocks = makeMarkdownBlocks(item.text, isStreaming: false)
+            }
         }
 
         return TranscriptWebRow(
@@ -1884,8 +1911,136 @@ enum TranscriptWebPayloadBuilder {
                 text: text,
                 blocks: blocks,
                 stopReason: item.stopReason,
-                isStreaming: item.isStreaming
+                isStreaming: item.isStreaming,
+                backgroundTask: backgroundTask
             )
+        )
+    }
+
+    static func parseBackgroundTaskNotice(from item: TranscriptItem) -> WebBackgroundTaskNotice? {
+        let isTagged = item.badge == "background_task_settled"
+        let looksLikeSettledText = item.kind == .system
+            && item.text.hasPrefix("Background ")
+            && item.text.contains(" task bg-")
+        guard isTagged || looksLikeSettledText else { return nil }
+
+        let details = item.toolDetails
+        var taskId = details?.string("taskId")
+        var kind = details?.string("kind")
+        var subkind = details?.string("subkind") ?? details?.string("shell")
+        var status = details?.string("status")
+        var exitCode = details?.int("exitCode")
+        var elapsedText: String? = details?.double("elapsedMs").flatMap { ms -> String? in
+            guard ms.isFinite, ms >= 0 else { return nil }
+            let seconds = ms / 1000.0
+            return seconds < 1.0 ? "<1s" : Format.duration(seconds)
+        }
+        var command = details?.string("command")
+        var outputPath = details?.string("outputPath")
+        var previewTail = details?.string("previewTail")
+        var remainingRunning = details?.array("remainingRunning")?.compactMap(\.stringValue) ?? []
+
+        // Fallback parsing from rendered text when details metadata is absent (e.g. legacy logs).
+        let lines = item.text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if let header = lines.first, header.hasPrefix("Background "),
+           let taskMarker = header.range(of: " task ") {
+            let parsedSubkind = String(header[header.index(header.startIndex, offsetBy: "Background ".count)..<taskMarker.lowerBound])
+                .trimmingCharacters(in: .whitespaces)
+            if subkind == nil, !parsedSubkind.isEmpty { subkind = parsedSubkind }
+            let rest = String(header[taskMarker.upperBound...])
+            let parts = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            if taskId == nil, let first = parts.first { taskId = String(first) }
+            if parts.count > 1 {
+                let tailHeader = String(parts[1])
+                if status == nil {
+                    if tailHeader.hasPrefix("completed") {
+                        status = "completed"
+                    } else if tailHeader.hasPrefix("timed out") {
+                        status = "timed_out"
+                    } else if tailHeader.hasPrefix("stopped") {
+                        status = "interrupted"
+                    } else if tailHeader.hasPrefix("failed") {
+                        status = "failed"
+                    }
+                }
+                if exitCode == nil,
+                   let open = tailHeader.range(of: "(exit code "),
+                   let close = tailHeader[open.upperBound...].firstIndex(of: ")") {
+                    exitCode = Int(tailHeader[open.upperBound..<close])
+                }
+                if elapsedText == nil, let afterRange = tailHeader.range(of: " after ") {
+                    let rawElapsed = String(tailHeader[afterRange.upperBound...])
+                        .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+                    if !rawElapsed.isEmpty { elapsedText = rawElapsed }
+                }
+            }
+        }
+
+        var tailStartIndex: Int? = nil
+        for (idx, line) in lines.enumerated().dropFirst() {
+            if command == nil, line.hasPrefix("Command: ") {
+                command = String(line.dropFirst("Command: ".count))
+            } else if command == nil, line.hasPrefix("Script: ") {
+                command = String(line.dropFirst("Script: ".count))
+                if kind == nil { kind = "codemode" }
+            } else if outputPath == nil, line.hasPrefix("Log file: ") {
+                outputPath = String(line.dropFirst("Log file: ".count))
+            } else if remainingRunning.isEmpty,
+                      line.hasPrefix("Other background task"),
+                      let colon = line.range(of: "): ") {
+                let list = String(line[colon.upperBound...])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+                remainingRunning = list
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+            } else if line == "Recent output (tail):" {
+                tailStartIndex = idx + 1
+                break
+            }
+        }
+        if previewTail == nil, let tailStartIndex, tailStartIndex < lines.count {
+            previewTail = lines[tailStartIndex...].joined(separator: "\n")
+        }
+
+        let resolvedTaskId = (taskId?.isEmpty == false ? taskId! : "bg")
+        let resolvedSubkind = (subkind?.isEmpty == false ? subkind! : "bash")
+        let resolvedKind = kind ?? (resolvedSubkind == "codemode" ? "codemode" : "shell")
+        let resolvedStatus = status ?? "completed"
+        let statusLabel: String
+        switch resolvedStatus {
+        case "completed":
+            statusLabel = L10n.string("Completed")
+        case "timed_out":
+            statusLabel = L10n.string("Timed out")
+        case "interrupted":
+            statusLabel = L10n.string("Stopped")
+        default:
+            if let exitCode {
+                statusLabel = "\(L10n.string("Failed")) (\(exitCode))"
+            } else {
+                statusLabel = L10n.string("Failed")
+            }
+        }
+        let resolvedCommand = (command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedTail = previewTail
+            .map { stripANSI($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : cappedPreview($0, limit: 6000) }
+        let cleanedPath = outputPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return WebBackgroundTaskNotice(
+            taskId: resolvedTaskId,
+            kind: resolvedKind,
+            subkind: resolvedSubkind,
+            status: resolvedStatus,
+            statusLabel: statusLabel,
+            subjectLabel: resolvedKind == "codemode" ? L10n.string("Script") : L10n.string("Command"),
+            command: resolvedCommand,
+            commandPreview: resolvedCommand.oneLinePreview(limit: 96),
+            elapsedText: elapsedText,
+            outputPath: cleanedPath?.isEmpty == false ? cleanedPath : nil,
+            previewTail: cleanedTail,
+            remainingRunning: remainingRunning
         )
     }
 

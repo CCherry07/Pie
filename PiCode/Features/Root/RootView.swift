@@ -38,7 +38,7 @@ struct RootView: View {
             .navigationSplitViewColumnWidth(min: 220, ideal: 268, max: 380)
         } detail: {
             detailPane
-                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: AppState.minCenterColumnWidth, maxWidth: .infinity, maxHeight: .infinity)
                 // Opaque high-contrast surface for reading, coding, diffing, and terminal.
                 .background(AppTheme.background)
                 .navigationTitle(detailNavigationTitle)
@@ -80,6 +80,7 @@ struct RootView: View {
                 .overlay(alignment: .top) { errorBanner }
         }
         .inspector(isPresented: inspectorPresentedBinding) {
+            let inspectorMaxWidth = max(AppState.minInspectorWidth, state.currentInspectorMaxWidthCap)
             InspectorView(state: state)
                 .onGeometryChange(for: CGFloat.self) { proxy in
                     proxy.size.width
@@ -94,8 +95,8 @@ struct RootView: View {
                 )
                 .inspectorColumnWidth(
                     min: AppState.minInspectorWidth,
-                    ideal: state.inspectorPreferredWidth,
-                    max: max(AppState.maxInspectorWidthCap, state.currentInspectorMaxWidthCap)
+                    ideal: min(max(state.inspectorPreferredWidth, AppState.minInspectorWidth), inspectorMaxWidth),
+                    max: inspectorMaxWidth
                 )
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
