@@ -92,7 +92,7 @@ enum PiPermissionMode: String, CaseIterable, Identifiable, Codable, Hashable, Se
         case .plan: return "list-checks"
         case .default: return "shield-01"
         case .acceptEdits: return "edit-02"
-        case .auto: return "flash"
+        case .auto: return "magic-wand-01"
         case .dontAsk: return "lock"
         case .bypass: return "lock-open"
         }

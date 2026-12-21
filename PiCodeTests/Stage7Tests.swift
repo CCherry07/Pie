@@ -10,6 +10,7 @@
 //  - `SettingsTab.permissions` and `PaletteCommand.cyclePermissionMode` (`⇧⌘A`) wiring.
 //
 
+import AppKit
 import Foundation
 import XCTest
 @testable import Pie
@@ -36,6 +37,13 @@ final class Stage7Tests: XCTestCase {
         }
         XCTAssertEqual(visited, PiPermissionMode.allCases)
         XCTAssertEqual(mode, .plan)
+
+        for candidate in PiPermissionMode.allCases {
+            XCTAssertNotNil(
+                NSImage(named: "Hugeicons/\(candidate.systemImage)"),
+                "Missing vendored Hugeicons asset for permission mode \(candidate.rawValue): \(candidate.systemImage)"
+            )
+        }
     }
 
     func testSessionStateCapabilityDetectionAndLegacyPiDegradation() {
