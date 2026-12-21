@@ -149,6 +149,31 @@ struct GitSettingsView: View {
                 )
             }
             .disabled(!state.preferences.checkpointEnabled)
+
+            if let selectedProject = state.selectedProject {
+                let scriptsCfg = state.projectScriptsService.loadConfiguration(projectRoot: selectedProject.path)
+                let isTrusted = state.projectScriptsService.isTrustedToRunScripts(projectRoot: selectedProject.path)
+                SettingsRow(
+                    "Project lifecycle scripts",
+                    detail: "Configured in .pi/settings.json (with read-only t3.json fallback) and gated by Project Trust."
+                ) {
+                    HStack(spacing: 8) {
+                        Text(
+                            scriptsCfg.scripts.isEmpty
+                                ? L10n.string("None configured")
+                                : (isTrusted
+                                    ? L10n.string("\(scriptsCfg.scripts.count) script(s) · Trusted")
+                                    : L10n.string("\(scriptsCfg.scripts.count) script(s) · Untrusted"))
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        Button("Manage…") {
+                            state.presentProjectScripts(for: selectedProject)
+                        }
+                        .buttonStyle(.settingsPill)
+                    }
+                }
+            }
         }
     }
 

@@ -511,7 +511,7 @@ enum TranscriptWebTemplate {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src pie-asset: data: blob:;">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src pie-asset: data: blob:; frame-src blob:;">
 <style>
 :root {
   color-scheme: light;
@@ -671,6 +671,140 @@ html {
 .md-block {
   contain: layout style;
 }
+
+/* Visual Reply Sandboxed Card (Stage 8B) */
+.visual-card {
+  margin: 10px 0;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  overflow: hidden;
+}
+.visual-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 12px;
+  background: var(--code-header-bg);
+  border-bottom: 1px solid var(--border-subtle);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.visual-card-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--code-font);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg);
+  letter-spacing: 0.01em;
+}
+.visual-card-sandbox {
+  font-size: 10.5px;
+  color: var(--fg-3);
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface);
+}
+.visual-card-spacer { flex: 1; min-width: 4px; }
+.visual-seg-control {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--hover-bg);
+  gap: 2px;
+}
+.visual-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.visual-seg-btn:hover { color: var(--fg); }
+.visual-seg-btn.active {
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.visual-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.visual-act-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 11.5px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.visual-act-btn:hover { background: var(--hover-bg); color: var(--fg); }
+.visual-act-btn.copied { color: var(--added); }
+.visual-preview-pane {
+  position: relative;
+  background: var(--bg);
+  min-height: 96px;
+}
+.visual-card.is-code-mode .visual-preview-pane { display: none; }
+.visual-code-pane {
+  display: none;
+  background: var(--code-bg);
+}
+.visual-card.is-code-mode .visual-code-pane { display: block; }
+.visual-code-pane pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: var(--code-font);
+  font-size: var(--code-size);
+  line-height: 1.52;
+  tab-size: 4;
+}
+.visual-code-pane pre code {
+  font-family: inherit;
+  font-size: inherit;
+  white-space: pre;
+}
+.visual-iframe-host {
+  width: 100%;
+  display: block;
+}
+.visual-iframe {
+  display: block;
+  width: 100%;
+  height: 220px;
+  border: 0;
+  background: var(--bg);
+}
+.visual-streaming-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--fg-2);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.md-seg + .md-seg { margin-top: 8px; }
+.md-seg > :first-child { margin-top: 0; }
+.md-seg > :last-child { margin-bottom: 0; }
 
 .pie-row.flash-highlight {
   animation: pie-highlight-pulse 1.3s ease-out;
@@ -2073,7 +2207,11 @@ html.reduce-motion .tool-badge.active::after {
     pendingHydrateGroups: new Set(),
     hasEstimatedRows: false,
     hydrateTimer: 0,
-    hydrateCursor: -1
+    hydrateCursor: -1,
+    visualSlots: new Map(),         // slotId -> { slotId, hash, lang, code, hostEl, iframeEl, blobUrl, height }
+    visualModeOverrides: new Map(), // slotId -> 'preview' | 'code'
+    visualExpanded: new Set(),      // slotId
+    visualCodeStore: new Map()      // slotId -> raw source code
   };
 
   function post(type, payload) {
@@ -2120,6 +2258,8 @@ html.reduce-motion .tool-badge.active::after {
     'shrink': '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>',
     'arrow-up-right-01': '<line x1="7" y1="17" x2="17" y2="7"/><polyline points="8 7 17 7 17 16"/>',
     'branch-up': '<path d="M15 20V5"/><polyline points="11 9 15 5 19 9"/><path d="M15 15c0-3-2.4-4.5-6-4.5H6"/><polyline points="8.5 8 6 10.5 8.5 13"/>',
+    'eye': '<path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+    'maximize': '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
     'quote-open': '<path d="M10.5 11.5H7.2a2.6 2.6 0 0 1 2.6-2.6V6.4a5.2 5.2 0 0 0-5.3 5.1V17h6v-5.5Zm9 0h-3.3a2.6 2.6 0 0 1 2.6-2.6V6.4a5.2 5.2 0 0 0-5.3 5.1V17h6v-5.5Z" fill="currentColor" stroke="none"/>'
   };
 
@@ -2222,26 +2362,537 @@ html.reduce-motion .tool-badge.active::after {
     return r === 0 ? (m + 'm') : (m + 'm ' + r + 's');
   }
 
+  // MARK: - Sandboxed Visual Replies (Stage 8B, Persistent ID-Anchored Slots)
+
+  const VISUAL_EXPLICIT_LANGS = new Set(['visual', 'preview', 'html-preview', 'pie-visual', 'widget']);
+  const VISUAL_SUPPORTED_LANGS = new Set(['visual', 'preview', 'html-preview', 'pie-visual', 'widget', 'html', 'htm', 'svg']);
+  const VISUAL_INNER_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none';";
+
+  function normalizeVisualLang(rawLang) {
+    return String(rawLang || '').trim().split(/\s+/)[0].toLowerCase();
+  }
+
+  function isSupportedVisualLang(rawLang) {
+    return VISUAL_SUPPORTED_LANGS.has(normalizeVisualLang(rawLang));
+  }
+
+  function visualBadgeLabel(rawLang) {
+    const l = normalizeVisualLang(rawLang);
+    if (l === 'svg') return 'SVG';
+    if (l === 'html' || l === 'htm' || l === 'html-preview') return 'HTML';
+    if (l === 'widget') return 'Widget';
+    return 'Visual';
+  }
+
+  function defaultVisualMode(rawLang, code) {
+    const l = normalizeVisualLang(rawLang);
+    if (!VISUAL_SUPPORTED_LANGS.has(l)) return 'code';
+    const trimmed = String(code || '').trim();
+    if (!trimmed) return 'code';
+    if (VISUAL_EXPLICIT_LANGS.has(l)) return 'preview';
+    const lower = trimmed.toLowerCase();
+    if (l === 'svg') return lower.includes('<svg') ? 'preview' : 'code';
+    if (/<!doctype|<html|<style|<script|<svg|<canvas/.test(lower)) return 'preview';
+    const tagMatches = lower.match(/<(?:div|section|main|article|header|footer|table|form|button|input|select|figure|h1|h2|h3|p|ul|ol|dl|nav|aside)(?=[\s>/]|$)/g);
+    return (tagMatches && tagMatches.length >= 2) ? 'preview' : 'code';
+  }
+
+  function fnv1aHash(text) {
+    const bytes = new TextEncoder().encode(String(text || ''));
+    let h = 0x811c9dc5;
+    for (let i = 0; i < bytes.length; i++) {
+      h ^= bytes[i];
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h.toString(16);
+  }
+
+  function currentVisualThemePayload() {
+    const cs = getComputedStyle(document.documentElement);
+    return {
+      isDark: !!(state.theme && state.theme.isDark),
+      vars: {
+        '--pie-bg': cs.getPropertyValue('--bg').trim() || (state.theme.isDark ? '#171717' : '#ffffff'),
+        '--pie-surface': cs.getPropertyValue('--surface').trim() || (state.theme.isDark ? '#1e1e1e' : '#f7f7f8'),
+        '--pie-fg': cs.getPropertyValue('--fg').trim() || (state.theme.isDark ? 'rgba(255,255,255,0.90)' : 'rgba(0,0,0,0.88)'),
+        '--pie-fg-2': cs.getPropertyValue('--fg-2').trim() || (state.theme.isDark ? 'rgba(255,255,255,0.58)' : 'rgba(0,0,0,0.56)'),
+        '--pie-border': cs.getPropertyValue('--border').trim() || (state.theme.isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.09)'),
+        '--pie-accent': cs.getPropertyValue('--accent').trim() || (state.theme.isDark ? '#3b9eff' : '#007aff')
+      }
+    };
+  }
+
+  function buildSandboxedVisualDocument(code, rawLang, slotId) {
+    const lang = normalizeVisualLang(rawLang);
+    const trimmed = String(code || '').trim();
+    const lower = trimmed.toLowerCase();
+    const isFullDoc = lower.includes('<!doctype') || lower.includes('<html');
+    const bodyHtml = (lang === 'svg' && !isFullDoc)
+      ? '<div class="pie-svg-stage">' + trimmed + '</div>'
+      : trimmed;
+    const theme = currentVisualThemePayload();
+    const escapedSlot = String(slotId || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/[\r\n]/g, '');
+
+    const headInjection =
+      '<meta charset="utf-8">\n' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1">\n' +
+      '<meta http-equiv="Content-Security-Policy" content="' + VISUAL_INNER_CSP + '">\n' +
+      '<style id="pie-visual-host-style">\n' +
+      ':root {\n' +
+      '  color-scheme: ' + (theme.isDark ? 'dark' : 'light') + ';\n' +
+      '  --pie-bg: ' + theme.vars['--pie-bg'] + ';\n' +
+      '  --pie-surface: ' + theme.vars['--pie-surface'] + ';\n' +
+      '  --pie-fg: ' + theme.vars['--pie-fg'] + ';\n' +
+      '  --pie-fg-2: ' + theme.vars['--pie-fg-2'] + ';\n' +
+      '  --pie-border: ' + theme.vars['--pie-border'] + ';\n' +
+      '  --pie-accent: ' + theme.vars['--pie-accent'] + ';\n' +
+      '}\n' +
+      'html, body { margin: 0; padding: 0; background: var(--pie-bg); color: var(--pie-fg); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }\n' +
+      'body { padding: 14px 16px; overflow-x: auto; }\n' +
+      '.pie-svg-stage { display: flex; align-items: center; justify-content: center; width: 100%; }\n' +
+      '.pie-svg-stage svg { max-width: 100%; height: auto; }\n' +
+      '</style>';
+
+    const bridgeScript =
+      '<script>\n(function(){\n' +
+      "  var SLOT_ID = '" + escapedSlot + "';\n" +
+      '  function postHeight() {\n' +
+      '    var b = document.body, d = document.documentElement;\n' +
+      '    if (!b || !d) return;\n' +
+      '    var h = Math.ceil(Math.max(b.scrollHeight, b.offsetHeight, d.scrollHeight));\n' +
+      '    if (isFinite(h) && h > 0) {\n' +
+      "      try { window.parent.postMessage({ type: 'pie-visual-resize', slotId: SLOT_ID, height: h }, '*'); } catch (_) {}\n" +
+      '    }\n' +
+      '  }\n' +
+      "  window.addEventListener('message', function(ev) {\n" +
+      "    var data = ev && ev.data;\n" +
+      "    if (!data || data.type !== 'pie-visual-theme') return;\n" +
+      "    var root = document.documentElement;\n" +
+      "    root.style.colorScheme = data.isDark ? 'dark' : 'light';\n" +
+      '    if (data.vars) {\n' +
+      '      Object.keys(data.vars).forEach(function(k) { root.style.setProperty(k, data.vars[k]); });\n' +
+      '    }\n' +
+      '  });\n' +
+      "  if (typeof ResizeObserver !== 'undefined') {\n" +
+      '    var ro = new ResizeObserver(function(){ postHeight(); });\n' +
+      '    if (document.body) ro.observe(document.body);\n' +
+      '    ro.observe(document.documentElement);\n' +
+      '  }\n' +
+      "  window.addEventListener('load', postHeight);\n" +
+      '  setTimeout(postHeight, 30);\n' +
+      '  setTimeout(postHeight, 180);\n' +
+      '})();\n</' + 'script>';
+
+    if (isFullDoc) {
+      let doc = trimmed;
+      const headRe = /<head\b[^>]*>/i;
+      const htmlRe = /<html\b[^>]*>/i;
+      if (headRe.test(doc)) {
+        doc = doc.replace(headRe, (m) => m + '\n' + headInjection + '\n');
+      } else if (htmlRe.test(doc)) {
+        doc = doc.replace(htmlRe, (m) => m + '\n<head>\n' + headInjection + '\n</head>\n');
+      } else {
+        doc = headInjection + '\n' + doc;
+      }
+      if (/<\/body>/i.test(doc)) {
+        doc = doc.replace(/<\/body>/i, '\n' + bridgeScript + '\n</body>');
+      } else {
+        doc += '\n' + bridgeScript;
+      }
+      return doc;
+    }
+
+    return '<!DOCTYPE html><html><head>\n' + headInjection + '\n</head><body>\n' + bodyHtml + '\n' + bridgeScript + '\n</body></html>';
+  }
+
+  function splitMarkdownVisualSegments(md, slotPrefix) {
+    const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+    const segments = [];
+    let mdBuf = [];
+    let visualIdx = 0;
+    let i = 0;
+
+    function flushMd() {
+      if (mdBuf.length) {
+        const text = mdBuf.join('\n');
+        if (text.trim()) segments.push({ kind: 'md', text });
+        mdBuf = [];
+      }
+    }
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      const fenceMatch = trimmed.match(/^(`{3,}|~{3,})(.*)$/);
+      if (fenceMatch) {
+        const fenceCharCode = fenceMatch[1].charCodeAt(0);
+        const fenceLen = fenceMatch[1].length;
+        const lang = fenceMatch[2].trim();
+        const isVisual = isSupportedVisualLang(lang);
+        const startLine = i;
+        const codeLines = [];
+        let isClosed = false;
+        i++;
+        while (i < lines.length) {
+          const ct = lines[i].trim();
+          if (ct.length >= fenceLen && ct.charCodeAt(0) === fenceCharCode) {
+            let allFence = true;
+            for (let k = 1; k < ct.length; k++) {
+              if (ct.charCodeAt(k) !== fenceCharCode) { allFence = false; break; }
+            }
+            if (allFence) {
+              isClosed = true;
+              i++;
+              break;
+            }
+          }
+          codeLines.push(lines[i]);
+          i++;
+        }
+        if (isVisual) {
+          flushMd();
+          const code = codeLines.join('\n');
+          const slotId = slotPrefix + '::v' + (visualIdx++);
+          segments.push({
+            kind: 'visual',
+            slotId,
+            lang,
+            code,
+            hash: fnv1aHash(lang + '\n' + code),
+            defaultMode: defaultVisualMode(lang, code),
+            isClosed
+          });
+        } else {
+          for (let j = startLine; j < i; j++) mdBuf.push(lines[j]);
+        }
+        continue;
+      }
+      mdBuf.push(line);
+      i++;
+    }
+    flushMd();
+    return segments;
+  }
+
+  function visualMaxHeightFor(slotId) {
+    if (state.visualExpanded.has(slotId)) {
+      return Math.max(680, Math.floor((window.innerHeight || 800) * 0.78));
+    }
+    return 560;
+  }
+
+  function applyVisualIframeHeight(slot) {
+    if (!slot || !slot.iframeEl) return;
+    const raw = slot.height || 220;
+    const maxH = visualMaxHeightFor(slot.slotId);
+    const clamped = Math.max(96, Math.min(maxH, raw));
+    slot.iframeEl.style.height = clamped + 'px';
+  }
+
+  function disposeVisualSlot(slotId) {
+    const slot = state.visualSlots.get(slotId);
+    if (!slot) return;
+    if (slot.blobUrl) {
+      try { URL.revokeObjectURL(slot.blobUrl); } catch (_) {}
+    }
+    state.visualSlots.delete(slotId);
+    state.visualCodeStore.delete(slotId);
+  }
+
+  function disposeVisualSlotsIn(containerEl) {
+    if (!containerEl || state.visualSlots.size === 0) return;
+    const cards = containerEl.querySelectorAll('.visual-card[data-visual-slot-id]');
+    for (const card of cards) {
+      disposeVisualSlot(card.dataset.visualSlotId);
+    }
+  }
+
+  function disposeAllVisualSlots() {
+    for (const slot of state.visualSlots.values()) {
+      if (slot.blobUrl) {
+        try { URL.revokeObjectURL(slot.blobUrl); } catch (_) {}
+      }
+    }
+    state.visualSlots.clear();
+    state.visualCodeStore.clear();
+  }
+
+  function mountVisualIframeIntoCard(cardEl, seg, forceReload) {
+    const slotId = seg.slotId;
+    const previewPane = cardEl.querySelector(':scope > .visual-preview-pane');
+    if (!previewPane) return;
+
+    const existing = state.visualSlots.get(slotId);
+    if (!forceReload && existing && existing.hash === seg.hash && existing.hostEl && existing.hostEl.parentElement === previewPane) {
+      applyVisualIframeHeight(existing);
+      return;
+    }
+
+    if (existing && existing.blobUrl) {
+      try { URL.revokeObjectURL(existing.blobUrl); } catch (_) {}
+    }
+
+    const docHtml = buildSandboxedVisualDocument(seg.code, seg.lang, slotId);
+    const blob = new Blob([docHtml], { type: 'text/html;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(blob);
+
+    const hostEl = document.createElement('div');
+    hostEl.className = 'visual-iframe-host';
+    const iframeEl = document.createElement('iframe');
+    iframeEl.className = 'visual-iframe';
+    iframeEl.setAttribute('sandbox', 'allow-scripts');
+    iframeEl.setAttribute('referrerpolicy', 'no-referrer');
+    iframeEl.setAttribute('loading', 'lazy');
+    iframeEl.setAttribute('title', visualBadgeLabel(seg.lang));
+    iframeEl.src = blobUrl;
+    hostEl.appendChild(iframeEl);
+
+    previewPane.textContent = '';
+    previewPane.appendChild(hostEl);
+
+    const nextSlot = {
+      slotId,
+      hash: seg.hash,
+      lang: seg.lang,
+      code: seg.code,
+      hostEl,
+      iframeEl,
+      blobUrl,
+      height: (existing && !forceReload && existing.height) ? existing.height : 220
+    };
+    state.visualSlots.set(slotId, nextSlot);
+    applyVisualIframeHeight(nextSlot);
+  }
+
+  function syncVisualCardLabels(cardEl, slotId, lang) {
+    const isExpanded = state.visualExpanded.has(slotId);
+    const badgeEl = cardEl.querySelector('.visual-card-badge-label');
+    if (badgeEl) badgeEl.textContent = visualBadgeLabel(lang);
+    const sandboxEl = cardEl.querySelector('.visual-card-sandbox');
+    if (sandboxEl) sandboxEl.textContent = str('visualSandboxBadge', 'Sandboxed');
+    const prevBtn = cardEl.querySelector('[data-action="visual-mode"][data-mode="preview"] span:last-child');
+    if (prevBtn) prevBtn.textContent = str('visualPreview', 'Preview');
+    const codeBtn = cardEl.querySelector('[data-action="visual-mode"][data-mode="code"] span:last-child');
+    if (codeBtn) codeBtn.textContent = str('visualCode', 'Code');
+    const reloadBtn = cardEl.querySelector('[data-action="visual-reload"]');
+    if (reloadBtn) reloadBtn.dataset.tip = str('visualReload', 'Reload preview');
+    const expandBtn = cardEl.querySelector('[data-action="visual-expand"]');
+    if (expandBtn) expandBtn.dataset.tip = isExpanded ? str('visualCollapse', 'Reset height') : str('visualExpand', 'Expand preview');
+    const copyBtn = cardEl.querySelector('[data-action="copy-visual-code"] span:last-child');
+    if (copyBtn) copyBtn.textContent = str('copy', 'Copy');
+    const streamLabel = cardEl.querySelector('.visual-streaming-text');
+    if (streamLabel) streamLabel.textContent = str('visualStreaming', 'Generating visual preview…');
+  }
+
+  function updateVisualCardElement(cardEl, seg, isStreaming) {
+    const slotId = seg.slotId;
+    const canMountPreview = !isStreaming && seg.isClosed;
+    const requestedMode = state.visualModeOverrides.get(slotId) || seg.defaultMode;
+    const effectiveMode = canMountPreview ? requestedMode : 'code';
+
+    state.visualCodeStore.set(slotId, seg.code);
+    cardEl.dataset.visualSlotId = slotId;
+    cardEl.dataset.visualHash = seg.hash;
+    cardEl.dataset.visualLang = seg.lang;
+    cardEl.classList.toggle('is-code-mode', effectiveMode !== 'preview');
+
+    const prevSegBtn = cardEl.querySelector('[data-action="visual-mode"][data-mode="preview"]');
+    const codeSegBtn = cardEl.querySelector('[data-action="visual-mode"][data-mode="code"]');
+    if (prevSegBtn) {
+      prevSegBtn.classList.toggle('active', effectiveMode === 'preview');
+      prevSegBtn.disabled = !canMountPreview;
+    }
+    if (codeSegBtn) {
+      codeSegBtn.classList.toggle('active', effectiveMode !== 'preview');
+    }
+
+    const bannerEl = cardEl.querySelector(':scope > .visual-streaming-banner');
+    if (bannerEl) {
+      bannerEl.style.display = (!canMountPreview && requestedMode === 'preview') ? 'flex' : 'none';
+    }
+
+    const codeEl = cardEl.querySelector(':scope > .visual-code-pane pre code');
+    if (codeEl && cardEl._renderedCodeHash !== seg.hash) {
+      cardEl._renderedCodeHash = seg.hash;
+      const highlightLang = normalizeVisualLang(seg.lang) === 'svg' ? 'xml' : 'html';
+      codeEl.innerHTML = highlightCode(seg.code, highlightLang);
+    }
+
+    syncVisualCardLabels(cardEl, slotId, seg.lang);
+
+    if (canMountPreview && effectiveMode === 'preview') {
+      mountVisualIframeIntoCard(cardEl, seg, false);
+    }
+  }
+
+  function createVisualCardElement(seg, isStreaming) {
+    const cardEl = document.createElement('div');
+    cardEl.className = 'visual-card';
+    cardEl.dataset.visualSlotId = seg.slotId;
+    cardEl.innerHTML =
+      '<div class="visual-card-head">' +
+        '<span class="visual-card-badge">' + iconHtml('sparkles', 'ico-xs') + '<span class="visual-card-badge-label">' + escapeHtml(visualBadgeLabel(seg.lang)) + '</span></span>' +
+        '<span class="visual-card-sandbox">' + escapeHtml(str('visualSandboxBadge', 'Sandboxed')) + '</span>' +
+        '<span class="visual-card-spacer"></span>' +
+        '<div class="visual-seg-control">' +
+          '<button type="button" class="visual-seg-btn" data-action="visual-mode" data-mode="preview" data-slot-id="' + escapeAttr(seg.slotId) + '">' + iconHtml('eye', 'ico-xs') + '<span>' + escapeHtml(str('visualPreview', 'Preview')) + '</span></button>' +
+          '<button type="button" class="visual-seg-btn" data-action="visual-mode" data-mode="code" data-slot-id="' + escapeAttr(seg.slotId) + '">' + iconHtml('code', 'ico-xs') + '<span>' + escapeHtml(str('visualCode', 'Code')) + '</span></button>' +
+        '</div>' +
+        '<div class="visual-card-actions">' +
+          '<button type="button" class="visual-act-btn has-tip has-tip-end" data-action="visual-reload" data-slot-id="' + escapeAttr(seg.slotId) + '" data-tip="' + escapeAttr(str('visualReload', 'Reload preview')) + '">' + iconHtml('refresh', 'ico-xs') + '</button>' +
+          '<button type="button" class="visual-act-btn has-tip has-tip-end" data-action="visual-expand" data-slot-id="' + escapeAttr(seg.slotId) + '" data-tip="' + escapeAttr(str('visualExpand', 'Expand preview')) + '">' + iconHtml('maximize', 'ico-xs') + '</button>' +
+          '<button type="button" class="visual-act-btn code-copy-btn" data-action="copy-visual-code" data-slot-id="' + escapeAttr(seg.slotId) + '">' + iconHtml('copy-01', 'ico-xs') + '<span>' + escapeHtml(str('copy', 'Copy')) + '</span></button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="visual-streaming-banner" style="display:none"><span class="spinner"></span><span class="visual-streaming-text">' + escapeHtml(str('visualStreaming', 'Generating visual preview…')) + '</span></div>' +
+      '<div class="visual-preview-pane"></div>' +
+      '<div class="visual-code-pane"><pre><code></code></pre></div>';
+    updateVisualCardElement(cardEl, seg, isStreaming);
+    return cardEl;
+  }
+
+  function syncBlockContent(blockEl, markdown, slotPrefix, isStreaming, allowVisualReplies) {
+    const hasFence = allowVisualReplies && (markdown.indexOf('```') !== -1 || markdown.indexOf('~~~') !== -1);
+    if (!hasFence) {
+      disposeVisualSlotsIn(blockEl);
+      blockEl._usesVisualSegs = false;
+      blockEl.innerHTML = renderMarkdown(markdown);
+      return;
+    }
+
+    const segments = splitMarkdownVisualSegments(markdown, slotPrefix);
+    const hasVisual = segments.some(s => s.kind === 'visual');
+    if (!hasVisual) {
+      disposeVisualSlotsIn(blockEl);
+      blockEl._usesVisualSegs = false;
+      blockEl.innerHTML = renderMarkdown(markdown);
+      return;
+    }
+
+    // Reconcile segment children WITHOUT detaching live `.visual-card` nodes so
+    // mounted sandboxed iframes never reload or lose interactive widget state.
+    if (!blockEl._usesVisualSegs) {
+      disposeVisualSlotsIn(blockEl);
+      blockEl.textContent = '';
+      blockEl._usesVisualSegs = true;
+    }
+
+    const existingCards = new Map();
+    for (const child of Array.from(blockEl.children)) {
+      if (child.classList.contains('visual-card') && child.dataset.visualSlotId) {
+        existingCards.set(child.dataset.visualSlotId, child);
+      }
+    }
+
+    const activeSlotIds = new Set(segments.filter(s => s.kind === 'visual').map(s => s.slotId));
+    for (const [sid, card] of existingCards.entries()) {
+      if (!activeSlotIds.has(sid)) {
+        disposeVisualSlot(sid);
+        card.remove();
+        existingCards.delete(sid);
+      }
+    }
+
+    for (let idx = 0; idx < segments.length; idx++) {
+      const seg = segments[idx];
+      let cur = blockEl.children[idx];
+
+      if (seg.kind === 'md') {
+        if (cur && cur.classList.contains('md-seg')) {
+          if (cur._rawMd !== seg.text) {
+            cur._rawMd = seg.text;
+            cur.innerHTML = renderMarkdown(seg.text);
+          }
+        } else {
+          const segEl = document.createElement('div');
+          segEl.className = 'md-seg';
+          segEl._rawMd = seg.text;
+          segEl.innerHTML = renderMarkdown(seg.text);
+          blockEl.insertBefore(segEl, cur || null);
+        }
+      } else {
+        const existingCard = existingCards.get(seg.slotId);
+        if (existingCard) {
+          if (cur !== existingCard) {
+            // Remove intervening stale non-visual nodes so the live iframe card
+            // stays rooted in the document without being moved/reloaded!
+            while (cur && cur !== existingCard) {
+              const next = cur.nextElementSibling;
+              if (!cur.classList.contains('visual-card')) {
+                cur.remove();
+              } else {
+                break;
+              }
+              cur = next;
+            }
+          }
+          updateVisualCardElement(existingCard, seg, isStreaming);
+        } else {
+          const cardEl = createVisualCardElement(seg, isStreaming);
+          blockEl.insertBefore(cardEl, cur || null);
+        }
+      }
+    }
+
+    while (blockEl.children.length > segments.length) {
+      const last = blockEl.lastElementChild;
+      if (last.classList.contains('visual-card') && last.dataset.visualSlotId) {
+        disposeVisualSlot(last.dataset.visualSlotId);
+      }
+      last.remove();
+    }
+  }
+
+  function syncVisualThemes() {
+    if (state.visualSlots.size === 0) return;
+    const theme = currentVisualThemePayload();
+    for (const slot of state.visualSlots.values()) {
+      try {
+        slot.iframeEl?.contentWindow?.postMessage({
+          type: 'pie-visual-theme',
+          isDark: theme.isDark,
+          vars: theme.vars
+        }, '*');
+      } catch (_) {}
+    }
+  }
+
+  window.addEventListener('message', (ev) => {
+    const data = ev && ev.data;
+    if (!data || data.type !== 'pie-visual-resize' || typeof data.slotId !== 'string') return;
+    const slot = state.visualSlots.get(data.slotId);
+    if (!slot || !slot.iframeEl || ev.source !== slot.iframeEl.contentWindow) return;
+    const nextH = Number(data.height);
+    if (!isFinite(nextH) || nextH <= 0) return;
+    if (Math.abs((slot.height || 0) - nextH) < 2) return;
+    slot.height = nextH;
+    applyVisualIframeHeight(slot);
+    if (state.isPinned) scheduleFollowBottom();
+  });
+
   // MARK: - Block-Frozen Markdown DOM Updater
 
-  function syncMarkdownBlocks(container, blocks) {
+  function syncMarkdownBlocks(container, blocks, slotScopeId) {
     const needed = blocks ? blocks.length : 0;
+    const allowVisualReplies = !!slotScopeId;
 
     // Trim excess trailing blocks if count shrank
     while (container.children.length > needed) {
+      disposeVisualSlotsIn(container.lastElementChild);
       container.removeChild(container.lastElementChild);
     }
 
     for (let i = 0; i < needed; i++) {
       const b = blocks[i];
       const key = b.id + ':' + (b.isStreaming ? 'live' : 's');
+      const slotPrefix = allowVisualReplies ? (slotScopeId + '::b' + b.id) : '';
       let el = container.children[i];
       if (!el) {
         el = document.createElement('div');
         el.className = 'md-block' + (b.isStreaming ? ' is-streaming' : '');
         el._blockKey = key;
         el._rawMd = b.markdown;
-        el.innerHTML = renderMarkdown(b.markdown);
+        syncBlockContent(el, b.markdown, slotPrefix, !!b.isStreaming, allowVisualReplies);
         container.appendChild(el);
         continue;
       }
@@ -2252,7 +2903,7 @@ html.reduce-motion .tool-badge.active::after {
       el.className = 'md-block' + (b.isStreaming ? ' is-streaming' : '');
       el._blockKey = key;
       el._rawMd = b.markdown;
-      el.innerHTML = renderMarkdown(b.markdown);
+      syncBlockContent(el, b.markdown, slotPrefix, !!b.isStreaming, allowVisualReplies);
     }
   }
 
@@ -2410,7 +3061,7 @@ html.reduce-motion .tool-badge.active::after {
       const p = row.assistantProse;
       wrapper.dataset.messageId = p.itemId;
       wrapper.dataset.role = 'assistant';
-      syncMarkdownBlocks(wrapper._proseContainer, p.blocks);
+      syncMarkdownBlocks(wrapper._proseContainer, p.blocks, row.id || p.itemId);
       const imgKey = p.images ? p.images.length : 0;
       if (wrapper._imgCount !== imgKey) {
         wrapper._imgCount = imgKey;
@@ -2446,10 +3097,11 @@ html.reduce-motion .tool-badge.active::after {
         const p = row.assistantProse;
         wrapper.dataset.messageId = p.itemId;
         wrapper.dataset.role = 'assistant';
+        disposeVisualSlotsIn(wrapper);
         wrapper.innerHTML = '';
         const prose = document.createElement('div');
         prose.className = 'assistant-prose';
-        syncMarkdownBlocks(prose, p.blocks);
+        syncMarkdownBlocks(prose, p.blocks, row.id || p.itemId);
         wrapper.appendChild(prose);
         wrapper._proseContainer = prose;
         wrapper._imgCount = p.images ? p.images.length : 0;
@@ -3849,11 +4501,13 @@ html.reduce-motion .tool-badge.active::after {
     }
     for (let i = 0; i < toVirtualize.length; i++) {
       const [el, h] = toVirtualize[i];
+      disposeVisualSlotsIn(el);
       el.style.minHeight = h + 'px';
       el.dataset.virtualized = '1';
       delete el.dataset.estimated;
       el.innerHTML = '';
       el._renderedSig = '';
+      el._proseContainer = null;
     }
 
     if (unvirtualizingEstimatedAboveViewport) {
@@ -3971,6 +4625,65 @@ html.reduce-motion .tool-badge.active::after {
       const code = actionEl.closest('.code-card')?.querySelector('pre code')?.textContent || '';
       post('copyText', { text: code });
       flashCopyButton(actionEl);
+      return;
+    }
+
+    if (action === 'copy-visual-code') {
+      const slotId = actionEl.dataset.slotId;
+      const code = (slotId && state.visualCodeStore.get(slotId)) || actionEl.closest('.visual-card')?.querySelector('.visual-code-pane pre code')?.textContent || '';
+      post('copyText', { text: code });
+      flashCopyButton(actionEl);
+      return;
+    }
+
+    if (action === 'visual-mode') {
+      const slotId = actionEl.dataset.slotId;
+      const mode = actionEl.dataset.mode;
+      const cardEl = actionEl.closest('.visual-card');
+      if (!slotId || !cardEl || (mode !== 'preview' && mode !== 'code')) return;
+      state.visualModeOverrides.set(slotId, mode);
+      const seg = {
+        slotId,
+        lang: cardEl.dataset.visualLang || 'html',
+        code: state.visualCodeStore.get(slotId) || '',
+        hash: cardEl.dataset.visualHash || '',
+        defaultMode: mode,
+        isClosed: true
+      };
+      updateVisualCardElement(cardEl, seg, false);
+      return;
+    }
+
+    if (action === 'visual-reload') {
+      const slotId = actionEl.dataset.slotId;
+      const cardEl = actionEl.closest('.visual-card');
+      if (!slotId || !cardEl) return;
+      state.visualModeOverrides.set(slotId, 'preview');
+      const seg = {
+        slotId,
+        lang: cardEl.dataset.visualLang || 'html',
+        code: state.visualCodeStore.get(slotId) || '',
+        hash: cardEl.dataset.visualHash || '',
+        defaultMode: 'preview',
+        isClosed: true
+      };
+      updateVisualCardElement(cardEl, seg, false);
+      mountVisualIframeIntoCard(cardEl, seg, true);
+      return;
+    }
+
+    if (action === 'visual-expand') {
+      const slotId = actionEl.dataset.slotId;
+      const cardEl = actionEl.closest('.visual-card');
+      if (!slotId || !cardEl) return;
+      if (state.visualExpanded.has(slotId)) {
+        state.visualExpanded.delete(slotId);
+      } else {
+        state.visualExpanded.add(slotId);
+      }
+      syncVisualCardLabels(cardEl, slotId, cardEl.dataset.visualLang || 'html');
+      const slot = state.visualSlots.get(slotId);
+      if (slot) applyVisualIframeHeight(slot);
       return;
     }
 
@@ -4645,6 +5358,12 @@ html.reduce-motion .tool-badge.active::after {
         }
         syncTimerLoop();
       }
+      if (stringsChanged) {
+        for (const cardEl of rowsHost.querySelectorAll('.visual-card[data-visual-slot-id]')) {
+          syncVisualCardLabels(cardEl, cardEl.dataset.visualSlotId, cardEl.dataset.visualLang || 'html');
+        }
+      }
+      syncVisualThemes();
       if (state.isPinned) scheduleFollowBottom();
     },
 
@@ -4671,6 +5390,8 @@ html.reduce-motion .tool-badge.active::after {
         state.editingUser = null;
         state.pendingEditCallbacks.clear();
         state.pendingHydrateGroups.clear();
+        state.visualModeOverrides.clear();
+        state.visualExpanded.clear();
       }
 
       if (typeof patch.hasEarlierTranscript === 'boolean') {
@@ -4680,6 +5401,7 @@ html.reduce-motion .tool-badge.active::after {
       if (patch.op === 'full') {
         cancelBottomAnchor();
         cancelDeferredHydration();
+        disposeAllVisualSlots();
         state.timerRows.clear();
         const nextRows = patch.rows || [];
         const pinToBottom = patch.pinToBottom !== false;
@@ -4729,6 +5451,7 @@ html.reduce-motion .tool-badge.active::after {
         for (let i = 0; i < removeCount && state.rowEls.length > 0; i++) {
           const dead = state.rowEls.shift();
           state.rows.shift();
+          disposeVisualSlotsIn(dead);
           state.timerRows.delete(dead);
           dead.remove();
         }
@@ -4760,6 +5483,7 @@ html.reduce-motion .tool-badge.active::after {
         if (removeMid > 0 || insertMid.length > 0) {
           const removedEls = state.rowEls.splice(prefix, removeMid);
           for (const el of removedEls) {
+            disposeVisualSlotsIn(el);
             state.timerRows.delete(el);
             el.remove();
           }

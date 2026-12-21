@@ -28,6 +28,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case deleteSession
 
     case focusComposer
+    case toggleDictation
+    case runProjectScript
     case interrupt
     case abortRun
     case cycleModel
@@ -81,6 +83,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .exportSession: return "Export Session as HTML…"
         case .deleteSession: return "Delete Session…"
         case .focusComposer: return "Focus Composer"
+        case .toggleDictation: return "Start / Stop Voice Dictation"
+        case .runProjectScript: return "Run Project Script…"
         case .interrupt: return "Interrupt and Restore Queue"
         case .abortRun: return "Stop the Agent"
         case .cycleModel: return "Cycle Model"
@@ -131,6 +135,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .exportSession: return L10n.string("Export Session as HTML…")
         case .deleteSession: return L10n.string("Delete Session…")
         case .focusComposer: return L10n.string("Focus Composer")
+        case .toggleDictation: return L10n.string("Start / Stop Voice Dictation")
+        case .runProjectScript: return L10n.string("Run Project Script…")
         case .interrupt: return L10n.string("Interrupt and Restore Queue")
         case .abortRun: return L10n.string("Stop the Agent")
         case .cycleModel: return L10n.string("Cycle Model")
@@ -191,6 +197,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .exportSession: return "arrow-up-right-01"
         case .deleteSession: return "delete-01"
         case .focusComposer: return "edit-02"
+        case .toggleDictation: return "mic-01"
+        case .runProjectScript: return "terminal"
         case .interrupt: return "stop"
         case .abortRun: return "stop-circle"
         case .cycleModel: return "cpu"
@@ -224,7 +232,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     /// Actions that only make sense with a live session.
     var requiresSession: Bool {
         switch self {
-        case .newSession, .newWorktreeSession, .workOnPR, .createProject, .addProject, .deleteProject, .refreshSessions, .toggleInspector, .toggleSidebar,
+        case .newSession, .newWorktreeSession, .workOnPR, .runProjectScript, .toggleDictation, .createProject, .addProject, .deleteProject, .refreshSessions, .toggleInspector, .toggleSidebar,
              .toggleTerminal, .openSettings, .appearanceSettings, .mcpSettings, .skillsSettings,
              .pluginsSettings, .gitSettings, .providersSettings, .usageBudgetSettings, .packages, .showPiSetup,
              .checkForPiUpdates, .revealPiDirectory:
@@ -255,6 +263,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .compactContext: return "⌘K"
         case .exportSession: return "⇧⌘E"
         case .focusComposer: return "⌘L"
+        case .toggleDictation: return "⇧⌘D"
         case .interrupt: return "esc"
         case .abortRun: return "⌘."
         case .toggleInspector: return "⌥⌘I"
@@ -274,7 +283,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .newSession, .newWorktreeSession, .removeWorktree, .gitCommitPush, .workOnPR, .createProject, .addProject, .deleteProject, .refreshSessions, .renameSession, .cloneSession,
              .forkLatest, .compactContext, .compactWithInstructions, .exportSession, .deleteSession:
             return .session
-        case .focusComposer, .interrupt, .abortRun, .cycleModel, .cycleThinkingLevel:
+        case .focusComposer, .toggleDictation, .runProjectScript, .interrupt, .abortRun, .cycleModel, .cycleThinkingLevel:
             return .run
         case .toggleInspector, .toggleSidebar, .toggleTerminal, .toggleBrowser, .newBrowserTab, .toggleSidecar, .askSidecar, .packages:
             return .view

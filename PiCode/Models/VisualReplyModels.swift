@@ -1,0 +1,306 @@
+//
+//  VisualReplyModels.swift
+//  PiCode
+//
+//  Zero-dependency pure Swift specification, classifier, and sandboxed HTML
+//  document builder for Stage 8B Visual Replies rendered inside
+//  `TranscriptWebView`.
+//
+//  Security invariants:
+//   - Transcript outer CSP permits `frame-src blob:` only (never remote origins).
+//   - Every visual `<iframe>` uses `sandbox="allow-scripts"` ONLY (explicitly
+//     never `allow-same-origin`, `allow-top-navigation`, or `allow-popups`).
+//   - Inner Blob HTML injects its own strict CSP (`default-src 'none';
+//     connect-src 'none'; ...`) preventing data exfiltration.
+//   - Live iframes mount in persistent ID-anchored DOM slots outside `innerHTML`
+//     re-renders so surrounding streaming updates never reload or wipe widget state.
+//
+
+import Foundation
+
+enum VisualReplyDisplayMode: String, Codable, Equatable, Sendable {
+    case preview
+    case code
+}
+
+struct VisualReplyPalette: Equatable, Sendable {
+    var isDark: Bool
+    var background: String
+    var surface: String
+    var foreground: String
+    var secondaryForeground: String
+    var border: String
+    var accent: String
+
+    static let light = VisualReplyPalette(
+        isDark: false,
+        background: "#ffffff",
+        surface: "#f7f7f8",
+        foreground: "rgba(0, 0, 0, 0.88)",
+        secondaryForeground: "rgba(0, 0, 0, 0.56)",
+        border: "rgba(0, 0, 0, 0.09)",
+        accent: "#007aff"
+    )
+
+    static let dark = VisualReplyPalette(
+        isDark: true,
+        background: "#171717",
+        surface: "#1e1e1e",
+        foreground: "rgba(255, 255, 255, 0.90)",
+        secondaryForeground: "rgba(255, 255, 255, 0.58)",
+        border: "rgba(255, 255, 255, 0.10)",
+        accent: "#3b9eff"
+    )
+}
+
+enum VisualReplyClassifier {
+    /// Outer CSP for `TranscriptWebTemplate.html`. Allows Blob iframes only;
+    /// keeps `default-src 'none'` so no remote frame/fetch/script is permitted.
+    static let transcriptContentSecurityPolicy =
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src pie-asset: data: blob:; frame-src blob:;"
+
+    /// Inner CSP injected into every visual reply Blob document.
+    static let sandboxInnerContentSecurityPolicy =
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none';"
+
+    /// Mandatory `<iframe>` sandbox attribute (strictly opaque origin).
+    static let iframeSandboxAttribute = "allow-scripts"
+
+    /// Explicit visual languages that always default to interactive Preview mode.
+    static let explicitPreviewLanguages: Set<String> = [
+        "visual", "preview", "html-preview", "pie-visual", "widget"
+    ]
+
+    /// All fenced code languages eligible for a Visual Reply card with Preview/Code toggle.
+    static let supportedLanguages: Set<String> = explicitPreviewLanguages.union([
+        "html", "htm", "svg"
+    ])
+
+    static func normalizedLanguage(_ rawInfoString: String) -> String {
+        let token = rawInfoString
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+            .first
+            .map(String.init) ?? ""
+        return token.lowercased()
+    }
+
+    static func isSupportedVisualLanguage(_ rawInfoString: String) -> Bool {
+        supportedLanguages.contains(normalizedLanguage(rawInfoString))
+    }
+
+    static func badgeLabel(for rawInfoString: String) -> String {
+        let lang = normalizedLanguage(rawInfoString)
+        switch lang {
+        case "svg":
+            return "SVG"
+        case "html", "htm", "html-preview":
+            return "HTML"
+        case "widget":
+            return "Widget"
+        default:
+            return "Visual"
+        }
+    }
+
+    /// Decides whether a supported visual fence defaults to live Preview or Code.
+    /// Explicit visual tags and `<svg>` payloads open in Preview automatically;
+    /// plain `html`/`htm` opens in Preview when it looks like a real visual widget
+    /// (document, styles, script, canvas/svg, or >= 2 structural elements), while
+    /// tiny one-line HTML snippets stay in Code mode with a 1-click Preview toggle.
+    static func defaultDisplayMode(language rawInfoString: String, code: String) -> VisualReplyDisplayMode {
+        let lang = normalizedLanguage(rawInfoString)
+        guard supportedLanguages.contains(lang) else { return .code }
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .code }
+
+        if explicitPreviewLanguages.contains(lang) {
+            return .preview
+        }
+
+        let lower = trimmed.lowercased()
+        if lang == "svg" {
+            return lower.contains("<svg") ? .preview : .code
+        }
+
+        // Plain `html` / `htm` heuristics:
+        let richMarkers = ["<!doctype", "<html", "<style", "<script", "<svg", "<canvas"]
+        if richMarkers.contains(where: { lower.contains($0) }) {
+            return .preview
+        }
+
+        let structuralTagCount = countStructuralOpenTags(in: lower)
+        return structuralTagCount >= 2 ? .preview : .code
+    }
+
+    /// Stable FNV-1a 32-bit hex digest matching the JS slot hash so identical
+    /// payloads keep their mounted `<iframe>` instance across DOM patches.
+    static func stableHash(_ text: String) -> String {
+        var hash: UInt32 = 2_166_136_261
+        for byte in text.utf8 {
+            hash ^= UInt32(byte)
+            hash = hash &* 16_777_619
+        }
+        return String(hash, radix: 16)
+    }
+
+    /// Wraps raw HTML or SVG source into a self-contained sandboxed document with
+    /// Pie theme tokens, inner CSP, and a strictly scoped `ResizeObserver` bridge.
+    static func buildSandboxedDocument(
+        code: String,
+        language rawInfoString: String,
+        slotID: String,
+        palette: VisualReplyPalette
+    ) -> String {
+        let lang = normalizedLanguage(rawInfoString)
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let isFullDocument = lower.contains("<!doctype") || lower.contains("<html")
+        let bodyHTML: String
+        if lang == "svg", !isFullDocument {
+            bodyHTML = "<div class=\"pie-svg-stage\">\(trimmed)</div>"
+        } else {
+            bodyHTML = trimmed
+        }
+
+        let escapedSlotID = slotID
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: "\r", with: "")
+        let colorScheme = palette.isDark ? "dark" : "light"
+
+        let headInjection = """
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta http-equiv="Content-Security-Policy" content="\(sandboxInnerContentSecurityPolicy)">
+        <style id="pie-visual-host-style">
+        :root {
+          color-scheme: \(colorScheme);
+          --pie-bg: \(palette.background);
+          --pie-surface: \(palette.surface);
+          --pie-fg: \(palette.foreground);
+          --pie-fg-2: \(palette.secondaryForeground);
+          --pie-border: \(palette.border);
+          --pie-accent: \(palette.accent);
+        }
+        html, body {
+          margin: 0;
+          padding: 0;
+          background: var(--pie-bg);
+          color: var(--pie-fg);
+          font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+          -webkit-font-smoothing: antialiased;
+        }
+        body {
+          padding: 14px 16px;
+          overflow-x: auto;
+        }
+        .pie-svg-stage {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          width: 100%;
+        }
+        .pie-svg-stage svg {
+          max-width: 100%;
+          height: auto;
+        }
+        </style>
+        """
+
+        let bridgeScript = """
+        <script>
+        (function(){
+          var SLOT_ID = '\(escapedSlotID)';
+          function postHeight() {
+            var b = document.body;
+            var d = document.documentElement;
+            if (!b || !d) return;
+            var h = Math.ceil(Math.max(b.scrollHeight, b.offsetHeight, d.scrollHeight));
+            if (isFinite(h) && h > 0) {
+              try { window.parent.postMessage({ type: 'pie-visual-resize', slotId: SLOT_ID, height: h }, '*'); } catch (_) {}
+            }
+          }
+          window.addEventListener('message', function(ev) {
+            var data = ev && ev.data;
+            if (!data || data.type !== 'pie-visual-theme') return;
+            var root = document.documentElement;
+            root.style.colorScheme = data.isDark ? 'dark' : 'light';
+            if (data.vars) {
+              Object.keys(data.vars).forEach(function(k) {
+                root.style.setProperty(k, data.vars[k]);
+              });
+            }
+          });
+          if (typeof ResizeObserver !== 'undefined') {
+            var ro = new ResizeObserver(function(){ postHeight(); });
+            if (document.body) ro.observe(document.body);
+            ro.observe(document.documentElement);
+          }
+          window.addEventListener('load', postHeight);
+          setTimeout(postHeight, 30);
+          setTimeout(postHeight, 180);
+        })();
+        </script>
+        """
+
+        if isFullDocument {
+            var doc = trimmed
+            if let headRange = doc.range(of: "<head", options: .caseInsensitive),
+               let closeBracket = doc[headRange.upperBound...].firstIndex(of: ">") {
+                let insertIdx = doc.index(after: closeBracket)
+                doc.insert(contentsOf: "\n" + headInjection + "\n", at: insertIdx)
+            } else if let htmlRange = doc.range(of: "<html", options: .caseInsensitive),
+                      let closeBracket = doc[htmlRange.upperBound...].firstIndex(of: ">") {
+                let insertIdx = doc.index(after: closeBracket)
+                doc.insert(contentsOf: "\n<head>\n\(headInjection)\n</head>\n", at: insertIdx)
+            } else {
+                doc = headInjection + "\n" + doc
+            }
+            if let bodyEnd = doc.range(of: "</body>", options: [.caseInsensitive, .backwards]) {
+                doc.insert(contentsOf: "\n" + bridgeScript + "\n", at: bodyEnd.lowerBound)
+            } else {
+                doc.append("\n" + bridgeScript)
+            }
+            return doc
+        }
+
+        return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        \(headInjection)
+        </head>
+        <body>
+        \(bodyHTML)
+        \(bridgeScript)
+        </body>
+        </html>
+        """
+    }
+
+    private static func countStructuralOpenTags(in lowerHTML: String) -> Int {
+        let tags = [
+            "<div", "<section", "<main", "<article", "<header", "<footer",
+            "<table", "<form", "<button", "<input", "<select", "<figure",
+            "<h1", "<h2", "<h3", "<p", "<ul", "<ol", "<dl", "<nav", "<aside"
+        ]
+        var total = 0
+        for tag in tags {
+            var searchStart = lowerHTML.startIndex
+            while let range = lowerHTML.range(of: tag, range: searchStart..<lowerHTML.endIndex) {
+                let after = range.upperBound
+                if after == lowerHTML.endIndex ||
+                    lowerHTML[after] == ">" ||
+                    lowerHTML[after] == "/" ||
+                    lowerHTML[after].isWhitespace {
+                    total += 1
+                    if total >= 2 { return total }
+                }
+                searchStart = range.upperBound
+            }
+        }
+        return total
+    }
+}

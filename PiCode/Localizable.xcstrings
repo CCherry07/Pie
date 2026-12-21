@@ -660,6 +660,26 @@
         }
       }
     },
+    "%lld script(s) · Trusted" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个脚本 · 已信任"
+          }
+        }
+      }
+    },
+    "%lld script(s) · Untrusted" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个脚本 · 未信任"
+          }
+        }
+      }
+    },
     "%lld scripts" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1358,6 +1378,26 @@
         }
       }
     },
+    "Add Script to .pi/settings.json" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加脚本到 .pi/settings.json"
+          }
+        }
+      }
+    },
+    "Add Script…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加脚本…"
+          }
+        }
+      }
+    },
     "Add Server…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1424,6 +1464,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加项目"
+          }
+        }
+      }
+    },
+    "Add reusable commands (setup, dev, test, cleanup) to .pi/settings.json. Setup and cleanup scripts can run automatically when creating or removing Git worktrees." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 .pi/settings.json 中配置可复用命令（如 setup、dev、test、cleanup）。setup 与 cleanup 脚本可在创建或移除 Git Worktree 时自动执行。"
           }
         }
       }
@@ -1824,6 +1874,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "会附加到此项目中新会话的智能体系统提示词末尾。"
+          }
+        }
+      }
+    },
+    "Apple Speech Recognition is currently unavailable." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple 语音识别当前不可用。"
           }
         }
       }
@@ -2892,6 +2952,16 @@
         }
       }
     },
+    "Cleanup script “%@” failed: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清理脚本“%@”执行失败：%@"
+          }
+        }
+      }
+    },
     "Clear" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3174,6 +3244,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "关闭标签页"
+          }
+        }
+      }
+    },
+    "Code" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代码"
           }
         }
       }
@@ -3654,6 +3734,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已配置"
+          }
+        }
+      }
+    },
+    "Configured in .pi/settings.json (with read-only t3.json fallback) and gated by Project Trust." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 .pi/settings.json 中配置（支持只读回退读取 t3.json），并受项目信任机制保护。"
           }
         }
       }
@@ -4295,6 +4385,16 @@
         }
       }
     },
+    "Could not parse project settings JSON at %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法解析位于 %@ 的项目设置 JSON。"
+          }
+        }
+      }
+    },
     "Could not parse settings.json." : {
       "localizations" : {
         "zh-Hans" : {
@@ -4431,6 +4531,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法启动 %@"
+          }
+        }
+      }
+    },
+    "Could not start audio input: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法启动音频输入：%@"
           }
         }
       }
@@ -4995,6 +5105,16 @@
         }
       }
     },
+    "Delete script from .pi/settings.json" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从 .pi/settings.json 中删除脚本"
+          }
+        }
+      }
+    },
     "Delete this chat" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5145,6 +5265,16 @@
         }
       }
     },
+    "Dictation language" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "听写语言"
+          }
+        }
+      }
+    },
     "Diff" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5281,6 +5411,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "忽略通知"
+          }
+        }
+      }
+    },
+    "Display name (optional)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示名称（可选）"
           }
         }
       }
@@ -5965,6 +6105,16 @@
         }
       }
     },
+    "Exit code %d" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出码 %d"
+          }
+        }
+      }
+    },
     "Expand 10 lines down" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6051,6 +6201,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "展开回输入框"
+          }
+        }
+      }
+    },
+    "Expand preview" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开预览高度"
           }
         }
       }
@@ -6782,6 +6942,16 @@
         }
       }
     },
+    "Generating visual preview…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在生成可视化预览…"
+          }
+        }
+      }
+    },
     "Git" : {
       "shouldTranslate" : false
     },
@@ -7009,6 +7179,16 @@
         }
       }
     },
+    "Hide Form" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收起表单"
+          }
+        }
+      }
+    },
     "Hide PiCode" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7181,6 +7361,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "代码块操作失败"
+          }
+        }
+      }
+    },
+    "ID (e.g. setup, dev, test)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标识（如 setup、dev、test）"
           }
         }
       }
@@ -7953,6 +8143,16 @@
         }
       }
     },
+    "Keep dictation audio on this Mac whenever Apple Speech provides an on-device model for the selected language." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当所选语言支持 Apple 端侧语音模型时，听写音频仅在本机离线处理。"
+          }
+        }
+      }
+    },
     "Keep my edits" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8139,6 +8339,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "浏览目录"
+          }
+        }
+      }
+    },
+    "Listening" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在聆听"
           }
         }
       }
@@ -8502,6 +8712,16 @@
         }
       }
     },
+    "Manage…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理…"
+          }
+        }
+      }
+    },
     "Manual invocation only (disable automatic model selection)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8518,6 +8738,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仅手动"
+          }
+        }
+      }
+    },
+    "Match app / system language" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跟随应用 / 系统语言"
           }
         }
       }
@@ -8651,6 +8881,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pi 扩展通过 `notify` 发送的消息会显示在这里，而不是遮挡对话区域。"
+          }
+        }
+      }
+    },
+    "Microphone access is required for dictation. Enable Pie under System Settings → Privacy & Security → Microphone." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音听写需要麦克风权限，请在“系统设置 → 隐私与安全性 → 麦克风”中允许 Pie。"
           }
         }
       }
@@ -9245,6 +9485,16 @@
         }
       }
     },
+    "No active microphone input device was found." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未检测到可用的麦克风输入设备。"
+          }
+        }
+      }
+    },
     "No active session" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9685,6 +9935,16 @@
         }
       }
     },
+    "No project scripts configured yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未配置项目脚本。"
+          }
+        }
+      }
+    },
     "No project selected" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9901,6 +10161,16 @@
         }
       }
     },
+    "None configured" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未配置"
+          }
+        }
+      }
+    },
     "Not a Git repository" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10111,6 +10381,36 @@
         }
       }
     },
+    "Offline" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离线"
+          }
+        }
+      }
+    },
+    "Offline ready (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离线就绪（%@）"
+          }
+        }
+      }
+    },
+    "On-device availability" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "端侧离线可用性"
+          }
+        }
+      }
+    },
     "One at a time" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10137,6 +10437,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "单次"
+          }
+        }
+      }
+    },
+    "Online fallback (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在线回退（%@）"
           }
         }
       }
@@ -10304,6 +10614,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请先打开一个 Git 仓库会话再提交或创建 Pull Request。"
+          }
+        }
+      }
+    },
+    "Open a chat or text editor to start voice dictation." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先打开会话或文本输入框再启动语音听写。"
           }
         }
       }
@@ -11340,6 +11660,16 @@
         }
       }
     },
+    "Prefer offline on-device recognition" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "优先使用端侧离线识别"
+          }
+        }
+      }
+    },
     "Preset" : {
       "localizations" : {
         "zh-Hans" : {
@@ -11470,6 +11800,26 @@
         }
       }
     },
+    "Project Scripts" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目脚本"
+          }
+        }
+      }
+    },
+    "Project Scripts…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目脚本…"
+          }
+        }
+      }
+    },
     "Project Settings" : {
       "localizations" : {
         "zh-Hans" : {
@@ -11520,6 +11870,46 @@
         }
       }
     },
+    "Project is not trusted yet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该项目尚未获得信任"
+          }
+        }
+      }
+    },
+    "Project is not trusted yet — cleanup scripts will be skipped." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目尚未信任，将跳过清理脚本。"
+          }
+        }
+      }
+    },
+    "Project is not trusted yet — setup scripts will be skipped until trusted." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目尚未信任，信任前将跳过初始化脚本。"
+          }
+        }
+      }
+    },
+    "Project lifecycle scripts" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目生命周期脚本"
+          }
+        }
+      }
+    },
     "Project name" : {
       "localizations" : {
         "zh-Hans" : {
@@ -11566,6 +11956,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "项目资源未受信任，Pi 将在忽略这些资源的情况下运行。"
+          }
+        }
+      }
+    },
+    "Project scripts are blocked until “%@” is trusted." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在信任项目“%@”之前，已阻止执行项目脚本。"
           }
         }
       }
@@ -12366,6 +12766,16 @@
         }
       }
     },
+    "Reload preview" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新加载预览"
+          }
+        }
+      }
+    },
     "Reload sessions from disk" : {
       "localizations" : {
         "zh-Hans" : {
@@ -12812,6 +13222,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "恢复默认"
+          }
+        }
+      }
+    },
+    "Reset height" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重置高度"
           }
         }
       }
@@ -13276,6 +13696,16 @@
         }
       }
     },
+    "Run Project Script…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运行项目脚本…"
+          }
+        }
+      }
+    },
     "Run a command here, or let Pi run one — both show up in this list." : {
       "localizations" : {
         "zh-Hans" : {
@@ -13296,12 +13726,52 @@
         }
       }
     },
+    "Run cleanup script before removing (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除前运行清理脚本（%@）"
+          }
+        }
+      }
+    },
     "Run new Git sessions directly in the project folder or isolate each chat in its own Git worktree." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "决定新建 Git 会话时直接在项目目录运行，还是为每个对话隔离独立的 Git Worktree。"
+          }
+        }
+      }
+    },
+    "Run on worktree create" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "创建 Worktree 时自动运行"
+          }
+        }
+      }
+    },
+    "Run on worktree remove" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除 Worktree 前自动运行"
+          }
+        }
+      }
+    },
+    "Run setup script after creating worktree (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "创建 Worktree 后运行初始化脚本（%@）"
           }
         }
       }
@@ -13356,6 +13826,16 @@
         }
       }
     },
+    "Running script: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在运行脚本：%@"
+          }
+        }
+      }
+    },
     "Running script…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -13396,6 +13876,16 @@
         }
       }
     },
+    "Running worktree setup: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在运行 Worktree 初始化脚本：%@"
+          }
+        }
+      }
+    },
     "Running…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -13412,6 +13902,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "安全"
+          }
+        }
+      }
+    },
+    "Sandboxed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沙箱隔离"
           }
         }
       }
@@ -13452,6 +13952,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "保存规则"
+          }
+        }
+      }
+    },
+    "Save Script" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存脚本"
           }
         }
       }
@@ -13656,6 +14166,16 @@
         }
       }
     },
+    "Script “%@” has an empty command." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "脚本“%@”的命令为空。"
+          }
+        }
+      }
+    },
     "Search %@ branches" : {
       "localizations" : {
         "zh-Hans" : {
@@ -13842,6 +14362,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请选择一条提交记录查看差异。"
+          }
+        }
+      }
+    },
+    "Select a project first to run project scripts." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先选择一个项目再运行项目脚本。"
           }
         }
       }
@@ -14438,6 +14968,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shell"
+          }
+        }
+      }
+    },
+    "Shell command (e.g. pnpm install)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shell 命令（如 pnpm install）"
           }
         }
       }
@@ -15075,6 +15615,16 @@
         }
       }
     },
+    "Skipped worktree setup script because this project is not trusted yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由于项目尚未信任，已跳过 Worktree 初始化脚本。"
+          }
+        }
+      }
+    },
     "Sliding %@ window" : {
       "localizations" : {
         "zh-Hans" : {
@@ -15121,6 +15671,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "源代码管理与 Pull Request"
+          }
+        }
+      }
+    },
+    "Speech Recognition is restricted on this Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 Mac 上受限无法使用语音识别。"
+          }
+        }
+      }
+    },
+    "Speech Recognition permission is required for dictation." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音听写需要语音识别权限。"
+          }
+        }
+      }
+    },
+    "Speech Recognition permission was denied. Enable Pie under System Settings → Privacy & Security → Speech Recognition." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音识别权限被拒绝，请在“系统设置 → 隐私与安全性 → 语音识别”中允许 Pie。"
+          }
+        }
+      }
+    },
+    "Speech recognition is not available for this language on this Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前 Mac 不支持该语言的语音识别。"
           }
         }
       }
@@ -15231,6 +15821,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "开始日期（YYYY-MM-DD）"
+          }
+        }
+      }
+    },
+    "Start / Stop Voice Dictation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开始 / 停止语音听写"
           }
         }
       }
@@ -15415,12 +16015,32 @@
         }
       }
     },
+    "Stop offline voice dictation (⇧⌘D)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止离线语音听写 (⇧⌘D)"
+          }
+        }
+      }
+    },
     "Stop the Agent" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止智能体"
+          }
+        }
+      }
+    },
+    "Stop voice dictation (⇧⌘D)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止语音听写 (⇧⌘D)"
           }
         }
       }
@@ -16826,6 +17446,16 @@
         }
       }
     },
+    "Trust this project to allow running scripts from .pi/settings.json or t3.json." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "信任此项目后，即可允许运行 .pi/settings.json 或 t3.json 中定义的脚本。"
+          }
+        }
+      }
+    },
     "Trusted" : {
       "localizations" : {
         "zh-Hans" : {
@@ -16842,6 +17472,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仅本次会话受信任"
+          }
+        }
+      }
+    },
+    "Trusted project %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已信任项目 %@"
           }
         }
       }
@@ -17008,6 +17648,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未锚定"
+          }
+        }
+      }
+    },
+    "Unavailable (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不可用（%@）"
           }
         }
       }
@@ -17502,6 +18152,16 @@
         }
       }
     },
+    "Uses native Apple Speech Recognition (⇧⌘D) in Composer, Quick Annotations, Diff Comments, and Commit/PR sheets." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在输入框、快速批注、Diff 行级评论及提交 / PR 表单中使用原生 Apple 语音识别（⇧⌘D）。"
+          }
+        }
+      }
+    },
     "Value" : {
       "localizations" : {
         "zh-Hans" : {
@@ -17678,6 +18338,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未安装 Visual Studio Code，请使用其他编辑器打开此文件夹。"
+          }
+        }
+      }
+    },
+    "Voice Dictation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音听写"
+          }
+        }
+      }
+    },
+    "Voice dictation with Apple Speech (⇧⌘D)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用 Apple 语音识别听写 (⇧⌘D)"
           }
         }
       }
@@ -17982,6 +18662,36 @@
         }
       }
     },
+    "Worktree Cleanup" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Worktree 清理"
+          }
+        }
+      }
+    },
+    "Worktree Setup" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Worktree 初始化"
+          }
+        }
+      }
+    },
+    "Worktree cleanup" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Worktree 清理"
+          }
+        }
+      }
+    },
     "Worktree has %lld uncommitted change(s) and %lld unpushed commit(s)." : {
       "localizations" : {
         "zh-Hans" : {
@@ -18018,6 +18728,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已取消移除 Worktree。"
+          }
+        }
+      }
+    },
+    "Worktree setup" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Worktree 初始化"
           }
         }
       }

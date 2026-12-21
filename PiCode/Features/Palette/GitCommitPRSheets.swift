@@ -160,6 +160,20 @@ struct GitCommitPushPRSheet: View {
                 Text(L10n.string("\(stagedCount) staged · \(unstagedCount) unstaged"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                DictationMicButton(
+                    targetID: "git-commit-\(controller.projectPath)",
+                    controller: state.speechDictation,
+                    text: $commitMessage,
+                    preferOnDevice: state.preferences.speechDictationPreferOnDevice,
+                    localeIdentifier: state.preferences.speechDictationLocale,
+                    iconSize: 13,
+                    controlSize: 22,
+                    compactPill: true,
+                    registerShortcut: true,
+                    onError: { message in
+                        errorMessage = message
+                    }
+                )
             }
 
             TextEditor(text: $commitMessage)
@@ -276,8 +290,23 @@ struct GitCommitPushPRSheet: View {
             } else if !isLoadingMetadata {
                 if showsCreatePRForm {
                     VStack(alignment: .leading, spacing: 8) {
-                        TextField("Pull request title", text: $prTitle)
-                            .textFieldStyle(.roundedBorder)
+                        HStack(spacing: 8) {
+                            TextField("Pull request title", text: $prTitle)
+                                .textFieldStyle(.roundedBorder)
+                            DictationMicButton(
+                                targetID: "git-pr-body-\(controller.projectPath)",
+                                controller: state.speechDictation,
+                                text: $prBody,
+                                preferOnDevice: state.preferences.speechDictationPreferOnDevice,
+                                localeIdentifier: state.preferences.speechDictationLocale,
+                                iconSize: 13,
+                                controlSize: 22,
+                                compactPill: true,
+                                onError: { message in
+                                    errorMessage = message
+                                }
+                            )
+                        }
                         TextEditor(text: $prBody)
                             .font(.system(.callout))
                             .frame(minHeight: 72, maxHeight: 110)

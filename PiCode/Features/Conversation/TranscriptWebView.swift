@@ -1026,6 +1026,27 @@ struct TranscriptWebView: NSViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
         ) {
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+            if !isMainFrame {
+                // Defense-in-depth for Stage 8B sandboxed Visual Reply iframes:
+                // only permit local Blob / about:blank subframe loads; open user-clicked
+                // http(s) links externally and cancel everything else.
+                if let url = navigationAction.request.url {
+                    let scheme = url.scheme?.lowercased() ?? ""
+                    if navigationAction.navigationType == .other,
+                       scheme == "blob" || scheme == "about" {
+                        decisionHandler(.allow)
+                        return
+                    }
+                    if navigationAction.navigationType == .linkActivated,
+                       scheme == "http" || scheme == "https" {
+                        router.openWebURL(url)
+                    }
+                }
+                decisionHandler(.cancel)
+                return
+            }
+
             if navigationAction.navigationType == .other {
                 decisionHandler(.allow)
                 return

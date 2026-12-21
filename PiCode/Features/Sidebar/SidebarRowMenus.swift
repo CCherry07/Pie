@@ -32,6 +32,12 @@ struct ProjectRowMenu: View {
                 Label("Work on Pull Request…", huge: "git-branch")
             }
 
+            Button {
+                state.presentProjectScripts(for: project)
+            } label: {
+                Label("Project Scripts…", huge: "terminal")
+            }
+
             Divider()
 
             Button {

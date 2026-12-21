@@ -431,6 +431,61 @@ struct ComposerSettings: View {
                 }
             }
 
+            SettingsSection(
+                "Voice Dictation",
+                caption: "Uses native Apple Speech Recognition (⇧⌘D) in Composer, Quick Annotations, Diff Comments, and Commit/PR sheets."
+            ) {
+                let capability = state.speechDictation.capability(
+                    localeIdentifier: state.preferences.speechDictationLocale,
+                    appLocale: state.preferences.effectiveLocale
+                )
+                SettingsRow(
+                    "Prefer offline on-device recognition",
+                    detail: "Keep dictation audio on this Mac whenever Apple Speech provides an on-device model for the selected language."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { state.preferences.speechDictationPreferOnDevice },
+                        set: {
+                            state.preferences.speechDictationPreferOnDevice = $0
+                            state.preferences.persist()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+                SettingsRow("Dictation language") {
+                    Dropdown(
+                        selection: Binding(
+                            get: {
+                                SpeechDictationLocaleOption(rawValue: state.preferences.speechDictationLocale) ?? .auto
+                            },
+                            set: {
+                                state.preferences.speechDictationLocale = $0.rawValue
+                                state.preferences.persist()
+                            }
+                        ),
+                        values: SpeechDictationLocaleOption.allCases,
+                        label: { $0.label }
+                    )
+                }
+                SettingsRow("On-device availability") {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(capability.supportsOnDevice ? Color.green : (capability.isAvailable ? Color.orange : Color.secondary))
+                            .frame(width: 7, height: 7)
+                        Text(
+                            capability.supportsOnDevice
+                                ? L10n.string("Offline ready (\(capability.localeIdentifier))")
+                                : (capability.isAvailable
+                                    ? L10n.string("Online fallback (\(capability.localeIdentifier))")
+                                    : L10n.string("Unavailable (\(capability.localeIdentifier))"))
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
             SettingsSection("Defaults for new sessions") {
                 SettingsRow("Thinking level") {
                     Dropdown(

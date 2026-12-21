@@ -96,6 +96,7 @@ final class PiCodeAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
 
     func applicationWillTerminate(_ notification: Notification) {
         onWillTerminate?()
+        state?.speechDictation.stop()
         state?.flushPersistence()
         state?.terminalSessions.stopAll()
         state?.browserSessions.stopAll()
@@ -137,6 +138,12 @@ struct PiCodeApp: App {
                     .environment(\.locale, state.preferences.effectiveLocale)
                     .environment(\.piReduceTransparencyOverride, state.preferences.reduceTransparencyOverride)
                     .environment(\.piAppearanceRevision, state.preferences.appearanceRevision)
+                    .environment(\.speechDictationController, state.speechDictation)
+                    .environment(\.speechDictationPreferOnDevice, state.preferences.speechDictationPreferOnDevice)
+                    .environment(\.speechDictationLocale, state.preferences.speechDictationLocale)
+                    .environment(\.speechDictationErrorReporter, { message in
+                        state.showToast(message, duration: 3.5)
+                    })
             } else {
                 EmptyView()
             }
@@ -171,6 +178,12 @@ struct PiCodeApp: App {
                     .environment(\.locale, state.preferences.effectiveLocale)
                     .environment(\.piReduceTransparencyOverride, state.preferences.reduceTransparencyOverride)
                     .environment(\.piAppearanceRevision, state.preferences.appearanceRevision)
+                    .environment(\.speechDictationController, state.speechDictation)
+                    .environment(\.speechDictationPreferOnDevice, state.preferences.speechDictationPreferOnDevice)
+                    .environment(\.speechDictationLocale, state.preferences.speechDictationLocale)
+                    .environment(\.speechDictationErrorReporter, { message in
+                        state.showToast(message, duration: 3.5)
+                    })
             } else {
                 EmptyView()
             }
@@ -279,6 +292,10 @@ struct PiCodeCommands: Commands {
             Button(PaletteCommand.focusComposer.title) { state.run(.focusComposer) }
                 .keyboardShortcut("l", modifiers: .command)
                 .disabled(state.activeController == nil)
+            Button(PaletteCommand.toggleDictation.title) { state.run(.toggleDictation) }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+            Button(PaletteCommand.runProjectScript.title) { state.run(.runProjectScript) }
+                .disabled(state.selectedProjectPath == nil && state.activeController == nil)
             Button(PaletteCommand.askSidecar.title) { state.run(.askSidecar) }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
                 .disabled(state.activeController == nil)

@@ -58,6 +58,13 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
     var details: String
     var diffLabel: String
     var argumentsLabel: String
+    var visualPreview: String
+    var visualCode: String
+    var visualReload: String
+    var visualExpand: String
+    var visualCollapse: String
+    var visualStreaming: String
+    var visualSandboxBadge: String
 
     @MainActor
     private static var cachedLocaleID: String?
@@ -116,7 +123,14 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
             openFileHelp: L10n.string("Open file"),
             details: L10n.string("Details"),
             diffLabel: L10n.string("Diff"),
-            argumentsLabel: L10n.string("Arguments")
+            argumentsLabel: L10n.string("Arguments"),
+            visualPreview: L10n.string("Preview"),
+            visualCode: L10n.string("Code"),
+            visualReload: L10n.string("Reload preview"),
+            visualExpand: L10n.string("Expand preview"),
+            visualCollapse: L10n.string("Reset height"),
+            visualStreaming: L10n.string("Generating visual preview…"),
+            visualSandboxBadge: L10n.string("Sandboxed")
         )
         cachedLocaleID = localeID
         cachedValue = built

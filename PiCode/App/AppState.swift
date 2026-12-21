@@ -41,6 +41,8 @@ final class AppState {
     let terminalSessions = TerminalSessionManager()
     /// Independent per-session keep-alive embedded browser tabs (`WKWebView`).
     let browserSessions = BrowserSessionManager()
+    /// Native Apple Speech offline voice dictation controller shared across all editors.
+    let speechDictation = SpeechDictationController()
     /// Focused domain coordinators owned by `AppState`.
     let inspector = InspectorCoordinator()
     let sidecar: SidecarCoordinator
@@ -663,6 +665,8 @@ final class AppState {
     var pendingWorktreeCleanup: SessionRef?
     var pendingCheckpointRestore: PendingCheckpointRestore?
     var pendingWorkOnPRProject: ProjectGroup?
+    var pendingProjectScriptsProject: ProjectGroup?
+    let projectScriptsService = ProjectScriptsService()
     var legacyV3Notice: LegacyV3Notice?
     var errorBanner: String?
     struct ToastAction {
@@ -1168,7 +1172,8 @@ final class AppState {
         projectPath: String,
         branchName: String? = nil,
         baseRef: String? = nil,
-        harnessOverride: HarnessDescriptor? = nil
+        harnessOverride: HarnessDescriptor? = nil,
+        runSetupScripts: Bool = true
     ) async -> Bool {
         let canonical = CanonicalPath.of(projectPath)
         guard let harness = harnessOverride ?? harness(forProject: canonical) else { return false }
@@ -1216,6 +1221,33 @@ final class AppState {
             cancellableAsActiveOpen: true
         )
         showToast(L10n.string("Worktree ready: \(result.branch)"))
+
+        if runSetupScripts {
+            let scriptsConfig = projectScriptsService.loadConfiguration(projectRoot: mainRoot)
+            let setupScripts = scriptsConfig.worktree.autoRunSetup ? scriptsConfig.setupScripts : []
+            if !setupScripts.isEmpty {
+                if projectScriptsService.isTrustedToRunScripts(projectRoot: mainRoot) {
+                    let terminal = terminalSessions.session(for: key, workingDirectory: result.worktreePath)
+                    isTerminalVisible = true
+                    let combined = setupScripts.map {
+                        ProjectScriptsService.buildTerminalCommandLine(
+                            for: $0,
+                            mainRepositoryRoot: mainRoot,
+                            workingDirectory: result.worktreePath,
+                            branch: result.branch
+                        )
+                    }.joined(separator: " && ")
+                    terminal.sendCommand(combined)
+                    let names = setupScripts.map(\.name).joined(separator: ", ")
+                    showToast(L10n.string("Running worktree setup: \(names)"), duration: 3.0)
+                } else {
+                    showToast(
+                        L10n.string("Skipped worktree setup script because this project is not trusted yet."),
+                        duration: 3.5
+                    )
+                }
+            }
+        }
         return true
     }
 
@@ -1237,6 +1269,36 @@ final class AppState {
         pendingWorkOnPRProject = project
     }
 
+    func presentProjectScripts(for project: ProjectGroup) {
+        pendingProjectScriptsProject = project
+    }
+
+    @discardableResult
+    func runProjectScript(
+        _ script: ProjectScriptDefinition,
+        in workingDirectory: String,
+        mainRepositoryRoot: String,
+        branch: String? = nil,
+        sessionKey: String? = nil
+    ) -> Bool {
+        guard projectScriptsService.isTrustedToRunScripts(projectRoot: mainRepositoryRoot) else {
+            present(error: ProjectScriptError.untrustedProject(mainRepositoryRoot).localizedDescription)
+            return false
+        }
+        let resolvedKey = sessionKey ?? selectedSessionKey ?? "scripts::\(CanonicalPath.of(workingDirectory))"
+        let terminal = terminalSessions.session(for: resolvedKey, workingDirectory: workingDirectory)
+        isTerminalVisible = true
+        let commandLine = ProjectScriptsService.buildTerminalCommandLine(
+            for: script,
+            mainRepositoryRoot: mainRepositoryRoot,
+            workingDirectory: workingDirectory,
+            branch: branch
+        )
+        terminal.sendCommand(commandLine)
+        showToast(L10n.string("Running script: \(script.name)"), duration: 2.5)
+        return true
+    }
+
     func presentRemoveWorktree(for session: SessionRef) {
         pendingWorktreeCleanup = session
     }
@@ -1245,6 +1307,12 @@ final class AppState {
         guard let checkpoint = controller.checkpoint(id: checkpointID),
               let key = controllerKey(for: controller) ?? selectedSessionKey else { return }
         pendingCheckpointRestore = PendingCheckpointRestore(checkpoint: checkpoint, controllerKey: key)
+    }
+
+    func toggleSpeechDictation() {
+        if !speechDictation.triggerActiveShortcut() {
+            showToast(L10n.string("Open a chat or text editor to start voice dictation."))
+        }
     }
 
     /// Counts other running sessions (excluding `excludingKey`) operating in the same
@@ -1260,11 +1328,13 @@ final class AppState {
     }
 
     /// Safely tears down any active controller/terminal/browser tied to `session`'s
-    /// worktree and removes the linked worktree from Git.
+    /// worktree, runs configured trusted cleanup scripts while the folder still exists,
+    /// and removes the linked worktree from Git.
     func removeWorktree(
         for session: SessionRef,
         force: Bool,
-        deleteBranch: Bool
+        deleteBranch: Bool,
+        runCleanupScripts: Bool = true
     ) async -> String? {
         let worktreePath = CanonicalPath.of(session.cwd)
         let matchingKeys = controllers
@@ -1283,6 +1353,37 @@ final class AppState {
                 return L10n.string("Worktree removal cancelled.")
             }
         }
+
+        if runCleanupScripts, FileManager.default.fileExists(atPath: worktreePath) {
+            let mainRoot = session.mainRepositoryRoot ?? worktreePath
+            let scriptsConfig = projectScriptsService.loadConfiguration(projectRoot: mainRoot)
+            let cleanupScripts = scriptsConfig.worktree.autoRunCleanup ? scriptsConfig.cleanupScripts : []
+            if !cleanupScripts.isEmpty,
+               projectScriptsService.isTrustedToRunScripts(projectRoot: mainRoot) {
+                for script in cleanupScripts {
+                    do {
+                        let result = try await projectScriptsService.runScript(
+                            script,
+                            in: worktreePath,
+                            mainRepositoryRoot: mainRoot,
+                            branch: session.worktreeBranch,
+                            timeoutSeconds: 60
+                        )
+                        if !result.succeeded && !force {
+                            let detail = result.combinedOutput.isEmpty
+                                ? L10n.string("Exit code \(result.exitCode)")
+                                : result.combinedOutput
+                            return L10n.string("Cleanup script “\(script.name)” failed: \(detail)")
+                        }
+                    } catch {
+                        if !force {
+                            return error.localizedDescription
+                        }
+                    }
+                }
+            }
+        }
+
         for key in matchingKeys {
             closeSession(key: key)
             sidecar.teardown(for: key, deleteBinding: false)

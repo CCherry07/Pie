@@ -9,5 +9,9 @@
 		<key>NSAllowsArbitraryLoadsInWebContent</key>
 		<true/>
 	</dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Pie uses the microphone for local voice dictation into chat prompts, review annotations, and commit messages.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Pie uses Apple Speech Recognition (on-device when available) to transcribe your voice directly into the active editor.</string>
 </dict>
 </plist>

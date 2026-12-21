@@ -193,6 +193,10 @@ final class PreferencesStore {
     var checkpointEnabled: Bool
     /// Maximum size (in MB) for an untracked file to be included in a turn checkpoint.
     var checkpointMaxUntrackedFileMB: Int
+    /// Whether Apple Speech dictation should prefer offline on-device recognition when supported.
+    var speechDictationPreferOnDevice: Bool
+    /// Preferred Apple Speech dictation locale identifier (`"auto"` follows app/system language).
+    var speechDictationLocale: String
 
     var checkpointMaxUntrackedFileBytes: Int {
         max(checkpointMaxUntrackedFileMB, 1) * 1024 * 1024
@@ -308,6 +312,8 @@ final class PreferencesStore {
         var worktreeCheckoutSubmodules: Bool
         var checkpointEnabled: Bool
         var checkpointMaxUntrackedFileMB: Int
+        var speechDictationPreferOnDevice: Bool
+        var speechDictationLocale: String
         var language: AppLanguage
         var sendKey: SendKey
         var showInspector: Bool
@@ -394,6 +400,8 @@ final class PreferencesStore {
         checkpointMaxUntrackedFileMB = Self.checkpointMaxUntrackedFileMBChoices.contains(storedMaxUntrackedMB)
             ? storedMaxUntrackedMB
             : 2
+        speechDictationPreferOnDevice = defaults.object(forKey: Keys.speechDictationPreferOnDevice) as? Bool ?? true
+        speechDictationLocale = defaults.string(forKey: Keys.speechDictationLocale) ?? SpeechDictationLocaleOption.auto.rawValue
         let storedLanguage = AppLanguage(rawValue: defaults.string(forKey: AppLocalization.preferenceKey) ?? "") ?? .system
         language = storedLanguage
         AppLocalization.setLanguage(storedLanguage)
@@ -505,6 +513,8 @@ final class PreferencesStore {
             worktreeCheckoutSubmodules: worktreeCheckoutSubmodules,
             checkpointEnabled: checkpointEnabled,
             checkpointMaxUntrackedFileMB: checkpointMaxUntrackedFileMB,
+            speechDictationPreferOnDevice: speechDictationPreferOnDevice,
+            speechDictationLocale: speechDictationLocale,
             language: language,
             sendKey: sendKey,
             showInspector: showInspector,
@@ -579,6 +589,8 @@ final class PreferencesStore {
         if prev?.worktreeCheckoutSubmodules != next.worktreeCheckoutSubmodules { defaults.set(next.worktreeCheckoutSubmodules, forKey: Keys.worktreeCheckoutSubmodules); writes += 1 }
         if prev?.checkpointEnabled != next.checkpointEnabled { defaults.set(next.checkpointEnabled, forKey: Keys.checkpointEnabled); writes += 1 }
         if prev?.checkpointMaxUntrackedFileMB != next.checkpointMaxUntrackedFileMB { defaults.set(next.checkpointMaxUntrackedFileMB, forKey: Keys.checkpointMaxUntrackedFileMB); writes += 1 }
+        if prev?.speechDictationPreferOnDevice != next.speechDictationPreferOnDevice { defaults.set(next.speechDictationPreferOnDevice, forKey: Keys.speechDictationPreferOnDevice); writes += 1 }
+        if prev?.speechDictationLocale != next.speechDictationLocale { defaults.set(next.speechDictationLocale, forKey: Keys.speechDictationLocale); writes += 1 }
         if prev?.language != next.language { AppLocalization.apply(next.language, to: defaults); writes += 1 }
         if prev?.sendKey != next.sendKey { defaults.set(next.sendKey.rawValue, forKey: Keys.sendKey); writes += 1 }
         if prev?.showInspector != next.showInspector { defaults.set(next.showInspector, forKey: Keys.showInspector); writes += 1 }
@@ -719,6 +731,8 @@ final class PreferencesStore {
         static let worktreeCheckoutSubmodules = "worktreeCheckoutSubmodules"
         static let checkpointEnabled = "checkpointEnabled"
         static let checkpointMaxUntrackedFileMB = "checkpointMaxUntrackedFileMB"
+        static let speechDictationPreferOnDevice = "speechDictationPreferOnDevice"
+        static let speechDictationLocale = "speechDictationLocale"
         static let sendKey = "sendKey"
         static let showInspector = "showInspector"
         static let showSidebar = "showSidebar"

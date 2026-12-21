@@ -632,6 +632,9 @@ struct NewWorktreeSessionSheet: View {
     @State private var baseRef = ""
     @State private var availableBranches: [String] = []
     @State private var defaultBaseRef = "HEAD"
+    @State private var setupScripts: [ProjectScriptDefinition] = []
+    @State private var isProjectTrustedForScripts = false
+    @State private var runSetupScripts = true
     @State private var isLoading = true
     @State private var isCreating = false
     @State private var errorMessage: String?
@@ -694,6 +697,23 @@ struct NewWorktreeSessionSheet: View {
                     }
                 }
 
+                if !setupScripts.isEmpty {
+                    let names = setupScripts.map(\.name).joined(separator: ", ")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(
+                            L10n.string("Run setup script after creating worktree (\(names))"),
+                            isOn: $runSetupScripts
+                        )
+                        .toggleStyle(.checkbox)
+                        .disabled(!isProjectTrustedForScripts)
+                        if !isProjectTrustedForScripts {
+                            Label("Project is not trusted yet — setup scripts will be skipped until trusted.", huge: "shield-01")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+
                 if let errorMessage {
                     Label(verbatim: errorMessage, huge: "alert-01")
                         .font(.caption)
@@ -709,6 +729,10 @@ struct NewWorktreeSessionSheet: View {
                 async let branches = gitService.branches(directory: project.launchDirectory)
                 defaultBaseRef = await resolvedBase
                 availableBranches = await branches
+                let scriptsCfg = state.projectScriptsService.loadConfiguration(projectRoot: project.path)
+                setupScripts = scriptsCfg.worktree.autoRunSetup ? scriptsCfg.setupScripts : []
+                isProjectTrustedForScripts = state.projectScriptsService.isTrustedToRunScripts(projectRoot: project.path)
+                runSetupScripts = isProjectTrustedForScripts && !setupScripts.isEmpty
                 if baseRef.isEmpty {
                     baseRef = defaultBaseRef
                 }
@@ -728,7 +752,8 @@ struct NewWorktreeSessionSheet: View {
             let ok = await state.startNewWorktreeSession(
                 projectPath: project.launchDirectory,
                 branchName: chosenBranch.isEmpty ? nil : chosenBranch,
-                baseRef: chosenBase.isEmpty ? nil : chosenBase
+                baseRef: chosenBase.isEmpty ? nil : chosenBase,
+                runSetupScripts: runSetupScripts
             )
             isCreating = false
             if ok {
@@ -749,6 +774,9 @@ struct RemoveWorktreeSheet: View {
     @State private var isAuditing = true
     @State private var deleteLocalBranch = false
     @State private var forceRemove = false
+    @State private var cleanupScripts: [ProjectScriptDefinition] = []
+    @State private var isProjectTrustedForScripts = false
+    @State private var runCleanupScripts = true
     @State private var isRemoving = false
     @State private var errorMessage: String?
 
@@ -811,6 +839,23 @@ struct RemoveWorktreeSheet: View {
                         Toggle(L10n.string("Also delete local branch “\(branch)”"), isOn: $deleteLocalBranch)
                             .toggleStyle(.checkbox)
                     }
+
+                    if safety.existsOnDisk, !cleanupScripts.isEmpty {
+                        let names = cleanupScripts.map(\.name).joined(separator: ", ")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle(
+                                L10n.string("Run cleanup script before removing (\(names))"),
+                                isOn: $runCleanupScripts
+                            )
+                            .toggleStyle(.checkbox)
+                            .disabled(!isProjectTrustedForScripts)
+                            if !isProjectTrustedForScripts {
+                                Label("Project is not trusted yet — cleanup scripts will be skipped.", huge: "shield-01")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
                 }
 
                 if let errorMessage {
@@ -823,6 +868,11 @@ struct RemoveWorktreeSheet: View {
             .task {
                 isAuditing = true
                 safety = await state.worktreeService.inspectRemovalSafety(worktreePath: session.cwd)
+                let mainRoot = session.mainRepositoryRoot ?? session.cwd
+                let scriptsCfg = state.projectScriptsService.loadConfiguration(projectRoot: mainRoot)
+                cleanupScripts = scriptsCfg.worktree.autoRunCleanup ? scriptsCfg.cleanupScripts : []
+                isProjectTrustedForScripts = state.projectScriptsService.isTrustedToRunScripts(projectRoot: mainRoot)
+                runCleanupScripts = isProjectTrustedForScripts && !cleanupScripts.isEmpty
                 isAuditing = false
             }
         }
@@ -836,7 +886,8 @@ struct RemoveWorktreeSheet: View {
             if let error = await state.removeWorktree(
                 for: session,
                 force: forceRemove,
-                deleteBranch: deleteLocalBranch
+                deleteBranch: deleteLocalBranch,
+                runCleanupScripts: runCleanupScripts
             ) {
                 errorMessage = error
                 isRemoving = false

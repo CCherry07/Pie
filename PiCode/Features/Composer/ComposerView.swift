@@ -545,10 +545,25 @@ struct ComposerView: View {
                     )
                 }
                 modelThinkingMenu
-                if layoutTier != .tight {
-                    iconButton("mic-01", size: 15, help: "Dictate (uses macOS Dictation)") {
-                        startDictation()
-                    }
+                if layoutTier != .tight || state.speechDictation.isActive(for: composerDictationTargetID) {
+                    DictationMicButton(
+                        targetID: composerDictationTargetID,
+                        controller: state.speechDictation,
+                        text: $text,
+                        insertionUTF16Offset: {
+                            guard let caretContext, caretContext.text == text else { return nil }
+                            return caretContext.utf16Offset
+                        },
+                        preferOnDevice: state.preferences.speechDictationPreferOnDevice,
+                        localeIdentifier: state.preferences.speechDictationLocale,
+                        iconSize: 15,
+                        controlSize: 24,
+                        compactPill: layoutTier != .regular,
+                        registerShortcut: role == .main,
+                        onError: { message in
+                            state.showToast(message, duration: 3.5)
+                        }
+                    )
                     .fixedSize()
                 }
                 primaryActionButton
@@ -561,13 +576,8 @@ struct ComposerView: View {
         .font(.system(size: 13))
     }
 
-    /// Asks the focused composer to start macOS Dictation, the same action
-    /// Edit ▸ Start Dictation sends.
-    private func startDictation() {
-        state.run(.focusComposer)
-        DispatchQueue.main.async {
-            NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil)
-        }
+    private var composerDictationTargetID: String {
+        "composer-\(role == .main ? "main" : "sidecar")-\(controller.draftKey)"
     }
 
     private func iconButton(_ systemImage: String, size: CGFloat = 12.5, help: LocalizedStringKey, action: @escaping () -> Void) -> some View {

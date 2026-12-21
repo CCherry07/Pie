@@ -211,6 +211,8 @@ struct RootView: View {
                 }
             case .workOnPR(let project):
                 WorkOnPRSheet(state: state, project: project) { self.sheet = nil }
+            case .projectScripts(let project):
+                ProjectScriptsSheet(state: state, project: project) { self.sheet = nil }
             }
         }
         .onChange(of: state.pendingNewWorktreeProject) { _, project in
@@ -232,6 +234,11 @@ struct RootView: View {
             guard let project else { return }
             state.pendingWorkOnPRProject = nil
             sheet = .workOnPR(project)
+        }
+        .onChange(of: state.pendingProjectScriptsProject) { _, project in
+            guard let project else { return }
+            state.pendingProjectScriptsProject = nil
+            sheet = .projectScripts(project)
         }
         .onChange(of: state.pendingProjectSettings) { _, project in
             guard let project else { return }
@@ -667,6 +674,19 @@ struct RootView: View {
                 composerFocusTick += 1
             }
 
+        case .toggleDictation:
+            state.toggleSpeechDictation()
+
+        case .runProjectScript:
+            if let project = state.selectedProject {
+                sheet = .projectScripts(project)
+            } else if let mainPath = controller?.mainProjectPath,
+                      let project = state.project(for: mainPath) {
+                sheet = .projectScripts(project)
+            } else {
+                state.showToast(L10n.string("Select a project first to run project scripts."))
+            }
+
         case .interrupt:
             Task { await controller?.interrupt() }
 
@@ -904,6 +924,7 @@ enum RootSheet: Identifiable {
     case restoreCheckpoint(AppState.PendingCheckpointRestore)
     case gitCommitPush
     case workOnPR(ProjectGroup)
+    case projectScripts(ProjectGroup)
 
     var id: String {
         switch self {
@@ -921,6 +942,7 @@ enum RootSheet: Identifiable {
         case .restoreCheckpoint(let pending): return "restore-checkpoint-\(pending.id.uuidString)"
         case .gitCommitPush: return "git-commit-push"
         case .workOnPR(let project): return "work-on-pr-\(project.id)"
+        case .projectScripts(let project): return "project-scripts-\(project.id)"
         }
     }
 }

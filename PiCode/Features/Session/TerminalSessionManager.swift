@@ -528,6 +528,7 @@ final class ManagedPTYSession: Identifiable {
     @ObservationIgnored private(set) var launchedPID: pid_t = 0
     @ObservationIgnored private var lastRawReportedDirectory: String?
     @ObservationIgnored private var directoryVerifyTask: Task<Void, Never>?
+    @ObservationIgnored private let startedAt: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
 
     init(key: String, configuration: TerminalLaunchConfiguration) {
         self.key = key
@@ -555,6 +556,26 @@ final class ManagedPTYSession: Identifiable {
 
     func updateKey(_ newKey: String) {
         key = newKey
+    }
+
+    /// Sends a shell command line into the running PTY. If the shell just booted
+    /// milliseconds ago, defers briefly so login shell initialization completes
+    /// before executing the command.
+    func sendCommand(_ command: String) {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, isRunning else { return }
+        let payload = trimmed + "\n"
+        let age = CFAbsoluteTimeGetCurrent() - startedAt
+        if age >= 0.35 {
+            terminalView.send(txt: payload)
+        } else {
+            let delayNs = UInt64(max(0.05, 0.35 - age) * 1_000_000_000)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: delayNs)
+                guard let self, self.isRunning, !self.didStop else { return }
+                self.terminalView.send(txt: payload)
+            }
+        }
     }
 
     private func start(configuration: TerminalLaunchConfiguration) {

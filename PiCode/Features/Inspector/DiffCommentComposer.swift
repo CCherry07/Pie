@@ -87,6 +87,10 @@ struct DiffCommentComposer: View {
     var onCancel: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.speechDictationController) private var dictationController
+    @Environment(\.speechDictationPreferOnDevice) private var dictationPreferOnDevice
+    @Environment(\.speechDictationLocale) private var dictationLocale
+    @Environment(\.speechDictationErrorReporter) private var dictationErrorReporter
 
     @State private var didCopySnippet = false
     @State private var isSnippetExpanded = false
@@ -94,6 +98,7 @@ struct DiffCommentComposer: View {
     @State private var isSidecarHovered = false
     @State private var isEditorFocused = false
     @State private var editorHeight: CGFloat = 34
+    @State private var dictationTargetID = "diff-comment-\(UUID().uuidString)"
 
     private var resolvedEndLine: Int {
         max(lineNumber, endLineNumber ?? lineNumber)
@@ -299,6 +304,21 @@ struct DiffCommentComposer: View {
             .font(.system(size: 10, weight: .medium, design: .monospaced))
             .foregroundStyle(.quaternary)
             .fixedSize()
+
+            if let dictationController {
+                DictationMicButton(
+                    targetID: dictationTargetID,
+                    controller: dictationController,
+                    text: $text,
+                    preferOnDevice: dictationPreferOnDevice,
+                    localeIdentifier: dictationLocale,
+                    iconSize: 12,
+                    controlSize: 22,
+                    compactPill: true,
+                    registerShortcut: false,
+                    onError: dictationErrorReporter
+                )
+            }
 
             Spacer(minLength: 4)
 

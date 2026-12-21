@@ -19,6 +19,7 @@ struct QuickAnnotationOverlayView: View {
     @State private var note = ""
     @State private var editorHeight: CGFloat = 56
     @State private var isEditorFocused = false
+    @State private var dictationTargetID = "quick-annotation-\(UUID().uuidString)"
 
     private var canAddToPool: Bool {
         !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -131,6 +132,21 @@ struct QuickAnnotationOverlayView: View {
                     DiffKeycapBadge(label: "⌘↩")
                     DiffKeycapBadge(label: "Esc")
                 }
+
+                DictationMicButton(
+                    targetID: dictationTargetID,
+                    controller: state.speechDictation,
+                    text: $note,
+                    preferOnDevice: state.preferences.speechDictationPreferOnDevice,
+                    localeIdentifier: state.preferences.speechDictationLocale,
+                    iconSize: 13,
+                    controlSize: 22,
+                    compactPill: true,
+                    registerShortcut: true,
+                    onError: { message in
+                        state.showToast(message, duration: 3.5)
+                    }
+                )
 
                 Spacer(minLength: 4)
 
