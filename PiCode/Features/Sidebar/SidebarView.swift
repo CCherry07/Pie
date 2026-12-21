@@ -230,9 +230,50 @@ final class SidebarHover {
     }
 }
 
+/// Per-row selection box so clicking a chat row invalidates ONLY the previously
+/// selected row and the newly selected row (O(1), 2 rows) instead of re-evaluating
+/// `SidebarView.body` and rebuilding every project's `SessionBranchTree`.
+@Observable
+@MainActor
+final class SidebarRowSelectionState {
+    var isSelected = false
+}
+
+@MainActor
+@Observable
+final class SidebarSelection {
+    @ObservationIgnored private var selectedKey: String?
+    @ObservationIgnored private var boxes: [String: SidebarRowSelectionState] = [:]
+
+    func box(for key: String) -> SidebarRowSelectionState {
+        if let existing = boxes[key] { return existing }
+        let created = SidebarRowSelectionState()
+        created.isSelected = (selectedKey == key)
+        boxes[key] = created
+        return created
+    }
+
+    func update(selectedKey nextKey: String?) {
+        guard selectedKey != nextKey else { return }
+        if let old = selectedKey {
+            boxes[old]?.isSelected = false
+        }
+        selectedKey = nextKey
+        if let nextKey {
+            boxes[nextKey]?.isSelected = true
+        }
+        if boxes.count > 1_024 {
+            let kept = selectedKey
+            boxes = boxes.filter { $0.key == kept }
+        }
+    }
+}
+
 struct SidebarView: View {
     @Bindable var state: AppState
     @State private var hover = SidebarHover()
+    @State private var selection = SidebarSelection()
+    @State private var branchTreeCache = SidebarBranchTreeCache()
     /// Raises the command palette, whose search covers both sessions and
     /// commands. The sheet lives on `RootView`, so the closure is passed down
     /// rather than reached for.
@@ -339,8 +380,9 @@ struct SidebarView: View {
             // sorted newest-first, so those are the ten most recently worked in —
             // and puts the rest behind one "Show more…" row.
             if !state.projects.isEmpty {
-                if !pinnedProjects.isEmpty {
-                    let pinned = capped(pinnedProjects, showingAll: showsAllPinnedProjects)
+                let partitioned = partitionedProjects
+                if !partitioned.pinned.isEmpty {
+                    let pinned = capped(partitioned.pinned, showingAll: showsAllPinnedProjects)
                     sectionLabel(
                         L10n.string("Pinned"),
                         showHelp: "Show Pinned",
@@ -359,7 +401,7 @@ struct SidebarView: View {
                         }
                     }
                 }
-                let rest = capped(unpinnedProjects, showingAll: showsAllProjects)
+                let rest = capped(partitioned.unpinned, showingAll: showsAllProjects)
                 projectsSectionLabel
                 if !isProjectsCollapsed {
                     ForEach(rest.rows) { project in
@@ -384,6 +426,8 @@ struct SidebarView: View {
             expandedChatLists.formIntersection(expanded)
         }
         .environment(hover)
+        .environment(selection)
+        .background(SidebarSelectionSync(state: state, selection: selection))
         // Leaving the list, or the list changing under a still pointer (scroll,
         // fold, a deleted row), drops the highlight instead of trusting every row
         // to have seen its own exit.
@@ -412,29 +456,24 @@ struct SidebarView: View {
 
     // MARK: - Group headings
 
-    /// The projects shown under the "Pinned" heading. `AppState` sorts pinned
-    /// projects first, but the two groups are drawn as separate sections now, so
-    /// they are split here instead of leaning on that order.
-    private var pinnedProjects: [ProjectGroup] {
-        harnessProjects.filter(\.isPinned)
-    }
-
-    /// The sidebar speaks for one harness at a time — the one in its title. Every
-    /// project stays (a folder is not owned by a harness, and a new chat can start
-    /// in any of them); only the chats under it are narrowed to that harness.
-    private var harnessProjects: [ProjectGroup] {
+    /// Partitions projects into Pinned and Projects in a single pass for the active
+    /// harness instead of filtering `state.projects` twice per body evaluation.
+    private var partitionedProjects: (pinned: [ProjectGroup], unpinned: [ProjectGroup]) {
         let harnessID = state.preferences.defaultHarnessID
-        return state.projects.map { project in
-            var project = project
-            project.sessions = project.sessions.filter { $0.harnessID == harnessID }
-            return project
+        var pinned: [ProjectGroup] = []
+        var unpinned: [ProjectGroup] = []
+        pinned.reserveCapacity(state.projects.count)
+        unpinned.reserveCapacity(state.projects.count)
+        for raw in state.projects {
+            var project = raw
+            project.sessions = raw.sessions.filter { $0.harnessID == harnessID }
+            if project.isPinned {
+                pinned.append(project)
+            } else {
+                unpinned.append(project)
+            }
         }
-    }
-
-    /// …and everything else, under the "Projects" heading. When nothing is pinned
-    /// this is simply every project, so the plain list is unchanged.
-    private var unpinnedProjects: [ProjectGroup] {
-        harnessProjects.filter { !$0.isPinned }
+        return (pinned, unpinned)
     }
 
     /// A group heading, drawn as a row rather than a `Section` header: the sidebar
@@ -559,22 +598,17 @@ struct SidebarView: View {
     @ViewBuilder
     private func chats(of project: ProjectGroup) -> some View {
         if state.showsChats(of: project) {
-            let ephemeral = ephemeralSession(for: project)
-            if let ephemeral {
-                SessionRow(
-                    state: state,
-                    session: ephemeral,
-                    isSelected: true,
-                    isEphemeral: true
-                )
-            }
-            let tree = SessionBranchTree(sessions: project.sessions)
+            ProjectEphemeralRow(
+                state: state,
+                projectPath: project.path,
+                hasPersistedSessions: !project.sessions.isEmpty
+            )
+            let tree = branchTreeCache.tree(for: project.path, sessions: project.sessions)
             let shown = capped(tree.roots, showingAll: expandedChatLists.contains(project.path))
             ForEach(shown.rows.flatMap { tree.rows(from: $0) }) { entry in
                 SessionRow(
                     state: state,
                     session: entry.session,
-                    isSelected: state.selectedSessionKey == entry.session.controllerKey,
                     depth: entry.depth,
                     guides: entry.guides
                 )
@@ -583,13 +617,6 @@ struct SidebarView: View {
                 ShowMoreRow(hiddenCount: shown.hidden, noun: .chats) {
                     expandedChatLists.insert(project.path)
                 }
-            }
-            if project.sessions.isEmpty && ephemeral == nil {
-                Text("No sessions yet")
-                    .font(SidebarStyle.rowFont)
-                    .foregroundStyle(.tertiary)
-                    .padding(.leading, SidebarStyle.titleIndent)
-                    .padding(.bottom, 4)
             }
         }
     }
@@ -606,20 +633,59 @@ struct SidebarView: View {
         let limit = SidebarStyle.visibleRowLimit
         return (Array(items.prefix(limit)), items.count - limit)
     }
+}
 
-    /// A session that exists only in memory because Pi has not written it yet.
-    private func ephemeralSession(for project: ProjectGroup) -> SessionRef? {
+/// Isolated observer view so `state.selectedSessionKey` updates ONLY the two
+/// affected `SessionRow` boxes instead of invalidating `SidebarView.body`.
+private struct SidebarSelectionSync: View {
+    var state: AppState
+    var selection: SidebarSelection
+
+    var body: some View {
+        let key = state.selectedSessionKey
+        Color.clear
+            .onAppear { selection.update(selectedKey: key) }
+            .onChange(of: key) { _, next in selection.update(selectedKey: next) }
+    }
+}
+
+/// Isolated leaf view for an in-memory new chat row (and empty-project label)
+/// so `SidebarView.body` never subscribes to `state.selectedSessionKey` or
+/// `state.activeController`.
+private struct ProjectEphemeralRow: View {
+    @Bindable var state: AppState
+    var projectPath: String
+    var hasPersistedSessions: Bool
+
+    var body: some View {
+        if let ephemeral = ephemeralSession {
+            SessionRow(
+                state: state,
+                session: ephemeral,
+                isSelected: true,
+                isEphemeral: true
+            )
+        } else if !hasPersistedSessions {
+            Text("No sessions yet")
+                .font(SidebarStyle.rowFont)
+                .foregroundStyle(.tertiary)
+                .padding(.leading, SidebarStyle.titleIndent)
+                .padding(.bottom, 4)
+        }
+    }
+
+    private var ephemeralSession: SessionRef? {
         guard state.selectedSessionKey?.hasPrefix("new:") == true,
               let controller = state.activeController,
               controller.harness.id == state.preferences.defaultHarnessID,
               controller.sessionFile == nil,
-              controller.projectPath == project.path else { return nil }
+              controller.projectPath == projectPath else { return nil }
         return SessionRef(
             id: controller.draftKey,
             sessionId: controller.sessionId,
             filePath: nil,
             name: controller.sessionName,
-            cwd: project.path,
+            cwd: projectPath,
             createdAt: Date(),
             updatedAt: Date(),
             messageCount: 0,
@@ -629,6 +695,30 @@ struct SidebarView: View {
             isEphemeral: true,
             harnessID: controller.harness.id
         )
+    }
+}
+
+/// Caches per-project `SessionBranchTree` builds keyed by exact `[SessionRef]`
+/// so unrelated sidebar refreshes never re-sort or re-link unchanged chat forests.
+@MainActor
+private final class SidebarBranchTreeCache {
+    private struct Entry {
+        var sessions: [SessionRef]
+        var tree: SessionBranchTree
+    }
+
+    private var byProjectPath: [String: Entry] = [:]
+
+    func tree(for projectPath: String, sessions: [SessionRef]) -> SessionBranchTree {
+        if let cached = byProjectPath[projectPath], cached.sessions == sessions {
+            return cached.tree
+        }
+        let built = SessionBranchTree(sessions: sessions)
+        if byProjectPath.count > 128 {
+            byProjectPath.removeAll(keepingCapacity: true)
+        }
+        byProjectPath[projectPath] = Entry(sessions: sessions, tree: built)
+        return built
     }
 }
 
@@ -770,7 +860,7 @@ struct ProjectRow: View {
 struct SessionRow: View {
     @Bindable var state: AppState
     var session: SessionRef
-    var isSelected: Bool
+    var isSelected: Bool? = nil
     var isEphemeral: Bool = false
     /// How many branches deep this chat is. A branch is drawn under the chat it
     /// was forked from, indented, with a curved guide on its left.
@@ -780,8 +870,12 @@ struct SessionRow: View {
     var guides: [Bool] = []
 
     @Environment(SidebarHover.self) private var hover
+    @Environment(SidebarSelection.self) private var selection: SidebarSelection?
     @State private var rowToken = UUID().uuidString
     private var isHovering: Bool { hover.box(for: rowToken).isHovering }
+    private var resolvedIsSelected: Bool {
+        isSelected ?? (selection?.box(for: session.controllerKey).isSelected ?? false)
+    }
     @State private var isMenuHovering = false
     @State private var isTrashHovering = false
 
@@ -952,7 +1046,7 @@ struct SessionRow: View {
                 }
             }
         }
-        .sidebarRow(fill: (isSelected || isHovering) ? SidebarStyle.rowHighlightFill : .clear)
+        .sidebarRow(fill: (resolvedIsSelected || isHovering) ? SidebarStyle.rowHighlightFill : .clear)
         .background(alignment: .leading) {
             if depth > 0 { BranchGuides(guides: guides).allowsHitTesting(false) }
         }

@@ -17269,6 +17269,186 @@
           }
         }
       }
+    },
+    "Annotate Cell…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "批注此单元格…"
+          }
+        }
+      }
+    },
+    "Annotate File…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "批注此文件…"
+          }
+        }
+      }
+    },
+    "Annotate Image…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "批注此图片…"
+          }
+        }
+      }
+    },
+    "Annotate Line…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "批注此行…"
+          }
+        }
+      }
+    },
+    "Annotate Node…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "批注此节点…"
+          }
+        }
+      }
+    },
+    "Annotate Row…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "批注此行…"
+          }
+        }
+      }
+    },
+    "Annotate selection or file" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "批注选中内容或当前文件"
+          }
+        }
+      }
+    },
+    "Attached image to Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将图片附加到旁路对话"
+          }
+        }
+      }
+    },
+    "Attached image to main composer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已将图片附加到主输入框"
+          }
+        }
+      }
+    },
+    "Copy Cell" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制单元格"
+          }
+        }
+      }
+    },
+    "Copy Row" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制整行"
+          }
+        }
+      }
+    },
+    "Could not capture preview snapshot." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法截取预览画面。"
+          }
+        }
+      }
+    },
+    "Send Image to Chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送图片到对话"
+          }
+        }
+      }
+    },
+    "Send Image to Main" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送图片到主对话"
+          }
+        }
+      }
+    },
+    "Send Image to Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送图片到旁路对话"
+          }
+        }
+      }
+    },
+    "Send Preview to Chat" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送预览图到对话"
+          }
+        }
+      }
+    },
+    "Send Preview to Main" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送预览图到主对话"
+          }
+        }
+      }
+    },
+    "Send Preview to Sidecar" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送预览图到旁路对话"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

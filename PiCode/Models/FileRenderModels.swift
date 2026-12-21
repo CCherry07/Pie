@@ -118,9 +118,13 @@ struct FileJSONNode: Identifiable, Equatable, Sendable {
     /// Array element index when nested inside an array.
     var index: Int?
     var value: Value
+    /// 1-based inclusive source line range in the backing JSON/JSONL file.
+    var sourceStartLine: Int = 1
+    var sourceEndLine: Int = 1
 
     var isContainer: Bool { value.isContainer }
     var children: [FileJSONNode] { value.children }
+    var sourceLineRange: ClosedRange<Int> { sourceStartLine...max(sourceStartLine, sourceEndLine) }
 
     /// Copyable JSON representation of this node's value.
     var copyableValueText: String {
@@ -132,6 +136,25 @@ struct FileJSONNode: Identifiable, Equatable, Sendable {
         case .object, .array:
             return Self.prettyPrint(self, indent: 0)
         }
+    }
+
+    /// Readable snippet formatted for review annotations and chat quotes.
+    var annotationSnippetText: String {
+        let formattedValue: String = switch value {
+        case .string(let s): Self.quoteJSONString(s)
+        case .number(let n): n
+        case .bool(let b): b ? "true" : "false"
+        case .null: "null"
+        case .object, .array: Self.prettyPrint(self, indent: 0)
+        }
+        if let key {
+            let entry = "\(Self.quoteJSONString(key)): \(formattedValue)"
+            return id == "$" ? entry : "// \(id)\n\(entry)"
+        }
+        if id != "$" {
+            return "// \(id)\n\(formattedValue)"
+        }
+        return formattedValue
     }
 
     private static func prettyPrint(_ node: FileJSONNode, indent: Int) -> String {
@@ -210,6 +233,7 @@ enum FileJSONParser {
 
         do {
             let raw = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+            let lineIndex = FileJSONLineIndexer.indexLines(in: text, maxNodes: maxNodes)
             var count = 0
             var truncated = false
             let root = buildNode(
@@ -217,6 +241,8 @@ enum FileJSONParser {
                 path: "$",
                 key: nil,
                 index: nil,
+                lineIndex: lineIndex,
+                fallbackLine: 1,
                 count: &count,
                 maxNodes: maxNodes,
                 truncated: &truncated
@@ -235,6 +261,7 @@ enum FileJSONParser {
         var children: [FileJSONNode] = []
         var count = 1
         var truncated = false
+        var lastLineNumber = 1
 
         for (lineOffset, rawLine) in lines.enumerated() {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -249,11 +276,15 @@ enum FileJSONParser {
             do {
                 let raw = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
                 let idx = children.count
+                let lineNumber = lineOffset + 1
+                lastLineNumber = lineNumber
                 let node = buildNode(
                     raw: raw,
                     path: "$[\(idx)]",
                     key: nil,
                     index: idx,
+                    lineIndex: [:],
+                    fallbackLine: lineNumber,
                     count: &count,
                     maxNodes: maxNodes,
                     truncated: &truncated
@@ -264,7 +295,14 @@ enum FileJSONParser {
             }
         }
 
-        let root = FileJSONNode(id: "$", key: nil, index: nil, value: .array(children))
+        let root = FileJSONNode(
+            id: "$",
+            key: nil,
+            index: nil,
+            value: .array(children),
+            sourceStartLine: 1,
+            sourceEndLine: max(1, lastLineNumber)
+        )
         return .success((root: root, totalNodes: count, truncated: truncated))
     }
 
@@ -273,14 +311,19 @@ enum FileJSONParser {
         path: String,
         key: String?,
         index: Int?,
+        lineIndex: [String: ClosedRange<Int>],
+        fallbackLine: Int,
         count: inout Int,
         maxNodes: Int,
         truncated: inout Bool
     ) -> FileJSONNode {
         count += 1
+        let range = lineIndex[path] ?? (fallbackLine...fallbackLine)
+        let startLine = range.lowerBound
+        let endLine = range.upperBound
 
         if raw is NSNull {
-            return FileJSONNode(id: path, key: key, index: index, value: .null)
+            return FileJSONNode(id: path, key: key, index: index, value: .null, sourceStartLine: startLine, sourceEndLine: endLine)
         }
         if let dict = raw as? [String: Any] {
             let sortedKeys = dict.keys.sorted()
@@ -299,13 +342,15 @@ enum FileJSONParser {
                         path: childPath,
                         key: childKey,
                         index: nil,
+                        lineIndex: lineIndex,
+                        fallbackLine: startLine,
                         count: &count,
                         maxNodes: maxNodes,
                         truncated: &truncated
                     )
                 )
             }
-            return FileJSONNode(id: path, key: key, index: index, value: .object(children))
+            return FileJSONNode(id: path, key: key, index: index, value: .object(children), sourceStartLine: startLine, sourceEndLine: endLine)
         }
         if let array = raw as? [Any] {
             var children: [FileJSONNode] = []
@@ -322,24 +367,26 @@ enum FileJSONParser {
                         path: childPath,
                         key: nil,
                         index: i,
+                        lineIndex: lineIndex,
+                        fallbackLine: startLine,
                         count: &count,
                         maxNodes: maxNodes,
                         truncated: &truncated
                     )
                 )
             }
-            return FileJSONNode(id: path, key: key, index: index, value: .array(children))
+            return FileJSONNode(id: path, key: key, index: index, value: .array(children), sourceStartLine: startLine, sourceEndLine: endLine)
         }
         if let str = raw as? String {
-            return FileJSONNode(id: path, key: key, index: index, value: .string(str))
+            return FileJSONNode(id: path, key: key, index: index, value: .string(str), sourceStartLine: startLine, sourceEndLine: endLine)
         }
         if let number = raw as? NSNumber {
             if CFGetTypeID(number) == CFBooleanGetTypeID() {
-                return FileJSONNode(id: path, key: key, index: index, value: .bool(number.boolValue))
+                return FileJSONNode(id: path, key: key, index: index, value: .bool(number.boolValue), sourceStartLine: startLine, sourceEndLine: endLine)
             }
-            return FileJSONNode(id: path, key: key, index: index, value: .number(number.stringValue))
+            return FileJSONNode(id: path, key: key, index: index, value: .number(number.stringValue), sourceStartLine: startLine, sourceEndLine: endLine)
         }
-        return FileJSONNode(id: path, key: key, index: index, value: .string(String(describing: raw)))
+        return FileJSONNode(id: path, key: key, index: index, value: .string(String(describing: raw)), sourceStartLine: startLine, sourceEndLine: endLine)
     }
 
     /// Returns container IDs up to `maxDepth` for clean initial expansion.
@@ -398,11 +445,25 @@ enum FileJSONParser {
         case .object(let children):
             let kept = children.compactMap { filter($0, query: needle) }
             guard !kept.isEmpty else { return nil }
-            return FileJSONNode(id: node.id, key: node.key, index: node.index, value: .object(kept))
+            return FileJSONNode(
+                id: node.id,
+                key: node.key,
+                index: node.index,
+                value: .object(kept),
+                sourceStartLine: node.sourceStartLine,
+                sourceEndLine: node.sourceEndLine
+            )
         case .array(let children):
             let kept = children.compactMap { filter($0, query: needle) }
             guard !kept.isEmpty else { return nil }
-            return FileJSONNode(id: node.id, key: node.key, index: node.index, value: .array(kept))
+            return FileJSONNode(
+                id: node.id,
+                key: node.key,
+                index: node.index,
+                value: .array(kept),
+                sourceStartLine: node.sourceStartLine,
+                sourceEndLine: node.sourceEndLine
+            )
         default:
             return nil
         }
@@ -431,6 +492,184 @@ enum FileJSONParser {
     }
 }
 
+// MARK: - Single-Pass JSON Line-Range Indexer
+
+enum FileJSONLineIndexer {
+    private static let maxDepth = 512
+
+    /// Maps each JSONPath (`"$"`, `"$.scripts.build"`, `"$[0].id"`) to its
+    /// 1-based inclusive line range in `text`.
+    static func indexLines(in text: String, maxNodes: Int = FileJSONParser.defaultMaxNodes) -> [String: ClosedRange<Int>] {
+        let bytes = Array(text.utf8)
+        var scanner = Scanner(bytes: bytes, maxNodes: maxNodes)
+        scanner.skipWhitespace()
+        guard scanner.index < bytes.count else { return [:] }
+        _ = scanner.parseValue(path: "$", depth: 0)
+        return scanner.ranges
+    }
+
+    private struct Scanner {
+        let bytes: [UInt8]
+        let maxNodes: Int
+        var index: Int = 0
+        var line: Int = 1
+        var nodeCount: Int = 0
+        var ranges: [String: ClosedRange<Int>] = [:]
+
+        mutating func skipWhitespace() {
+            let count = bytes.count
+            while index < count {
+                let b = bytes[index]
+                if b == 0x20 || b == 0x09 { // ' ' or '\t'
+                    index += 1
+                } else if b == 0x0A { // '\n'
+                    line += 1
+                    index += 1
+                } else if b == 0x0D { // '\r'
+                    line += 1
+                    index += 1
+                    if index < count && bytes[index] == 0x0A {
+                        index += 1
+                    }
+                } else {
+                    break
+                }
+            }
+        }
+
+        mutating func parseValue(path: String, depth: Int) -> ClosedRange<Int>? {
+            guard depth <= FileJSONLineIndexer.maxDepth, nodeCount < maxNodes else { return nil }
+            skipWhitespace()
+            guard index < bytes.count else { return nil }
+
+            let startLine = line
+            let b = bytes[index]
+
+            if b == 0x7B { // '{'
+                nodeCount += 1
+                index += 1
+                skipWhitespace()
+                while index < bytes.count && bytes[index] != 0x7D { // '}'
+                    guard nodeCount < maxNodes else { break }
+                    let memberStartLine = line
+                    guard let key = parseString() else { break }
+                    skipWhitespace()
+                    guard index < bytes.count, bytes[index] == 0x3A else { break } // ':'
+                    index += 1
+                    let childPath = "\(path).\(key)"
+                    if let valRange = parseValue(path: childPath, depth: depth + 1) {
+                        ranges[childPath] = memberStartLine...max(memberStartLine, valRange.upperBound)
+                    } else {
+                        ranges[childPath] = memberStartLine...max(memberStartLine, line)
+                    }
+                    skipWhitespace()
+                    if index < bytes.count && bytes[index] == 0x2C { // ','
+                        index += 1
+                        skipWhitespace()
+                    } else {
+                        break
+                    }
+                }
+                if index < bytes.count && bytes[index] == 0x7D {
+                    index += 1
+                }
+                let range = startLine...max(startLine, line)
+                ranges[path] = range
+                return range
+            }
+
+            if b == 0x5B { // '['
+                nodeCount += 1
+                index += 1
+                skipWhitespace()
+                var elemIndex = 0
+                while index < bytes.count && bytes[index] != 0x5D { // ']'
+                    guard nodeCount < maxNodes else { break }
+                    let childPath = "\(path)[\(elemIndex)]"
+                    if let elemRange = parseValue(path: childPath, depth: depth + 1) {
+                        ranges[childPath] = elemRange
+                    }
+                    elemIndex += 1
+                    skipWhitespace()
+                    if index < bytes.count && bytes[index] == 0x2C { // ','
+                        index += 1
+                        skipWhitespace()
+                    } else {
+                        break
+                    }
+                }
+                if index < bytes.count && bytes[index] == 0x5D {
+                    index += 1
+                }
+                let range = startLine...max(startLine, line)
+                ranges[path] = range
+                return range
+            }
+
+            if b == 0x22 { // '"'
+                nodeCount += 1
+                _ = parseString()
+                let range = startLine...max(startLine, line)
+                ranges[path] = range
+                return range
+            }
+
+            // Primitive literal (number, true, false, null)
+            nodeCount += 1
+            while index < bytes.count {
+                let c = bytes[index]
+                if c == 0x2C || c == 0x7D || c == 0x5D || c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D {
+                    break
+                }
+                index += 1
+            }
+            let range = startLine...max(startLine, line)
+            ranges[path] = range
+            return range
+        }
+
+        mutating func parseString() -> String? {
+            let count = bytes.count
+            guard index < count, bytes[index] == 0x22 else { return nil }
+            let rawStart = index
+            index += 1
+            var hasEscape = false
+            while index < count {
+                let b = bytes[index]
+                if b == 0x5C { // '\\'
+                    hasEscape = true
+                    index += 1
+                    if index < count {
+                        if bytes[index] == 0x0A { line += 1 }
+                        index += 1
+                    }
+                } else if b == 0x22 { // '"'
+                    let rawEnd = index + 1
+                    index = rawEnd
+                    if !hasEscape {
+                        return String(decoding: bytes[(rawStart + 1)..<(rawEnd - 1)], as: UTF8.self)
+                    }
+                    let sliceData = Data(bytes[rawStart..<rawEnd])
+                    if let decoded = try? JSONDecoder().decode(String.self, from: sliceData) {
+                        return decoded
+                    }
+                    return String(decoding: bytes[(rawStart + 1)..<(rawEnd - 1)], as: UTF8.self)
+                } else if b == 0x0A {
+                    line += 1
+                    index += 1
+                } else if b == 0x0D {
+                    line += 1
+                    index += 1
+                    if index < count && bytes[index] == 0x0A { index += 1 }
+                } else {
+                    index += 1
+                }
+            }
+            return nil
+        }
+    }
+}
+
 // MARK: - RFC 4180 CSV / TSV Parser
 
 struct FileCSVTable: Equatable, Sendable {
@@ -439,9 +678,23 @@ struct FileCSVTable: Equatable, Sendable {
     var delimiter: Character
     var totalRowCount: Int
     var isTruncated: Bool
+    /// 1-based inclusive source line range of the header row.
+    var headerLineRange: ClosedRange<Int> = 1...1
+    /// 1-based inclusive source line ranges parallel to `rows`.
+    var rowLineRanges: [ClosedRange<Int>] = []
 
     var columnCount: Int { headers.count }
     var isEmpty: Bool { headers.isEmpty && rows.isEmpty }
+
+    /// Returns the 1-based source line range for a 1-based data row index.
+    func lineRange(forDataRowIndex oneBasedIndex: Int) -> ClosedRange<Int> {
+        let idx = oneBasedIndex - 1
+        if idx >= 0 && idx < rowLineRanges.count {
+            return rowLineRanges[idx]
+        }
+        let fallback = max(1, oneBasedIndex + 1)
+        return fallback...fallback
+    }
 }
 
 enum FileCSVParser {
@@ -462,6 +715,8 @@ enum FileCSVParser {
 
         var parsedRecords: [[String]] = []
         parsedRecords.reserveCapacity(min(maxRows + 1, 256))
+        var parsedLineRanges: [ClosedRange<Int>] = []
+        parsedLineRanges.reserveCapacity(min(maxRows + 1, 256))
         var totalRecords = 0
         var truncated = false
 
@@ -469,19 +724,22 @@ enum FileCSVParser {
         var fieldBytes: [UInt8] = []
         fieldBytes.reserveCapacity(64)
         var inQuotes = false
+        var currentLine = 1
+        var recordStartLine = 1
 
         let delimByte: UInt8 = delimiter == "\t" ? 0x09 : (delimiter.utf8.first ?? 0x2C)
         let bytes = Array(source.utf8)
         let count = bytes.count
         var i = 0
 
-        func finishRow() {
+        func finishRow(endLine: Int) {
             currentRow.append(String(decoding: fieldBytes, as: UTF8.self))
             fieldBytes.removeAll(keepingCapacity: true)
             totalRecords += 1
             // Record 0 is header; data rows start from record 1.
             if parsedRecords.count <= maxRows {
                 parsedRecords.append(currentRow)
+                parsedLineRanges.append(recordStartLine...max(recordStartLine, endLine))
             } else {
                 truncated = true
             }
@@ -500,6 +758,11 @@ enum FileCSVParser {
                         inQuotes = false
                     }
                 } else {
+                    if b == 0x0A {
+                        currentLine += 1
+                    } else if b == 0x0D && (i + 1 >= count || bytes[i + 1] != 0x0A) {
+                        currentLine += 1
+                    }
                     fieldBytes.append(b)
                 }
             } else {
@@ -512,7 +775,9 @@ enum FileCSVParser {
                     if b == 0x0D && i + 1 < count && bytes[i + 1] == 0x0A {
                         i += 1
                     }
-                    finishRow()
+                    finishRow(endLine: currentLine)
+                    currentLine += 1
+                    recordStartLine = currentLine
                     if parsedRecords.count > maxRows {
                         // Fast-count remaining logical rows without allocating field Strings.
                         i += 1
@@ -560,7 +825,7 @@ enum FileCSVParser {
         }
 
         if !fieldBytes.isEmpty || !currentRow.isEmpty {
-            finishRow()
+            finishRow(endLine: currentLine)
         }
 
         // Drop a single trailing completely blank row if present.
@@ -568,6 +833,9 @@ enum FileCSVParser {
            let last = parsedRecords.last,
            last.allSatisfy({ $0.isEmpty }) {
             parsedRecords.removeLast()
+            if !parsedLineRanges.isEmpty {
+                parsedLineRanges.removeLast()
+            }
             totalRecords = max(0, totalRecords - 1)
         }
 
@@ -576,6 +844,8 @@ enum FileCSVParser {
         }
 
         let rawDataRows = Array(parsedRecords.dropFirst())
+        let headerRange = parsedLineRanges.first ?? (1...1)
+        let dataLineRanges = Array(parsedLineRanges.dropFirst())
         let colCount = max(
             rawHeader.count,
             rawDataRows.map(\.count).max() ?? 0
@@ -602,8 +872,308 @@ enum FileCSVParser {
             rows: normalizedRows,
             delimiter: delimiter,
             totalRowCount: totalDataRows,
-            isTruncated: truncated
+            isTruncated: truncated,
+            headerLineRange: headerRange,
+            rowLineRanges: dataLineRanges
         )
+    }
+}
+
+// MARK: - Rendered Selection → Source Line Locator
+
+enum FilePreviewSourceLocator {
+    private static let htmlTagRegex = try? NSRegularExpression(pattern: "<[^>]+>", options: [])
+    private static let markdownLinkRegex = try? NSRegularExpression(pattern: "!?\\[([^\\]]+)\\]\\([^\\)]+\\)", options: [])
+    private static let headingPrefixRegex = try? NSRegularExpression(pattern: "^\\s*#{1,6}\\s+", options: [])
+    private static let listPrefixRegex = try? NSRegularExpression(pattern: "^\\s*(?:[-*+]|\\d+[.)])\\s+(?:\\[[ xX]\\]\\s+)?", options: [])
+    private static let blockquotePrefixRegex = try? NSRegularExpression(pattern: "^\\s*(?:>\\s*)+", options: [])
+    private static let multiSpaceRegex = try? NSRegularExpression(pattern: "\\s+", options: [])
+
+    /// Maps a UTF-16 `NSRange` inside `text` to a 1-based inclusive line range.
+    static func lineRange(forUTF16Range range: NSRange, in text: NSString) -> ClosedRange<Int> {
+        guard text.length > 0 else { return 1...1 }
+        let startOffset = min(max(0, range.location), text.length)
+        let endOffset = range.length > 0
+            ? min(max(startOffset, NSMaxRange(range) - 1), text.length)
+            : startOffset
+        let startLine = lineNumber(atUTF16Offset: startOffset, in: text)
+        let endLine = max(startLine, lineNumber(atUTF16Offset: endOffset, in: text))
+        return startLine...endLine
+    }
+
+    static func lineNumber(atUTF16Offset offset: Int, in text: NSString) -> Int {
+        let clamped = min(max(0, offset), text.length)
+        var line = 1
+        var idx = 0
+        while idx < clamped {
+            if text.character(at: idx) == 0x0A {
+                line += 1
+            }
+            idx += 1
+        }
+        return line
+    }
+
+    /// Best-effort locator mapping rendered preview text (Markdown, HTML, SVG,
+    /// JSON, CSV) back to its 1-based source line range in `rawText`.
+    static func locateLineRange(
+        for selectedText: String,
+        in rawText: String,
+        headingHint: String? = nil
+    ) -> ClosedRange<Int> {
+        let trimmedSelection = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSelection.isEmpty, !rawText.isEmpty else { return 1...1 }
+
+        let normalizedRaw = rawText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let normalizedSelection = trimmedSelection
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+
+        let rawLines = normalizedRaw.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard !rawLines.isEmpty else { return 1...1 }
+
+        let headingLine = findHeadingLine(matching: headingHint, in: rawLines)
+
+        // 1. Exact substring match (preferring match at/after headingLine when disambiguating)
+        let exactMatches = findExactMatches(of: normalizedSelection, in: normalizedRaw, limit: 16)
+        if !exactMatches.isEmpty {
+            let chosen = headingLine.flatMap { hLine in
+                exactMatches.first(where: { $0.lowerBound >= hLine })
+            } ?? exactMatches[0]
+            return chosen
+        }
+
+        // 2. Normalized line-by-line match (handles stripped Markdown syntax, HTML tags, tables, wraps)
+        let normalizedRawLines = rawLines.map(normalizeForMatching)
+        let selLines = normalizedSelection
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map { normalizeForMatching(String($0)) }
+            .filter { !$0.isEmpty }
+
+        if let firstSel = selLines.first {
+            let searchStarts: [Int] = {
+                if let hLine = headingLine, hLine > 1, hLine - 1 < normalizedRawLines.count {
+                    return [hLine - 1, 0]
+                }
+                return [0]
+            }()
+
+            for startIndex in searchStarts {
+                if selLines.count == 1 {
+                    if let found = findSingleLineMatch(firstSel, in: normalizedRawLines, startingAt: startIndex) {
+                        return found
+                    }
+                } else if let lastSel = selLines.last {
+                    if let found = findMultiLineMatch(
+                        first: firstSel,
+                        last: lastSel,
+                        expectedLineSpan: selLines.count,
+                        in: normalizedRawLines,
+                        startingAt: startIndex
+                    ) {
+                        return found
+                    }
+                }
+            }
+        }
+
+        // 3. Significant token overlap fallback (handles inline code / mixed HTML attributes)
+        let queryTokens = significantTokens(from: normalizeForMatching(normalizedSelection))
+        if !queryTokens.isEmpty {
+            let searchStart = max(0, (headingLine ?? 1) - 1)
+            if let bestLine = bestTokenOverlapLine(
+                tokens: queryTokens,
+                in: normalizedRawLines,
+                startingAt: searchStart
+            ) ?? (searchStart > 0 ? bestTokenOverlapLine(tokens: queryTokens, in: normalizedRawLines, startingAt: 0) : nil) {
+                return bestLine...bestLine
+            }
+        }
+
+        // 4. Nearest heading line fallback
+        if let headingLine {
+            return headingLine...headingLine
+        }
+
+        return 1...1
+    }
+
+    private static func findExactMatches(
+        of needle: String,
+        in haystack: String,
+        limit: Int
+    ) -> [ClosedRange<Int>] {
+        let nsHaystack = haystack as NSString
+        let totalLength = nsHaystack.length
+        guard totalLength > 0 else { return [] }
+
+        var matches: [ClosedRange<Int>] = []
+        var searchLocation = 0
+        while searchLocation < totalLength && matches.count < limit {
+            let searchRange = NSRange(location: searchLocation, length: totalLength - searchLocation)
+            let found = nsHaystack.range(of: needle, options: [], range: searchRange)
+            guard found.location != NSNotFound else { break }
+            matches.append(lineRange(forUTF16Range: found, in: nsHaystack))
+            searchLocation = found.location + max(1, found.length)
+        }
+        return matches
+    }
+
+    private static func findHeadingLine(matching headingHint: String?, in rawLines: [String]) -> Int? {
+        guard let hint = headingHint?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !hint.isEmpty else { return nil }
+        let target = normalizeForMatching(hint)
+        guard !target.isEmpty else { return nil }
+
+        for (idx, rawLine) in rawLines.enumerated() {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("#") || trimmed.lowercased().contains("<h") {
+                let norm = normalizeForMatching(trimmed)
+                if norm == target || norm.contains(target) {
+                    return idx + 1
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func findSingleLineMatch(
+        _ needle: String,
+        in normalizedRawLines: [String],
+        startingAt startIndex: Int
+    ) -> ClosedRange<Int>? {
+        guard startIndex < normalizedRawLines.count else { return nil }
+        // Direct single-line containment
+        for idx in startIndex..<normalizedRawLines.count {
+            if normalizedRawLines[idx].contains(needle) {
+                return (idx + 1)...(idx + 1)
+            }
+        }
+        // Consecutive wrapped-paragraph match (up to 4 lines joined by space)
+        for idx in startIndex..<normalizedRawLines.count {
+            guard !normalizedRawLines[idx].isEmpty else { continue }
+            var combined = normalizedRawLines[idx]
+            let maxEnd = min(normalizedRawLines.count - 1, idx + 3)
+            if idx < maxEnd {
+                for endIdx in (idx + 1)...maxEnd {
+                    guard !normalizedRawLines[endIdx].isEmpty else { break }
+                    combined += " " + normalizedRawLines[endIdx]
+                    if combined.contains(needle) {
+                        return (idx + 1)...(endIdx + 1)
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func findMultiLineMatch(
+        first: String,
+        last: String,
+        expectedLineSpan: Int,
+        in normalizedRawLines: [String],
+        startingAt startIndex: Int
+    ) -> ClosedRange<Int>? {
+        guard startIndex < normalizedRawLines.count else { return nil }
+        let maxWindow = max(expectedLineSpan * 4 + 12, 24)
+        for idx in startIndex..<normalizedRawLines.count {
+            guard lineMatchesSnippet(normalizedRawLines[idx], snippet: first) else { continue }
+            let upperBound = min(normalizedRawLines.count - 1, idx + maxWindow)
+            for endIdx in idx...upperBound {
+                if lineMatchesSnippet(normalizedRawLines[endIdx], snippet: last) {
+                    return (idx + 1)...(endIdx + 1)
+                }
+            }
+            return (idx + 1)...min(normalizedRawLines.count, idx + expectedLineSpan)
+        }
+        return nil
+    }
+
+    private static func lineMatchesSnippet(_ rawNormalized: String, snippet: String) -> Bool {
+        guard !rawNormalized.isEmpty, !snippet.isEmpty else { return false }
+        if rawNormalized.contains(snippet) { return true }
+        if snippet.count >= 12 && snippet.contains(rawNormalized) && rawNormalized.count >= 6 {
+            return true
+        }
+        return false
+    }
+
+    private static func bestTokenOverlapLine(
+        tokens: [String],
+        in normalizedRawLines: [String],
+        startingAt startIndex: Int
+    ) -> Int? {
+        guard startIndex < normalizedRawLines.count else { return nil }
+        let minScore = tokens.count == 1 ? 1 : max(2, (tokens.count + 1) / 2)
+        var bestIdx: Int?
+        var bestScore = 0
+        for idx in startIndex..<normalizedRawLines.count {
+            let line = normalizedRawLines[idx]
+            guard !line.isEmpty else { continue }
+            var score = 0
+            for token in tokens where line.contains(token) {
+                score += 1
+            }
+            if score >= minScore && score > bestScore {
+                bestScore = score
+                bestIdx = idx
+                if score == tokens.count {
+                    break
+                }
+            }
+        }
+        return bestIdx.map { $0 + 1 }
+    }
+
+    private static func significantTokens(from normalized: String) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for piece in normalized.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) {
+            let word = String(piece)
+            guard word.count >= 3 else { continue }
+            if seen.insert(word).inserted {
+                result.append(word)
+                if result.count >= 8 { break }
+            }
+        }
+        return result
+    }
+
+    static func normalizeForMatching(_ text: String) -> String {
+        var result = text
+        let fullRange = { NSRange(result.startIndex..., in: result) }
+
+        if let regex = htmlTagRegex {
+            result = regex.stringByReplacingMatches(in: result, options: [], range: fullRange(), withTemplate: " ")
+        }
+        if let regex = blockquotePrefixRegex {
+            result = regex.stringByReplacingMatches(in: result, options: [], range: fullRange(), withTemplate: "")
+        }
+        if let regex = headingPrefixRegex {
+            result = regex.stringByReplacingMatches(in: result, options: [], range: fullRange(), withTemplate: "")
+        }
+        if let regex = listPrefixRegex {
+            result = regex.stringByReplacingMatches(in: result, options: [], range: fullRange(), withTemplate: "")
+        }
+        if let regex = markdownLinkRegex {
+            result = regex.stringByReplacingMatches(in: result, options: [], range: fullRange(), withTemplate: "$1")
+        }
+
+        // Strip common inline Markdown punctuation and table pipes
+        result = result
+            .replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "~~", with: "")
+            .replacingOccurrences(of: "|", with: " ")
+            .replacingOccurrences(of: "*", with: "")
+
+        if let regex = multiSpaceRegex {
+            result = regex.stringByReplacingMatches(in: result, options: [], range: fullRange(), withTemplate: " ")
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 }
 

@@ -1128,6 +1128,24 @@ private struct RepoReadOnlyFilePreviewPane: View {
                     }
 
                     DiffCircularIconButton(
+                        iconName: "message-add-01",
+                        iconSize: 11,
+                        diameter: 22,
+                        help: "Annotate selection or file"
+                    ) {
+                        annotatePreview()
+                    }
+
+                    DiffCircularIconButton(
+                        iconName: "message-multiple-01",
+                        iconSize: 11,
+                        diameter: 22,
+                        help: "Ask Sidecar about selection or file"
+                    ) {
+                        askSidecarAboutPreview()
+                    }
+
+                    DiffCircularIconButton(
                         iconName: "task-add-01",
                         iconSize: 11,
                         diameter: 22,
@@ -1238,6 +1256,8 @@ private struct RepoReadOnlyFilePreviewPane: View {
         } else if isImageFile {
             RasterImageFilePreviewView(
                 filePath: filePath,
+                relativePath: relativePath,
+                state: state,
                 preloadedImage: previewImage,
                 preloadedByteSize: imageByteSize,
                 isCompact: true
@@ -1266,8 +1286,10 @@ private struct RepoReadOnlyFilePreviewPane: View {
             } else if let renderKind, viewMode == .preview {
                 FileRenderPreviewView(
                     filePath: filePath,
+                    relativePath: relativePath,
                     kind: renderKind,
                     text: preview.text,
+                    state: state,
                     isCompact: true,
                     onSwitchToRaw: { viewMode = .raw }
                 )
@@ -1276,14 +1298,60 @@ private struct RepoReadOnlyFilePreviewPane: View {
                     text: preview.text,
                     language: preview.language,
                     highlightLine: nil,
-                    wrapsText: wrapsText
-                )
-                .annotationSurface(
-                    .file(filePath: relativePath),
-                    in: state.annotationSurfaces
+                    wrapsText: wrapsText,
+                    annotationFilePath: relativePath,
+                    state: state
                 )
             }
         }
+    }
+
+    private func annotatePreview() {
+        if let active = state.captureActiveSelection(),
+           active.source.filePath == relativePath {
+            state.presentQuickAnnotation(for: active)
+            return
+        }
+        let fallbackText: String = {
+            if isImageFile {
+                return "Image: \(relativePath)"
+            }
+            if let text = preview?.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return String(text.prefix(1_200))
+            }
+            return relativePath
+        }()
+        let snapshot = TextSelectionSnapshot(
+            source: .file(filePath: relativePath, startLine: 1, endLine: 1),
+            selectedText: fallbackText,
+            screenRect: .zero,
+            windowNumber: NSApp.keyWindow?.windowNumber ?? 0,
+            origin: .inspectorTab
+        )
+        state.presentQuickAnnotation(for: snapshot)
+    }
+
+    private func askSidecarAboutPreview() {
+        if isImageFile {
+            let path = filePath
+            let rel = relativePath
+            Task { await state.sendFileImage(filePath: path, relativePath: rel, to: .sidecar) }
+            return
+        }
+        if let active = state.captureActiveSelection(),
+           active.source.filePath == relativePath {
+            Task { await state.sendSelection(active, note: nil, to: .sidecar) }
+            return
+        }
+        let fallbackText = preview?.text.prefix(1_200).description ?? relativePath
+        let snapshot = TextSelectionSnapshot(
+            source: .file(filePath: relativePath, startLine: 1, endLine: 1),
+            selectedText: fallbackText,
+            screenRect: .zero,
+            windowNumber: NSApp.keyWindow?.windowNumber ?? 0,
+            origin: .inspectorTab
+        )
+        Task { await state.sendSelection(snapshot, note: nil, to: .sidecar) }
     }
 
     private func loadPreview() async {

@@ -21,7 +21,7 @@ import Darwin
 import Foundation
 import Synchronization
 
-struct ProjectTrustService {
+struct ProjectTrustService: Sendable {
     private struct TrustFileCache: Sendable {
         var path: String = ""
         var mtimeSec: Int = 0
@@ -31,8 +31,19 @@ struct ProjectTrustService {
         var store: [String: Bool] = [:]
     }
 
+    private struct SettingsTrustCache: Sendable {
+        var path: String = ""
+        var exists: Bool = false
+        var mtimeSec: Int = 0
+        var mtimeNsec: Int = 0
+        var size: Int64 = -1
+        var inode: UInt64 = 0
+        var defaultTrust: String = "ask"
+    }
+
     private static let trustCache = Mutex<TrustFileCache>(TrustFileCache())
-    private let fileManager = FileManager.default
+    private static let settingsCache = Mutex<SettingsTrustCache>(SettingsTrustCache())
+    private var fileManager: FileManager { FileManager.default }
     private let customAgentDirectory: URL?
 
     init(agentDirectory: URL? = nil) {
@@ -189,10 +200,48 @@ struct ProjectTrustService {
     }
 
     /// Global `defaultProjectTrust` setting from Pi's settings file.
+    /// Cached by POSIX `(mtime, size, inode)` to avoid repeated disk reads on session switches.
     func defaultProjectTrust() -> String {
-        guard let data = try? Data(contentsOf: settingsFileURL),
-              let json = try? JSONCoding.decode(data) else { return "ask" }
-        return json.string("defaultProjectTrust") ?? "ask"
+        let path = settingsFileURL.path
+        var st = stat()
+        guard stat(path, &st) == 0 else {
+            return "ask"
+        }
+        let sec = Int(st.st_mtimespec.tv_sec)
+        let nsec = Int(st.st_mtimespec.tv_nsec)
+        let size = st.st_size
+        let inode = UInt64(st.st_ino)
+
+        if let cached = Self.settingsCache.withLock({ cache -> String? in
+            guard cache.exists,
+                  cache.path == path,
+                  cache.mtimeSec == sec,
+                  cache.mtimeNsec == nsec,
+                  cache.size == size,
+                  cache.inode == inode else { return nil }
+            return cache.defaultTrust
+        }) {
+            return cached
+        }
+
+        let resolved: String
+        if let data = try? Data(contentsOf: settingsFileURL),
+           let json = try? JSONCoding.decode(data) {
+            resolved = json.string("defaultProjectTrust") ?? "ask"
+        } else {
+            resolved = "ask"
+        }
+
+        Self.settingsCache.withLock { cache in
+            cache.path = path
+            cache.exists = true
+            cache.mtimeSec = sec
+            cache.mtimeNsec = nsec
+            cache.size = size
+            cache.inode = inode
+            cache.defaultTrust = resolved
+        }
+        return resolved
     }
 
     // MARK: - State

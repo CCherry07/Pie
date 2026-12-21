@@ -138,6 +138,7 @@ struct CodeEditorTabView: View {
             }
         }
         .onChange(of: viewMode) { _, newMode in
+            coordinator.isSourceEditorActive = (renderKind == nil || newMode == .raw)
             if newMode == .raw, let text = activeBuffer?.text, text != coordinator.lastKnownEditorText {
                 coordinator.applyExternalText(text)
             }
@@ -152,6 +153,7 @@ struct CodeEditorTabView: View {
             if renderKind != nil {
                 viewMode = line != nil ? .raw : .preview
             }
+            coordinator.isSourceEditorActive = (renderKind == nil || viewMode == .raw)
             registerAnnotationProvider()
         }
         .onDisappear {
@@ -239,27 +241,27 @@ struct CodeEditorTabView: View {
                 .accessibilityLabel("View Diff")
             }
 
-            if !isRasterImage {
-                Button {
-                    if let snap = coordinator.captureSelection(relativePath: relativeDisplayPath, pointerScreenPoint: nil) {
-                        Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
-                    } else {
-                        let snap = TextSelectionSnapshot(
-                            source: .file(filePath: relativeDisplayPath, startLine: 1, endLine: 1),
-                            selectedText: buffer?.text.prefix(1_200).description ?? relativeDisplayPath,
-                            screenRect: .zero,
-                            windowNumber: coordinator.windowNumber ?? 0
-                        )
-                        Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
-                    }
-                } label: {
-                    HugeIcon(name: "message-multiple-01", size: 13)
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
-                .help("Ask Sidecar about selection or file")
-                .accessibilityLabel("Ask Sidecar")
+            Button {
+                annotateCurrentFileOrSelection(buffer: buffer)
+            } label: {
+                HugeIcon(name: "message-add-01", size: 13)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help("Annotate selection or file")
+            .accessibilityLabel("Annotate")
 
+            Button {
+                askSidecarAboutCurrentFileOrSelection(buffer: buffer)
+            } label: {
+                HugeIcon(name: "message-multiple-01", size: 13)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help("Ask Sidecar about selection or file")
+            .accessibilityLabel("Ask Sidecar")
+
+            if !isRasterImage {
                 Button(action: saveDocument) {
                     Group {
                         if didJustSave {
@@ -438,7 +440,11 @@ struct CodeEditorTabView: View {
     @ViewBuilder
     private func contentArea(buffer: DocumentBuffer?) -> some View {
         if isRasterImage {
-            RasterImageFilePreviewView(filePath: canonicalPath)
+            RasterImageFilePreviewView(
+                filePath: canonicalPath,
+                relativePath: relativeDisplayPath,
+                state: state
+            )
         } else if let openError {
             let fileExists = FileManager.default.fileExists(atPath: canonicalPath)
             VStack(spacing: 12) {
@@ -488,8 +494,10 @@ struct CodeEditorTabView: View {
             } else if let renderKind, viewMode == .preview {
                 FileRenderPreviewView(
                     filePath: canonicalPath,
+                    relativePath: relativeDisplayPath,
                     kind: renderKind,
                     text: buffer.text,
+                    state: state,
                     isCompact: false,
                     onSwitchToRaw: { viewMode = .raw }
                 )
@@ -602,6 +610,56 @@ struct CodeEditorTabView: View {
     }
 
     // MARK: - Actions
+
+    private func annotateCurrentFileOrSelection(buffer: DocumentBuffer?) {
+        if let snap = resolveActiveSelectionSnapshot() {
+            state.presentQuickAnnotation(for: snap)
+            return
+        }
+        let fallbackText: String = isRasterImage
+            ? "Image: \(relativeDisplayPath)"
+            : (buffer?.text.prefix(1_200).description ?? relativeDisplayPath)
+        let snap = TextSelectionSnapshot(
+            source: .file(filePath: relativeDisplayPath, startLine: 1, endLine: 1),
+            selectedText: fallbackText,
+            screenRect: .zero,
+            windowNumber: coordinator.windowNumber ?? NSApp.keyWindow?.windowNumber ?? 0,
+            origin: .inspectorTab
+        )
+        state.presentQuickAnnotation(for: snap)
+    }
+
+    private func askSidecarAboutCurrentFileOrSelection(buffer: DocumentBuffer?) {
+        if isRasterImage {
+            let path = canonicalPath
+            let rel = relativeDisplayPath
+            Task { await state.sendFileImage(filePath: path, relativePath: rel, to: .sidecar) }
+            return
+        }
+        if let snap = resolveActiveSelectionSnapshot() {
+            Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
+            return
+        }
+        let snap = TextSelectionSnapshot(
+            source: .file(filePath: relativeDisplayPath, startLine: 1, endLine: 1),
+            selectedText: buffer?.text.prefix(1_200).description ?? relativeDisplayPath,
+            screenRect: .zero,
+            windowNumber: coordinator.windowNumber ?? NSApp.keyWindow?.windowNumber ?? 0,
+            origin: .inspectorTab
+        )
+        Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
+    }
+
+    private func resolveActiveSelectionSnapshot() -> TextSelectionSnapshot? {
+        if let snap = coordinator.captureSelection(relativePath: relativeDisplayPath, pointerScreenPoint: nil) {
+            return snap
+        }
+        if let snap = state.captureActiveSelection(),
+           snap.source.filePath == relativeDisplayPath {
+            return snap
+        }
+        return nil
+    }
 
     private func loadDocument() {
         let targetPath = canonicalPath
@@ -803,6 +861,7 @@ private final class CodeEditorCoordinator: TextViewCoordinator {
     private var hasAppeared = false
 
     private(set) var isApplyingExternalText = false
+    var isSourceEditorActive = true
     var lastKnownEditorText = ""
     var onFetchLatestText: (() -> String?)?
     var onLineJumpConsumed: (() -> Void)?
@@ -813,11 +872,12 @@ private final class CodeEditorCoordinator: TextViewCoordinator {
     }
 
     var windowNumber: Int? {
-        controller?.view.window?.windowNumber
+        guard isSourceEditorActive else { return nil }
+        return controller?.view.window?.windowNumber
     }
 
     var screenRect: CGRect {
-        guard let view = controller?.view, let window = view.window else { return .zero }
+        guard isSourceEditorActive, let view = controller?.view, let window = view.window else { return .zero }
         let rectInWindow = view.convert(view.bounds, to: nil)
         return window.convertToScreen(rectInWindow)
     }
@@ -826,7 +886,7 @@ private final class CodeEditorCoordinator: TextViewCoordinator {
         relativePath: String,
         pointerScreenPoint: CGPoint?
     ) -> TextSelectionSnapshot? {
-        guard let controller, controller.isViewLoaded, let window = controller.view.window else {
+        guard isSourceEditorActive, let controller, controller.isViewLoaded, let window = controller.view.window else {
             return nil
         }
         let selections = controller.textView.selectionManager.textSelections

@@ -119,6 +119,9 @@ final class AppState {
     private(set) var sessionOpenRevision = 0
     private(set) var sessionOpenCompletedRevision = 0
     private(set) var sessionOpeningKey: String?
+    /// Tracks the active cold-start activation task so rapid sidebar clicking
+    /// cancels superseded child-process launches instead of spawning them in parallel.
+    @ObservationIgnored private var activeOpenStartTask: Task<Void, Never>?
 
     // MARK: - Navigation history
 
@@ -999,7 +1002,10 @@ final class AppState {
 
     func open(session: SessionRef) async {
         if session.isEphemeral, activeController?.harness.id == session.harnessID { return }
-        if isLegacyV3Session(session) {
+        let switchSP = PiPerfSignpost.begin("session.open")
+        defer { PiPerfSignpost.end("session.open", switchSP) }
+
+        if await isLegacyV3SessionAsync(session) {
             presentLegacyV3Notice(for: session)
             return
         }
@@ -1011,6 +1017,8 @@ final class AppState {
         let path = session.resumeIdentifier
         let key = session.controllerKey
         migratedControllerKeys.removeValue(forKey: key)
+        activeOpenStartTask?.cancel()
+        activeOpenStartTask = nil
         sessionOpenRevision += 1
         let openingRevision = sessionOpenRevision
         sessionOpeningKey = key
@@ -1023,13 +1031,16 @@ final class AppState {
         selectedProjectPath = canonical
         selectedSessionKey = key
         controllers[key]?.markAttentionRead()
-        preferences.lastProjectPath = selectedProjectPath
-        preferences.persist()
+        if preferences.lastProjectPath != selectedProjectPath {
+            preferences.lastProjectPath = selectedProjectPath
+            preferences.persist()
+        }
         await activate(key: key,
                        projectPath: session.cwd,
                        sessionFile: path,
                        systemPrompt: settings.systemPrompt,
-                       harness: harness)
+                       harness: harness,
+                       cancellableAsActiveOpen: true)
         if sessionOpenRevision == openingRevision, selectedSessionKey == key {
             sessionOpenCompletedRevision = openingRevision
         }
@@ -1086,12 +1097,16 @@ final class AppState {
         // them under the project the user clicked.
         let launchDirectory = settings.directory.isEmpty ? canonical : CanonicalPath.of(settings.directory)
         let key = AppState.ephemeralKey(projectPath: canonical, id: UUID().uuidString.prefix(8).description)
+        activeOpenStartTask?.cancel()
+        activeOpenStartTask = nil
         recordNavigation(to: key)
         selectedProjectPath = canonical
         selectedSessionKey = key
         controllers[key]?.markAttentionRead()
-        preferences.lastProjectPath = canonical
-        preferences.persist()
+        if preferences.lastProjectPath != canonical {
+            preferences.lastProjectPath = canonical
+            preferences.persist()
+        }
         if project(for: canonical) == nil {
             await refreshIndex()
         }
@@ -1099,7 +1114,8 @@ final class AppState {
                        projectPath: launchDirectory,
                        sessionFile: nil,
                        systemPrompt: settings.systemPrompt,
-                       harness: harness)
+                       harness: harness,
+                       cancellableAsActiveOpen: true)
     }
 
     /// Start a chat in the project the user is already working in. The project
@@ -1133,7 +1149,8 @@ final class AppState {
                           projectPath: String,
                           sessionFile: String?,
                           systemPrompt: String?,
-                          harness: HarnessDescriptor) async {
+                          harness: HarnessDescriptor,
+                          cancellableAsActiveOpen: Bool = false) async {
         if let existing = controllers[key] {
             wireAttentionCallbacks(for: existing)
             if selectedSessionKey == key && NSApp.isActive {
@@ -1145,8 +1162,20 @@ final class AppState {
             lastAccess[key] = Date()
             // An already-connected controller stays synchronized via its live
             // RPC event stream; avoid re-running an 8-RPC waterfall on every
-            // sidebar switch unless it hasn't loaded its transcript yet.
-            if !existing.connection.isConnected || (!existing.hasTranscriptItems && existing.sessionFile != nil) {
+            // sidebar switch unless it hasn't started or loaded its transcript yet.
+            if existing.connection == .idle {
+                let startTask = Task<Void, Never> { @MainActor [weak existing] in
+                    guard let existing else { return }
+                    await existing.start()
+                }
+                if cancellableAsActiveOpen {
+                    activeOpenStartTask = startTask
+                }
+                await startTask.value
+                if cancellableAsActiveOpen && activeOpenStartTask == startTask {
+                    activeOpenStartTask = nil
+                }
+            } else if !existing.connection.isConnected || (!existing.hasTranscriptItems && existing.sessionFile != nil) {
                 await existing.refreshAll()
             } else {
                 Task { [weak existing] in
@@ -1160,6 +1189,7 @@ final class AppState {
             present(error: L10n.string("\(harness.displayName) is not installed."))
             return
         }
+        let cachedTrustState = project(for: projectPath)?.trustState ?? .unknown
         let controller = PiSessionController(
             projectPath: projectPath,
             sessionFile: sessionFile,
@@ -1169,6 +1199,7 @@ final class AppState {
             sharedDocuments: sharedDocuments,
             systemPrompt: systemPrompt,
             modelOverride: qualifiedModel(for: projectPath, harness: harness),
+            initialTrustState: cachedTrustState,
             harness: harness
         )
         wireAttentionCallbacks(for: controller)
@@ -1197,7 +1228,17 @@ final class AppState {
             self?.presentLegacyV3Notice(forFilePath: path, fallbackProjectPath: projectPath, harnessID: harness.id)
         }
         lastAccess[key] = Date()
-        await controller.start()
+        let startTask = Task<Void, Never> { @MainActor [weak controller] in
+            guard let controller else { return }
+            await controller.start()
+        }
+        if cancellableAsActiveOpen {
+            activeOpenStartTask = startTask
+        }
+        await startTask.value
+        if cancellableAsActiveOpen && activeOpenStartTask == startTask {
+            activeOpenStartTask = nil
+        }
         pruneControllers()
     }
 
@@ -1292,6 +1333,17 @@ final class AppState {
         return PiSessionJSONLDecoder.detectFormat(fileURL: URL(fileURLWithPath: filePath)) == .legacyV3
     }
 
+    private func isLegacyV3SessionAsync(_ session: SessionRef) async -> Bool {
+        if session.formatVersion == .legacyV3 { return true }
+        guard session.formatVersion == .unknown,
+              session.harnessID == .pi,
+              let filePath = session.filePath else { return false }
+        let format = await Task.detached(priority: .userInitiated) {
+            PiSessionJSONLDecoder.detectFormat(fileURL: URL(fileURLWithPath: filePath))
+        }.value
+        return format == .legacyV3
+    }
+
     private func presentLegacyV3Notice(for session: SessionRef) {
         var flagged = session
         flagged.formatVersion = .legacyV3
@@ -1324,7 +1376,7 @@ final class AppState {
     ///
     /// Interactive PTY shells in `terminalSessions` are intentionally untouched
     /// here so pruning idle RPC controllers never kills running dev servers.
-    private func pruneControllers(limit: Int = 4) {
+    private func pruneControllers(limit: Int = 6) {
         if controllers.count > limit {
             let ordered = lastAccess.sorted { $0.value < $1.value }
             for (key, _) in ordered where key != selectedSessionKey {
@@ -1445,7 +1497,7 @@ final class AppState {
         revealMainWindow: Bool = true
     ) {
         let undo = mainController.appendBlockToComposerDraft(block)
-        run(.focusComposer)
+        requestComposerFocus()
         if revealMainWindow {
             sceneRouter.showMainWindow()
         }
@@ -1463,7 +1515,7 @@ final class AppState {
         revealMainWindow: Bool = true
     ) {
         let undo = mainController.appendComposerContext(context, note: note)
-        run(.focusComposer)
+        requestComposerFocus()
         if revealMainWindow {
             sceneRouter.showMainWindow()
         }
@@ -1566,6 +1618,26 @@ final class AppState {
         to target: AnnotationRouteTarget
     ) async {
         await sidecar.sendSelection(snapshot, note: note, to: target)
+    }
+    func sendFileImage(
+        filePath: String,
+        relativePath: String,
+        to target: AnnotationRouteTarget
+    ) async {
+        await sidecar.sendFileImage(filePath: filePath, relativePath: relativePath, to: target)
+    }
+    func sendFilePreviewSnapshotPNG(
+        _ pngData: Data,
+        filePath: String,
+        relativePath: String,
+        to target: AnnotationRouteTarget
+    ) async {
+        await sidecar.sendFilePreviewSnapshotPNG(
+            pngData,
+            filePath: filePath,
+            relativePath: relativePath,
+            to: target
+        )
     }
     func jumpToAnnotation(_ annotation: ReviewAnnotation) { sidecar.jumpToAnnotation(annotation) }
 

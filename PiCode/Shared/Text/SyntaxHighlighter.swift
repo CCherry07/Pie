@@ -301,7 +301,7 @@ struct SyntaxTheme: Sendable {
     }
 }
 
-enum TokenKind: Hashable {
+enum TokenKind: Hashable, Sendable {
     case plain, keyword, type, string, number, comment, function, attribute, inserted, deleted
 }
 
@@ -373,7 +373,7 @@ enum SyntaxHighlighter {
 
     // MARK: - Tokenizer
 
-    struct Token {
+    struct Token: Sendable {
         var range: NSRange
         var kind: TokenKind
     }

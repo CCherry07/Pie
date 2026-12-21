@@ -20,14 +20,16 @@ enum AnnotationSurfaceTag: Equatable, Sendable {
     case file(filePath: String)
     case selection(surfaceLabel: String)
 
-    func makeSource() -> AnnotationSource {
+    func makeSource(lineRange: ClosedRange<Int>? = nil) -> AnnotationSource {
         switch self {
         case .transcript(let messageID, let role, let label):
             return .transcript(messageID: messageID, role: role, label: label)
         case .toolOutput(let itemID, let toolName):
             return .toolOutput(itemID: itemID, toolName: toolName)
         case .file(let filePath):
-            return .file(filePath: filePath, startLine: 1, endLine: 1)
+            let start = max(1, lineRange?.lowerBound ?? 1)
+            let end = max(start, lineRange?.upperBound ?? start)
+            return .file(filePath: filePath, startLine: start, endLine: end)
         case .selection(let surfaceLabel):
             return .selection(surfaceLabel: surfaceLabel)
         }
@@ -49,6 +51,7 @@ final class AnnotationSurfaceRegistry {
         weak var view: NSView?
         var tag: AnnotationSurfaceTag
         var origin: SidecarTriggerOrigin?
+        var lineResolver: ((String) -> ClosedRange<Int>)?
     }
 
     private var structuredProviders: [UUID: StructuredProvider] = [:]
@@ -120,9 +123,16 @@ final class AnnotationSurfaceRegistry {
         id: UUID,
         view: NSView,
         tag: AnnotationSurfaceTag,
-        origin: SidecarTriggerOrigin? = nil
+        origin: SidecarTriggerOrigin? = nil,
+        lineResolver: ((String) -> ClosedRange<Int>)? = nil
     ) {
-        taggedSurfaces[id] = TaggedSurface(id: id, view: view, tag: tag, origin: origin)
+        taggedSurfaces[id] = TaggedSurface(
+            id: id,
+            view: view,
+            tag: tag,
+            origin: origin,
+            lineResolver: lineResolver
+        )
     }
 
     func unregisterTaggedSurface(id: UUID) {
@@ -191,7 +201,11 @@ final class AnnotationSurfaceRegistry {
             width: 32,
             height: 20
         )
-        let resolvedTag = resolveTaggedSurface(in: window, screenPoint: resolvedPoint)
+        let resolvedTag = resolveTaggedSurface(
+            in: window,
+            screenPoint: resolvedPoint,
+            selectedText: rawText
+        )
         let source = resolvedTag?.source ?? .selection(surfaceLabel: L10n.string("Selection"))
         let origin: SidecarTriggerOrigin = {
             if let explicitOrigin = resolvedTag?.origin {
@@ -250,9 +264,15 @@ final class AnnotationSurfaceRegistry {
 
     private func resolveTaggedSurface(
         in window: NSWindow,
-        screenPoint: CGPoint
+        screenPoint: CGPoint,
+        selectedText: String
     ) -> (source: AnnotationSource, origin: SidecarTriggerOrigin?)? {
-        var bestMatch: (area: CGFloat, tag: AnnotationSurfaceTag, origin: SidecarTriggerOrigin?)?
+        var bestMatch: (
+            area: CGFloat,
+            tag: AnnotationSurfaceTag,
+            origin: SidecarTriggerOrigin?,
+            lineResolver: ((String) -> ClosedRange<Int>)?
+        )?
         var staleIDs: [UUID] = []
 
         for (id, entry) in taggedSurfaces {
@@ -269,7 +289,7 @@ final class AnnotationSurfaceRegistry {
             guard !screenRect.isEmpty, screenRect.contains(screenPoint) else { continue }
             let area = screenRect.width * screenRect.height
             if bestMatch == nil || area < bestMatch!.area {
-                bestMatch = (area: area, tag: entry.tag, origin: entry.origin)
+                bestMatch = (area: area, tag: entry.tag, origin: entry.origin, lineResolver: entry.lineResolver)
             }
         }
 
@@ -277,7 +297,8 @@ final class AnnotationSurfaceRegistry {
             taggedSurfaces.removeValue(forKey: id)
         }
         guard let bestMatch else { return nil }
-        return (bestMatch.tag.makeSource(), bestMatch.origin)
+        let lineRange = bestMatch.lineResolver?(selectedText)
+        return (bestMatch.tag.makeSource(lineRange: lineRange), bestMatch.origin)
     }
 
     private func responderAnchorPoint(in window: NSWindow) -> CGPoint {
@@ -377,11 +398,17 @@ struct AnnotationSurfaceTagModifier: ViewModifier {
     var tag: AnnotationSurfaceTag
     var registry: AnnotationSurfaceRegistry
     var origin: SidecarTriggerOrigin?
+    var lineResolver: ((String) -> ClosedRange<Int>)?
 
     func body(content: Content) -> some View {
         content.background(
-            AnnotationSurfaceAnchorView(tag: tag, registry: registry, origin: origin)
-                .allowsHitTesting(false)
+            AnnotationSurfaceAnchorView(
+                tag: tag,
+                registry: registry,
+                origin: origin,
+                lineResolver: lineResolver
+            )
+            .allowsHitTesting(false)
         )
     }
 }
@@ -390,9 +417,17 @@ extension View {
     func annotationSurface(
         _ tag: AnnotationSurfaceTag,
         in registry: AnnotationSurfaceRegistry,
-        origin: SidecarTriggerOrigin? = nil
+        origin: SidecarTriggerOrigin? = nil,
+        lineResolver: ((String) -> ClosedRange<Int>)? = nil
     ) -> some View {
-        modifier(AnnotationSurfaceTagModifier(tag: tag, registry: registry, origin: origin))
+        modifier(
+            AnnotationSurfaceTagModifier(
+                tag: tag,
+                registry: registry,
+                origin: origin,
+                lineResolver: lineResolver
+            )
+        )
     }
 
     func inspectorOriginContainer(in registry: AnnotationSurfaceRegistry) -> some View {
@@ -447,6 +482,7 @@ private struct AnnotationSurfaceAnchorView: NSViewRepresentable {
     var tag: AnnotationSurfaceTag
     var registry: AnnotationSurfaceRegistry
     var origin: SidecarTriggerOrigin?
+    var lineResolver: ((String) -> ClosedRange<Int>)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(registry: registry)
@@ -455,12 +491,12 @@ private struct AnnotationSurfaceAnchorView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         view.translatesAutoresizingMaskIntoConstraints = false
-        context.coordinator.register(view: view, tag: tag, origin: origin)
+        context.coordinator.register(view: view, tag: tag, origin: origin, lineResolver: lineResolver)
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.register(view: nsView, tag: tag, origin: origin)
+        context.coordinator.register(view: nsView, tag: tag, origin: origin, lineResolver: lineResolver)
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -476,8 +512,19 @@ private struct AnnotationSurfaceAnchorView: NSViewRepresentable {
             self.registry = registry
         }
 
-        func register(view: NSView, tag: AnnotationSurfaceTag, origin: SidecarTriggerOrigin?) {
-            registry?.registerTaggedSurface(id: id, view: view, tag: tag, origin: origin)
+        func register(
+            view: NSView,
+            tag: AnnotationSurfaceTag,
+            origin: SidecarTriggerOrigin?,
+            lineResolver: ((String) -> ClosedRange<Int>)?
+        ) {
+            registry?.registerTaggedSurface(
+                id: id,
+                view: view,
+                tag: tag,
+                origin: origin,
+                lineResolver: lineResolver
+            )
         }
 
         func unregister() {

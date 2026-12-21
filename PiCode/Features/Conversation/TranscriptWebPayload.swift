@@ -339,6 +339,13 @@ struct WebSingleStepAction: Equatable, Codable, Sendable {
     var filePath: String?
 }
 
+struct WebGroupDiffAction: Equatable, Codable, Sendable {
+    /// "toolDiff" | "groupReview"
+    var kind: String
+    var itemId: String?
+    var nestedId: String?
+}
+
 struct WebPromptContextChip: Equatable, Codable, Sendable {
     var id: String
     var kind: String // "sidecarLinked" | "quote" | "annotations" | "sidecarConclusion" | "subagentReport" | "browserContext"
@@ -378,6 +385,13 @@ struct WebActivityGroupPayload: Equatable, Codable, Sendable {
     var defaultExpanded: Bool
     var singleAction: WebSingleStepAction?
     var steps: [WebActivityStep]
+    /// True when heavy step bodies were deferred for a collapsed settled group
+    /// and should be hydrated on demand via `hydrateGroup` when expanded.
+    var stepsDeferred: Bool? = nil
+    var hasExpandableBody: Bool? = nil
+    var isDirectStyle: Bool? = nil
+    var deferredDiffAction: WebGroupDiffAction? = nil
+    var deferredDiffPaths: [String]? = nil
 }
 
 struct WebAssistantProsePayload: Equatable, Codable, Sendable {
@@ -609,6 +623,7 @@ final class TranscriptWebRowCache {
         var localeID: String
         var subagentsFingerprint: Int
         var gitChangesFingerprint: Int
+        var isDeferred: Bool
         var row: TranscriptWebRow?
     }
 
@@ -692,31 +707,36 @@ final class TranscriptWebRowCache {
         localeID: String,
         subagentsFingerprint: Int,
         gitChangesFingerprint: Int = 0,
+        isDeferred: Bool = false,
         build: () -> TranscriptWebRow?
     ) -> TranscriptWebRow? {
         // Scope invalidation keys strictly to row kinds that depend on them:
-        // only `.activityGroup` uses subagents/thinkingMode, and only `.turnFooter`
+        // only `.activityGroup` uses subagents/thinkingMode/isDeferred, and only `.turnFooter`
         // uses gitChanges/showTurnMetadata; all localized rows depend on localeID.
         let relevantSubagentsFingerprint: Int
         let relevantGitChangesFingerprint: Int
         let relevantThinkingMode: PreferencesStore.ThinkingDisplayMode
         let relevantShowTurnMetadata: Bool
+        let relevantIsDeferred: Bool
         switch entry {
         case .activityGroup:
             relevantSubagentsFingerprint = subagentsFingerprint
             relevantGitChangesFingerprint = 0
             relevantThinkingMode = thinkingMode
             relevantShowTurnMetadata = false
+            relevantIsDeferred = isDeferred
         case .turnFooter:
             relevantSubagentsFingerprint = 0
             relevantGitChangesFingerprint = gitChangesFingerprint
             relevantThinkingMode = .summary
             relevantShowTurnMetadata = showTurnMetadata
+            relevantIsDeferred = false
         case .userPrompt, .assistantProse, .notice:
             relevantSubagentsFingerprint = 0
             relevantGitChangesFingerprint = 0
             relevantThinkingMode = .summary
             relevantShowTurnMetadata = false
+            relevantIsDeferred = false
         }
 
         // Never cache live streaming/running entries that mutate every tick.
@@ -728,6 +748,7 @@ final class TranscriptWebRowCache {
            abs(cached.bottomGap - bottomGap) < 0.1,
            cached.subagentsFingerprint == relevantSubagentsFingerprint,
            cached.gitChangesFingerprint == relevantGitChangesFingerprint,
+           cached.isDeferred == relevantIsDeferred,
            cached.source == entry {
             return cached.row
         }
@@ -741,6 +762,7 @@ final class TranscriptWebRowCache {
                 localeID: localeID,
                 subagentsFingerprint: relevantSubagentsFingerprint,
                 gitChangesFingerprint: relevantGitChangesFingerprint,
+                isDeferred: relevantIsDeferred,
                 row: built
             )
         }
@@ -803,7 +825,9 @@ enum TranscriptWebPayloadBuilder {
         rowSpacing: CGFloat,
         thinkingIndicatorStartedAt: Date?,
         showsThinking: Bool? = nil,
-        rowCache: TranscriptWebRowCache? = nil
+        rowCache: TranscriptWebRowCache? = nil,
+        deferCollapsedDetails: Bool = false,
+        hydratedGroupIDs: Set<String> = []
     ) -> [TranscriptWebRow] {
         let hidingThinking = thinkingDisplayMode == .hidden
         let isBusy = controller.runtime.isBusy
@@ -815,22 +839,27 @@ enum TranscriptWebPayloadBuilder {
         let projectPath = controller.projectPath
         let spacing = Double(rowSpacing)
 
-        // Pre-index git changes once per build pass (O(G)) instead of scanning
-        // and running `CanonicalPath.of` inside nested O(M*G) turn-footer loops.
-        let gitChangeIndex: [String: GitFileChange]
-        if gitChanges.isEmpty {
-            gitChangeIndex = [:]
-        } else {
-            var index: [String: GitFileChange] = [:]
-            index.reserveCapacity(gitChanges.count * 2)
-            for change in gitChanges {
-                index[change.path] = change
-                let abs = change.path.isAbsolutePath
-                    ? change.path
-                    : (projectPath as NSString).appendingPathComponent(change.path)
-                index[CanonicalPath.of(abs)] = change
+        // Lazily build git change index only on cache-miss turn footers that need it.
+        var cachedGitChangeIndex: [String: GitFileChange]?
+        func resolveGitChangeIndex() -> [String: GitFileChange] {
+            if let cachedGitChangeIndex { return cachedGitChangeIndex }
+            let built: [String: GitFileChange]
+            if gitChanges.isEmpty {
+                built = [:]
+            } else {
+                var index: [String: GitFileChange] = [:]
+                index.reserveCapacity(gitChanges.count * 2)
+                for change in gitChanges {
+                    index[change.path] = change
+                    let abs = change.path.isAbsolutePath
+                        ? change.path
+                        : (projectPath as NSString).appendingPathComponent(change.path)
+                    index[CanonicalPath.of(abs)] = change
+                }
+                built = index
             }
-            gitChangeIndex = index
+            cachedGitChangeIndex = built
+            return built
         }
 
         var rows: [TranscriptWebRow] = []
@@ -871,6 +900,13 @@ enum TranscriptWebPayloadBuilder {
                 gap = spacing
             }
 
+            let entryIsDeferred: Bool
+            if deferCollapsedDetails, case .activityGroup(_, let row) = entry {
+                entryIsDeferred = !row.isLiveTurn && !hydratedGroupIDs.contains(row.id)
+            } else {
+                entryIsDeferred = false
+            }
+
             let builtRow: TranscriptWebRow?
             let buildBlock: () -> TranscriptWebRow? = {
                 switch entry {
@@ -885,7 +921,8 @@ enum TranscriptWebPayloadBuilder {
                         localeID: localeID,
                         subagentsFingerprint: subagentsFingerprint,
                         bottomGap: gap,
-                        rowCache: rowCache
+                        rowCache: rowCache,
+                        deferCollapsedDetails: entryIsDeferred
                     )
                 case .assistantProse(let turnID, let item):
                     return buildAssistantProseRow(turnID: turnID, item: item, bottomGap: gap)
@@ -896,7 +933,7 @@ enum TranscriptWebPayloadBuilder {
                         turnID: turnID,
                         response: response,
                         showTurnMetadata: showTurnMetadata,
-                        gitChangeIndex: gitChangeIndex,
+                        gitChangeIndex: showTurnMetadata ? resolveGitChangeIndex() : [:],
                         projectPath: projectPath,
                         bottomGap: gap
                     )
@@ -911,6 +948,7 @@ enum TranscriptWebPayloadBuilder {
                     localeID: localeID,
                     subagentsFingerprint: subagentsFingerprint,
                     gitChangesFingerprint: gitChangesFingerprint,
+                    isDeferred: entryIsDeferred,
                     build: buildBlock
                 )
             } else {
@@ -1040,6 +1078,34 @@ enum TranscriptWebPayloadBuilder {
         )
     }
 
+    /// Builds a single fully-populated `WebActivityGroupPayload` on demand when
+    /// the user expands a previously deferred collapsed activity group.
+    static func buildHydratedActivityGroup(
+        groupID: String,
+        controller: PiSessionController,
+        thinkingDisplayMode: PreferencesStore.ThinkingDisplayMode,
+        rowCache: TranscriptWebRowCache? = nil
+    ) -> WebActivityGroupPayload? {
+        for entry in controller.renderEntries {
+            guard case .activityGroup(let turnID, let row) = entry, row.id == groupID else { continue }
+            let subagents = controller.subagentsByID
+            let localeID = AppLocalization.effectiveLocale.identifier
+            let subagentsFingerprint = TranscriptWebRowCache.fingerprint(subagents: subagents)
+            return buildActivityGroupRow(
+                turnID: turnID,
+                row: row,
+                thinkingDisplayMode: thinkingDisplayMode,
+                subagents: subagents,
+                localeID: localeID,
+                subagentsFingerprint: subagentsFingerprint,
+                bottomGap: 0,
+                rowCache: rowCache,
+                deferCollapsedDetails: false
+            )?.activityGroup
+        }
+        return nil
+    }
+
     private static func buildActivityGroupRow(
         turnID: String,
         row: TranscriptRow,
@@ -1048,7 +1114,8 @@ enum TranscriptWebPayloadBuilder {
         localeID: String,
         subagentsFingerprint: Int,
         bottomGap: Double,
-        rowCache: TranscriptWebRowCache? = nil
+        rowCache: TranscriptWebRowCache? = nil,
+        deferCollapsedDetails: Bool = false
     ) -> TranscriptWebRow? {
         let includesThinking = thinkingDisplayMode != .hidden
         let steps = row.steps(includingThinking: includesThinking)
@@ -1084,6 +1151,51 @@ enum TranscriptWebPayloadBuilder {
             settledDurationText = nil
         }
 
+        var targets = [row.id, turnID]
+        for item in row.items {
+            targets.append(item.id)
+        }
+
+        let defaultExpanded = thinkingDisplayMode == .expanded && !row.thinkingItems.isEmpty
+        let shouldDeferSteps = deferCollapsedDetails
+            && !focus.isActive
+            && !defaultExpanded
+            && singleAction == nil
+
+        if shouldDeferSteps {
+            let directStyle = isDirectSubtitleStyle(steps: steps)
+            let expandable = hasDeferredExpandableBody(steps: steps)
+            let (diffAction, diffPaths) = resolveDeferredGroupDiff(steps: steps)
+            return TranscriptWebRow(
+                id: row.id,
+                kind: "activityGroup",
+                scrollTargets: targets,
+                bottomGap: bottomGap,
+                activityGroup: WebActivityGroupPayload(
+                    groupId: row.id,
+                    title: focus.title,
+                    subtitle: focus.subtitle,
+                    icon: focus.iconName,
+                    isActive: false,
+                    isThinkingOnly: row.isThinkingOnly,
+                    liveStartMs: nil,
+                    settledDurationText: settledDurationText,
+                    liveThinkingPreviewBlocks: [],
+                    additions: diffStats?.additions,
+                    deletions: diffStats?.deletions,
+                    failedCount: row.failedStepCount,
+                    defaultExpanded: false,
+                    singleAction: nil,
+                    steps: [],
+                    stepsDeferred: true,
+                    hasExpandableBody: expandable,
+                    isDirectStyle: directStyle,
+                    deferredDiffAction: diffAction,
+                    deferredDiffPaths: diffPaths.isEmpty ? nil : diffPaths
+                )
+            )
+        }
+
         let serializedSteps: [WebActivityStep] = steps.map { item in
             if let rowCache {
                 return rowCache.step(for: item, localeID: localeID, subagentsFingerprint: subagentsFingerprint) {
@@ -1113,13 +1225,6 @@ enum TranscriptWebPayloadBuilder {
             }
         }
 
-        var targets = [row.id, turnID]
-        for item in row.items {
-            targets.append(item.id)
-        }
-
-        let defaultExpanded = thinkingDisplayMode == .expanded && !row.thinkingItems.isEmpty
-
         return TranscriptWebRow(
             id: row.id,
             kind: "activityGroup",
@@ -1143,6 +1248,97 @@ enum TranscriptWebPayloadBuilder {
                 steps: serializedSteps
             )
         )
+    }
+
+    private static func isDirectSubtitleStyle(steps: [TranscriptItem]) -> Bool {
+        guard steps.count == 1, let only = steps.first, only.kind != .thinking else { return false }
+        if SubagentSessionParser.agentID(forToolItem: only) != nil { return false }
+        if CodemodeNestedParser.isProgramTool(only.toolName) {
+            let run = only.nestedRun
+            return (run?.calls.isEmpty ?? true) && (run?.omitted ?? 0) == 0
+        }
+        return true
+    }
+
+    private static func hasDeferredExpandableBody(steps: [TranscriptItem]) -> Bool {
+        guard !steps.isEmpty else { return false }
+        if steps.count > 1 { return true }
+        let only = steps[0]
+        if only.kind == .thinking {
+            return !only.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if !only.images.isEmpty { return true }
+        if CodemodeNestedParser.isProgramTool(only.toolName) {
+            if only.scriptCode != nil { return true }
+            if let run = only.nestedRun, !run.calls.isEmpty || run.omitted > 0 { return true }
+            return only.toolOutput?.isEmpty == false
+        }
+        if only.commandText != nil || only.toolOutput?.isEmpty == false || !only.editBlocks.isEmpty {
+            return true
+        }
+        if only.toolArguments != nil { return true }
+        if let details = only.toolDetails, !details.isNull { return true }
+        return only.toolStatus == .failure || only.toolStatus == .cancelled
+    }
+
+    private static func resolveDeferredGroupDiff(
+        steps: [TranscriptItem]
+    ) -> (action: WebGroupDiffAction?, paths: [String]) {
+        var allPaths: [String] = []
+        var seenAll = Set<String>()
+        var stepActions: [WebGroupDiffAction] = []
+
+        for item in steps where item.kind != .thinking {
+            let subID = SubagentSessionParser.agentID(forToolItem: item)
+            let isProgram = CodemodeNestedParser.isProgramTool(item.toolName)
+            let isCodemode = isProgram && (
+                !item.nestedCalls.isEmpty
+                || item.scriptCode != nil
+                || item.toolOutput?.isEmpty == false
+            )
+            let stepOpensToolDiff = subID == nil && !isCodemode && SessionWriteDiffBuilder.isFileWriteTool(item.toolName)
+
+            var stepPaths: [String] = []
+            var seenStep = Set<String>()
+            for change in item.fileChanges where change.kind != .read && !change.path.isEmpty {
+                if seenStep.insert(change.path).inserted { stepPaths.append(change.path) }
+                if seenAll.insert(change.path).inserted { allPaths.append(change.path) }
+            }
+            if isCodemode {
+                let run = item.nestedRun
+                let writeCalls = (run?.calls ?? []).filter { SessionWriteDiffBuilder.isFileWriteTool($0.name) }
+                for call in writeCalls {
+                    if let path = call.filePath, !path.isEmpty {
+                        if seenStep.insert(path).inserted { stepPaths.append(path) }
+                        if seenAll.insert(path).inserted { allPaths.append(path) }
+                    }
+                }
+                if writeCalls.count == 1 && stepPaths.count <= 1 && (run?.omitted ?? 0) == 0 {
+                    stepActions.append(WebGroupDiffAction(kind: "toolDiff", itemId: item.id, nestedId: writeCalls[0].id))
+                } else if !stepPaths.isEmpty {
+                    stepActions.append(WebGroupDiffAction(kind: "groupReview", itemId: nil, nestedId: nil))
+                } else if let first = writeCalls.first {
+                    stepActions.append(WebGroupDiffAction(kind: "toolDiff", itemId: item.id, nestedId: first.id))
+                }
+            } else if stepOpensToolDiff {
+                if let path = item.toolFilePath, !path.isEmpty {
+                    if seenStep.insert(path).inserted { stepPaths.append(path) }
+                    if seenAll.insert(path).inserted { allPaths.append(path) }
+                }
+                stepActions.append(WebGroupDiffAction(kind: "toolDiff", itemId: item.id, nestedId: nil))
+            }
+        }
+
+        if steps.count == 1 {
+            return (stepActions.first, allPaths)
+        }
+        if stepActions.count == 1 && stepActions[0].kind == "toolDiff" {
+            return (stepActions[0], allPaths)
+        }
+        if !allPaths.isEmpty {
+            return (WebGroupDiffAction(kind: "groupReview", itemId: nil, nestedId: nil), allPaths)
+        }
+        return (stepActions.first, allPaths)
     }
 
     private static func serializeActivityStep(

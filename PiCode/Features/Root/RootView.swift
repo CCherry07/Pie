@@ -56,7 +56,8 @@ struct RootView: View {
                     SelectionInteractionMonitor(
                         isEnabled: state.phase == .ready
                             && state.activeController != nil
-                            && state.preferences.showSelectionActionPill,
+                            && state.preferences.showSelectionActionPill
+                            && state.activeQuickAnnotation == nil,
                         registry: state.annotationSurfaces,
                         onAnnotate: { snapshot in
                             state.presentQuickAnnotation(for: snapshot)
@@ -575,10 +576,11 @@ struct RootView: View {
             }
 
         case .focusComposer:
-            if let snapshot = state.captureActiveSelection(), !snapshot.source.isDiff {
+            if state.consumePendingComposerFocus() {
+                composerFocusTick += 1
+            } else if let snapshot = state.captureActiveSelection(), !snapshot.source.isDiff {
                 state.presentQuickAnnotation(for: snapshot)
             } else {
-                _ = state.consumePendingComposerFocus()
                 composerFocusTick += 1
             }
 

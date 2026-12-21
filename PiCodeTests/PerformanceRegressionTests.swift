@@ -8,6 +8,8 @@
 //  TranscriptStore stable summary flags, TranscriptWebRowCache >400-row retention).
 //
 
+import AppKit
+import WebKit
 import XCTest
 @testable import Pie
 
@@ -465,5 +467,426 @@ final class PerformanceRegressionTests: XCTestCase {
         XCTAssertEqual(parsed.name, "big-skill")
         XCTAssertEqual(parsed.description, "Parses from prefix only")
         XCTAssertNil(parsed.diagnostic)
+    }
+
+    // MARK: - Session Switch Optimizations (Deferred Details, Cache, Tail-First Template, SidebarSelection, Trust Cache)
+
+    @MainActor
+    func testDeferredCollapsedDetailsShrinkPayloadAndHydrateOnDemand() throws {
+        let suite = "app.picode.perf.deferred.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let installation = PiInstallation(
+            executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+            version: "1.0.0",
+            shellPath: nil,
+            origin: "test"
+        )
+        let controller = PiSessionController(
+            projectPath: "/tmp/demo-switch",
+            sessionFile: nil,
+            installation: installation,
+            preferences: PreferencesStore(defaults: defaults),
+            drafts: DraftStore()
+        )
+        let bigOutput = String(repeating: "line of stdout output for benchmark testing\n", count: 300)
+        let editItem = TranscriptItem(
+            id: "tool-edit-1",
+            kind: .toolCall,
+            text: "edit",
+            toolCallId: "edit-1",
+            toolName: "edit",
+            toolArguments: .object([
+                "path": .string("Sources/App.swift"),
+                "old_string": .string("let a = 1"),
+                "new_string": .string("let a = 2\nlet b = 3")
+            ]),
+            toolOutput: bigOutput,
+            toolStatus: .success,
+            toolDurationMs: 120
+        )
+        let bashItem = TranscriptItem(
+            id: "tool-bash-1",
+            kind: .toolCall,
+            text: "bash",
+            toolCallId: "bash-1",
+            toolName: "bash",
+            toolArguments: .object(["command": .string("swift test")]),
+            toolOutput: bigOutput,
+            toolStatus: .success,
+            toolDurationMs: 420
+        )
+        controller.configureForPreview(
+            items: [
+                TranscriptItem(id: "u1", kind: .user, text: "Run tests"),
+                editItem,
+                bashItem,
+                TranscriptItem(id: "a1", kind: .assistant, text: "All tests pass.")
+            ]
+        )
+
+        let eagerRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil,
+            rowCache: nil,
+            deferCollapsedDetails: false
+        )
+        let deferredRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil,
+            rowCache: controller.webRowCache,
+            deferCollapsedDetails: true
+        )
+
+        let eagerBytes = try JSONEncoder().encode(eagerRows).count
+        let deferredBytes = try JSONEncoder().encode(deferredRows).count
+        XCTAssertLessThan(deferredBytes * 3, eagerBytes, "Deferred collapsed payload should be drastically smaller than eager payload")
+
+        let deferredGroup = try XCTUnwrap(deferredRows.compactMap(\.activityGroup).first)
+        XCTAssertEqual(deferredGroup.stepsDeferred, true)
+        XCTAssertEqual(deferredGroup.hasExpandableBody, true)
+        XCTAssertTrue(deferredGroup.steps.isEmpty)
+        XCTAssertEqual(deferredGroup.deferredDiffAction?.kind, "toolDiff")
+        XCTAssertEqual(deferredGroup.deferredDiffAction?.itemId, "tool-edit-1")
+        XCTAssertEqual(deferredGroup.deferredDiffPaths, ["Sources/App.swift"])
+        XCTAssertEqual(deferredGroup.additions, 2)
+        XCTAssertEqual(deferredGroup.deletions, 1)
+
+        // On-demand hydration restores full steps + tool details cleanly.
+        let hydrated = try XCTUnwrap(
+            TranscriptWebPayloadBuilder.buildHydratedActivityGroup(
+                groupID: deferredGroup.groupId,
+                controller: controller,
+                thinkingDisplayMode: .summary,
+                rowCache: controller.webRowCache
+            )
+        )
+        XCTAssertNil(hydrated.stepsDeferred)
+        XCTAssertEqual(hydrated.steps.count, 2)
+        XCTAssertEqual(hydrated.steps[0].toolDetail?.kind, "diff")
+        XCTAssertEqual(hydrated.steps[1].toolDetail?.kind, "terminal")
+
+        // Hydrated group ID in subsequent buildRows bypasses deferral automatically.
+        let postHydrateRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil,
+            rowCache: controller.webRowCache,
+            deferCollapsedDetails: true,
+            hydratedGroupIDs: [deferredGroup.groupId]
+        )
+        let postHydrateGroup = try XCTUnwrap(postHydrateRows.compactMap(\.activityGroup).first)
+        XCTAssertNil(postHydrateGroup.stepsDeferred)
+        XCTAssertEqual(postHydrateGroup.steps.count, 2)
+    }
+
+    func testTranscriptWebTemplateIncludesTailFirstAndLazyHydrationHooks() {
+        let html = TranscriptWebTemplate.html
+        for hook in [
+            "INITIAL_TAIL_RENDER_COUNT",
+            "createVirtualizedShellEl",
+            "scheduleDeferredHydration",
+            "cancelDeferredHydration",
+            "hydrateGroup(",
+            "post('hydrateGroup'",
+            "g.stepsDeferred",
+            "g.deferredDiffAction",
+            "g.deferredDiffPaths"
+        ] {
+            XCTAssertTrue(html.contains(hook), "Missing session-switch optimization hook: \(hook)")
+        }
+    }
+
+    @MainActor
+    func testSidebarSelectionUpdatesOnlyAffectedRowBoxes() {
+        let selection = SidebarSelection()
+        let boxA = selection.box(for: "session:/a.jsonl")
+        let boxB = selection.box(for: "session:/b.jsonl")
+        let boxC = selection.box(for: "session:/c.jsonl")
+
+        XCTAssertFalse(boxA.isSelected)
+        XCTAssertFalse(boxB.isSelected)
+        XCTAssertFalse(boxC.isSelected)
+
+        selection.update(selectedKey: "session:/a.jsonl")
+        XCTAssertTrue(boxA.isSelected)
+        XCTAssertFalse(boxB.isSelected)
+        XCTAssertFalse(boxC.isSelected)
+
+        selection.update(selectedKey: "session:/b.jsonl")
+        XCTAssertFalse(boxA.isSelected)
+        XCTAssertTrue(boxB.isSelected)
+        XCTAssertFalse(boxC.isSelected)
+
+        // Box created after selection was already active initializes to true.
+        let boxBLate = selection.box(for: "session:/b.jsonl")
+        XCTAssertTrue(boxBLate.isSelected)
+    }
+
+    @MainActor
+    func testSessionControllerCachesSessionChangesAndDiffSummary() {
+        let suite = "app.picode.perf.diffcache.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let installation = PiInstallation(
+            executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+            version: "1.0.0",
+            shellPath: nil,
+            origin: "test"
+        )
+        let controller = PiSessionController(
+            projectPath: "/tmp/demo-diffcache",
+            sessionFile: nil,
+            installation: installation,
+            preferences: PreferencesStore(defaults: defaults),
+            drafts: DraftStore()
+        )
+        XCTAssertTrue(controller.sessionChanges.isEmpty)
+        XCTAssertNil(controller.sessionDiffSummary)
+
+        controller.configureForPreview(
+            recentFileChanges: [
+                FileChange(path: "b.swift", kind: .modified, additions: 10, deletions: 3),
+                FileChange(path: "a.swift", kind: .created, additions: 25, deletions: nil),
+                FileChange(path: "readme.md", kind: .read, additions: nil, deletions: nil)
+            ]
+        )
+        XCTAssertEqual(controller.sessionChanges.map(\.path), ["a.swift", "b.swift"])
+        XCTAssertEqual(controller.sessionDiffSummary?.additions, 35)
+        XCTAssertEqual(controller.sessionDiffSummary?.deletions, 3)
+    }
+
+    func testProjectTrustServiceDefaultProjectTrustStatCacheDetectsUpdates() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pie-perf-trust-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let trust = ProjectTrustService(agentDirectory: dir)
+        XCTAssertEqual(trust.defaultProjectTrust(), "ask")
+
+        let settingsURL = dir.appendingPathComponent("settings.json")
+        try Data(#"{"defaultProjectTrust":"always"}"#.utf8).write(to: settingsURL)
+        XCTAssertEqual(trust.defaultProjectTrust(), "always")
+
+        try Data(#"{"defaultProjectTrust":"never"}"#.utf8).write(to: settingsURL, options: .atomic)
+        XCTAssertEqual(trust.defaultProjectTrust(), "never")
+    }
+
+    @MainActor
+    func testLiveWebViewTailFirstRenderingAndLazyGroupHydration() async throws {
+        let config = WKWebViewConfiguration()
+        let bridgeRecorder = PerfTestBridgeRecorder()
+        config.userContentController.add(bridgeRecorder, name: "pieBridge")
+
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 720, height: 500), configuration: config)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 500),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = webView
+        defer {
+            config.userContentController.removeScriptMessageHandler(forName: "pieBridge")
+            window.contentView = nil
+        }
+
+        let loader = PerfTestWebNavDelegate()
+        webView.navigationDelegate = loader
+        let loadExp = XCTestExpectation(description: "Transcript HTML loaded")
+        loader.onFinish = { loadExp.fulfill() }
+        webView.loadHTMLString(TranscriptWebTemplate.html, baseURL: nil)
+        await fulfillment(of: [loadExp], timeout: 5.0)
+
+        // Build 36 rows ending with a deferred collapsed activity group.
+        var rows: [TranscriptWebRow] = []
+        for i in 0..<35 {
+            rows.append(
+                TranscriptWebRow(
+                    id: "prose-\(i)",
+                    kind: "assistantProse",
+                    scrollTargets: ["prose-\(i)"],
+                    bottomGap: 16,
+                    assistantProse: WebAssistantProsePayload(
+                        itemId: "prose-\(i)",
+                        blocks: [WebMarkdownBlock(id: 0, markdown: "Paragraph **\(i)** content.", isStreaming: false)],
+                        isStreaming: false,
+                        images: []
+                    )
+                )
+            )
+        }
+        let deferredGroup = WebActivityGroupPayload(
+            groupId: "group-lazy-1",
+            title: "Ran command",
+            subtitle: "swift test",
+            icon: "terminal",
+            isActive: false,
+            isThinkingOnly: false,
+            liveStartMs: nil,
+            settledDurationText: "1.2s",
+            liveThinkingPreviewBlocks: [],
+            additions: 4,
+            deletions: 1,
+            failedCount: 0,
+            defaultExpanded: false,
+            singleAction: nil,
+            steps: [],
+            stepsDeferred: true,
+            hasExpandableBody: true,
+            isDirectStyle: true,
+            deferredDiffAction: WebGroupDiffAction(kind: "toolDiff", itemId: "step-bash-1", nestedId: nil),
+            deferredDiffPaths: ["Sources/App.swift"]
+        )
+        rows.append(
+            TranscriptWebRow(
+                id: "group-lazy-1",
+                kind: "activityGroup",
+                scrollTargets: ["group-lazy-1", "step-bash-1"],
+                bottomGap: 16,
+                activityGroup: deferredGroup
+            )
+        )
+
+        let patch = TranscriptWebPatch(op: "full", rows: rows, pinToBottom: true, resetExpansion: true)
+        let patchJSON = String(data: try JSONEncoder().encode(patch), encoding: .utf8)!
+
+        // 1. Immediately after applyPatch, head rows are virtualized shells while tail rows are real DOM.
+        let immediateEval = try await webView.evaluateJavaScript("""
+            (() => {
+              window.__pie.applyPatch(\(patchJSON));
+              const els = Array.from(document.querySelectorAll('#rows > .pie-row'));
+              const virtualizedHead = els.slice(0, 14).filter(el => el.dataset.virtualized === '1').length;
+              const hydratedTail = els.slice(-22).filter(el => el.dataset.virtualized !== '1').length;
+              const groupBtn = document.querySelector('[data-group-id="group-lazy-1"]');
+              const hasChevron = !!groupBtn?.querySelector('.group-chevron');
+              const diffBtn = groupBtn?.querySelector('[data-action="open-tool-diff"]');
+              return JSON.stringify({
+                total: els.length,
+                virtualizedHead,
+                hydratedTail,
+                hasChevron,
+                diffItemId: diffBtn?.dataset.itemId || ''
+              });
+            })();
+            """)
+        let immediateRaw = try XCTUnwrap(immediateEval as? String)
+        let immediate = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(immediateRaw.utf8)) as? [String: Any])
+        XCTAssertEqual(immediate["total"] as? Int, 36)
+        XCTAssertEqual(immediate["virtualizedHead"] as? Int, 14, "Head rows beyond initial tail budget should start virtualized")
+        XCTAssertEqual(immediate["hydratedTail"] as? Int, 22, "Tail rows should render immediately on frame 1")
+        XCTAssertEqual(immediate["hasChevron"] as? Bool, true)
+        XCTAssertEqual(immediate["diffItemId"] as? String, "step-bash-1")
+
+        // 2. Clicking the deferred group emits `hydrateGroup` over pieBridge instead of expanding empty steps.
+        _ = try await webView.evaluateJavaScript("""
+        (() => {
+          document.querySelector('[data-group-id="group-lazy-1"]')?.click();
+          return true;
+        })();
+        """)
+        let hydrateRequest = bridgeRecorder.messages.first { ($0["type"] as? String) == "hydrateGroup" }
+        XCTAssertEqual(hydrateRequest?["groupId"] as? String, "group-lazy-1")
+
+        // 3. Delivering hydrated group payload expands inline tool detail cleanly.
+        let hydratedGroup = WebActivityGroupPayload(
+            groupId: "group-lazy-1",
+            title: "Ran command",
+            subtitle: "swift test",
+            icon: "terminal",
+            isActive: false,
+            isThinkingOnly: false,
+            liveStartMs: nil,
+            settledDurationText: "1.2s",
+            liveThinkingPreviewBlocks: [],
+            additions: 4,
+            deletions: 1,
+            failedCount: 0,
+            defaultExpanded: false,
+            singleAction: nil,
+            steps: [
+                WebActivityStep(
+                    id: "step-bash-1",
+                    kind: "tool",
+                    icon: "terminal",
+                    fileIcon: nil,
+                    label: "Ran command",
+                    summary: "swift test",
+                    directoryHint: nil,
+                    metaBadge: nil,
+                    isCommand: true,
+                    status: "success",
+                    durationText: "1.2s",
+                    additions: nil,
+                    deletions: nil,
+                    isStreaming: false,
+                    thinkingBlocks: [],
+                    images: [],
+                    subagentId: nil,
+                    opensToolDiff: false,
+                    diffPaths: [],
+                    filePath: nil,
+                    startLine: nil,
+                    nestedCalls: [],
+                    nestedOmitted: 0,
+                    codemode: nil,
+                    toolDetail: WebToolDetailPayload(
+                        kind: "terminal",
+                        command: "swift test",
+                        language: "sh",
+                        code: nil,
+                        arguments: nil,
+                        output: "Executed 76 tests, with 0 failures",
+                        details: nil,
+                        isError: false,
+                        isTruncated: false,
+                        filePath: nil,
+                        startLine: nil,
+                        lineCountLabel: "1 line"
+                    )
+                )
+            ]
+        )
+        let hydratedJSON = String(data: try JSONEncoder().encode(hydratedGroup), encoding: .utf8)!
+        let afterHydrateEval = try await webView.evaluateJavaScript("""
+            (() => {
+              window.__pie.hydrateGroup('group-lazy-1', \(hydratedJSON));
+              const wellText = document.querySelector('[data-row-id="group-lazy-1"] .tool-well')?.textContent || '';
+              const expanded = document.querySelector('[data-row-id="group-lazy-1"]')?.dataset.expanded || '';
+              return JSON.stringify({ wellText, expanded });
+            })();
+            """)
+        let afterHydrateRaw = try XCTUnwrap(afterHydrateEval as? String)
+        let afterHydrate = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(afterHydrateRaw.utf8)) as? [String: Any])
+        XCTAssertEqual(afterHydrate["expanded"] as? String, "1")
+        XCTAssertTrue((afterHydrate["wellText"] as? String)?.contains("Executed 76 tests") == true)
+    }
+}
+
+private final class PerfTestWebNavDelegate: NSObject, WKNavigationDelegate {
+    var onFinish: (() -> Void)?
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        onFinish?()
+    }
+}
+
+private final class PerfTestBridgeRecorder: NSObject, WKScriptMessageHandler {
+    var messages: [[String: Any]] = []
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if let dict = message.body as? [String: Any] {
+            messages.append(dict)
+        }
     }
 }

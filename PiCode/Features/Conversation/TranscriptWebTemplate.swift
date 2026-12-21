@@ -2069,7 +2069,11 @@ html.reduce-motion .tool-badge.active::after {
     timerRows: new Set(),
     activeSelection: null,
     editRequestSeq: 0,
-    pendingEditCallbacks: new Map()
+    pendingEditCallbacks: new Map(),
+    pendingHydrateGroups: new Set(),
+    hasEstimatedRows: false,
+    hydrateTimer: 0,
+    hydrateCursor: -1
   };
 
   function post(type, payload) {
@@ -2286,7 +2290,19 @@ html.reduce-motion .tool-badge.active::after {
   }
 
   function resolveGroupDiffAction(g) {
-    if (!g || !g.steps || !g.steps.length) return null;
+    if (!g) return null;
+    if (g.stepsDeferred) {
+      const da = g.deferredDiffAction;
+      if (!da) return null;
+      if (da.kind === 'toolDiff' && da.itemId) {
+        return { kind: 'toolDiff', itemId: da.itemId, nestedId: da.nestedId || null };
+      }
+      if (da.kind === 'groupReview') {
+        return { kind: 'groupReview', groupId: g.groupId };
+      }
+      return null;
+    }
+    if (!g.steps || !g.steps.length) return null;
     if (g.steps.length === 1) {
       return resolveStepDiffAction(g.steps[0]);
     }
@@ -2320,6 +2336,9 @@ html.reduce-motion .tool-badge.active::after {
   }
 
   function collectGroupDiffPaths(g) {
+    if (g && g.stepsDeferred && g.deferredDiffPaths && g.deferredDiffPaths.length) {
+      return g.deferredDiffPaths.slice();
+    }
     const out = [];
     const seen = new Set();
     for (const s of (g?.steps || [])) {
@@ -2772,13 +2791,14 @@ html.reduce-motion .tool-badge.active::after {
 
   function groupHasExpandableBody(g, isSingleDirect) {
     if (isSingleDirect) return false;
+    if (g.stepsDeferred) return !!g.hasExpandableBody;
     if (groupHasDirectToolDetail(g) || groupHasDirectCodemodeDetail(g) || groupHasDirectThinkingDetail(g)) return stepHasInlineBody(g.steps[0]);
     return !!(g.steps && g.steps.length > 0);
   }
 
   function renderGroupHeaderInnerHtml(g, expanded, isSingleDirect) {
     const canExpand = groupHasExpandableBody(g, isSingleDirect);
-    const isDirect = isSingleDirect || groupHasDirectToolDetail(g) || groupHasDirectCodemodeDetail(g);
+    const isDirect = isSingleDirect || (g.stepsDeferred ? !!g.isDirectStyle : (groupHasDirectToolDetail(g) || groupHasDirectCodemodeDetail(g)));
     let html = '';
     html += toolBadgeHtml(g.icon, g.isActive ? 'active' : (g.failedCount > 0 ? 'error' : ''));
     html += '<span class="group-title' + (g.isActive ? ' shimmer-text' : '') + '">' + escapeHtml(g.title) + '</span>';
@@ -3646,15 +3666,116 @@ html.reduce-motion .tool-badge.active::after {
     }
   }, { passive: true });
 
-  // MARK: - Height-Measured DOM Windowing (>260 rows)
+  // MARK: - Height-Measured DOM Windowing & Tail-First Progressive Hydration
   const WINDOWING_THRESHOLD = 260;
   const WINDOWING_KEEP_TAIL = 14;
+  const INITIAL_TAIL_RENDER_COUNT = 22;
   let windowingRaf = 0;
+
+  function estimateRowHeight(row) {
+    if (!row) return 48;
+    switch (row.kind) {
+      case 'userPrompt': {
+        const text = (row.userPrompt && (row.userPrompt.previewText || row.userPrompt.text)) || '';
+        const ctxExtra = (row.userPrompt && row.userPrompt.contexts ? row.userPrompt.contexts.length : 0) * 30;
+        return Math.max(54, Math.min(260, 44 + Math.ceil(text.length / 56) * 22 + ctxExtra));
+      }
+      case 'activityGroup':
+        return (row.activityGroup && row.activityGroup.defaultExpanded) ? 140 : 38;
+      case 'assistantProse': {
+        const blocks = (row.assistantProse && row.assistantProse.blocks) || [];
+        let chars = 0;
+        for (let i = 0; i < blocks.length; i++) {
+          chars += (blocks[i].markdown || '').length;
+        }
+        return Math.max(48, Math.min(960, 26 + Math.ceil(chars / 68) * 24));
+      }
+      case 'turnFooter':
+        return (row.turnFooter && row.turnFooter.modifiedFiles && row.turnFooter.modifiedFiles.length) ? 84 : 34;
+      case 'notice':
+        return 56;
+      default:
+        return 44;
+    }
+  }
+
+  function createVirtualizedShellEl(row) {
+    const el = document.createElement('div');
+    el.className = 'pie-row';
+    el.dataset.rowId = row.id;
+    el.dataset.rowKind = row.kind;
+    el.dataset.scrollTargets = (row.scrollTargets || []).join(' ');
+    el.style.marginBottom = (row.bottomGap != null ? row.bottomGap : state.theme.rowSpacing) + 'px';
+    el.style.minHeight = estimateRowHeight(row) + 'px';
+    el.dataset.virtualized = '1';
+    el.dataset.estimated = '1';
+    return el;
+  }
+
+  function cancelDeferredHydration() {
+    if (state.hydrateTimer) {
+      cancelAnimationFrame(state.hydrateTimer);
+      state.hydrateTimer = 0;
+    }
+    state.hydrateCursor = -1;
+  }
+
+  function scheduleDeferredHydration() {
+    cancelDeferredHydration();
+    if (!state.hasEstimatedRows) return;
+    const count = state.rowEls.length;
+    if (count === 0) {
+      state.hasEstimatedRows = false;
+      return;
+    }
+    // For sessions at or below WINDOWING_THRESHOLD, progressively hydrate all
+    // earlier shells in <=4ms idle slices from bottom-up so scrolling up later
+    // hits 100% real layout heights. Above threshold, hydrate one buffer band
+    // above the tail and leave far-away rows virtualized.
+    const floorIndex = count > WINDOWING_THRESHOLD
+      ? Math.max(0, count - INITIAL_TAIL_RENDER_COUNT - 20)
+      : 0;
+    state.hydrateCursor = Math.min(count - 1, Math.max(-1, count - INITIAL_TAIL_RENDER_COUNT - 1));
+
+    const step = () => {
+      state.hydrateTimer = 0;
+      if (state.hydrateCursor < floorIndex) {
+        if (floorIndex === 0) state.hasEstimatedRows = false;
+        return;
+      }
+      const startMs = performance.now();
+      const distFromBottom = docEl.scrollHeight - window.scrollY;
+      let hydratedAny = false;
+      while (state.hydrateCursor >= floorIndex) {
+        const idx = state.hydrateCursor--;
+        const el = state.rowEls[idx];
+        if (el && el.dataset.estimated === '1') {
+          unvirtualizeRowAt(idx);
+          hydratedAny = true;
+          if (performance.now() - startMs >= 4.0) break;
+        }
+      }
+      if (hydratedAny) {
+        if (state.isPinned) {
+          window.scrollTo(0, maxScrollY());
+        } else {
+          window.scrollTo(0, Math.max(0, docEl.scrollHeight - distFromBottom));
+        }
+      }
+      if (state.hydrateCursor >= floorIndex) {
+        state.hydrateTimer = requestAnimationFrame(step);
+      } else if (floorIndex === 0) {
+        state.hasEstimatedRows = false;
+      }
+    };
+    state.hydrateTimer = requestAnimationFrame(step);
+  }
 
   function unvirtualizeRowAt(i) {
     const el = state.rowEls[i];
     if (!el || el.dataset.virtualized !== '1') return;
     delete el.dataset.virtualized;
+    delete el.dataset.estimated;
     el.style.minHeight = '';
     el._renderedSig = '';
     const row = state.rows[i];
@@ -3663,13 +3784,9 @@ html.reduce-motion .tool-badge.active::after {
 
   function updateDomWindowing() {
     const count = state.rowEls.length;
-    if (count <= WINDOWING_THRESHOLD) {
-      // Unvirtualize any previously virtualized rows if count shrank below threshold.
-      for (let i = 0; i < count; i++) {
-        if (state.rowEls[i].dataset.virtualized === '1') {
-          unvirtualizeRowAt(i);
-        }
-      }
+    const allowVirtualizeOffscreen = count > WINDOWING_THRESHOLD;
+    if (!allowVirtualizeOffscreen && !state.hasEstimatedRows) {
+      // Fast O(1) exit when all rows are hydrated and below threshold.
       return;
     }
 
@@ -3684,6 +3801,8 @@ html.reduce-motion .tool-badge.active::after {
     // scroll-driven windowing never causes interleaved layout thrashing.
     const toUnvirtualize = [];
     const toVirtualize = [];
+    let unvirtualizingEstimatedAboveViewport = false;
+    let remainingEstimated = false;
 
     for (let i = 0; i < count; i++) {
       const el = state.rowEls[i];
@@ -3699,15 +3818,27 @@ html.reduce-motion .tool-badge.active::after {
 
       if (inWindow) {
         if (el.dataset.virtualized === '1') {
+          if (el.dataset.estimated === '1' && rect.top < 0) {
+            unvirtualizingEstimatedAboveViewport = true;
+          }
           toUnvirtualize.push(i);
         }
-      } else if (el.dataset.virtualized !== '1') {
-        const h = rect.height || el.offsetHeight;
-        if (h > 0) {
-          toVirtualize.push([el, h]);
+      } else {
+        if (el.dataset.estimated === '1') {
+          remainingEstimated = true;
+        }
+        if (allowVirtualizeOffscreen && el.dataset.virtualized !== '1') {
+          const h = rect.height || el.offsetHeight;
+          if (h > 0) {
+            toVirtualize.push([el, h]);
+          }
         }
       }
     }
+
+    const distFromBottom = unvirtualizingEstimatedAboveViewport
+      ? (docEl.scrollHeight - window.scrollY)
+      : 0;
 
     for (let i = 0; i < toUnvirtualize.length; i++) {
       unvirtualizeRowAt(toUnvirtualize[i]);
@@ -3716,13 +3847,26 @@ html.reduce-motion .tool-badge.active::after {
       const [el, h] = toVirtualize[i];
       el.style.minHeight = h + 'px';
       el.dataset.virtualized = '1';
+      delete el.dataset.estimated;
       el.innerHTML = '';
       el._renderedSig = '';
+    }
+
+    if (unvirtualizingEstimatedAboveViewport) {
+      if (state.isPinned) {
+        window.scrollTo(0, maxScrollY());
+      } else {
+        window.scrollTo(0, Math.max(0, docEl.scrollHeight - distFromBottom));
+      }
+    }
+
+    if (!remainingEstimated && state.hasEstimatedRows) {
+      state.hasEstimatedRows = false;
     }
   }
 
   function scheduleDomWindowing() {
-    if (state.rowEls.length <= WINDOWING_THRESHOLD || windowingRaf) return;
+    if ((state.rowEls.length <= WINDOWING_THRESHOLD && !state.hasEstimatedRows) || windowingRaf) return;
     windowingRaf = requestAnimationFrame(() => {
       windowingRaf = 0;
       updateDomWindowing();
@@ -3833,6 +3977,16 @@ html.reduce-motion .tool-badge.active::after {
       const g = found.row.activityGroup;
       const cur = state.expandedGroups.has(gid) ? state.expandedGroups.get(gid) : g.defaultExpanded;
       const next = !cur;
+
+      // Lazy on-demand hydration: fetch full step details from Swift before expanding.
+      if (next && g.stepsDeferred) {
+        if (!state.pendingHydrateGroups.has(gid)) {
+          state.pendingHydrateGroups.add(gid);
+          post('hydrateGroup', { groupId: gid, rowId: found.row.id });
+        }
+        return;
+      }
+
       state.expandedGroups.set(gid, next);
       found.el.dataset.expanded = next ? '1' : '0';
 
@@ -4506,6 +4660,7 @@ html.reduce-motion .tool-badge.active::after {
         state.expandedNotices.clear();
         state.editingUser = null;
         state.pendingEditCallbacks.clear();
+        state.pendingHydrateGroups.clear();
       }
 
       if (typeof patch.hasEarlierTranscript === 'boolean') {
@@ -4514,12 +4669,18 @@ html.reduce-motion .tool-badge.active::after {
 
       if (patch.op === 'full') {
         cancelBottomAnchor();
+        cancelDeferredHydration();
         state.timerRows.clear();
         const nextRows = patch.rows || [];
+        const pinToBottom = patch.pinToBottom !== false;
+        const useTailFirst = pinToBottom && nextRows.length > INITIAL_TAIL_RENDER_COUNT;
+        const eagerStart = useTailFirst ? (nextRows.length - INITIAL_TAIL_RENDER_COUNT) : 0;
+
         const frag = document.createDocumentFragment();
         const nextEls = [];
-        for (const row of nextRows) {
-          const el = createRowEl(row);
+        for (let i = 0; i < nextRows.length; i++) {
+          const row = nextRows[i];
+          const el = i < eagerStart ? createVirtualizedShellEl(row) : createRowEl(row);
           nextEls.push(el);
           frag.appendChild(el);
         }
@@ -4527,17 +4688,23 @@ html.reduce-motion .tool-badge.active::after {
         rowsHost.appendChild(frag);
         state.rows = nextRows;
         state.rowEls = nextEls;
+        state.hasEstimatedRows = useTailFirst;
         syncTimerLoop();
 
-        if (patch.pinToBottom !== false) {
+        if (pinToBottom) {
           state.isPinned = true;
           reportPinnedIfChanged();
           requestAnimationFrame(() => {
             if (state.isPinned) {
               window.scrollTo(0, maxScrollY());
             }
-            updateDomWindowing();
+            if (!useTailFirst) {
+              updateDomWindowing();
+            }
             post('settled');
+            if (useTailFirst) {
+              scheduleDeferredHydration();
+            }
           });
         } else {
           scheduleDomWindowing();
@@ -4613,6 +4780,7 @@ html.reduce-motion .tool-badge.active::after {
             const targetEl = state.rowEls[u.index];
             if (targetEl.dataset.virtualized === '1') {
               delete targetEl.dataset.virtualized;
+              delete targetEl.dataset.estimated;
               targetEl.style.minHeight = '';
               targetEl._renderedSig = '';
             }
@@ -4669,6 +4837,43 @@ html.reduce-motion .tool-badge.active::after {
       matchEl.classList.remove('flash-highlight');
       void matchEl.offsetWidth;
       matchEl.classList.add('flash-highlight');
+    },
+
+    hydrateGroup(rowId, hydratedGroup) {
+      if (!hydratedGroup) return;
+      const gid = hydratedGroup.groupId;
+      state.pendingHydrateGroups.delete(gid);
+      const found = findRowBy(r =>
+        (rowId && r.id === rowId) || (r.kind === 'activityGroup' && r.activityGroup?.groupId === gid)
+      );
+      if (!found || found.row.kind !== 'activityGroup') return;
+      found.row.activityGroup = hydratedGroup;
+      if (found.el.dataset.virtualized === '1') {
+        unvirtualizeRowAt(found.index);
+      }
+      state.expandedGroups.set(gid, true);
+      found.el.dataset.expanded = '1';
+
+      const stepsCollapse = found.el.querySelector(':scope > .group-wrap > .pie-collapse[data-collapse-kind="group-steps"]');
+      const previewCollapse = found.el.querySelector(':scope > .group-wrap > .pie-collapse[data-collapse-kind="live-preview"]');
+      const headerEl = found.el.querySelector(':scope > .group-wrap > .group-header');
+      const chevronEl = headerEl ? headerEl.querySelector('.group-chevron') : null;
+
+      if (stepsCollapse) {
+        animateCollapseToggle(
+          stepsCollapse,
+          chevronEl,
+          true,
+          (stagger) => renderGroupStepsInnerHtml(hydratedGroup, stagger),
+          { ariaToggleEl: headerEl }
+        );
+        if (previewCollapse) {
+          animateCollapseToggle(previewCollapse, null, false, () => '');
+        }
+      } else {
+        renderActivityGroup(found.el, hydratedGroup);
+      }
+      syncTimerLoop();
     },
 
     resolveEdit(requestId, ok, errorMessage) {

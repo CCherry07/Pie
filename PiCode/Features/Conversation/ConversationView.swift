@@ -38,7 +38,7 @@ struct ConversationView: View {
         )
         .background(AppTheme.background)
         .opacity(canvasStatus.isOpeningSession ? 0 : 1)
-        .animation(.easeOut(duration: 0.14), value: canvasStatus.isOpeningSession)
+        .animation(canvasStatus.isOpeningSession ? nil : .easeOut(duration: 0.10), value: canvasStatus.isOpeningSession)
         .allowsHitTesting(!canvasStatus.isOpeningSession)
         .overlay {
             if canvasStatus.isOpeningSession && canvasStatus.showsLoadingIndicator {

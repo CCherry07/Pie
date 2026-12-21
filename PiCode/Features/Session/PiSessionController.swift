@@ -143,6 +143,10 @@ final class PiSessionController {
     // MARK: - Transcript
 
     let transcript = TranscriptStore()
+    /// Per-session `TranscriptWebRowCache` retained across session switches so
+    /// revisiting a session avoids rebuilding Markdown/diff row payloads.
+    @ObservationIgnored let webRowCache = TranscriptWebRowCache()
+    @ObservationIgnored private var baseRebuildGeneration: UInt64 = 0
     @ObservationIgnored private var baseMessages: [PiMessage] = []
     @ObservationIgnored private var localHistoryTask: Task<Void, Never>?
     /// The session file whose entries the local reader last filled `entries`
@@ -259,12 +263,30 @@ final class PiSessionController {
 
     // MARK: - Workspace
 
-    private(set) var git = GitRepositoryState(isRepository: false)
+    private(set) var git = GitRepositoryState(isRepository: false) {
+        didSet {
+            if oldValue.changes != git.changes {
+                recomputeSessionDiffCaches()
+            }
+        }
+    }
     private(set) var trustState: ProjectTrustState = .unknown
     /// Session-only trust override chosen in the UI; never persisted.
     private(set) var trustOverride: Bool?
     private var gitRefreshTask: Task<Void, Never>?
-    private(set) var recentFileChanges: [FileChange] = []
+    private(set) var recentFileChanges: [FileChange] = [] {
+        didSet {
+            if oldValue != recentFileChanges {
+                recomputeSessionDiffCaches()
+            }
+        }
+    }
+    /// Cached files Pi wrote during this session, merged with git metadata.
+    /// Updated only when `recentFileChanges` or `git.changes` mutate so sidebar
+    /// and Inspector views read it in O(1) instead of filtering/sorting per frame.
+    private(set) var sessionChanges: [GitFileChange] = []
+    /// Cached aggregated line-count diff summary for files touched during this session.
+    private(set) var sessionDiffSummary: (additions: Int, deletions: Int)? = nil
 
     // MARK: - Unified review annotations pool
 
@@ -448,6 +470,7 @@ final class PiSessionController {
          sharedDocuments: SharedDocumentStore? = nil,
          systemPrompt: String? = nil,
          modelOverride: String? = nil,
+         initialTrustState: ProjectTrustState = .unknown,
          harness: HarnessDescriptor = HarnessDescriptor.descriptor(for: .pi)) {
         self.projectPath = CanonicalPath.of(projectPath)
         self.sessionFile = sessionFile
@@ -465,7 +488,7 @@ final class PiSessionController {
         self.modelOverride = modelOverride
         self.piVersion = installation.version
         self.sessionId = sessionFile.flatMap { Self.sessionID(fromFile: $0) }
-        self.trustState = trustService.state(for: self.projectPath)
+        self.trustState = initialTrustState
         // The session file is on disk and Pi's process is not: reading it here
         // puts the transcript on screen immediately, while Pi is still booting.
         if sessionFile != nil, !isReadOnlySubagent {
@@ -670,20 +693,49 @@ final class PiSessionController {
         stderrBuffer = ""
         stderrDiagnostic = nil
 
-        if harness.id == .pi, let sessionFile {
-            let format = await Task.detached(priority: .userInitiated) {
-                PiSessionJSONLDecoder.detectFormat(fileURL: URL(fileURLWithPath: sessionFile))
-            }.value
-            guard clientGeneration == generation else { return }
-            if format == .legacyV3 {
-                connection = .idle
-                runtime = .disconnected
-                record(kind: .sessionChange,
-                       title: L10n.string("Skipped opening a legacy v3 session"),
-                       detail: L10n.string("Session format v3 is unsupported by pi-rs"))
-                onLegacyV3Blocked?(sessionFile)
-                return
+        let trustServiceSnapshot = trustService
+        let cwdSnapshot = projectPath
+        let overrideSnapshot = trustOverride
+        let shouldProbeFormat = harness.id == .pi && sessionFile != nil
+        let sessionFileSnapshot = sessionFile
+
+        // Resolve format detection, project trust state, and launch trust args in a
+        // single detached task so session switching never runs synchronous stat/disk
+        // walks on `@MainActor`.
+        let preflight = await Task.detached(priority: .userInitiated) {
+            () -> (format: SessionFormatVersion, trustState: ProjectTrustState, trustArgs: [String]) in
+            let format: SessionFormatVersion = if shouldProbeFormat, let path = sessionFileSnapshot {
+                PiSessionJSONLDecoder.detectFormat(fileURL: URL(fileURLWithPath: path))
+            } else {
+                .unknown
             }
+            let resolvedTrustState = trustServiceSnapshot.state(for: cwdSnapshot)
+            let resolvedTrustArgs: [String]
+            if let overrideSnapshot {
+                resolvedTrustArgs = [overrideSnapshot ? "--approve" : "--no-approve"]
+            } else {
+                resolvedTrustArgs = trustServiceSnapshot.launchArguments(cwd: cwdSnapshot)
+            }
+            return (format, resolvedTrustState, resolvedTrustArgs)
+        }.value
+
+        guard clientGeneration == generation else { return }
+        if Task.isCancelled {
+            connection = .idle
+            runtime = .idle
+            return
+        }
+        if trustOverride == nil {
+            trustState = preflight.trustState
+        }
+        if shouldProbeFormat, let sessionFile, preflight.format == .legacyV3 {
+            connection = .idle
+            runtime = .disconnected
+            record(kind: .sessionChange,
+                   title: L10n.string("Skipped opening a legacy v3 session"),
+                   detail: L10n.string("Session format v3 is unsupported by pi-rs"))
+            onLegacyV3Blocked?(sessionFile)
+            return
         }
         let isNewSession = sessionFile == nil
 
@@ -706,7 +758,7 @@ final class PiSessionController {
             model: sessionFile == nil
                 ? modelOverride ?? preferences.defaultModelByHarness[harness.id.rawValue]
                 : nil,
-            trustArguments: trustLaunchArguments(),
+            trustArguments: preflight.trustArgs,
             extraArguments: parsedExtraArgs,
             environment: HarnessDiscoveryService.launchEnvironment(
                 executable: installation.executableURL,
@@ -755,9 +807,20 @@ final class PiSessionController {
             client.stop()
             return
         }
+        if Task.isCancelled {
+            detachCallbacks(from: client)
+            self.client = nil
+            client.stop()
+            connection = .idle
+            runtime = .idle
+            return
+        }
 
         do {
-            try client.start()
+            // Spawn the child process off `@MainActor` so `posix_spawn` never hitches UI animation frames.
+            try await Task.detached(priority: .userInitiated) {
+                try client.start()
+            }.value
         } catch {
             detachCallbacks(from: client)
             if self.client === client { self.client = nil }
@@ -766,6 +829,20 @@ final class PiSessionController {
             lastError = error.localizedDescription
             record(kind: .connection, title: L10n.string("Could not start \(harness.displayName)"),
                    detail: error.localizedDescription, isError: true)
+            return
+        }
+
+        guard self.client === client, self.clientGeneration == generation else {
+            detachCallbacks(from: client)
+            client.stop()
+            return
+        }
+        if Task.isCancelled {
+            detachCallbacks(from: client)
+            self.client = nil
+            client.stop()
+            connection = .idle
+            runtime = .idle
             return
         }
 
@@ -831,6 +908,8 @@ final class PiSessionController {
             activeClient.stop()
             client = nil
         }
+        TranscriptWebViewPool.shared.evictSession(controllerID: ObjectIdentifier(self))
+        webRowCache.clear()
         connection = .disconnected(reason: L10n.string("Stopped"))
         runtime = .disconnected
     }
@@ -1629,6 +1708,8 @@ final class PiSessionController {
         guard let response = try? await request(.getState) else { return }
         let newState = PiSessionState(json: response.data)
         let previousSessionFile = sessionFile
+        let prevStreaming = isStreaming
+        let prevCompacting = isCompacting
         state = newState
         sessionFile = newState.sessionFile ?? sessionFile
         if let discovered = sessionFile, discovered != previousSessionFile, !discovered.isEmpty {
@@ -1639,13 +1720,27 @@ final class PiSessionController {
         isStreaming = newState.isStreaming
         isCompacting = newState.isCompacting
         if !newState.isStreaming, case .working = runtime { runtime = .idle }
-        recomposeItems()
+        // `isStreaming.didSet` already re-projects the active turn when liveness flips;
+        // avoid redundant full recompose on cold-open steady state when nothing changed.
+        if prevCompacting != isCompacting
+            || (prevStreaming != isStreaming && (!optimisticUserItems.isEmpty || liveTurn != nil)) {
+            recomposeItems()
+        }
     }
 
     func refreshMessages() async {
         guard let response = try? await request(.getMessages) else { return }
-        let messages = response.data?.array("messages")?.map(PiMessage.init(raw:)) ?? []
-        applyAuthoritativeMessages(messages)
+        let rawMessages = response.data?.array("messages") ?? []
+        let messages: [PiMessage]
+        if rawMessages.count > 24 {
+            messages = await Task.detached(priority: .userInitiated) {
+                rawMessages.map(PiMessage.init(raw:))
+            }.value
+        } else {
+            messages = rawMessages.map(PiMessage.init(raw:))
+        }
+        guard !Task.isCancelled else { return }
+        await applyAuthoritativeMessagesAsync(messages)
     }
 
     /// Replaces the message list with Pi's authoritative copy. Streaming state is
@@ -1663,6 +1758,23 @@ final class PiSessionController {
         }
         pruneSettledToolRuntimePayloads(from: messages)
         rebuildBaseItems()
+    }
+
+    /// Offloads heavy `rebuildBaseItems` computation off `@MainActor` during cold
+    /// open / RPC refreshes and skips redundant `transcript.updateBaseItems` bumps
+    /// when local JSONL history already produced the exact same durable items.
+    private func applyAuthoritativeMessagesAsync(_ messages: [PiMessage]) async {
+        let messagesUnchanged = messages == baseMessages
+        baseMessages = messages
+        if !isStreaming { liveTurn = nil }
+        let hadOptimistic = !optimisticUserItems.isEmpty
+        dropSatisfiedOptimisticItems()
+        let optimisticChanged = hadOptimistic && optimisticUserItems.isEmpty
+        if messagesUnchanged && !optimisticChanged && !transcript.allBaseItems.isEmpty {
+            return
+        }
+        pruneSettledToolRuntimePayloads(from: messages)
+        await rebuildBaseItemsOffMainIfLarge(forceUpdateOnIdenticalItems: optimisticChanged)
     }
 
     /// Releases bulky transient `output`, `details`, `images`, and `arguments` from
@@ -1788,7 +1900,16 @@ final class PiSessionController {
             if let response = try? await request(.getEntries(since: cursor), timeout: 120),
                let data = response.data {
                 guard entriesRefreshGeneration == generation, !Task.isCancelled else { return }
-                let newEntries = data.array("entries")?.map(PiSessionEntry.init(json:)) ?? []
+                let rawNew = data.array("entries") ?? []
+                let newEntries: [PiSessionEntry]
+                if rawNew.count > 24 {
+                    newEntries = await Task.detached(priority: .userInitiated) {
+                        rawNew.map(PiSessionEntry.init(json:))
+                    }.value
+                } else {
+                    newEntries = rawNew.map(PiSessionEntry.init(json:))
+                }
+                guard entriesRefreshGeneration == generation, !Task.isCancelled else { return }
                 let nextLeafId = data.string("leafId") ?? leafId
                 let leafChanged = nextLeafId != leafId
                 if !newEntries.isEmpty {
@@ -1800,7 +1921,7 @@ final class PiSessionController {
                 leafId = nextLeafId
                 if TranscriptBuilder.hasCompleteActiveBranch(entries: entries, leafId: leafId) {
                     if !newEntries.isEmpty || leafChanged || transcript.allBaseItems.isEmpty {
-                        rebuildBaseItems()
+                        await rebuildBaseItemsOffMainIfLarge()
                     }
                     return
                 }
@@ -1818,18 +1939,43 @@ final class PiSessionController {
     private func loadAllEntries(generation: Int) async {
         guard let response = try? await request(.getEntries(since: nil), timeout: 120) else { return }
         guard entriesRefreshGeneration == generation, !Task.isCancelled else { return }
-        entries = response.data?.array("entries")?.map(PiSessionEntry.init(json:)) ?? []
+        let rawEntries = response.data?.array("entries") ?? []
+        let decoded: [PiSessionEntry]
+        if rawEntries.count > 24 {
+            decoded = await Task.detached(priority: .userInitiated) {
+                rawEntries.map(PiSessionEntry.init(json:))
+            }.value
+        } else {
+            decoded = rawEntries.map(PiSessionEntry.init(json:))
+        }
+        guard entriesRefreshGeneration == generation, !Task.isCancelled else { return }
+        entries = decoded
         leafId = response.data?.string("leafId")
         lastEntryId = entries.last?.id
-        rebuildBaseItems()
+        await rebuildBaseItemsOffMainIfLarge()
     }
 
     func refreshForkPoints() async {
         guard let response = try? await request(.getForkMessages) else { return }
-        let next = response.data?.array("messages")?.map(PiForkPoint.init(json:)) ?? []
+        let raw = response.data?.array("messages") ?? []
+        let next: [PiForkPoint]
+        if raw.count > 40 {
+            next = await Task.detached(priority: .userInitiated) {
+                raw.map(PiForkPoint.init(json:))
+            }.value
+        } else {
+            next = raw.map(PiForkPoint.init(json:))
+        }
+        guard !Task.isCancelled else { return }
         guard next != forkPoints || transcript.allBaseItems.isEmpty else { return }
         forkPoints = next
-        rebuildBaseItems()
+        // `visibleUserEntryIDs` resolves user entry IDs directly from `activeBranch`
+        // and only falls back to `forkPoints` when an item lacks a resolved `forkEntryId`.
+        // Skip rebuilding the whole transcript when every user row is already resolved.
+        let needsForkResolution = transcript.allBaseItems.isEmpty
+            || transcript.allBaseItems.contains(where: { $0.kind == .user && $0.forkEntryId == nil })
+        guard needsForkResolution else { return }
+        await rebuildBaseItemsOffMainIfLarge()
     }
 
     func refreshLastAssistantText() async {
@@ -1973,9 +2119,7 @@ final class PiSessionController {
         await gitService.fullDiff(directory: projectPath)
     }
 
-    /// Files Pi wrote during this session, merged with git metadata when known.
-    /// Reads are excluded so the summary reflects edits only.
-    var sessionChanges: [GitFileChange] {
+    private func recomputeSessionDiffCaches() {
         let writes = recentFileChanges.filter { $0.kind != .read }
         let gitByPath = Dictionary(
             git.changes.map { ($0.path, $0) },
@@ -1983,6 +2127,7 @@ final class PiSessionController {
         )
         var seen: Set<String> = []
         var result: [GitFileChange] = []
+        result.reserveCapacity(writes.count)
         for fileChange in writes.reversed() {
             guard !seen.contains(fileChange.path) else { continue }
             seen.insert(fileChange.path)
@@ -2004,19 +2149,28 @@ final class PiSessionController {
                 ))
             }
         }
-        return result.sorted { $0.path < $1.path }
-    }
+        let sorted = result.sorted { $0.path < $1.path }
+        if sessionChanges != sorted {
+            sessionChanges = sorted
+        }
 
-    /// Aggregated line-count diff summary for files touched during this session.
-    var sessionDiffSummary: (additions: Int, deletions: Int)? {
-        let changes = sessionChanges
-        let adds = changes.compactMap(\.additions)
-        let dels = changes.compactMap(\.deletions)
-        guard !adds.isEmpty || !dels.isEmpty else { return nil }
-        let totalAdditions = adds.reduce(0, +)
-        let totalDeletions = dels.reduce(0, +)
-        guard totalAdditions > 0 || totalDeletions > 0 else { return nil }
-        return (additions: totalAdditions, deletions: totalDeletions)
+        let adds = sorted.compactMap(\.additions)
+        let dels = sorted.compactMap(\.deletions)
+        let nextSummary: (additions: Int, deletions: Int)?
+        if !adds.isEmpty || !dels.isEmpty {
+            let totalAdditions = adds.reduce(0, +)
+            let totalDeletions = dels.reduce(0, +)
+            nextSummary = (totalAdditions > 0 || totalDeletions > 0)
+                ? (additions: totalAdditions, deletions: totalDeletions)
+                : nil
+        } else {
+            nextSummary = nil
+        }
+        let summaryChanged = sessionDiffSummary?.additions != nextSummary?.additions
+            || sessionDiffSummary?.deletions != nextSummary?.deletions
+        if summaryChanged {
+            sessionDiffSummary = nextSummary
+        }
     }
 
     // MARK: - Unified review annotation pool
@@ -2900,6 +3054,7 @@ final class PiSessionController {
     @ObservationIgnored private var transcriptMessageOffset = 0
 
     private func rebuildBaseItems() {
+        baseRebuildGeneration &+= 1
         let activeBranch = TranscriptBuilder.activeBranchEntries(entries: entries, leafId: leafId)
         let history = TranscriptHistory.messages(activeBranch: activeBranch, context: baseMessages)
         transcriptMessageOffset = history.count - baseMessages.count
@@ -2918,6 +3073,81 @@ final class PiSessionController {
         // whole session for a value that cannot have moved.
         recentFileChanges = aggregateFileChanges()
         recomputeSubagents()
+    }
+
+    /// Runs `rebuildBaseItems` off `@MainActor` for non-trivial sessions and skips
+    /// redundant transcript/WebView notifications when the rebuilt items match the
+    /// items already on screen (e.g., after `beginLocalHistoryLoad` on cold open).
+    private func rebuildBaseItemsOffMainIfLarge(forceUpdateOnIdenticalItems: Bool = false) async {
+        let workSize = entries.count + baseMessages.count
+        guard workSize > 32 else {
+            rebuildBaseItems()
+            return
+        }
+        baseRebuildGeneration &+= 1
+        let generation = baseRebuildGeneration
+        let snapshotEntries = entries
+        let snapshotLeafId = leafId
+        let snapshotBaseMessages = baseMessages
+        let snapshotForkPoints = forkPoints
+        let snapshotSessionFile = sessionFile
+        let isSubagent = isReadOnlySubagent
+
+        let prepared = await Task.detached(priority: .userInitiated) {
+            let activeBranch = TranscriptBuilder.activeBranchEntries(entries: snapshotEntries, leafId: snapshotLeafId)
+            let history = TranscriptHistory.messages(activeBranch: activeBranch, context: snapshotBaseMessages)
+            let offset = history.count - snapshotBaseMessages.count
+            let userIds = PiSessionController.visibleUserEntryIDs(
+                messages: history,
+                activeBranch: activeBranch,
+                forkPoints: snapshotForkPoints
+            )
+            let built = TranscriptBuilder.items(messages: history, userEntryIds: userIds)
+            let fileChanges = PiSessionController.aggregateFileChanges(from: built)
+            let subagents = isSubagent
+                ? [:]
+                : SubagentSessionParser.extractSessions(
+                    from: snapshotEntries,
+                    parentSessionFile: snapshotSessionFile,
+                    fallbackItems: built
+                )
+            return (
+                messageOffset: offset,
+                items: built,
+                fileChanges: fileChanges,
+                subagents: subagents
+            )
+        }.value
+
+        guard !Task.isCancelled, self.baseRebuildGeneration == generation else { return }
+        self.transcriptMessageOffset = prepared.messageOffset
+        var built = prepared.items
+        self.applyToolRuntime(to: &built)
+
+        if !forceUpdateOnIdenticalItems && !self.transcript.allBaseItems.isEmpty && built == self.transcript.allBaseItems {
+            if self.recentFileChanges != prepared.fileChanges {
+                self.recentFileChanges = prepared.fileChanges
+            }
+            if !isSubagent, prepared.subagents != self.subagentsByID {
+                self.subagentsByID = prepared.subagents
+                self.onSubagentRegistryUpdated?()
+            }
+            return
+        }
+
+        self.transcript.updateBaseItems(
+            built,
+            optimisticUserItems: self.optimisticUserItems,
+            liveItems: self.composedLiveItems(),
+            isStreaming: self.isStreaming
+        )
+        if self.recentFileChanges != prepared.fileChanges {
+            self.recentFileChanges = prepared.fileChanges
+        }
+        if !isSubagent, prepared.subagents != self.subagentsByID {
+            self.subagentsByID = prepared.subagents
+            self.onSubagentRegistryUpdated?()
+        }
     }
 
     private func recomputeSubagents() {
@@ -3226,9 +3456,12 @@ final class PiSessionController {
     /// Clears everything that belongs to the previous session so a new, cloned,
     /// forked, or switched session cannot inherit stale rows.
     private func resetSessionState() {
+        baseRebuildGeneration &+= 1
         transcriptMessageOffset = 0
         baseMessages = []
         transcript.reset()
+        webRowCache.clear()
+        TranscriptWebViewPool.shared.invalidateSessionDOM(controllerID: ObjectIdentifier(self))
         localHistoryTask?.cancel()
         localHistoryTask = nil
         localHistoryFile = nil

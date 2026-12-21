@@ -1619,6 +1619,92 @@ final class SidecarCoordinator {
         }
     }
 
+    func sendFileImage(
+        filePath: String,
+        relativePath: String,
+        to target: AnnotationRouteTarget
+    ) async {
+        guard let app else { return }
+        let url = URL(fileURLWithPath: filePath)
+        let loaded = await Task.detached(priority: .userInitiated) {
+            AttachmentLoader.load(url: url)
+        }.value
+        switch loaded {
+        case .success(let attachment):
+            await attachFilePreviewImage(attachment, relativePath: relativePath, to: target)
+        case .failure(let error):
+            app.present(error: error.message)
+        }
+    }
+
+    func sendFilePreviewSnapshotPNG(
+        _ pngData: Data,
+        filePath: String,
+        relativePath: String,
+        to target: AnnotationRouteTarget
+    ) async {
+        guard !pngData.isEmpty else { return }
+        let base64 = await Task.detached(priority: .userInitiated) {
+            pngData.base64EncodedString()
+        }.value
+        let fileName = (filePath as NSString).lastPathComponent
+        let snapshotName = fileName.isEmpty ? "preview.png" : "\(fileName)-preview.png"
+        let attachment = Attachment(
+            kind: .image,
+            fileName: snapshotName,
+            mimeType: "image/png",
+            byteSize: pngData.count,
+            path: filePath,
+            imageData: base64,
+            textContent: nil,
+            error: nil
+        )
+        await attachFilePreviewImage(attachment, relativePath: relativePath, to: target)
+    }
+
+    private func attachFilePreviewImage(
+        _ attachment: Attachment,
+        relativePath: String,
+        to target: AnnotationRouteTarget
+    ) async {
+        guard let app else { return }
+        let source = AnnotationSource.file(filePath: relativePath, startLine: 1, endLine: 1)
+        switch target {
+        case .main:
+            guard let mainController = app.activeController else { return }
+            let undo = mainController.injectComposerAttachment(attachment)
+            app.requestComposerFocus()
+            app.showToast(
+                L10n.string("Attached image to main composer"),
+                actionTitle: L10n.string("Undo"),
+                duration: 4.0
+            ) {
+                undo()
+            }
+
+        case .sidecar:
+            let fileName = (relativePath as NSString).lastPathComponent
+            let title = fileName.isEmpty ? L10n.string("Sidecar") : fileName
+            guard let sidecar = await startNewThread(
+                title: title,
+                origin: .inspectorTab,
+                source: source,
+                focusComposer: true
+            ) else {
+                return
+            }
+            let undo = sidecar.injectComposerAttachment(attachment)
+            composerFocusTick += 1
+            app.showToast(
+                L10n.string("Attached image to Sidecar"),
+                actionTitle: L10n.string("Undo"),
+                duration: 4.0
+            ) {
+                undo()
+            }
+        }
+    }
+
     func jumpToAnnotation(_ annotation: ReviewAnnotation) {
         guard let app, let controller = app.activeController else { return }
         switch annotation.source {

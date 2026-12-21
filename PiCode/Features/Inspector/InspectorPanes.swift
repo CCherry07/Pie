@@ -8,64 +8,941 @@
 import AppKit
 import SwiftUI
 
-/// Line-numbered, syntax-highlighted, read-only file view.
+/// Line-numbered, syntax-highlighted, read-only file view backed by AppKit's
+/// `NSTextView` + `NSRulerView` for native cross-line selection, clickable
+/// gutter line annotation, context menus, and Tier 1 `StructuredProvider` capture.
 struct CodeViewer: View {
     var text: String
     var language: SyntaxLanguage
     var highlightLine: Int?
     var wrapsText = false
+    var annotationFilePath: String? = nil
+    var state: AppState? = nil
 
-    @State private var cachedLines: [String] = []
-    @State private var cachedTextSignature: (count: Int, hash: Int) = (-1, 0)
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ScrollViewReader { proxy in
-            GeometryReader { geometry in
-                ScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(cachedLines.indices, id: \.self) { index in
-                            let line = cachedLines[index]
-                            HStack(alignment: .top, spacing: 8) {
-                                Text("\(index + 1)")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.tertiary)
-                                    .frame(width: 42, alignment: .trailing)
-                                Text(InspectorArtifactRendering.highlightedText(line, language: language))
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: !wrapsText, vertical: false)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .padding(.vertical, 0.5)
-                            .padding(.trailing, 12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(highlightLine == index + 1 ? Color.accentColor.opacity(0.12) : .clear)
-                            .id(index + 1)
-                        }
-                    }
-                    .frame(minWidth: geometry.size.width, alignment: .leading)
-                    .padding(.vertical, 6)
-                }
-            }
-            .onAppear {
-                syncLinesIfNeeded()
-                scroll(proxy)
-            }
-            .onChange(of: text) { _, _ in syncLinesIfNeeded() }
-            .onChange(of: highlightLine) { _, _ in scroll(proxy) }
-        }
+        let paletteID = state?.preferences.syntaxPalette.rawValue ?? SyntaxTheme.active.id
+        let appearanceRevision = state?.preferences.appearanceRevision ?? 0
+        let fontSize = max(11, Typography.baseSize - 2)
+        let codeFontFamily = Typography.codeFontFamilyName ?? ""
+
+        CodeViewerRepresentable(
+            text: text,
+            language: language,
+            highlightLine: highlightLine,
+            wrapsText: wrapsText,
+            isDark: colorScheme == .dark,
+            paletteID: paletteID,
+            fontSize: fontSize,
+            codeFontFamily: codeFontFamily,
+            appearanceRevision: appearanceRevision,
+            annotationFilePath: annotationFilePath,
+            state: state
+        )
         .background(AppTheme.background)
     }
+}
 
-    private func syncLinesIfNeeded() {
-        let sig = (text.utf8.count, text.hashValue)
-        guard sig != cachedTextSignature else { return }
-        cachedTextSignature = sig
-        cachedLines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+private struct CodeViewerRenderKey: Equatable {
+    var textLength: Int
+    var textHash: Int
+    var language: SyntaxLanguage
+    var isDark: Bool
+    var paletteID: String
+    var fontSizeTenths: Int
+    var codeFontFamily: String
+    var appearanceRevision: Int
+}
+
+private enum CodeViewerMenuAction: Int {
+    case annotate = 1
+    case askSidecar = 2
+    case quoteInMain = 3
+}
+
+private enum CodeViewerSyntaxRenderer {
+    static let syncHighlightLimitBytes = 120_000
+    static let maxHighlightBytes = 400_000
+
+    static func makeAttributedString(
+        text: String,
+        language: SyntaxLanguage,
+        isDark: Bool,
+        paletteID: String,
+        fontSize: CGFloat,
+        codeFontFamily: String?,
+        precomputedTokens: [SyntaxHighlighter.Token]? = nil
+    ) -> NSAttributedString {
+        let variant = SyntaxPaletteSpec.spec(forID: paletteID).variant(isDark: isDark)
+        let font = resolveMonospacedFont(size: fontSize, familyName: codeFontFamily)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineHeightMultiple = 1.32
+
+        let baseAttributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor(rgb: variant.text),
+            .paragraphStyle: paragraph
+        ]
+        let attributed = NSMutableAttributedString(string: text, attributes: baseAttributes)
+        guard !text.isEmpty, text.utf8.count <= maxHighlightBytes else {
+            return attributed
+        }
+
+        if language.family == .diff {
+            applyDiffAttributes(to: attributed, text: text, variant: variant)
+            return attributed
+        }
+
+        let tokens = precomputedTokens ?? SyntaxHighlighter.tokens(in: text, language: language)
+        let totalLength = attributed.length
+        for token in tokens {
+            let range = token.range
+            guard range.location >= 0, NSMaxRange(range) <= totalLength else { continue }
+            attributed.addAttribute(
+                .foregroundColor,
+                value: nsColor(for: token.kind, variant: variant),
+                range: range
+            )
+        }
+        return attributed
     }
 
-    private func scroll(_ proxy: ScrollViewProxy) {
-        guard let highlightLine else { return }
-        proxy.scrollTo(highlightLine, anchor: .center)
+    private static func resolveMonospacedFont(size: CGFloat, familyName: String?) -> NSFont {
+        if let familyName, !familyName.isEmpty,
+           let custom = NSFont(name: familyName, size: size) {
+            return custom
+        }
+        return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+
+    private static func nsColor(for kind: TokenKind, variant: SyntaxPaletteVariant) -> NSColor {
+        switch kind {
+        case .keyword: return NSColor(rgb: variant.keyword)
+        case .type: return NSColor(rgb: variant.type)
+        case .string: return NSColor(rgb: variant.string)
+        case .number: return NSColor(rgb: variant.number)
+        case .comment: return NSColor(rgb: variant.comment)
+        case .function: return NSColor(rgb: variant.function)
+        case .attribute: return NSColor(rgb: variant.attribute)
+        case .inserted: return NSColor(rgb: variant.inserted)
+        case .deleted: return NSColor(rgb: variant.deleted)
+        case .plain: return NSColor(rgb: variant.text)
+        }
+    }
+
+    private static func applyDiffAttributes(
+        to attributed: NSMutableAttributedString,
+        text: String,
+        variant: SyntaxPaletteVariant
+    ) {
+        let ns = text as NSString
+        let total = ns.length
+        var offset = 0
+        while offset < total {
+            let lineRange = ns.lineRange(for: NSRange(location: offset, length: 0))
+            let line = ns.substring(with: lineRange)
+            if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ") || line.hasPrefix("index ") {
+                attributed.addAttribute(.foregroundColor, value: NSColor(rgb: variant.comment), range: lineRange)
+            } else if line.hasPrefix("@@") {
+                attributed.addAttribute(.foregroundColor, value: NSColor(rgb: variant.attribute), range: lineRange)
+            } else if line.hasPrefix("+") {
+                attributed.addAttribute(.foregroundColor, value: NSColor(rgb: variant.inserted), range: lineRange)
+            } else if line.hasPrefix("-") {
+                attributed.addAttribute(.foregroundColor, value: NSColor(rgb: variant.deleted), range: lineRange)
+            }
+            offset = NSMaxRange(lineRange)
+        }
+    }
+}
+
+private final class CodeViewerNSTextView: NSTextView {
+    var supportsFileAnnotations = false
+    var onContextMenuAction: ((CodeViewerMenuAction, NSRange?) -> Void)?
+
+    private var lastContextClickRange: NSRange?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let baseMenu = super.menu(for: event) ?? NSMenu()
+        guard supportsFileAnnotations, onContextMenuAction != nil else {
+            return baseMenu
+        }
+
+        let currentSel = selectedRange()
+        let hasSelection = currentSel.length > 0
+        let targetRange: NSRange?
+        if hasSelection {
+            targetRange = currentSel
+        } else {
+            let localPoint = convert(event.locationInWindow, from: nil)
+            let charIdx = characterIndexForInsertion(at: localPoint)
+            let ns = string as NSString
+            if ns.length > 0 {
+                let clamped = min(max(0, charIdx), max(0, ns.length - 1))
+                targetRange = ns.lineRange(for: NSRange(location: clamped, length: 0))
+            } else {
+                targetRange = nil
+            }
+        }
+        lastContextClickRange = targetRange
+
+        let menu = (baseMenu.copy() as? NSMenu) ?? NSMenu()
+        var insertIndex = 0
+        func insertItem(title: String, action: CodeViewerMenuAction, iconName: String) {
+            let item = NSMenuItem(title: title, action: #selector(handleCodeViewerMenuItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = action.rawValue
+            let img = NSImage.huge(iconName)
+            img.size = NSSize(width: 14, height: 14)
+            item.image = img
+            menu.insertItem(item, at: insertIndex)
+            insertIndex += 1
+        }
+
+        insertItem(
+            title: hasSelection ? L10n.string("Annotate Selection…") : L10n.string("Annotate Line…"),
+            action: .annotate,
+            iconName: "edit-02"
+        )
+        insertItem(title: L10n.string("Ask Sidecar"), action: .askSidecar, iconName: "message-multiple-01")
+        insertItem(title: L10n.string("Quote in Main Chat"), action: .quoteInMain, iconName: "message-01")
+        menu.insertItem(.separator(), at: insertIndex)
+        return menu
+    }
+
+    @objc
+    private func handleCodeViewerMenuItem(_ sender: NSMenuItem) {
+        guard let action = CodeViewerMenuAction(rawValue: sender.tag) else { return }
+        onContextMenuAction?(action, lastContextClickRange)
+    }
+
+    func selectionScreenRect(for range: NSRange, fallbackPoint: CGPoint?) -> CGRect {
+        guard let window else { return .zero }
+        if let layoutManager, let textContainer, range.length > 0 {
+            let glyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            if glyphRange.length > 0 {
+                var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+                rect.origin.x += textContainerOrigin.x
+                rect.origin.y += textContainerOrigin.y
+                let visible = visibleRect
+                let clipped = rect.intersection(visible)
+                let targetRect = clipped.isNull ? rect : clipped
+                if !targetRect.isEmpty {
+                    let winRect = convert(targetRect, to: nil)
+                    return window.convertToScreen(winRect)
+                }
+            }
+        }
+        if let fallbackPoint {
+            return CGRect(x: fallbackPoint.x - 16, y: fallbackPoint.y - 10, width: 32, height: 20)
+        }
+        let winRect = convert(visibleRect, to: nil)
+        let screenRect = window.convertToScreen(winRect)
+        return CGRect(x: screenRect.midX - 16, y: screenRect.midY - 10, width: 32, height: 20)
+    }
+}
+
+private final class CodeViewerLineNumberRulerView: NSRulerView {
+    weak var textView: NSTextView?
+    var highlightLine: Int? {
+        didSet {
+            if oldValue != highlightLine { needsDisplay = true }
+        }
+    }
+    var isDark: Bool = false {
+        didSet {
+            if oldValue != isDark { needsDisplay = true }
+        }
+    }
+    var allowsGutterAnnotation: Bool = false
+    var onAnnotateLines: ((Int, Int) -> Void)?
+
+    private var hoveredLine: Int? {
+        didSet {
+            if oldValue != hoveredLine { needsDisplay = true }
+        }
+    }
+    private var dragStartLine: Int?
+    private var dragCurrentLine: Int?
+    private var trackingArea: NSTrackingArea?
+    private var lineStartOffsets: [Int] = [0]
+
+    init(scrollView: NSScrollView, textView: NSTextView) {
+        self.textView = textView
+        super.init(scrollView: scrollView, orientation: .verticalRuler)
+        self.clientView = textView
+        self.ruleThickness = 42
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func rebuildLineIndex(for text: String) {
+        let ns = text as NSString
+        let len = ns.length
+        var starts: [Int] = [0]
+        starts.reserveCapacity(max(16, len / 40))
+        var idx = 0
+        while idx < len {
+            if ns.character(at: idx) == 0x0A {
+                starts.append(idx + 1)
+            }
+            idx += 1
+        }
+        lineStartOffsets = starts
+        let digits = max(2, String(starts.count).count)
+        let desiredWidth = CGFloat(max(38, digits * 8 + 18))
+        if abs(ruleThickness - desiredWidth) > 0.5 {
+            ruleThickness = desiredWidth
+        }
+        needsDisplay = true
+    }
+
+    func characterRange(forLines startLine: Int, through endLine: Int) -> NSRange? {
+        guard let textView else { return nil }
+        let ns = textView.string as NSString
+        let total = ns.length
+        guard total > 0, !lineStartOffsets.isEmpty else { return nil }
+        let lo = min(max(1, min(startLine, endLine)), lineStartOffsets.count)
+        let hi = min(max(lo, max(startLine, endLine)), lineStartOffsets.count)
+        let startOffset = lineStartOffsets[lo - 1]
+        let endOffset: Int
+        if hi < lineStartOffsets.count {
+            // Exclude trailing newline so quoted snippet stays tidy
+            endOffset = max(startOffset, lineStartOffsets[hi] - 1)
+        } else {
+            endOffset = total
+        }
+        let clampedStart = min(startOffset, total)
+        let clampedEnd = min(max(clampedStart, endOffset), total)
+        return NSRange(location: clampedStart, length: clampedEnd - clampedStart)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard allowsGutterAnnotation else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        hoveredLine = lineNumber(atRulerY: point.y)
+        if hoveredLine != nil {
+            NSCursor.pointingHand.set()
+        } else {
+            NSCursor.arrow.set()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoveredLine = nil
+        if allowsGutterAnnotation {
+            NSCursor.arrow.set()
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard allowsGutterAnnotation else {
+            super.mouseDown(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        guard let line = lineNumber(atRulerY: point.y) else { return }
+        dragStartLine = line
+        dragCurrentLine = line
+        selectLineRange(line, line)
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard allowsGutterAnnotation, let start = dragStartLine else {
+            super.mouseDragged(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        guard let current = lineNumber(atRulerY: point.y) else { return }
+        if current != dragCurrentLine {
+            dragCurrentLine = current
+            selectLineRange(start, current)
+            needsDisplay = true
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard allowsGutterAnnotation, let start = dragStartLine else {
+            super.mouseUp(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        let end = lineNumber(atRulerY: point.y) ?? dragCurrentLine ?? start
+        dragStartLine = nil
+        dragCurrentLine = nil
+        let lo = min(start, end)
+        let hi = max(start, end)
+        selectLineRange(lo, hi)
+        needsDisplay = true
+        onAnnotateLines?(lo, hi)
+    }
+
+    private func selectLineRange(_ startLine: Int, _ endLine: Int) {
+        guard let textView, let range = characterRange(forLines: startLine, through: endLine) else { return }
+        textView.window?.makeFirstResponder(textView)
+        textView.setSelectedRange(range)
+    }
+
+    private func lineNumber(atRulerY rulerY: CGFloat) -> Int? {
+        guard let textView,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else {
+            return nil
+        }
+        let pointInTextView = textView.convert(NSPoint(x: 0, y: rulerY), from: self)
+        let containerPoint = NSPoint(
+            x: 0,
+            y: max(0, pointInTextView.y - textView.textContainerOrigin.y)
+        )
+        var fraction: CGFloat = 0
+        let glyphIndex = layoutManager.glyphIndex(
+            for: containerPoint,
+            in: textContainer,
+            fractionOfDistanceThroughGlyph: &fraction
+        )
+        let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
+        return lineNumber(forCharacterOffset: charIndex)
+    }
+
+    private func lineNumber(forCharacterOffset offset: Int) -> Int {
+        guard !lineStartOffsets.isEmpty else { return 1 }
+        var lo = 0
+        var hi = lineStartOffsets.count - 1
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if lineStartOffsets[mid] <= offset {
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return max(1, hi + 1)
+    }
+
+    override func drawHashMarksAndLabels(in rect: NSRect) {
+        guard let textView,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else {
+            return
+        }
+
+        let bgColor = isDark
+            ? NSColor(srgbRed: 0x17 / 255.0, green: 0x17 / 255.0, blue: 0x17 / 255.0, alpha: 1)
+            : NSColor.white
+        bgColor.setFill()
+        rect.fill()
+
+        let sepColor = isDark
+            ? NSColor.white.withAlphaComponent(0.08)
+            : NSColor.black.withAlphaComponent(0.07)
+        sepColor.setFill()
+        NSRect(x: bounds.maxX - 0.5, y: rect.minY, width: 0.5, height: rect.height).fill()
+
+        let visibleTextRect = textView.visibleRect
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleTextRect, in: textContainer)
+        let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+
+        let startLine = lineNumber(forCharacterOffset: charRange.location)
+        let endLine = lineNumber(forCharacterOffset: NSMaxRange(charRange))
+
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        let accentFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        let normalColor = NSColor.tertiaryLabelColor
+        let accentColor = NSColor.controlAccentColor
+
+        let activeDragRange: ClosedRange<Int>? = {
+            guard let s = dragStartLine, let c = dragCurrentLine else { return nil }
+            return min(s, c)...max(s, c)
+        }()
+
+        let ns = textView.string as NSString
+        let totalLength = ns.length
+
+        for line in startLine...min(endLine, lineStartOffsets.count) {
+            let charOffset = lineStartOffsets[line - 1]
+            let lineRect: CGRect
+            if totalLength == 0 || charOffset >= totalLength {
+                let extra = layoutManager.extraLineFragmentRect
+                guard !extra.isEmpty else { continue }
+                lineRect = extra
+            } else {
+                let glyphIdx = layoutManager.glyphIndexForCharacter(at: charOffset)
+                var effective = NSRange()
+                lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIdx, effectiveRange: &effective)
+            }
+
+            let yInTextView = lineRect.minY + textView.textContainerOrigin.y
+            let yInRuler = convert(NSPoint(x: 0, y: yInTextView), from: textView).y
+
+            let isHighlighted = (highlightLine == line)
+                || (allowsGutterAnnotation && hoveredLine == line)
+                || (activeDragRange?.contains(line) == true)
+
+            if isHighlighted {
+                accentColor.withAlphaComponent(0.10).setFill()
+                NSRect(x: 0, y: yInRuler, width: bounds.width - 0.5, height: lineRect.height).fill()
+            }
+
+            let label = "\(line)" as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: isHighlighted ? accentFont : font,
+                .foregroundColor: isHighlighted ? accentColor : normalColor
+            ]
+            let size = label.size(withAttributes: attrs)
+            let drawPoint = NSPoint(
+                x: bounds.width - size.width - 8,
+                y: yInRuler + (lineRect.height - size.height) / 2
+            )
+            label.draw(at: drawPoint, withAttributes: attrs)
+        }
+    }
+}
+
+private struct CodeViewerRepresentable: NSViewRepresentable {
+    var text: String
+    var language: SyntaxLanguage
+    var highlightLine: Int?
+    var wrapsText: Bool
+    var isDark: Bool
+    var paletteID: String
+    var fontSize: CGFloat
+    var codeFontFamily: String
+    var appearanceRevision: Int
+    var annotationFilePath: String?
+    var state: AppState?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = !wrapsText
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+
+        let textView = CodeViewerNSTextView(frame: .zero)
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = true
+        textView.importsGraphics = false
+        textView.usesFindBar = true
+        textView.isIncrementalSearchingEnabled = true
+        textView.allowsUndo = false
+        textView.textContainerInset = NSSize(width: 8, height: 6)
+        textView.isVerticallyResizable = true
+        textView.minSize = NSSize(width: 0, height: 0)
+
+        scrollView.documentView = textView
+
+        let ruler = CodeViewerLineNumberRulerView(scrollView: scrollView, textView: textView)
+        scrollView.verticalRulerView = ruler
+        scrollView.hasVerticalRuler = true
+        scrollView.rulersVisible = true
+
+        let coordinator = context.coordinator
+        coordinator.attach(scrollView: scrollView, textView: textView, rulerView: ruler)
+        updateNSView(scrollView, context: context)
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        let coordinator = context.coordinator
+        let renderKey = CodeViewerRenderKey(
+            textLength: text.utf8.count,
+            textHash: text.hashValue,
+            language: language,
+            isDark: isDark,
+            paletteID: paletteID,
+            fontSizeTenths: Int(fontSize * 10),
+            codeFontFamily: codeFontFamily,
+            appearanceRevision: appearanceRevision
+        )
+        coordinator.update(
+            text: text,
+            language: language,
+            highlightLine: highlightLine,
+            wrapsText: wrapsText,
+            isDark: isDark,
+            paletteID: paletteID,
+            fontSize: fontSize,
+            codeFontFamily: codeFontFamily,
+            renderKey: renderKey,
+            annotationFilePath: annotationFilePath,
+            state: state
+        )
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    @MainActor
+    final class Coordinator {
+        private let providerID = UUID()
+        private weak var scrollView: NSScrollView?
+        private weak var textView: CodeViewerNSTextView?
+        private weak var rulerView: CodeViewerLineNumberRulerView?
+        private weak var registeredRegistry: AnnotationSurfaceRegistry?
+        private weak var state: AppState?
+
+        private var annotationFilePath: String?
+        private var lastRenderKey: CodeViewerRenderKey?
+        private var lastWrapsText: Bool?
+        private var lastHighlightLine: Int?
+        private var highlightTask: Task<Void, Never>?
+        private var boundsObserver: NSObjectProtocol?
+
+        func attach(
+            scrollView: NSScrollView,
+            textView: CodeViewerNSTextView,
+            rulerView: CodeViewerLineNumberRulerView
+        ) {
+            self.scrollView = scrollView
+            self.textView = textView
+            self.rulerView = rulerView
+
+            scrollView.contentView.postsBoundsChangedNotifications = true
+            boundsObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: scrollView.contentView,
+                queue: .main
+            ) { [weak rulerView] _ in
+                Task { @MainActor in
+                    rulerView?.needsDisplay = true
+                }
+            }
+
+            textView.onContextMenuAction = { [weak self] action, targetRange in
+                self?.handleContextMenuAction(action, targetRange: targetRange)
+            }
+            rulerView.onAnnotateLines = { [weak self] startLine, endLine in
+                self?.annotateGutterLines(startLine: startLine, endLine: endLine)
+            }
+        }
+
+        func detach() {
+            highlightTask?.cancel()
+            highlightTask = nil
+            if let boundsObserver {
+                NotificationCenter.default.removeObserver(boundsObserver)
+                self.boundsObserver = nil
+            }
+            registeredRegistry?.unregisterStructuredProvider(id: providerID)
+            registeredRegistry = nil
+            textView?.onContextMenuAction = nil
+            rulerView?.onAnnotateLines = nil
+        }
+
+        func update(
+            text: String,
+            language: SyntaxLanguage,
+            highlightLine: Int?,
+            wrapsText: Bool,
+            isDark: Bool,
+            paletteID: String,
+            fontSize: CGFloat,
+            codeFontFamily: String,
+            renderKey: CodeViewerRenderKey,
+            annotationFilePath: String?,
+            state: AppState?
+        ) {
+            self.state = state
+            self.annotationFilePath = annotationFilePath
+
+            let canAnnotate = (annotationFilePath != nil && state != nil)
+            textView?.supportsFileAnnotations = canAnnotate
+            rulerView?.allowsGutterAnnotation = canAnnotate
+            rulerView?.isDark = isDark
+            rulerView?.highlightLine = highlightLine
+
+            updateProviderRegistration(canAnnotate: canAnnotate, registry: state?.annotationSurfaces)
+
+            let variant = SyntaxPaletteSpec.spec(forID: paletteID).variant(isDark: isDark)
+            let bgColor = NSColor(rgb: variant.background)
+            scrollView?.backgroundColor = bgColor
+            textView?.backgroundColor = bgColor
+            textView?.selectedTextAttributes = [
+                .backgroundColor: NSColor(
+                    srgbRed: variant.selectionRGBA.r,
+                    green: variant.selectionRGBA.g,
+                    blue: variant.selectionRGBA.b,
+                    alpha: variant.selectionRGBA.a
+                )
+            ]
+
+            if lastWrapsText != wrapsText {
+                lastWrapsText = wrapsText
+                applyWrapMode(wrapsText)
+            }
+
+            if lastRenderKey != renderKey {
+                lastRenderKey = renderKey
+                applyText(
+                    text,
+                    language: language,
+                    isDark: isDark,
+                    paletteID: paletteID,
+                    fontSize: fontSize,
+                    codeFontFamily: codeFontFamily
+                )
+            }
+
+            if lastHighlightLine != highlightLine {
+                lastHighlightLine = highlightLine
+                if let highlightLine {
+                    scrollToLine(highlightLine)
+                }
+            }
+        }
+
+        private func updateProviderRegistration(canAnnotate: Bool, registry: AnnotationSurfaceRegistry?) {
+            let target = canAnnotate ? registry : nil
+            guard registeredRegistry !== target else { return }
+            registeredRegistry?.unregisterStructuredProvider(id: providerID)
+            registeredRegistry = target
+            target?.registerStructuredProvider(
+                AnnotationSurfaceRegistry.StructuredProvider(
+                    id: providerID,
+                    surfaceKind: "codeViewer",
+                    windowNumberProvider: { [weak self] in
+                        self?.textView?.window?.windowNumber
+                    },
+                    screenRectProvider: { [weak self] in
+                        self?.scrollScreenRect ?? .zero
+                    },
+                    selectionProvider: { [weak self] pointerScreenPoint in
+                        self?.captureCurrentSelection(pointerScreenPoint: pointerScreenPoint)
+                    }
+                )
+            )
+        }
+
+        private var scrollScreenRect: CGRect {
+            guard let scrollView, let window = scrollView.window, !scrollView.isHiddenOrHasHiddenAncestor else {
+                return .zero
+            }
+            return window.convertToScreen(scrollView.convert(scrollView.bounds, to: nil))
+        }
+
+        private func applyWrapMode(_ wrapsText: Bool) {
+            guard let scrollView, let textView, let container = textView.textContainer else { return }
+            scrollView.hasHorizontalScroller = !wrapsText
+            if wrapsText {
+                textView.isHorizontallyResizable = false
+                textView.autoresizingMask = [.width]
+                let width = max(120, scrollView.contentSize.width)
+                textView.frame.size.width = width
+                container.widthTracksTextView = true
+                container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+            } else {
+                textView.isHorizontallyResizable = true
+                textView.autoresizingMask = []
+                textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+                container.widthTracksTextView = false
+                container.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+            }
+            rulerView?.needsDisplay = true
+        }
+
+        private func applyText(
+            _ text: String,
+            language: SyntaxLanguage,
+            isDark: Bool,
+            paletteID: String,
+            fontSize: CGFloat,
+            codeFontFamily: String
+        ) {
+            highlightTask?.cancel()
+            highlightTask = nil
+            guard let textView else { return }
+
+            let family = codeFontFamily.isEmpty ? nil : codeFontFamily
+            if text.utf8.count <= CodeViewerSyntaxRenderer.syncHighlightLimitBytes {
+                let attributed = CodeViewerSyntaxRenderer.makeAttributedString(
+                    text: text,
+                    language: language,
+                    isDark: isDark,
+                    paletteID: paletteID,
+                    fontSize: fontSize,
+                    codeFontFamily: family
+                )
+                textView.textStorage?.setAttributedString(attributed)
+                rulerView?.rebuildLineIndex(for: text)
+                if let highlightLine = lastHighlightLine {
+                    scrollToLine(highlightLine)
+                }
+                return
+            }
+
+            // Show plain text immediately for large previews, then apply syntax colors off-main.
+            let plain = CodeViewerSyntaxRenderer.makeAttributedString(
+                text: text,
+                language: .plain,
+                isDark: isDark,
+                paletteID: paletteID,
+                fontSize: fontSize,
+                codeFontFamily: family
+            )
+            textView.textStorage?.setAttributedString(plain)
+            rulerView?.rebuildLineIndex(for: text)
+
+            let expectedKey = lastRenderKey
+            highlightTask = Task { @MainActor [weak self] in
+                let precomputedTokens: [SyntaxHighlighter.Token]?
+                if language.family == .diff || text.utf8.count > CodeViewerSyntaxRenderer.maxHighlightBytes {
+                    precomputedTokens = nil
+                } else {
+                    precomputedTokens = await Task.detached(priority: .userInitiated) {
+                        SyntaxHighlighter.tokens(in: text, language: language)
+                    }.value
+                }
+                guard !Task.isCancelled, let self, self.lastRenderKey == expectedKey, let tv = self.textView else {
+                    return
+                }
+                let highlighted = CodeViewerSyntaxRenderer.makeAttributedString(
+                    text: text,
+                    language: language,
+                    isDark: isDark,
+                    paletteID: paletteID,
+                    fontSize: fontSize,
+                    codeFontFamily: family,
+                    precomputedTokens: precomputedTokens
+                )
+                let savedSelection = tv.selectedRange()
+                let savedOrigin = self.scrollView?.contentView.bounds.origin
+                tv.textStorage?.setAttributedString(highlighted)
+                if NSMaxRange(savedSelection) <= (tv.string as NSString).length {
+                    tv.setSelectedRange(savedSelection)
+                }
+                if let savedOrigin, let sv = self.scrollView {
+                    sv.contentView.scroll(to: savedOrigin)
+                    sv.reflectScrolledClipView(sv.contentView)
+                }
+                self.rulerView?.needsDisplay = true
+            }
+        }
+
+        private func scrollToLine(_ line: Int) {
+            guard let textView,
+                  let range = rulerView?.characterRange(forLines: line, through: line) else { return }
+            textView.scrollRangeToVisible(range)
+            rulerView?.needsDisplay = true
+        }
+
+        private func captureCurrentSelection(pointerScreenPoint: CGPoint?) -> TextSelectionSnapshot? {
+            guard let textView,
+                  let window = textView.window,
+                  !textView.isHiddenOrHasHiddenAncestor,
+                  let filePath = annotationFilePath else {
+                return nil
+            }
+            let range = textView.selectedRange()
+            guard range.length > 0 else { return nil }
+            return makeSnapshot(for: range, filePath: filePath, window: window, pointerScreenPoint: pointerScreenPoint)
+        }
+
+        private func makeSnapshot(
+            for range: NSRange,
+            filePath: String,
+            window: NSWindow,
+            pointerScreenPoint: CGPoint?
+        ) -> TextSelectionSnapshot? {
+            guard let textView else { return nil }
+            let ns = textView.string as NSString
+            guard range.location >= 0, NSMaxRange(range) <= ns.length else { return nil }
+            let selected = ns.substring(with: range)
+            guard !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let lineRange = FilePreviewSourceLocator.lineRange(forUTF16Range: range, in: ns)
+            let screenRect = textView.selectionScreenRect(for: range, fallbackPoint: pointerScreenPoint)
+            return TextSelectionSnapshot(
+                source: .file(
+                    filePath: filePath,
+                    startLine: lineRange.lowerBound,
+                    endLine: lineRange.upperBound
+                ),
+                selectedText: selected,
+                screenRect: screenRect,
+                windowNumber: window.windowNumber,
+                origin: .inspectorTab
+            )
+        }
+
+        private func annotateGutterLines(startLine: Int, endLine: Int) {
+            guard let state,
+                  let textView,
+                  let window = textView.window,
+                  let filePath = annotationFilePath,
+                  let range = rulerView?.characterRange(forLines: startLine, through: endLine) else {
+                return
+            }
+            let ns = textView.string as NSString
+            let selected = (range.location >= 0 && NSMaxRange(range) <= ns.length)
+                ? ns.substring(with: range)
+                : ""
+            let effectiveText = selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "Line \(startLine)"
+                : selected
+            let snapshot = TextSelectionSnapshot(
+                source: .file(filePath: filePath, startLine: startLine, endLine: endLine),
+                selectedText: effectiveText,
+                screenRect: textView.selectionScreenRect(for: range, fallbackPoint: nil),
+                windowNumber: window.windowNumber,
+                origin: .inspectorTab
+            )
+            state.presentQuickAnnotation(for: snapshot)
+        }
+
+        private func handleContextMenuAction(_ action: CodeViewerMenuAction, targetRange: NSRange?) {
+            guard let state,
+                  let textView,
+                  let window = textView.window,
+                  let filePath = annotationFilePath else {
+                return
+            }
+            let chosenRange: NSRange = {
+                let live = textView.selectedRange()
+                if live.length > 0 { return live }
+                return targetRange ?? NSRange(location: 0, length: min(1_200, (textView.string as NSString).length))
+            }()
+            guard let snapshot = makeSnapshot(
+                for: chosenRange,
+                filePath: filePath,
+                window: window,
+                pointerScreenPoint: nil
+            ) else {
+                return
+            }
+            switch action {
+            case .annotate:
+                state.presentQuickAnnotation(for: snapshot)
+            case .askSidecar:
+                Task { await state.sendSelection(snapshot, note: nil, to: .sidecar) }
+            case .quoteInMain:
+                Task { await state.sendSelection(snapshot, note: nil, to: .main) }
+            }
+        }
     }
 }
 

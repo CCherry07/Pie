@@ -60,11 +60,11 @@ struct TranscriptWebView: NSViewRepresentable {
         )
     }
 
-    func makeNSView(context: Context) -> WKWebView {
-        context.coordinator.makeWebView()
+    func makeNSView(context: Context) -> NSView {
+        context.coordinator.makeHostView()
     }
 
-    func updateNSView(_ nsView: WKWebView, context: Context) {
+    func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.updateFromSwiftUI(
             state: state,
             controller: controller,
@@ -79,7 +79,7 @@ struct TranscriptWebView: NSViewRepresentable {
         )
     }
 
-    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
         coordinator.teardown()
     }
 
@@ -100,6 +100,7 @@ struct TranscriptWebView: NSViewRepresentable {
         private var reduceMotion: Bool
         private var localeIdentifier: String
 
+        private var hostView: TranscriptWebHostView?
         private var webView: TranscriptWKWebView?
         private var pooledEntry: TranscriptWebViewPool.PooledEntry?
         private var isWebReady = false
@@ -107,10 +108,13 @@ struct TranscriptWebView: NSViewRepresentable {
         private var inFlightPatch = false
         private var hasPendingSync = false
         private var pendingForceFull = false
+        private var patchGeneration: UInt64 = 0
+        private var encodeTask: Task<Void, Never>?
 
         private var lastSentTheme: TranscriptWebTheme?
         private var lastSentRows: [TranscriptWebRow] = []
-        private let rowCache = TranscriptWebRowCache()
+        private var committedRows: [TranscriptWebRow] = []
+        private var hydratedGroupIDs: Set<String> = []
         private var pendingFullReset = true
         private var pendingPinToBottom: Bool? = true
         private var thinkingIndicatorStartedAt: Date?
@@ -131,6 +135,10 @@ struct TranscriptWebView: NSViewRepresentable {
             let enc = JSONEncoder()
             return enc
         }()
+
+        private var activeRowCache: TranscriptWebRowCache {
+            controller.webRowCache
+        }
 
         init(
             state: AppState,
@@ -167,7 +175,128 @@ struct TranscriptWebView: NSViewRepresentable {
 
         // MARK: - Lifecycle
 
-        func makeWebView() -> WKWebView {
+        func makeHostView() -> NSView {
+            let host = TranscriptWebHostView(frame: .zero)
+            self.hostView = host
+            attachWebViewForCurrentController(isInitialMount: true)
+            return host
+        }
+
+        private func parkCurrentWebViewIfEligible(for previousController: PiSessionController) {
+            encodeTask?.cancel()
+            encodeTask = nil
+            patchGeneration &+= 1
+            inFlightPatch = false
+            hasPendingSync = false
+            pendingForceFull = false
+
+            guard let entry = pooledEntry else { return }
+            entry.isReady = isWebReady
+            pooledEntry = nil
+            webView = nil
+
+            let shouldPark = role == .main
+                && entry.isReady
+                && !committedRows.isEmpty
+                && previousController.connection != .disconnected(reason: L10n.string("Stopped"))
+
+            if shouldPark {
+                TranscriptWebViewPool.shared.parkSession(
+                    TranscriptWebViewPool.CachedSessionEntry(
+                        entry: entry,
+                        controller: previousController,
+                        controllerID: ObjectIdentifier(previousController),
+                        lastAccess: CFAbsoluteTimeGetCurrent(),
+                        lastSentTheme: lastSentTheme,
+                        committedRows: committedRows,
+                        hydratedGroupIDs: hydratedGroupIDs,
+                        isPinnedToBottom: status.isPinnedToBottom,
+                        sessionFile: lastObservedSessionFile,
+                        localeIdentifier: localeIdentifier
+                    )
+                )
+            } else {
+                TranscriptWebViewPool.shared.recycle(entry)
+            }
+        }
+
+        private func attachWebViewForCurrentController(isInitialMount: Bool) {
+            let switchSP = PiPerfSignpost.begin("session.switchWebView")
+            defer { PiPerfSignpost.end("session.switchWebView", switchSP) }
+
+            openingFallbackTask?.cancel()
+            openingFallbackTask = nil
+            loadingSpinnerTask?.cancel()
+            loadingSpinnerTask = nil
+            prependCooldownTask?.cancel()
+            prependCooldownTask = nil
+            encodeTask?.cancel()
+            encodeTask = nil
+            patchGeneration &+= 1
+            inFlightPatch = false
+            hasPendingSync = false
+            pendingForceFull = false
+            isPrepending = false
+
+            if role == .main,
+               let cached = TranscriptWebViewPool.shared.checkoutSession(for: controller, delegate: self) {
+                let wv = cached.entry.webView
+                wv.navigationDelegate = self
+                wv.uiDelegate = self
+                self.pooledEntry = cached.entry
+                self.webView = wv
+                self.isWebReady = cached.entry.isReady
+                hostView?.mount(wv)
+
+                let sameSessionFile = cached.sessionFile == controller.sessionFile
+                if sameSessionFile && cached.entry.isReady && !cached.committedRows.isEmpty {
+                    self.lastSentTheme = cached.lastSentTheme
+                    self.committedRows = cached.committedRows
+                    self.lastSentRows = cached.committedRows
+                    self.hydratedGroupIDs = cached.hydratedGroupIDs
+                    self.pendingFullReset = false
+                    self.pendingPinToBottom = nil
+                    self.thinkingIndicatorStartedAt = nil
+                    self.lastObservedSessionFile = controller.sessionFile
+                    self.lastObservedOpenRevision = state.sessionOpenRevision
+                    self.lastObservedScrollRevision = state.transcriptScrollRevision
+                    self.lastObservedTurnStartedAt = controller.currentTurnStartedAt
+
+                    if status.isPinnedToBottom != cached.isPinnedToBottom {
+                        status.isPinnedToBottom = cached.isPinnedToBottom
+                    }
+                    if status.showsLoadingIndicator {
+                        status.showsLoadingIndicator = false
+                    }
+                    if status.isOpeningSession {
+                        status.isOpeningSession = false
+                    }
+
+                    startObservationLoop()
+                    let localeChanged = cached.localeIdentifier != localeIdentifier
+                    DispatchQueue.main.async { [weak self, weak expectedController = controller] in
+                        guard let self, !self.isTornDown, self.controller === expectedController else { return }
+                        if localeChanged {
+                            self.activeRowCache.clear()
+                            self.pushThemeIfNeeded(force: true)
+                            self.syncRows(forceFull: true)
+                        } else {
+                            self.pushThemeIfNeeded(force: false)
+                            self.syncRows(forceFull: false)
+                        }
+                    }
+                    return
+                }
+                // Parked entry was invalidated (e.g., forked/switched sessionFile); reuse its warm WebView cleanly.
+                self.lastSentTheme = cached.lastSentTheme
+                self.committedRows = []
+                self.lastSentRows = []
+                self.hydratedGroupIDs = []
+                startObservationLoop()
+                beginOpeningSession(deferSyncToNextTick: !isInitialMount)
+                return
+            }
+
             let entry = TranscriptWebViewPool.shared.acquire(bridgeName: Self.bridgeName, delegate: self)
             let wv = entry.webView
             wv.navigationDelegate = self
@@ -175,10 +304,14 @@ struct TranscriptWebView: NSViewRepresentable {
             self.pooledEntry = entry
             self.webView = wv
             self.isWebReady = entry.isReady
+            self.lastSentTheme = nil
+            self.committedRows = []
+            self.lastSentRows = []
+            self.hydratedGroupIDs = []
+            hostView?.mount(wv)
 
             startObservationLoop()
-            beginOpeningSession()
-            return wv
+            beginOpeningSession(deferSyncToNextTick: !isInitialMount)
         }
 
         func updateFromSwiftUI(
@@ -193,7 +326,8 @@ struct TranscriptWebView: NSViewRepresentable {
             reduceMotion: Bool,
             localeIdentifier: String
         ) {
-            let controllerChanged = self.controller !== controller
+            let previousController = self.controller
+            let controllerChanged = previousController !== controller
             let stateChanged = self.state !== state
             let localeChanged = self.localeIdentifier != localeIdentifier
             let themeInputsChanged = abs(self.bottomInset - bottomInset) > 0.5
@@ -227,8 +361,13 @@ struct TranscriptWebView: NSViewRepresentable {
                 lastObservedOpenRevision = state.sessionOpenRevision
                 lastObservedScrollRevision = state.transcriptScrollRevision
                 lastObservedTurnStartedAt = controller.currentTurnStartedAt
-                startObservationLoop()
-                beginOpeningSession()
+                if controllerChanged && role == .main {
+                    parkCurrentWebViewIfEligible(for: previousController)
+                    attachWebViewForCurrentController(isInitialMount: false)
+                } else {
+                    startObservationLoop()
+                    beginOpeningSession(deferSyncToNextTick: true)
+                }
                 return
             }
 
@@ -239,7 +378,7 @@ struct TranscriptWebView: NSViewRepresentable {
             }
 
             if localeChanged {
-                rowCache.clear()
+                activeRowCache.clear()
                 if isWebReady {
                     pushThemeIfNeeded(force: true)
                     syncRows(forceFull: true)
@@ -265,6 +404,9 @@ struct TranscriptWebView: NSViewRepresentable {
             loadingSpinnerTask = nil
             prependCooldownTask?.cancel()
             prependCooldownTask = nil
+            encodeTask?.cancel()
+            encodeTask = nil
+            patchGeneration &+= 1
             inFlightPatch = false
             hasPendingSync = false
             pendingForceFull = false
@@ -278,6 +420,7 @@ struct TranscriptWebView: NSViewRepresentable {
                 wv.uiDelegate = nil
             }
             webView = nil
+            hostView = nil
         }
 
         // MARK: - Observation Loop (Zero ConversationView.body Churn)
@@ -362,7 +505,7 @@ struct TranscriptWebView: NSViewRepresentable {
             let currentLocaleID = AppLocalization.effectiveLocale.identifier
             if localeIdentifier != currentLocaleID {
                 localeIdentifier = currentLocaleID
-                rowCache.clear()
+                activeRowCache.clear()
                 pushThemeIfNeeded(force: true)
                 syncRows(forceFull: true)
             } else {
@@ -407,15 +550,24 @@ struct TranscriptWebView: NSViewRepresentable {
             }
         }
 
-        private func beginOpeningSession() {
+        private func beginOpeningSession(deferSyncToNextTick: Bool = false) {
             openingFallbackTask?.cancel()
             openingFallbackTask = nil
             loadingSpinnerTask?.cancel()
             loadingSpinnerTask = nil
             prependCooldownTask?.cancel()
+            encodeTask?.cancel()
+            encodeTask = nil
+            patchGeneration &+= 1
+            inFlightPatch = false
+            hasPendingSync = false
+            pendingForceFull = false
             isPrepending = false
-            rowCache.clear()
+            // Keep per-controller `activeRowCache` intact across switches so revisiting
+            // a session reuses cached rows without re-running Markdown/diff builders.
             lastSentRows = []
+            committedRows = []
+            hydratedGroupIDs = []
             pendingFullReset = true
             pendingPinToBottom = true
             thinkingIndicatorStartedAt = nil
@@ -427,15 +579,29 @@ struct TranscriptWebView: NSViewRepresentable {
                 status.showsLoadingIndicator = false
             }
 
+            let dispatchInitialSync: (@escaping @MainActor () -> Void) -> Void = { work in
+                if deferSyncToNextTick {
+                    let expectedGen = self.patchGeneration
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, !self.isTornDown, self.patchGeneration == expectedGen else { return }
+                        work()
+                    }
+                } else {
+                    work()
+                }
+            }
+
             // Already-loaded session or empty new chat on a warm WebView:
             // - Empty chat reveals immediately (SessionView shows landing hero).
             // - Populated chat holds the clean background curtain (~8ms) without
             //   flashing a spinner until `applyPatch` settles, avoiding any blank DOM pop.
             if isWebReady && canRevealTranscript {
                 if controller.items.isEmpty {
-                    pushThemeIfNeeded(force: true)
-                    syncRows(forceFull: true)
-                    revealTranscriptIfReady()
+                    dispatchInitialSync {
+                        self.pushThemeIfNeeded()
+                        self.syncRows(forceFull: true)
+                        self.revealTranscriptIfReady()
+                    }
                     return
                 }
                 if !status.isOpeningSession {
@@ -446,8 +612,10 @@ struct TranscriptWebView: NSViewRepresentable {
                     guard let self, !self.isTornDown else { return }
                     self.revealTranscriptIfReady()
                 }
-                pushThemeIfNeeded(force: true)
-                syncRows(forceFull: true)
+                dispatchInitialSync {
+                    self.pushThemeIfNeeded()
+                    self.syncRows(forceFull: true)
+                }
                 return
             }
 
@@ -473,8 +641,10 @@ struct TranscriptWebView: NSViewRepresentable {
             }
 
             if isWebReady {
-                pushThemeIfNeeded(force: true)
-                syncRows(forceFull: true)
+                dispatchInitialSync {
+                    self.pushThemeIfNeeded()
+                    self.syncRows(forceFull: true)
+                }
             }
         }
 
@@ -502,7 +672,6 @@ struct TranscriptWebView: NSViewRepresentable {
                 return
             }
             let sp = PiPerfSignpost.begin("webview.syncRows")
-            defer { PiPerfSignpost.end("webview.syncRows", sp) }
 
             let hasStatusBlocker = controller.isCompacting
                 || controller.retryDescription != nil
@@ -521,6 +690,7 @@ struct TranscriptWebView: NSViewRepresentable {
                 thinkingIndicatorStartedAt = nil
             }
 
+            let buildSP = PiPerfSignpost.begin("webview.buildRows")
             let nextRows = TranscriptWebPayloadBuilder.buildRows(
                 controller: controller,
                 thinkingDisplayMode: state.preferences.thinkingDisplayMode,
@@ -528,8 +698,11 @@ struct TranscriptWebView: NSViewRepresentable {
                 rowSpacing: state.preferences.transcriptDensity.rowSpacing,
                 thinkingIndicatorStartedAt: thinkingIndicatorStartedAt,
                 showsThinking: showsThinking,
-                rowCache: rowCache
+                rowCache: activeRowCache,
+                deferCollapsedDetails: true,
+                hydratedGroupIDs: hydratedGroupIDs
             )
+            PiPerfSignpost.end("webview.buildRows", buildSP)
 
             let shouldFull = forceFull || pendingFullReset
             let pinFlag = pendingPinToBottom
@@ -545,15 +718,53 @@ struct TranscriptWebView: NSViewRepresentable {
                 resetExpansion: resetExpansion,
                 hasEarlierTranscript: controller.hasEarlierTranscript
             ) else {
+                PiPerfSignpost.end("webview.syncRows", sp)
                 revealTranscriptIfReady()
                 return
             }
 
             lastSentRows = nextRows
-            guard let data = try? encoder.encode(patch),
-                  let rawJSON = String(data: data, encoding: .utf8) else { return }
+            let generation = patchGeneration
+            let shouldEncodeOffMain = (patch.op == "full" && (patch.rows?.count ?? 0) > 8)
+                || (patch.op == "prepend" && (patch.rows?.count ?? 0) > 8)
+                || ((patch.updatedRows?.count ?? 0) + (patch.insertMidRows?.count ?? 0) > 6)
 
             inFlightPatch = true
+            PiPerfSignpost.end("webview.syncRows", sp)
+
+            if shouldEncodeOffMain {
+                encodeTask?.cancel()
+                encodeTask = Task { @MainActor [weak self] in
+                    let rawJSON: String? = await Task.detached(priority: .userInitiated) {
+                        let encodeSP = PiPerfSignpost.begin("webview.encodePatch")
+                        defer { PiPerfSignpost.end("webview.encodePatch", encodeSP) }
+                        guard let data = try? JSONEncoder().encode(patch) else { return nil }
+                        return String(data: data, encoding: .utf8)
+                    }.value
+                    guard let self, !self.isTornDown, self.patchGeneration == generation else { return }
+                    self.encodeTask = nil
+                    guard let rawJSON else {
+                        self.inFlightPatch = false
+                        return
+                    }
+                    self.dispatchEncodedPatch(rawJSON, rows: nextRows, generation: generation)
+                }
+            } else {
+                let encodeSP = PiPerfSignpost.begin("webview.encodePatch")
+                let data = try? encoder.encode(patch)
+                let rawJSON = data.flatMap { String(data: $0, encoding: .utf8) }
+                PiPerfSignpost.end("webview.encodePatch", encodeSP)
+                guard let rawJSON else {
+                    inFlightPatch = false
+                    return
+                }
+                dispatchEncodedPatch(rawJSON, rows: nextRows, generation: generation)
+            }
+        }
+
+        private func dispatchEncodedPatch(_ rawJSON: String, rows: [TranscriptWebRow], generation: UInt64) {
+            guard !isTornDown, patchGeneration == generation else { return }
+            let applySP = PiPerfSignpost.begin("webview.applyPatch")
             webView?.callAsyncJavaScript(
                 "window.__pie.applyPatch(JSON.parse(raw));",
                 arguments: ["raw": rawJSON],
@@ -561,7 +772,9 @@ struct TranscriptWebView: NSViewRepresentable {
                 in: .page
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, !self.isTornDown else { return }
+                    PiPerfSignpost.end("webview.applyPatch", applySP)
+                    guard let self, !self.isTornDown, self.patchGeneration == generation else { return }
+                    self.committedRows = rows
                     self.inFlightPatch = false
                     if self.status.isOpeningSession {
                         self.revealTranscriptIfReady()
@@ -600,11 +813,17 @@ struct TranscriptWebView: NSViewRepresentable {
                 pushThemeIfNeeded(force: true)
                 syncRows(forceFull: true)
                 DispatchQueue.main.async {
-                    TranscriptWebViewPool.shared.prewarmIfNeeded()
+                    TranscriptWebViewPool.shared.prewarmIfNeeded(targetIdleCount: 2)
                 }
 
             case "settled":
                 revealTranscriptIfReady()
+
+            case "hydrateGroup":
+                if let groupId = dict["groupId"] as? String {
+                    let rowId = (dict["rowId"] as? String) ?? groupId
+                    hydrateActivityGroup(groupId: groupId, rowId: rowId)
+                }
 
             case "pinnedChanged":
                 if let pinned = dict["isPinned"] as? Bool, status.isPinnedToBottom != pinned {
@@ -682,6 +901,40 @@ struct TranscriptWebView: NSViewRepresentable {
 
             default:
                 break
+            }
+        }
+
+        private func hydrateActivityGroup(groupId: String, rowId: String) {
+            guard isWebReady, !isTornDown else { return }
+            hydratedGroupIDs.insert(groupId)
+            guard let hydrated = TranscriptWebPayloadBuilder.buildHydratedActivityGroup(
+                groupID: groupId,
+                controller: controller,
+                thinkingDisplayMode: state.preferences.thinkingDisplayMode,
+                rowCache: activeRowCache
+            ),
+            let data = try? encoder.encode(hydrated),
+            let rawJSON = String(data: data, encoding: .utf8) else {
+                return
+            }
+
+            if let idx = lastSentRows.firstIndex(where: { $0.id == rowId || $0.activityGroup?.groupId == groupId }) {
+                lastSentRows[idx].activityGroup = hydrated
+            }
+            if let idx = committedRows.firstIndex(where: { $0.id == rowId || $0.activityGroup?.groupId == groupId }) {
+                committedRows[idx].activityGroup = hydrated
+            }
+
+            let generation = patchGeneration
+            webView?.callAsyncJavaScript(
+                "window.__pie.hydrateGroup(rowId, JSON.parse(raw));",
+                arguments: ["rowId": rowId, "raw": rawJSON],
+                in: nil,
+                in: .page
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.isTornDown, self.patchGeneration == generation else { return }
+                }
             }
         }
 
@@ -806,7 +1059,37 @@ struct TranscriptWebView: NSViewRepresentable {
     }
 }
 
-// MARK: - Warm WKWebView Pool (Eliminates ~400ms Cold Boot on Sidecar / Subagent / Inspector Switches)
+// MARK: - Container Host View (Enables O(1) Warm Per-Session WKWebView Swapping)
+
+@MainActor
+final class TranscriptWebHostView: NSView {
+    private weak var activeWebView: TranscriptWKWebView?
+
+    func mount(_ webView: TranscriptWKWebView) {
+        if activeWebView === webView, webView.superview === self {
+            webView.frame = bounds
+            return
+        }
+        for child in subviews where child !== webView {
+            child.removeFromSuperview()
+        }
+        webView.removeFromSuperview()
+        webView.translatesAutoresizingMaskIntoConstraints = true
+        webView.autoresizingMask = [.width, .height]
+        webView.frame = bounds
+        addSubview(webView)
+        activeWebView = webView
+    }
+
+    override func layout() {
+        super.layout()
+        if let activeWebView, activeWebView.frame != bounds {
+            activeWebView.frame = bounds
+        }
+    }
+}
+
+// MARK: - Warm WKWebView Pool & Live Per-Session LRU Cache
 
 @MainActor
 final class TranscriptWebViewPool {
@@ -821,6 +1104,43 @@ final class TranscriptWebViewPool {
             self.webView = webView
             self.messageProxy = messageProxy
             self.isReady = isReady
+        }
+    }
+
+    final class CachedSessionEntry {
+        let entry: PooledEntry
+        weak var controller: PiSessionController?
+        let controllerID: ObjectIdentifier
+        var lastAccess: CFAbsoluteTime
+        var lastSentTheme: TranscriptWebTheme?
+        var committedRows: [TranscriptWebRow]
+        var hydratedGroupIDs: Set<String>
+        var isPinnedToBottom: Bool
+        var sessionFile: String?
+        var localeIdentifier: String
+
+        init(
+            entry: PooledEntry,
+            controller: PiSessionController,
+            controllerID: ObjectIdentifier,
+            lastAccess: CFAbsoluteTime,
+            lastSentTheme: TranscriptWebTheme?,
+            committedRows: [TranscriptWebRow],
+            hydratedGroupIDs: Set<String>,
+            isPinnedToBottom: Bool,
+            sessionFile: String?,
+            localeIdentifier: String
+        ) {
+            self.entry = entry
+            self.controller = controller
+            self.controllerID = controllerID
+            self.lastAccess = lastAccess
+            self.lastSentTheme = lastSentTheme
+            self.committedRows = committedRows
+            self.hydratedGroupIDs = hydratedGroupIDs
+            self.isPinnedToBottom = isPinnedToBottom
+            self.sessionFile = sessionFile
+            self.localeIdentifier = localeIdentifier
         }
     }
 
@@ -842,10 +1162,88 @@ final class TranscriptWebViewPool {
     }
 
     private var idle: [PooledEntry] = []
+    private var cachedByController: [ObjectIdentifier: CachedSessionEntry] = [:]
     private let maxIdleCount = 3
+    private let maxCachedSessions = 4
     private static let defaultBridgeName = "pieBridge"
     private static let isRunningUnitTests =
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
+    var cachedSessionCount: Int {
+        pruneDeadSessions()
+        return cachedByController.count
+    }
+
+    /// Parks a populated main-session `WKWebView` with its live DOM & scroll state
+    /// intact so switching back to this session is an O(1) subview swap.
+    func parkSession(_ cached: CachedSessionEntry) {
+        pruneDeadSessions()
+        cached.entry.messageProxy.delegate = nil
+        cached.entry.messageProxy.onIdleReady = { [weak entry = cached.entry] in
+            entry?.isReady = true
+        }
+        cached.entry.webView.navigationDelegate = nil
+        cached.entry.webView.uiDelegate = nil
+        cached.entry.webView.removeFromSuperview()
+
+        if let replaced = cachedByController.updateValue(cached, forKey: cached.controllerID),
+           replaced.entry !== cached.entry {
+            recycle(replaced.entry)
+        }
+
+        while cachedByController.count > maxCachedSessions {
+            guard let oldest = cachedByController.values.min(by: { $0.lastAccess < $1.lastAccess }) else { break }
+            cachedByController.removeValue(forKey: oldest.controllerID)
+            recycle(oldest.entry)
+        }
+    }
+
+    /// Checks out a previously parked `WKWebView` for `controller`, verifying exact
+    /// weak object identity so recycled `ObjectIdentifier`s can never collide.
+    func checkoutSession(
+        for controller: PiSessionController,
+        delegate: TranscriptWebView.Coordinator
+    ) -> CachedSessionEntry? {
+        pruneDeadSessions()
+        let id = ObjectIdentifier(controller)
+        guard let cached = cachedByController.removeValue(forKey: id) else { return nil }
+        guard cached.controller === controller else {
+            recycle(cached.entry)
+            return nil
+        }
+        cached.lastAccess = CFAbsoluteTimeGetCurrent()
+        cached.entry.messageProxy.onIdleReady = nil
+        cached.entry.messageProxy.delegate = delegate
+        return cached
+    }
+
+    /// Evicts and recycles any parked `WKWebView` belonging to a stopped or pruned session.
+    func evictSession(controllerID: ObjectIdentifier) {
+        if let cached = cachedByController.removeValue(forKey: controllerID) {
+            recycle(cached.entry)
+        }
+        pruneDeadSessions()
+    }
+
+    /// Marks a parked session's DOM dirty (e.g., after fork/newSession/switchSession)
+    /// so its next checkout performs a clean full sync while reusing the warm WebView.
+    func invalidateSessionDOM(controllerID: ObjectIdentifier) {
+        guard let cached = cachedByController[controllerID] else { return }
+        cached.committedRows = []
+        cached.hydratedGroupIDs = []
+        cached.sessionFile = nil
+    }
+
+    private func pruneDeadSessions() {
+        let deadIDs = cachedByController.compactMap { id, entry in
+            entry.controller == nil ? id : nil
+        }
+        for id in deadIDs {
+            if let dead = cachedByController.removeValue(forKey: id) {
+                recycle(dead.entry)
+            }
+        }
+    }
 
     /// Pre-warms a spare `WKWebView` in the background so morphing Sidecar between
     /// floating panel, right-Inspector tab, and popped-out window never cold-boots
