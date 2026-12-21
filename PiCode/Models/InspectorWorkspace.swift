@@ -21,6 +21,7 @@ enum InspectorTab: Hashable, Identifiable, Sendable {
     case tool(itemId: String)
     case toolDiff(itemId: String, nestedCallId: String? = nil)
     case browser(id: UUID)
+    case visualPreview(id: String)
 
     static let pinnedTabs: [InspectorTab] = []
 
@@ -41,6 +42,7 @@ enum InspectorTab: Hashable, Identifiable, Sendable {
             }
             return "toolDiff:\(itemId)"
         case .browser(let id): return "browser:\(id.uuidString)"
+        case .visualPreview(let id): return "visual:\(id)"
         }
     }
 

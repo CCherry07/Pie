@@ -860,13 +860,18 @@ final class PiSessionController {
             }
         }
 
+        let effectiveSystemPrompt = VisualReplyClassifier.composeSystemPrompt(
+            base: systemPrompt,
+            includeVisualHint: preferences.visualRepliesPromptHintEnabled
+        )
+
         let client = AgentRuntimeFactory.make(
             descriptor: harness,
             installation: installation,
             projectPath: projectPath,
             sessionFile: sessionFile,
             sessionDirectory: sessionDirectory,
-            systemPrompt: systemPrompt,
+            systemPrompt: effectiveSystemPrompt,
             model: sessionFile == nil
                 ? modelOverride ?? preferences.defaultModelByHarness[harness.id.rawValue]
                 : nil,

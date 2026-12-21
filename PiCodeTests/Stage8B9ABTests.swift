@@ -59,6 +59,76 @@ final class Stage8B9ABTests: XCTestCase {
         XCTAssertTrue(wrapped.contains("pie-visual-resize"))
     }
 
+    @MainActor
+    func testVisualReplyInspectorExportAndPromptHintContracts() {
+        let htmlCode = "<html><head><title>Compound Calculator</title></head><body><h1>Demo</h1></body></html>"
+        let artifact = VisualReplyArtifact(id: "slot-calc", language: "visual", code: htmlCode)
+        XCTAssertEqual(artifact.title, "Compound Calculator")
+        XCTAssertEqual(artifact.suggestedFileExtension, "html")
+        XCTAssertEqual(artifact.suggestedFilename, "Compound-Calculator.html")
+
+        let svgArtifact = VisualReplyArtifact(id: "slot-svg", language: "svg", code: "<svg><rect/></svg>")
+        XCTAssertEqual(svgArtifact.title, "SVG Preview")
+        XCTAssertEqual(svgArtifact.suggestedFileExtension, "svg")
+        XCTAssertEqual(svgArtifact.suggestedFilename, "SVG-Preview.svg")
+
+        let exportedHTML = VisualReplyClassifier.exportableDocument(
+            code: "<div style=\"color: var(--pie-fg)\">Hello</div>",
+            language: "visual"
+        )
+        XCTAssertTrue(exportedHTML.contains("<!DOCTYPE html>"))
+        XCTAssertTrue(exportedHTML.contains("--pie-bg"))
+        XCTAssertTrue(exportedHTML.contains("prefers-color-scheme: dark"))
+
+        let exportedSVG = VisualReplyClassifier.exportableDocument(
+            code: "<svg width=\"10\" height=\"10\"></svg>",
+            language: "svg"
+        )
+        XCTAssertTrue(exportedSVG.hasPrefix("<svg"))
+
+        let hostHTML = VisualReplyClassifier.buildInspectorHostHTML(
+            code: "<div>中文演示</script></div>",
+            language: "html",
+            slotID: "slot-wide",
+            palette: .dark
+        )
+        XCTAssertTrue(hostHTML.contains(VisualReplyClassifier.transcriptContentSecurityPolicy))
+        XCTAssertTrue(hostHTML.contains("sandbox=\"allow-scripts\""))
+        XCTAssertFalse(hostHTML.contains("allow-same-origin"))
+        XCTAssertTrue(hostHTML.contains("TextDecoder('utf-8')"))
+        XCTAssertTrue(hostHTML.contains("__pieSetInspectorVisualTheme"))
+
+        // Prompt hint composition: opt-in only, preserves base prompt, avoids duplication.
+        XCTAssertNil(VisualReplyClassifier.composeSystemPrompt(base: nil, includeVisualHint: false))
+        XCTAssertEqual(
+            VisualReplyClassifier.composeSystemPrompt(base: "Be concise.", includeVisualHint: false),
+            "Be concise."
+        )
+        let composed = VisualReplyClassifier.composeSystemPrompt(base: "Be concise.", includeVisualHint: true)
+        XCTAssertNotNil(composed)
+        XCTAssertTrue(composed?.hasPrefix("Be concise.") == true)
+        XCTAssertTrue(composed?.contains("```visual") == true)
+        XCTAssertEqual(
+            VisualReplyClassifier.composeSystemPrompt(base: composed, includeVisualHint: true),
+            composed
+        )
+
+        // Preference defaults false and persists cleanly.
+        let suiteName = "Stage8BVisualHint.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let prefs = PreferencesStore(defaults: defaults)
+        XCTAssertFalse(prefs.visualRepliesPromptHintEnabled)
+        prefs.visualRepliesPromptHintEnabled = true
+        prefs.persist()
+        let reloaded = PreferencesStore(defaults: defaults)
+        XCTAssertTrue(reloaded.visualRepliesPromptHintEnabled)
+
+        // InspectorTab identity for visual preview.
+        let tab = InspectorTab.visualPreview(id: artifact.id)
+        XCTAssertEqual(tab.id, "visual:slot-calc")
+    }
+
     // MARK: - Track 9B: Apple Speech Dictation
 
     func testSpeechDictationTextMergerAndLocaleResolution() {

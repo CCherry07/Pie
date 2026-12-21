@@ -30,6 +30,8 @@ struct TranscriptActionRouter: Equatable, Sendable {
     var openToolDiffHandler: @MainActor @Sendable (String, String?) -> Void = { _, _ in }
     var openSubagentHandler: @MainActor @Sendable (String) -> Void = { _ in }
     var restoreCheckpointHandler: @MainActor @Sendable (String) -> Void = { _ in }
+    var openVisualPreviewHandler: @MainActor @Sendable (VisualReplyArtifact) -> Void = { _ in }
+    var saveVisualPreviewHandler: @MainActor @Sendable (VisualReplyArtifact) -> Void = { _ in }
 
     static let disabled = TranscriptActionRouter(identity: .disabled)
 
@@ -45,4 +47,6 @@ struct TranscriptActionRouter: Equatable, Sendable {
     @MainActor func openToolDiff(_ itemId: String, nestedCallId: String? = nil) { openToolDiffHandler(itemId, nestedCallId) }
     @MainActor func openSubagent(_ agentID: String) { openSubagentHandler(agentID) }
     @MainActor func restoreCheckpoint(_ checkpointID: String) { restoreCheckpointHandler(checkpointID) }
+    @MainActor func openVisualPreview(_ artifact: VisualReplyArtifact) { openVisualPreviewHandler(artifact) }
+    @MainActor func saveVisualPreview(_ artifact: VisualReplyArtifact) { saveVisualPreviewHandler(artifact) }
 }

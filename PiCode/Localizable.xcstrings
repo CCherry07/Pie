@@ -20488,6 +20488,96 @@
           }
         }
       }
+    },
+    "Append a lightweight hint to new sessions so the assistant knows it can reply directly with sandboxed HTML/SVG demos when validating UI or flows." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "为新会话附加一句轻量提示，让助手知道在验证界面或交互流程时可直接输出沙箱 HTML/SVG 演示。"
+          }
+        }
+      }
+    },
+    "Could not save file: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存文件：%@"
+          }
+        }
+      }
+    },
+    "Encourage interactive visual demos" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "鼓励输出可交互可视化 Demo"
+          }
+        }
+      }
+    },
+    "Open in right panel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在右侧宽栏打开"
+          }
+        }
+      }
+    },
+    "Save as file…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另存为文件…"
+          }
+        }
+      }
+    },
+    "Saved %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存 %@"
+          }
+        }
+      }
+    },
+    "Save…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另存为…"
+          }
+        }
+      }
+    },
+    "This visual preview is no longer available." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该可视化预览已不可用。"
+          }
+        }
+      }
+    },
+    "Visual Preview" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可视化预览"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

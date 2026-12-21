@@ -878,6 +878,24 @@ struct TranscriptWebView: NSViewRepresentable {
                     router.restoreCheckpoint(checkpointId)
                 }
 
+            case "openVisualPreview":
+                if let slotId = dict["slotId"] as? String,
+                   let code = dict["code"] as? String,
+                   !code.isEmpty {
+                    let language = (dict["language"] as? String) ?? "html"
+                    let artifact = VisualReplyArtifact(id: slotId, language: language, code: code)
+                    router.openVisualPreview(artifact)
+                }
+
+            case "saveVisualPreview":
+                if let slotId = dict["slotId"] as? String,
+                   let code = dict["code"] as? String,
+                   !code.isEmpty {
+                    let language = (dict["language"] as? String) ?? "html"
+                    let artifact = VisualReplyArtifact(id: slotId, language: language, code: code)
+                    router.saveVisualPreview(artifact)
+                }
+
             case "copyText":
                 if let text = dict["text"] as? String {
                     WorkspaceLauncher.copyToPasteboard(text)

@@ -65,6 +65,8 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
     var visualCollapse: String
     var visualStreaming: String
     var visualSandboxBadge: String
+    var visualOpenInInspector: String
+    var visualSaveFile: String
     var logFile: String
     var stillRunning: String
 
@@ -133,6 +135,8 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
             visualCollapse: L10n.string("Reset height"),
             visualStreaming: L10n.string("Generating visual preview…"),
             visualSandboxBadge: L10n.string("Sandboxed"),
+            visualOpenInInspector: L10n.string("Open in right panel"),
+            visualSaveFile: L10n.string("Save as file…"),
             logFile: L10n.string("Log file"),
             stillRunning: L10n.string("Still running")
         )

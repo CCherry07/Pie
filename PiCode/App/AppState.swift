@@ -13,6 +13,7 @@
 import AppKit
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 /// Intercepted open request for a legacy v3 session that `pi-rs` cannot resume.
 struct LegacyV3Notice: Identifiable, Equatable {
@@ -1775,6 +1776,37 @@ final class AppState {
     func refreshSubagentSession(_ agentID: String) { subagents.refreshSession(agentID) }
     func sendSubagentReportToMain(_ explicitText: String? = nil, from agentID: String) {
         subagents.sendReportToMain(explicitText, from: agentID)
+    }
+
+    func visualArtifact(for id: String) -> VisualReplyArtifact? {
+        inspector.visualArtifact(for: id)
+    }
+
+    func openVisualPreview(_ artifact: VisualReplyArtifact) {
+        inspector.openVisualPreview(artifact)
+    }
+
+    func saveVisualArtifact(_ artifact: VisualReplyArtifact) {
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = artifact.suggestedFilename
+        panel.allowedContentTypes = artifact.suggestedFileExtension == "svg" ? [.svg] : [.html]
+        if let projectPath = activeController?.projectPath ?? selectedProjectPath {
+            panel.directoryURL = URL(fileURLWithPath: projectPath, isDirectory: true)
+        }
+        let response = panel.runModal()
+        guard response == .OK, let destination = panel.url else { return }
+
+        let content = VisualReplyClassifier.exportableDocument(
+            code: artifact.code,
+            language: artifact.language
+        )
+        do {
+            try content.write(to: destination, atomically: true, encoding: .utf8)
+            showToast(L10n.string("Saved \(destination.lastPathComponent)"))
+        } catch {
+            showToast(L10n.string("Could not save file: \(error.localizedDescription)"))
+        }
     }
 
     func insertBlockIntoMainComposer(

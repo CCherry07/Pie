@@ -2322,6 +2322,8 @@ html.reduce-motion .tool-badge.active::after {
     'branch-up': '<path d="M15 20V5"/><polyline points="11 9 15 5 19 9"/><path d="M15 15c0-3-2.4-4.5-6-4.5H6"/><polyline points="8.5 8 6 10.5 8.5 13"/>',
     'eye': '<path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
     'maximize': '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
+    'panel-right': '<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/>',
+    'download': '<path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 19h14"/>',
     'quote-open': '<path d="M10.5 11.5H7.2a2.6 2.6 0 0 1 2.6-2.6V6.4a5.2 5.2 0 0 0-5.3 5.1V17h6v-5.5Zm9 0h-3.3a2.6 2.6 0 0 1 2.6-2.6V6.4a5.2 5.2 0 0 0-5.3 5.1V17h6v-5.5Z" fill="currentColor" stroke="none"/>'
   };
 
@@ -2748,6 +2750,18 @@ html.reduce-motion .tool-badge.active::after {
       expandBtn.dataset.tip = tip;
       expandBtn.setAttribute('aria-label', tip);
     }
+    const inspectorBtn = cardEl.querySelector('[data-action="visual-open-inspector"]');
+    if (inspectorBtn) {
+      const tip = str('visualOpenInInspector', 'Open in right panel');
+      inspectorBtn.dataset.tip = tip;
+      inspectorBtn.setAttribute('aria-label', tip);
+    }
+    const saveBtn = cardEl.querySelector('[data-action="visual-save"]');
+    if (saveBtn) {
+      const tip = str('visualSaveFile', 'Save as file…');
+      saveBtn.dataset.tip = tip;
+      saveBtn.setAttribute('aria-label', tip);
+    }
     const copyBtn = cardEl.querySelector('[data-action="copy-visual-code"] span:last-child');
     if (copyBtn) copyBtn.textContent = str('copy', 'Copy');
     const streamLabel = cardEl.querySelector('.visual-streaming-text');
@@ -2811,6 +2825,8 @@ html.reduce-motion .tool-badge.active::after {
         '<div class="visual-card-actions">' +
           '<button type="button" class="visual-act-btn has-tip has-tip-end" data-action="visual-reload" data-slot-id="' + escapeAttr(seg.slotId) + '" data-tip="' + escapeAttr(str('visualReload', 'Reload preview')) + '">' + iconHtml('refresh', 'ico-xs') + '</button>' +
           '<button type="button" class="visual-act-btn has-tip has-tip-end" data-action="visual-expand" data-slot-id="' + escapeAttr(seg.slotId) + '" data-tip="' + escapeAttr(str('visualExpand', 'Expand preview')) + '">' + iconHtml('maximize', 'ico-xs') + '</button>' +
+          '<button type="button" class="visual-act-btn has-tip has-tip-end" data-action="visual-open-inspector" data-slot-id="' + escapeAttr(seg.slotId) + '" data-tip="' + escapeAttr(str('visualOpenInInspector', 'Open in right panel')) + '">' + iconHtml('panel-right', 'ico-xs') + '</button>' +
+          '<button type="button" class="visual-act-btn has-tip has-tip-end" data-action="visual-save" data-slot-id="' + escapeAttr(seg.slotId) + '" data-tip="' + escapeAttr(str('visualSaveFile', 'Save as file…')) + '">' + iconHtml('download', 'ico-xs') + '</button>' +
           '<button type="button" class="visual-act-btn code-copy-btn" data-action="copy-visual-code" data-slot-id="' + escapeAttr(seg.slotId) + '">' + iconHtml('copy-01', 'ico-xs') + '<span>' + escapeHtml(str('copy', 'Copy')) + '</span></button>' +
         '</div>' +
       '</div>' +
@@ -4817,6 +4833,34 @@ html.reduce-motion .tool-badge.active::after {
       syncVisualCardLabels(cardEl, slotId, cardEl.dataset.visualLang || 'html');
       const slot = state.visualSlots.get(slotId);
       if (slot) applyVisualIframeHeight(slot);
+      return;
+    }
+
+    if (action === 'visual-open-inspector') {
+      const slotId = actionEl.dataset.slotId;
+      const cardEl = actionEl.closest('.visual-card');
+      if (!slotId || !cardEl) return;
+      const code = state.visualCodeStore.get(slotId) || cardEl.querySelector('.visual-code-pane pre code')?.textContent || '';
+      if (!code) return;
+      post('openVisualPreview', {
+        slotId,
+        language: cardEl.dataset.visualLang || 'html',
+        code
+      });
+      return;
+    }
+
+    if (action === 'visual-save') {
+      const slotId = actionEl.dataset.slotId;
+      const cardEl = actionEl.closest('.visual-card');
+      if (!slotId || !cardEl) return;
+      const code = state.visualCodeStore.get(slotId) || cardEl.querySelector('.visual-code-pane pre code')?.textContent || '';
+      if (!code) return;
+      post('saveVisualPreview', {
+        slotId,
+        language: cardEl.dataset.visualLang || 'html',
+        code
+      });
       return;
     }
 

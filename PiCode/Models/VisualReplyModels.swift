@@ -23,6 +23,39 @@ enum VisualReplyDisplayMode: String, Codable, Equatable, Sendable {
     case code
 }
 
+struct VisualReplyArtifact: Identifiable, Equatable, Sendable {
+    var id: String
+    var language: String
+    var code: String
+    var title: String
+
+    init(id: String, language: String, code: String, title: String? = nil) {
+        self.id = id
+        self.language = language
+        self.code = code
+        let cleaned = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.title = cleaned.isEmpty
+            ? VisualReplyClassifier.inferredTitle(from: code, language: language)
+            : cleaned
+    }
+
+    var normalizedLanguage: String {
+        VisualReplyClassifier.normalizedLanguage(language)
+    }
+
+    var badgeLabel: String {
+        VisualReplyClassifier.badgeLabel(for: language)
+    }
+
+    var suggestedFileExtension: String {
+        normalizedLanguage == "svg" ? "svg" : "html"
+    }
+
+    var suggestedFilename: String {
+        VisualReplyClassifier.suggestedFilename(title: title, language: language)
+    }
+}
+
 struct VisualReplyPalette: Equatable, Sendable {
     var isDark: Bool
     var background: String
@@ -278,6 +311,278 @@ enum VisualReplyClassifier {
         </body>
         </html>
         """
+    }
+
+    /// Optional system prompt hint appended to new sessions when the user opts
+    /// in so the assistant knows it can reply directly with interactive demos.
+    static let assistantPromptHint = """
+    When the user asks for a UI prototype, interactive demo, layout comparison, diagram, or visual verification that does not require modifying project files, you may reply directly with a self-contained single-file HTML/CSS/JS snippet inside a ```visual fenced code block (or ```svg for vector diagrams). Pie renders ```visual and ```svg blocks live inside an offline sandboxed preview (no external CDN requests). Prefer CSS variables var(--pie-bg), var(--pie-surface), var(--pie-fg), var(--pie-fg-2), var(--pie-border), and var(--pie-accent) so the preview adapts automatically to light and dark mode.
+    """
+
+    /// Composes a session's effective `--append-system-prompt`, appending
+    /// `assistantPromptHint` only when opted in and not already present.
+    static func composeSystemPrompt(base: String?, includeVisualHint: Bool) -> String? {
+        let trimmedBase = base?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard includeVisualHint else {
+            return trimmedBase.isEmpty ? nil : trimmedBase
+        }
+        if trimmedBase.isEmpty {
+            return assistantPromptHint
+        }
+        if trimmedBase.contains("```visual") && trimmedBase.contains("--pie-bg") {
+            return trimmedBase
+        }
+        return "\(trimmedBase)\n\n\(assistantPromptHint)"
+    }
+
+    /// Infers a clean human-readable title from `<title>` or the first `<h1>`
+    /// inside an HTML/SVG snippet, falling back to a concise default label.
+    static func inferredTitle(from code: String, language rawInfoString: String) -> String {
+        if let extracted = extractTagText(tag: "title", from: code)
+            ?? extractTagText(tag: "h1", from: code),
+           !extracted.isEmpty {
+            return extracted.count > 48 ? String(extracted.prefix(47)) + "…" : extracted
+        }
+        let lang = normalizedLanguage(rawInfoString)
+        if lang == "svg" {
+            return "SVG Preview"
+        }
+        return "Visual Demo"
+    }
+
+    static func suggestedFilename(title: String, language rawInfoString: String) -> String {
+        let ext = normalizedLanguage(rawInfoString) == "svg" ? "svg" : "html"
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ "))
+        var slug = ""
+        var previousDash = false
+        for scalar in trimmed.unicodeScalars {
+            if allowed.contains(scalar) {
+                if scalar == " " || scalar == "-" {
+                    if !slug.isEmpty && !previousDash {
+                        slug.append("-")
+                        previousDash = true
+                    }
+                } else {
+                    slug.unicodeScalars.append(scalar)
+                    previousDash = false
+                }
+            }
+            if slug.count >= 40 { break }
+        }
+        while slug.hasSuffix("-") { slug.removeLast() }
+        if slug.isEmpty {
+            slug = ext == "svg" ? "pie-diagram" : "pie-demo"
+        }
+        return "\(slug).\(ext)"
+    }
+
+    /// Produces a standalone UTF-8 `.svg` or `.html` document suitable for saving
+    /// to disk and opening in an external browser or design tool.
+    static func exportableDocument(code: String, language rawInfoString: String) -> String {
+        let lang = normalizedLanguage(rawInfoString)
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if lang == "svg" {
+            return trimmed + "\n"
+        }
+
+        let themeStyle = """
+        <style id="pie-visual-export-theme">
+        :root {
+          color-scheme: light dark;
+          --pie-bg: #ffffff;
+          --pie-surface: #f7f7f8;
+          --pie-fg: rgba(0, 0, 0, 0.88);
+          --pie-fg-2: rgba(0, 0, 0, 0.56);
+          --pie-border: rgba(0, 0, 0, 0.09);
+          --pie-accent: #007aff;
+        }
+        @media (prefers-color-scheme: dark) {
+          :root {
+            --pie-bg: #171717;
+            --pie-surface: #1e1e1e;
+            --pie-fg: rgba(255, 255, 255, 0.90);
+            --pie-fg-2: rgba(255, 255, 255, 0.58);
+            --pie-border: rgba(255, 255, 255, 0.10);
+            --pie-accent: #3b9eff;
+          }
+        }
+        html, body {
+          margin: 0;
+          padding: 0;
+          background: var(--pie-bg);
+          color: var(--pie-fg);
+          font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+          -webkit-font-smoothing: antialiased;
+        }
+        body {
+          padding: 20px 24px;
+        }
+        </style>
+        """
+
+        let lower = trimmed.lowercased()
+        let isFullDocument = lower.contains("<!doctype") || lower.contains("<html")
+        if isFullDocument {
+            var doc = trimmed
+            if doc.contains("--pie-"), !doc.contains("pie-visual-export-theme") {
+                if let headRange = doc.range(of: "<head", options: .caseInsensitive),
+                   let closeBracket = doc[headRange.upperBound...].firstIndex(of: ">") {
+                    doc.insert(contentsOf: "\n" + themeStyle + "\n", at: doc.index(after: closeBracket))
+                } else if let htmlRange = doc.range(of: "<html", options: .caseInsensitive),
+                          let closeBracket = doc[htmlRange.upperBound...].firstIndex(of: ">") {
+                    doc.insert(contentsOf: "\n<head>\n<meta charset=\"utf-8\">\n\(themeStyle)\n</head>\n", at: doc.index(after: closeBracket))
+                }
+            }
+            return doc + "\n"
+        }
+
+        let safeTitle = inferredTitle(from: trimmed, language: rawInfoString)
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>\(safeTitle)</title>
+        \(themeStyle)
+        </head>
+        <body>
+        \(trimmed)
+        </body>
+        </html>
+        """
+    }
+
+    /// Builds the full-viewport outer host HTML for `VisualPreviewInspectorView`,
+    /// preserving the exact same `frame-src blob:` outer CSP, `sandbox="allow-scripts"`
+    /// opaque iframe, and inner `connect-src 'none'` CSP used in inline replies.
+    static func buildInspectorHostHTML(
+        code: String,
+        language rawInfoString: String,
+        slotID: String,
+        palette: VisualReplyPalette
+    ) -> String {
+        let innerDocument = buildSandboxedDocument(
+            code: code,
+            language: rawInfoString,
+            slotID: slotID,
+            palette: palette
+        )
+        let innerBase64 = Data(innerDocument.utf8).base64EncodedString()
+        let colorScheme = palette.isDark ? "dark" : "light"
+        return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="\(transcriptContentSecurityPolicy)">
+        <style>
+        :root { color-scheme: \(colorScheme); }
+        html, body {
+          margin: 0;
+          padding: 0;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          background: \(palette.background);
+        }
+        #pie-wide-frame {
+          display: block;
+          width: 100%;
+          height: 100%;
+          border: 0;
+          background: \(palette.background);
+        }
+        </style>
+        </head>
+        <body>
+        <iframe id="pie-wide-frame" sandbox="\(iframeSandboxAttribute)"></iframe>
+        <script>
+        (function(){
+          var BASE64_HTML = "\(innerBase64)";
+          var frame = document.getElementById('pie-wide-frame');
+          var currentBlobUrl = null;
+          function decodeUTF8Base64(b64) {
+            var bin = atob(b64);
+            var bytes = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return new TextDecoder('utf-8').decode(bytes);
+          }
+          function mount() {
+            var html = decodeUTF8Base64(BASE64_HTML);
+            var blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+            var nextUrl = URL.createObjectURL(blob);
+            if (currentBlobUrl) {
+              try { URL.revokeObjectURL(currentBlobUrl); } catch (_) {}
+            }
+            currentBlobUrl = nextUrl;
+            frame.src = nextUrl;
+          }
+          window.__pieReloadInspectorVisual = function() {
+            mount();
+          };
+          window.__pieSetInspectorVisualTheme = function(payload) {
+            if (!payload) return;
+            document.documentElement.style.colorScheme = payload.isDark ? 'dark' : 'light';
+            if (payload.vars && payload.vars['--pie-bg']) {
+              document.documentElement.style.background = payload.vars['--pie-bg'];
+              document.body.style.background = payload.vars['--pie-bg'];
+              frame.style.background = payload.vars['--pie-bg'];
+            }
+            try {
+              if (frame.contentWindow) {
+                frame.contentWindow.postMessage({
+                  type: 'pie-visual-theme',
+                  isDark: !!payload.isDark,
+                  vars: payload.vars || {}
+                }, '*');
+              }
+            } catch (_) {}
+          };
+          window.addEventListener('beforeunload', function() {
+            if (currentBlobUrl) {
+              try { URL.revokeObjectURL(currentBlobUrl); } catch (_) {}
+              currentBlobUrl = null;
+            }
+          });
+          mount();
+        })();
+        </script>
+        </body>
+        </html>
+        """
+    }
+
+    private static func extractTagText(tag: String, from html: String) -> String? {
+        let lower = html.lowercased()
+        let openToken = "<\(tag)"
+        let closeToken = "</\(tag)>"
+        guard let openStart = lower.range(of: openToken),
+              let openEnd = lower[openStart.upperBound...].firstIndex(of: ">") else {
+            return nil
+        }
+        let contentStart = lower.index(after: openEnd)
+        guard let closeRange = lower.range(of: closeToken, range: contentStart..<lower.endIndex) else {
+            return nil
+        }
+        let rawContent = String(html[contentStart..<closeRange.lowerBound])
+        // Strip nested inline tags (e.g. <h1><span>Title</span></h1>) and collapse whitespace.
+        var stripped = ""
+        var insideTag = false
+        for ch in rawContent {
+            if ch == "<" { insideTag = true; continue }
+            if ch == ">" { insideTag = false; continue }
+            if !insideTag { stripped.append(ch) }
+        }
+        let collapsed = stripped
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return collapsed.isEmpty ? nil : collapsed
     }
 
     private static func countStructuralOpenTags(in lowerHTML: String) -> Int {

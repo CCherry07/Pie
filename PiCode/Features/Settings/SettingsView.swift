@@ -552,6 +552,20 @@ struct ComposerSettings: View {
                         detail: "Open a session to choose a default model. The selected harness's own default is used until then."
                     )
                 }
+                SettingsRow(
+                    "Encourage interactive visual demos",
+                    detail: "Append a lightweight hint to new sessions so the assistant knows it can reply directly with sandboxed HTML/SVG demos when validating UI or flows."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { state.preferences.visualRepliesPromptHintEnabled },
+                        set: { enabled in
+                            state.preferences.visualRepliesPromptHintEnabled = enabled
+                            state.preferences.persist()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
             }
         }
     }

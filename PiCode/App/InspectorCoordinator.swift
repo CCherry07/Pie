@@ -70,6 +70,7 @@ final class InspectorCoordinator {
 
     private var terminalSequenceByKey: [String: Int] = [:]
     private var terminalLabelByID: [UUID: String] = [:]
+    private var visualArtifactsByID: [String: VisualReplyArtifact] = [:]
 
     static let minWidth: CGFloat = 320
     static let minCenterColumnWidth: CGFloat = 320
@@ -285,7 +286,7 @@ final class InspectorCoordinator {
         case .tool:
             // Tool details are expanded inline in the conversation; never open a tool detail tab.
             return
-        case .changes, .files, .turnReview, .terminal, .toolDiff, .subagent, .browser:
+        case .changes, .files, .turnReview, .terminal, .toolDiff, .subagent, .browser, .visualPreview:
             normalizedTab = tab
         case .sidecar(let threadID):
             normalizedTab = .sidecar(id: threadID)
@@ -299,6 +300,8 @@ final class InspectorCoordinator {
             requestReviewRoom()
         } else if case .turnReview = normalizedTab {
             requestReviewRoom()
+        } else if case .visualPreview = normalizedTab {
+            requestBrowserRoom()
         }
         app.sidecar.markOverlayAttentionReadIfVisible(forTabID: normalizedTab.id)
     }
@@ -674,6 +677,9 @@ final class InspectorCoordinator {
         if case .browser(let tabID) = tab {
             app.browser.handleClosedInspectorTab(tabID, in: key)
         }
+        if case .visualPreview(let artifactID) = tab {
+            pruneVisualArtifactIfUnused(id: artifactID)
+        }
     }
 
     private func fileTabReferenceCount(for path: String) -> Int {
@@ -772,6 +778,27 @@ final class InspectorCoordinator {
             if case .file(let path) = tab {
                 app.sharedDocuments.release(path: path, referrerKey: key)
             }
+            if case .visualPreview(let artifactID) = tab {
+                pruneVisualArtifactIfUnused(id: artifactID)
+            }
+        }
+    }
+
+    func visualArtifact(for id: String) -> VisualReplyArtifact? {
+        visualArtifactsByID[id]
+    }
+
+    func openVisualPreview(_ artifact: VisualReplyArtifact) {
+        visualArtifactsByID[artifact.id] = artifact
+        openTab(.visualPreview(id: artifact.id), line: nil)
+    }
+
+    private func pruneVisualArtifactIfUnused(id: String) {
+        let stillReferenced = workspaces.values.contains { ws in
+            ws.openTabs.contains(.visualPreview(id: id))
+        }
+        if !stillReferenced {
+            visualArtifactsByID.removeValue(forKey: id)
         }
     }
 

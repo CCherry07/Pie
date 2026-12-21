@@ -259,6 +259,18 @@ struct InspectorView: View {
                         message: "This browser tab is no longer available."
                     )
                 }
+            case .visualPreview(let id):
+                if let artifact = state.visualArtifact(for: id) {
+                    VisualPreviewInspectorView(artifact: artifact, state: state)
+                        .id(artifact.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    EmptyStateView(
+                        systemImage: "magic-wand-01",
+                        title: "Visual Preview",
+                        message: "This visual preview is no longer available."
+                    )
+                }
             }
         } else {
             emptyWorkspaceView
@@ -729,6 +741,8 @@ struct InspectorTabBar: View {
             return scoped.actionKind.badgeLabel
         case .browser(let id):
             return state.browserSessions.tab(id: id)?.displayTabTitle ?? L10n.string("Browser")
+        case .visualPreview(let id):
+            return state.visualArtifact(for: id)?.title ?? L10n.string("Visual Preview")
         }
     }
 
@@ -773,6 +787,11 @@ struct InspectorTabBar: View {
                 return url
             }
             return tabTitle(tab)
+        case .visualPreview(let id):
+            if let artifact = state.visualArtifact(for: id) {
+                return "\(artifact.title) · \(artifact.badgeLabel)"
+            }
+            return tabTitle(tab)
         case .subagent(let agentID):
             return "\(state.subagentTitle(for: agentID)) · \(L10n.string("Read-only"))"
         case .tool:
@@ -813,6 +832,8 @@ struct InspectorTabBar: View {
             return state.resolveToolScopedDiff(itemId: itemId, nestedCallId: nestedCallId, in: controller)?.actionKind.systemImage ?? "edit-02"
         case .browser:
             return "globe"
+        case .visualPreview:
+            return "magic-wand-01"
         }
     }
 
@@ -822,7 +843,7 @@ struct InspectorTabBar: View {
         case .diff(let path, _): return path
         case .toolDiff(let itemId, let nestedCallId):
             return state.resolveToolScopedDiff(itemId: itemId, nestedCallId: nestedCallId, in: controller)?.filePath
-        case .changes, .files, .turnReview, .terminal, .sidecar, .subagent, .tool, .browser: return nil
+        case .changes, .files, .turnReview, .terminal, .sidecar, .subagent, .tool, .browser, .visualPreview: return nil
         }
     }
 
@@ -841,7 +862,7 @@ struct InspectorTabBar: View {
                 return nil
             }
             return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
-        case .changes, .files, .turnReview, .terminal, .sidecar, .subagent, .browser:
+        case .changes, .files, .turnReview, .terminal, .sidecar, .subagent, .browser, .visualPreview:
             return nil
         }
     }

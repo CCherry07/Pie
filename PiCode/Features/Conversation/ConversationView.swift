@@ -105,6 +105,12 @@ struct ConversationView: View {
             },
             restoreCheckpointHandler: { checkpointID in
                 state.presentRestoreCheckpoint(checkpointID: checkpointID, in: controller)
+            },
+            openVisualPreviewHandler: { artifact in
+                state.openVisualPreview(artifact)
+            },
+            saveVisualPreviewHandler: { artifact in
+                state.saveVisualArtifact(artifact)
             }
         )
     }

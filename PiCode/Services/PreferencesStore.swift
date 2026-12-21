@@ -257,6 +257,9 @@ final class PreferencesStore {
     /// Whether new Pi sessions receive an authenticated loopback MCP bridge (`pie_browser`)
     /// so the agent can navigate, inspect, click, type, and capture screenshots in Pie's browser.
     var browserAgentAutomationEnabled: Bool
+    /// Whether new sessions append a concise system prompt hint telling the assistant
+    /// it may emit sandboxed ```visual / ```svg interactive demos directly.
+    var visualRepliesPromptHintEnabled: Bool
     var recordRPCPayloads: Bool
     var extraLaunchArguments: String
     var pinnedProjects: Set<String>
@@ -339,6 +342,7 @@ final class PreferencesStore {
         var browserAlwaysOnTop: Bool
         var detectTerminalDevServerURLs: Bool
         var browserAgentAutomationEnabled: Bool
+        var visualRepliesPromptHintEnabled: Bool
         var recordRPCPayloads: Bool
         var extraLaunchArguments: String
         var pinnedProjects: Set<String>
@@ -445,6 +449,7 @@ final class PreferencesStore {
         browserAlwaysOnTop = defaults.object(forKey: Keys.browserAlwaysOnTop) as? Bool ?? false
         detectTerminalDevServerURLs = defaults.object(forKey: Keys.detectTerminalDevServerURLs) as? Bool ?? true
         browserAgentAutomationEnabled = defaults.object(forKey: Keys.browserAgentAutomationEnabled) as? Bool ?? true
+        visualRepliesPromptHintEnabled = defaults.object(forKey: Keys.visualRepliesPromptHintEnabled) as? Bool ?? false
         recordRPCPayloads = defaults.bool(forKey: Keys.recordPayloads)
         extraLaunchArguments = defaults.string(forKey: Keys.extraArguments) ?? ""
         pinnedProjects = Set(defaults.stringArray(forKey: Keys.pinnedProjects) ?? [])
@@ -542,6 +547,7 @@ final class PreferencesStore {
             browserAlwaysOnTop: browserAlwaysOnTop,
             detectTerminalDevServerURLs: detectTerminalDevServerURLs,
             browserAgentAutomationEnabled: browserAgentAutomationEnabled,
+            visualRepliesPromptHintEnabled: visualRepliesPromptHintEnabled,
             recordRPCPayloads: recordRPCPayloads,
             extraLaunchArguments: extraLaunchArguments,
             pinnedProjects: pinnedProjects,
@@ -619,6 +625,7 @@ final class PreferencesStore {
         if prev?.browserAlwaysOnTop != next.browserAlwaysOnTop { defaults.set(next.browserAlwaysOnTop, forKey: Keys.browserAlwaysOnTop); writes += 1 }
         if prev?.detectTerminalDevServerURLs != next.detectTerminalDevServerURLs { defaults.set(next.detectTerminalDevServerURLs, forKey: Keys.detectTerminalDevServerURLs); writes += 1 }
         if prev?.browserAgentAutomationEnabled != next.browserAgentAutomationEnabled { defaults.set(next.browserAgentAutomationEnabled, forKey: Keys.browserAgentAutomationEnabled); writes += 1 }
+        if prev?.visualRepliesPromptHintEnabled != next.visualRepliesPromptHintEnabled { defaults.set(next.visualRepliesPromptHintEnabled, forKey: Keys.visualRepliesPromptHintEnabled); writes += 1 }
         if prev?.recordRPCPayloads != next.recordRPCPayloads { defaults.set(next.recordRPCPayloads, forKey: Keys.recordPayloads); writes += 1 }
         if prev?.extraLaunchArguments != next.extraLaunchArguments { defaults.set(next.extraLaunchArguments, forKey: Keys.extraArguments); writes += 1 }
         if prev?.pinnedProjects != next.pinnedProjects { defaults.set(Array(next.pinnedProjects), forKey: Keys.pinnedProjects); writes += 1 }
@@ -761,6 +768,7 @@ final class PreferencesStore {
         static let browserAlwaysOnTop = "browserAlwaysOnTop"
         static let detectTerminalDevServerURLs = "detectTerminalDevServerURLs"
         static let browserAgentAutomationEnabled = "browserAgentAutomationEnabled"
+        static let visualRepliesPromptHintEnabled = "visualRepliesPromptHintEnabled"
         static let recordPayloads = "recordRPCPayloads"
         static let extraArguments = "extraLaunchArguments"
         static let pinnedProjects = "pinnedProjects"
