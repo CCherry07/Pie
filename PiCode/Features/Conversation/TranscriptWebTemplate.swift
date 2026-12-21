@@ -678,7 +678,6 @@ html {
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--bg);
-  overflow: hidden;
 }
 .visual-card-head {
   display: flex;
@@ -687,6 +686,7 @@ html {
   padding: 6px 10px 6px 12px;
   background: var(--code-header-bg);
   border-bottom: 1px solid var(--border-subtle);
+  border-radius: 9px 9px 0 0;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -760,11 +760,15 @@ html {
   position: relative;
   background: var(--bg);
   min-height: 96px;
+  border-radius: 0 0 9px 9px;
+  overflow: hidden;
 }
 .visual-card.is-code-mode .visual-preview-pane { display: none; }
 .visual-code-pane {
   display: none;
   background: var(--code-bg);
+  border-radius: 0 0 9px 9px;
+  overflow: hidden;
 }
 .visual-card.is-code-mode .visual-code-pane { display: block; }
 .visual-code-pane pre {
@@ -2733,9 +2737,17 @@ html.reduce-motion .tool-badge.active::after {
     const codeBtn = cardEl.querySelector('[data-action="visual-mode"][data-mode="code"] span:last-child');
     if (codeBtn) codeBtn.textContent = str('visualCode', 'Code');
     const reloadBtn = cardEl.querySelector('[data-action="visual-reload"]');
-    if (reloadBtn) reloadBtn.dataset.tip = str('visualReload', 'Reload preview');
+    if (reloadBtn) {
+      const tip = str('visualReload', 'Reload preview');
+      reloadBtn.dataset.tip = tip;
+      reloadBtn.setAttribute('aria-label', tip);
+    }
     const expandBtn = cardEl.querySelector('[data-action="visual-expand"]');
-    if (expandBtn) expandBtn.dataset.tip = isExpanded ? str('visualCollapse', 'Reset height') : str('visualExpand', 'Expand preview');
+    if (expandBtn) {
+      const tip = isExpanded ? str('visualCollapse', 'Reset height') : str('visualExpand', 'Expand preview');
+      expandBtn.dataset.tip = tip;
+      expandBtn.setAttribute('aria-label', tip);
+    }
     const copyBtn = cardEl.querySelector('[data-action="copy-visual-code"] span:last-child');
     if (copyBtn) copyBtn.textContent = str('copy', 'Copy');
     const streamLabel = cardEl.querySelector('.visual-streaming-text');
