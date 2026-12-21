@@ -2484,6 +2484,19 @@ final class AppState {
                 ?? controller.draftKey
             self.browserSessions.recordDetectedDevURLs(urls, forSessionKey: key)
         }
+        controller.browserMCPToolExecutor = BrowserSessionMCPExecutor(
+            browserManager: browserSessions
+        ) { [weak self, weak controller] in
+            guard let self, let controller else { return nil }
+            let key = self.controllers.first(where: { $0.value === controller })?.key
+                ?? controller.sessionFile.map(AppState.key(forSessionPath:))
+                ?? controller.draftKey
+            return BrowserSessionMCPExecutor.TargetContext(
+                sessionKey: key,
+                projectPath: controller.projectPath,
+                profileMode: self.preferences.browserDefaultProfileMode
+            )
+        }
     }
 
     /// A chat message completed. The badge is only useful when the user is looking

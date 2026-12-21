@@ -38,6 +38,17 @@ final class BrowserCoordinator {
                 app.inspector.requestBrowserRoom()
             }
         }
+        sessions.onAgentRequestedBrowserVisible = { [weak self] tabID, sessionKey in
+            guard let self, let app = self.app else { return }
+            app.inspector.openRawTab(.browser(id: tabID), in: sessionKey)
+            if self.poppedOutTabID == tabID {
+                app.sceneRouter.openBrowserWindow()
+            } else if sessionKey == app.currentWorkspaceKey {
+                app.inspector.isNotificationsVisible = false
+                app.inspector.isVisible = true
+                app.inspector.requestBrowserRoom()
+            }
+        }
         sessions.onTabClosedByPage = { [weak self] tabID, sessionKey in
             guard let self, let app = self.app else { return }
             app.inspector.closeRawTab(.browser(id: tabID), in: sessionKey)

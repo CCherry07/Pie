@@ -106,6 +106,8 @@ final class PiSessionController {
     var onSessionFileDiscovered: ((String) -> Void)?
     /// Called whenever this session discovers or updates background subagent metadata.
     var onSubagentRegistryUpdated: (() -> Void)?
+    /// Optional Phase 3 browser automation executor bridged via session-scoped loopback MCP.
+    var browserMCPToolExecutor: (any BrowserMCPToolExecutor)?
     var isChangingBranch = false
 
     /// Per-controller text insertion channel (e.g. `@path` or selection quote) so
@@ -463,12 +465,16 @@ final class PiSessionController {
 
     /// True when the connected `pi` runtime advertises Stage 7 permission support.
     private(set) var supportsPermissions = false
+    /// True when the connected `pi` runtime advertises in-memory ephemeral MCP injection.
+    private(set) var supportsEphemeralMCP = false
     /// Active interactive permission mode for this session.
     private(set) var permissionMode: PiPermissionMode = .bypass
     /// Declarative `allow` / `ask` / `deny` rules active for this session.
     private(set) var permissionRules = PiPermissionRuleSet()
     /// FIFO queue of inline tool approval requests awaiting the user's decision.
     private(set) var pendingPermissionRequests: [PiPermissionApprovalRequest] = []
+    /// Session-scoped loopback HTTP MCP bridge exposing `pie_browser` tools to this `pi` process.
+    @ObservationIgnored private var browserMCPBridge: LocalBrowserMCPBridge?
 
     var activePermissionRequest: PiPermissionApprovalRequest? {
         pendingPermissionRequests.first
@@ -820,6 +826,40 @@ final class PiSessionController {
 
         let parsedExtraArgs = PiMCPService.parseShellArguments(preferences.extraLaunchArguments)
 
+        var launchEnvironment = HarnessDiscoveryService.launchEnvironment(
+            executable: installation.executableURL,
+            shellPath: installation.shellPath
+        )
+
+        // Spin up a session-scoped loopback MCP bridge (`pie_browser`) with a fresh
+        // 256-bit Bearer Token and pass it via `PI_EPHEMERAL_MCP_SERVERS` (never on
+        // disk and never in process argv; older `pi` binaries safely ignore the env var).
+        stopBrowserMCPBridge()
+        if harness.id == .pi,
+           !isReadOnlySubagent,
+           preferences.browserAgentAutomationEnabled,
+           let executor = browserMCPToolExecutor {
+            let bridge = LocalBrowserMCPBridge(executor: executor)
+            do {
+                let descriptor = try await bridge.start()
+                guard clientGeneration == generation, !Task.isCancelled else {
+                    bridge.stop()
+                    return
+                }
+                browserMCPBridge = bridge
+                launchEnvironment[BrowserMCPServerDescriptor.envVariableName] = descriptor.mergedEphemeralEnvJSON(
+                    existingEnvJSON: launchEnvironment[BrowserMCPServerDescriptor.envVariableName]
+                )
+            } catch {
+                bridge.stop()
+                record(
+                    kind: .connection,
+                    title: L10n.string("Browser automation bridge unavailable"),
+                    detail: error.localizedDescription
+                )
+            }
+        }
+
         let client = AgentRuntimeFactory.make(
             descriptor: harness,
             installation: installation,
@@ -832,10 +872,7 @@ final class PiSessionController {
                 : nil,
             trustArguments: preflight.trustArgs,
             extraArguments: parsedExtraArgs,
-            environment: HarnessDiscoveryService.launchEnvironment(
-                executable: installation.executableURL,
-                shellPath: installation.shellPath
-            )
+            environment: launchEnvironment
         )
         client.recordsPayloads = preferences.recordRPCPayloads
         client.onEvent = { [weak self] event, raw in
@@ -981,10 +1018,16 @@ final class PiSessionController {
             activeClient.stop()
             client = nil
         }
+        stopBrowserMCPBridge()
         TranscriptWebViewPool.shared.evictSession(controllerID: ObjectIdentifier(self))
         webRowCache.clear()
         connection = .disconnected(reason: L10n.string("Stopped"))
         runtime = .disconnected
+    }
+
+    private func stopBrowserMCPBridge() {
+        browserMCPBridge?.stop()
+        browserMCPBridge = nil
     }
 
     func restart() async {
@@ -1922,6 +1965,7 @@ final class PiSessionController {
         isStreaming = newState.isStreaming
         isCompacting = newState.isCompacting
         supportsPermissions = newState.supportsPermissions
+        supportsEphemeralMCP = newState.supportsEphemeralMCP
         if let mode = newState.permissionMode {
             permissionMode = mode
         }
@@ -2642,6 +2686,7 @@ final class PiSessionController {
         liveTurn = nil
         liveCompaction = false
         pendingPermissionRequests = []
+        stopBrowserMCPBridge()
         recomposeItems()
         record(kind: .connection, title: L10n.string("\(harness.displayName) stopped (\(reasonText))"),
                detail: stderrDiagnostic ?? exitReason, isError: code != 0)

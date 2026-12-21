@@ -784,6 +784,19 @@ final class SidecarCoordinator {
         )
 
         attachCallbacks(sidecar, threadID: thread.id)
+        sidecar.browserMCPToolExecutor = BrowserSessionMCPExecutor(
+            browserManager: app.browserSessions
+        ) { [weak self, weak app] in
+            guard let self, let app,
+                  let owningKey = self.owningMainKey(for: thread.id) ?? app.currentWorkspaceKey else {
+                return nil
+            }
+            return BrowserSessionMCPExecutor.TargetContext(
+                sessionKey: owningKey,
+                projectPath: projectPath,
+                profileMode: app.preferences.browserDefaultProfileMode
+            )
+        }
 
         if resumeSessionFile == nil, thread.includeMainContextSummary {
             sidecar.pendingSidecarContext = buildMainContext(for: mainController)

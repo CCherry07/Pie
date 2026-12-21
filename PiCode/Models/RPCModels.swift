@@ -493,6 +493,7 @@ struct PiSessionState: Equatable {
     var permissionMode: PiPermissionMode?
     var permissionRules: PiPermissionRuleSet?
     var supportsPermissions = false
+    var supportsEphemeralMCP = false
 
     init(json: JSONValue?) {
         model = json?.object("model").flatMap(PiModel.init(json:))
@@ -513,6 +514,7 @@ struct PiSessionState: Equatable {
             permissionRules = PiPermissionRuleSet(json: rulesJSON)
         }
         supportsPermissions = json?.object("capabilities")?.bool("permissions") ?? (permissionMode != nil)
+        supportsEphemeralMCP = json?.object("capabilities")?.bool("ephemeralMcp") ?? false
     }
 }
 

@@ -379,6 +379,20 @@ struct GeneralSettings: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                 }
+                SettingsRow(
+                    "Allow agent to control built-in browser",
+                    detail: "Expose an authenticated local MCP bridge (pie_browser) to new Pi sessions for page navigation, snapshots, clicks, typing, and screenshots."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { state.preferences.browserAgentAutomationEnabled },
+                        set: { enabled in
+                            state.preferences.browserAgentAutomationEnabled = enabled
+                            state.preferences.persist()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
             }
 
             SettingsSection("Workspace") {

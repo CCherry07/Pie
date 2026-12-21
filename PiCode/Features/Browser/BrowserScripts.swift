@@ -16,7 +16,10 @@ import WebKit
 @MainActor
 enum BrowserScripts {
     static var telemetryWorld: WKContentWorld { .page }
-    static var inspectorWorld: WKContentWorld { .world(name: "pie.inspector") }
+    // Strongly retained named worlds so WebKit keeps their JSGlobalObject alive
+    // across `callAsyncJavaScript` invocations (e.g. `window.__pieAutomationRefs`).
+    static let inspectorWorld: WKContentWorld = .world(name: "pie.inspector")
+    static let automationWorld: WKContentWorld = .world(name: "pie.automation")
 
     static let telemetryHandlerName = "pieTelemetry"
     static let inspectorHandlerName = "pieInspector"
@@ -562,6 +565,283 @@ enum BrowserScripts {
       y: rect.top,
       width: rect.width,
       height: rect.height
+    };
+    """#
+
+    // MARK: - Isolated-World Phase 3 browser automation (`pie.automation`)
+
+    /// Builds a compact accessibility & interactive element snapshot inside
+    /// `pie.automation` isolated world, assigning `@e1..@eN` refs in a world-local
+    /// `Map` with zero page DOM mutations.
+    static let accessibilitySnapshotJS = #"""
+    const limit = typeof maxElements === 'number' && maxElements > 0 ? Math.min(maxElements, 250) : 120;
+    const refs = new Map();
+    window.__pieAutomationRefs = refs;
+
+    const INTERACTIVE_TAGS = new Set([
+      'A', 'BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'SUMMARY', 'DETAILS'
+    ]);
+    const INTERACTIVE_ROLES = new Set([
+      'button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option',
+      'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'slider', 'spinbutton'
+    ]);
+    const LANDMARK_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'NAV', 'MAIN', 'HEADER', 'FOOTER', 'FORM', 'DIALOG']);
+
+    function isVisible(el) {
+      if (!el || !(el instanceof Element)) return false;
+      const style = window.getComputedStyle(el);
+      if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) {
+        return false;
+      }
+      const rect = el.getBoundingClientRect();
+      return rect.width >= 1 && rect.height >= 1;
+    }
+
+    function clean(str, maxLen = 100) {
+      if (!str) return '';
+      const s = String(str).replace(/\s+/g, ' ').trim();
+      return s.length > maxLen ? s.slice(0, maxLen - 1) + '…' : s;
+    }
+
+    function accessibleName(el) {
+      const aria = el.getAttribute('aria-label');
+      if (aria) return clean(aria);
+      const labelledBy = el.getAttribute('aria-labelledby');
+      if (labelledBy) {
+        const parts = labelledBy.split(/\s+/).map(id => {
+          const target = document.getElementById(id);
+          return target ? target.textContent : '';
+        }).filter(Boolean).join(' ');
+        if (parts) return clean(parts);
+      }
+      if (el.id) {
+        try {
+          const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+          if (lbl && lbl.textContent) return clean(lbl.textContent);
+        } catch (_) {}
+      }
+      const placeholder = el.getAttribute('placeholder');
+      if (placeholder) return clean(placeholder);
+      const title = el.getAttribute('title');
+      if (title) return clean(title);
+      const alt = el.getAttribute('alt');
+      if (alt) return clean(alt);
+      return clean(el.innerText || el.textContent || '');
+    }
+
+    function isInteractive(el) {
+      if (INTERACTIVE_TAGS.has(el.tagName)) return true;
+      const role = (el.getAttribute('role') || '').toLowerCase();
+      if (INTERACTIVE_ROLES.has(role)) return true;
+      if (el.isContentEditable) return true;
+      const tabIndex = el.getAttribute('tabindex');
+      if (tabIndex !== null && tabIndex !== '-1') return true;
+      return false;
+    }
+
+    const items = [];
+    const headings = [];
+    let counter = 0;
+
+    function walk(root) {
+      if (!root) return;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      let node = walker.nextNode();
+      while (node) {
+        if (node instanceof Element && isVisible(node)) {
+          const tag = node.tagName;
+          if (/^H[1-4]$/.test(tag) && headings.length < 20) {
+            const text = clean(node.innerText || node.textContent || '', 120);
+            if (text) headings.push(`${tag.toLowerCase()}: ${text}`);
+          }
+          if (items.length < limit && isInteractive(node)) {
+            counter += 1;
+            const ref = `@e${counter}`;
+            refs.set(ref, node);
+            const role = (node.getAttribute('role') || '').toLowerCase() || tag.toLowerCase();
+            const name = accessibleName(node);
+            const inputType = tag === 'INPUT' ? (node.getAttribute('type') || 'text').toLowerCase() : '';
+            const disabled = node.hasAttribute('disabled') || node.getAttribute('aria-disabled') === 'true';
+            let val = '';
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+              if (inputType === 'password') {
+                val = node.value ? '••••••' : '';
+              } else if (inputType === 'checkbox' || inputType === 'radio') {
+                val = node.checked ? 'checked' : 'unchecked';
+              } else {
+                val = clean(node.value || '', 60);
+              }
+            }
+            const href = tag === 'A' ? clean(node.getAttribute('href') || '', 80) : '';
+            items.push({
+              ref,
+              role: inputType ? `${role}[${inputType}]` : role,
+              name,
+              value: val,
+              href,
+              disabled
+            });
+          } else if (LANDMARK_TAGS.has(tag) && items.length < limit && tag === 'DIALOG' && node.hasAttribute('open')) {
+            headings.push(`dialog: ${accessibleName(node) || 'open dialog'}`);
+          }
+          if (node.shadowRoot) {
+            walk(node.shadowRoot);
+          }
+        }
+        node = walker.nextNode();
+      }
+    }
+
+    walk(document.body || document.documentElement);
+    const bodyText = clean((document.body && document.body.innerText) || '', 1200);
+
+    return {
+      url: location.href,
+      title: document.title || '',
+      viewportWidth: window.innerWidth || 0,
+      viewportHeight: window.innerHeight || 0,
+      refCount: items.length,
+      headings,
+      elements: items,
+      textPreview: bodyText
+    };
+    """#
+
+    static let clickElementJS = #"""
+    function resolveTarget(ref, selector) {
+      if (ref) {
+        const normalized = ref.startsWith('@') ? ref : `@${ref}`;
+        const refs = window.__pieAutomationRefs;
+        if (!refs || !refs.has(normalized)) {
+          return { error: `Element ref ${normalized} not found. Call browser_snapshot first to refresh refs.` };
+        }
+        const el = refs.get(normalized);
+        if (!el || !el.isConnected) {
+          return { error: `Element ref ${normalized} is no longer attached to the DOM. Call browser_snapshot to refresh.` };
+        }
+        return { el };
+      }
+      if (selector) {
+        try {
+          const el = document.querySelector(selector);
+          if (!el) return { error: `No element matched selector: ${selector}` };
+          return { el };
+        } catch (err) {
+          return { error: `Invalid CSS selector: ${err.message || err}` };
+        }
+      }
+      return { error: 'Missing ref or selector.' };
+    }
+
+    const found = resolveTarget(ref, selector);
+    if (found.error) return { ok: false, error: found.error };
+    const el = found.el;
+    try {
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    } catch (_) {}
+    if (typeof el.focus === 'function') {
+      try { el.focus(); } catch (_) {}
+    }
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const opts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy };
+    try { el.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (_) {}
+    try { el.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (_) {}
+    try { el.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (_) {}
+    try { el.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (_) {}
+    if (typeof el.click === 'function') {
+      el.click();
+    } else {
+      el.dispatchEvent(new MouseEvent('click', opts));
+    }
+    const label = String(el.getAttribute('aria-label') || el.innerText || el.textContent || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    return {
+      ok: true,
+      tag: el.tagName.toLowerCase(),
+      label,
+      url: location.href,
+      title: document.title || ''
+    };
+    """#
+
+    static let typeElementJS = #"""
+    function resolveTarget(ref, selector) {
+      if (ref) {
+        const normalized = ref.startsWith('@') ? ref : `@${ref}`;
+        const refs = window.__pieAutomationRefs;
+        if (!refs || !refs.has(normalized)) {
+          return { error: `Element ref ${normalized} not found. Call browser_snapshot first to refresh refs.` };
+        }
+        const el = refs.get(normalized);
+        if (!el || !el.isConnected) {
+          return { error: `Element ref ${normalized} is no longer attached to the DOM. Call browser_snapshot to refresh.` };
+        }
+        return { el };
+      }
+      if (selector) {
+        try {
+          const el = document.querySelector(selector);
+          if (!el) return { error: `No element matched selector: ${selector}` };
+          return { el };
+        } catch (err) {
+          return { error: `Invalid CSS selector: ${err.message || err}` };
+        }
+      }
+      return { error: 'Missing ref or selector.' };
+    }
+
+    const found = resolveTarget(ref, selector);
+    if (found.error) return { ok: false, error: found.error };
+    const el = found.el;
+    try {
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    } catch (_) {}
+    if (typeof el.focus === 'function') {
+      try { el.focus(); } catch (_) {}
+    }
+
+    const tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+      const nextValue = clear ? text : (String(el.value || '') + text);
+      if (descriptor && typeof descriptor.set === 'function') {
+        try {
+          descriptor.set.call(el, nextValue);
+        } catch (_) {
+          el.value = nextValue;
+        }
+      } else {
+        el.value = nextValue;
+      }
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    } else if (tag === 'SELECT') {
+      el.value = text;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    } else if (el.isContentEditable) {
+      el.textContent = clear ? text : ((el.textContent || '') + text);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    } else {
+      return { ok: false, error: `Element <${tag.toLowerCase()}> is not editable.` };
+    }
+
+    if (submit) {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+      if (el.form && typeof el.form.requestSubmit === 'function') {
+        try { el.form.requestSubmit(); } catch (_) {}
+      }
+    }
+
+    const label = String(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || '').trim().slice(0, 80);
+    return {
+      ok: true,
+      tag: tag.toLowerCase(),
+      label,
+      valueLength: String(el.value || el.textContent || '').length
     };
     """#
 }

@@ -89,6 +89,12 @@ final class ManagedBrowserTab: Identifiable {
     var findQuery: String = ""
     private(set) var findMatchFound: Bool?
 
+    // Phase 3 agent automation control state
+    private(set) var isAgentControlling: Bool = false
+    private(set) var agentControlAction: String? = nil
+    private(set) var isAgentControlPaused: Bool = false
+    @ObservationIgnored private var agentControlIdleTask: Task<Void, Never>?
+
     // Diagnostics ring buffers
     private(set) var consoleLogs: [BrowserConsoleEntry] = []
     private(set) var networkEntries: [BrowserNetworkEntry] = []
@@ -502,6 +508,182 @@ final class ManagedBrowserTab: Identifiable {
         diagnosticsRevision &+= 1
     }
 
+    // MARK: - Phase 3 agent automation controls
+
+    func beginAgentAction(_ action: String) {
+        agentControlIdleTask?.cancel()
+        agentControlIdleTask = nil
+        isAgentControlling = true
+        agentControlAction = action
+    }
+
+    func endAgentAction() {
+        agentControlAction = nil
+        agentControlIdleTask?.cancel()
+        agentControlIdleTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, let self else { return }
+            if self.agentControlAction == nil {
+                self.isAgentControlling = false
+            }
+        }
+    }
+
+    func pauseAgentControl() {
+        agentControlIdleTask?.cancel()
+        agentControlIdleTask = nil
+        isAgentControlPaused = true
+        isAgentControlling = false
+        agentControlAction = nil
+    }
+
+    func takeOverFromAgent() {
+        pauseAgentControl()
+    }
+
+    func resumeAgentControl() {
+        isAgentControlPaused = false
+    }
+
+    func waitForNavigationSettle(timeoutSeconds: TimeInterval = 8.0) async {
+        let deadline = Date().addingTimeInterval(max(0.5, timeoutSeconds))
+        // Allow initial WKNavigation start callback to fire before polling `isLoading`.
+        try? await Task.sleep(for: .milliseconds(250))
+        while isLoading && Date() < deadline && !Task.isCancelled && !isTornDown {
+            try? await Task.sleep(for: .milliseconds(120))
+        }
+        // Small post-load render settle so SPAs mount initial DOM before snapshot.
+        try? await Task.sleep(for: .milliseconds(180))
+    }
+
+    func captureAccessibilitySnapshot(maxElements: Int = 120) async throws -> String {
+        guard !isTornDown else {
+            throw BrowserAutomationError.tabNotFound(id)
+        }
+        let raw = try await webView.callAsyncJavaScript(
+            BrowserScripts.accessibilitySnapshotJS,
+            arguments: ["maxElements": maxElements],
+            in: nil,
+            contentWorld: BrowserScripts.automationWorld
+        ) as? [String: Any]
+        guard let raw else {
+            throw BrowserAutomationError.snapshotEncodingFailed
+        }
+
+        let url = (raw["url"] as? String) ?? currentURL?.absoluteString ?? "about:blank"
+        let title = (raw["title"] as? String) ?? self.title
+        let vw = (raw["viewportWidth"] as? Int) ?? Int(webView.bounds.width)
+        let vh = (raw["viewportHeight"] as? Int) ?? Int(webView.bounds.height)
+        let headings = (raw["headings"] as? [String]) ?? []
+        let elements = (raw["elements"] as? [[String: Any]]) ?? []
+        let textPreview = (raw["textPreview"] as? String) ?? ""
+
+        var lines: [String] = []
+        lines.append("URL: \(url)")
+        lines.append("Title: \(title.isEmpty ? "(untitled)" : title)")
+        lines.append("Viewport: \(vw)x\(vh)")
+
+        if !headings.isEmpty {
+            lines.append("")
+            lines.append("Headings / Landmarks:")
+            for heading in headings {
+                lines.append("  - \(heading)")
+            }
+        }
+
+        lines.append("")
+        lines.append("Interactive Elements (\(elements.count)):")
+        if elements.isEmpty {
+            lines.append("  (none visible)")
+        } else {
+            for item in elements {
+                let ref = (item["ref"] as? String) ?? ""
+                let role = (item["role"] as? String) ?? "element"
+                let name = (item["name"] as? String) ?? ""
+                let value = (item["value"] as? String) ?? ""
+                let href = (item["href"] as? String) ?? ""
+                let disabled = (item["disabled"] as? Bool) ?? false
+
+                var desc = "  \(ref) [\(role)]"
+                if !name.isEmpty { desc += " \"\(name)\"" }
+                if !value.isEmpty { desc += " value=\"\(value)\"" }
+                if !href.isEmpty { desc += " href=\"\(href)\"" }
+                if disabled { desc += " (disabled)" }
+                lines.append(desc)
+            }
+        }
+
+        if !textPreview.isEmpty {
+            lines.append("")
+            lines.append("Visible Text:")
+            lines.append(textPreview)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    func performAgentClick(ref: String?, selector: String?) async throws -> String {
+        guard !isTornDown else {
+            throw BrowserAutomationError.tabNotFound(id)
+        }
+        let raw = try await webView.callAsyncJavaScript(
+            BrowserScripts.clickElementJS,
+            arguments: [
+                "ref": ref ?? "",
+                "selector": selector ?? ""
+            ],
+            in: nil,
+            contentWorld: BrowserScripts.automationWorld
+        ) as? [String: Any]
+        guard let raw else {
+            throw BrowserAutomationError.snapshotEncodingFailed
+        }
+        if (raw["ok"] as? Bool) != true {
+            let reason = (raw["error"] as? String) ?? "Unknown click error"
+            throw NSError(domain: "PiCode.BrowserAutomation", code: 2, userInfo: [NSLocalizedDescriptionKey: reason])
+        }
+        let tag = (raw["tag"] as? String) ?? "element"
+        let label = (raw["label"] as? String) ?? ""
+        let targetDesc = label.isEmpty ? "<\(tag)>" : "<\(tag)> \"\(label)\""
+        return "Clicked \(targetDesc). Current URL: \(currentURL?.absoluteString ?? (raw["url"] as? String) ?? "")"
+    }
+
+    func performAgentType(
+        ref: String?,
+        selector: String?,
+        text: String,
+        clear: Bool,
+        submit: Bool
+    ) async throws -> String {
+        guard !isTornDown else {
+            throw BrowserAutomationError.tabNotFound(id)
+        }
+        let raw = try await webView.callAsyncJavaScript(
+            BrowserScripts.typeElementJS,
+            arguments: [
+                "ref": ref ?? "",
+                "selector": selector ?? "",
+                "text": text,
+                "clear": clear,
+                "submit": submit
+            ],
+            in: nil,
+            contentWorld: BrowserScripts.automationWorld
+        ) as? [String: Any]
+        guard let raw else {
+            throw BrowserAutomationError.snapshotEncodingFailed
+        }
+        if (raw["ok"] as? Bool) != true {
+            let reason = (raw["error"] as? String) ?? "Unknown typing error"
+            throw NSError(domain: "PiCode.BrowserAutomation", code: 3, userInfo: [NSLocalizedDescriptionKey: reason])
+        }
+        let tag = (raw["tag"] as? String) ?? "input"
+        let label = (raw["label"] as? String) ?? ""
+        let len = (raw["valueLength"] as? Int) ?? text.count
+        let targetDesc = label.isEmpty ? "<\(tag)>" : "<\(tag)> \"\(label)\""
+        let submitNote = submit ? " and submitted" : ""
+        return "Entered \(len) character(s) into \(targetDesc)\(submitNote)."
+    }
+
     // MARK: - Internal bridge & delegate receivers
 
     fileprivate func handleBridgeEvents(_ events: [BrowserBridgeEvent]) {
@@ -842,6 +1024,7 @@ final class BrowserSessionManager: BrowserAutomationHost {
 
     /// Wired by `AppState` so popup tabs and context-menu actions route cleanly.
     @ObservationIgnored var onTabRequestedOpenInInspector: ((ManagedBrowserTab) -> Void)?
+    @ObservationIgnored var onAgentRequestedBrowserVisible: ((UUID, String) -> Void)?
     @ObservationIgnored var onTabClosedByPage: ((UUID, String) -> Void)?
     @ObservationIgnored var onContextMenuAction: ((UUID, PiWebViewContextMenuAction) -> Void)?
 
@@ -1039,6 +1222,11 @@ final class BrowserSessionManager: BrowserAutomationHost {
         }
         recentURLsByProject[canonical] = list
         scheduleSaveHistory()
+    }
+
+    func surfaceTabForAgent(_ tab: ManagedBrowserTab) {
+        markActive(tabID: tab.id)
+        onAgentRequestedBrowserVisible?(tab.id, tab.sessionKey)
     }
 
     // MARK: - BrowserAutomationHost (Phase 3 seam)

@@ -26,6 +26,9 @@ struct BrowserTabView: View {
         VStack(spacing: 0) {
             navigationBar
             progressStrip
+            if tab.isAgentControlling || tab.isAgentControlPaused {
+                agentControlBanner
+            }
             canvasArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if tab.isDiagnosticsDrawerVisible {
@@ -72,6 +75,63 @@ struct BrowserTabView: View {
         }
         .onDisappear {
             tab.pauseMediaIfPlaying()
+        }
+    }
+
+    // MARK: - Phase 3 Agent Control Status Bar
+
+    private var agentControlBanner: some View {
+        let isPaused = tab.isAgentControlPaused
+        let accent: Color = isPaused ? .orange : .accentColor
+
+        return HStack(spacing: 8) {
+            Circle()
+                .fill(accent)
+                .frame(width: 7, height: 7)
+
+            Text(
+                isPaused
+                    ? L10n.string("Agent control paused — you have control")
+                    : L10n.string("Agent is controlling this tab")
+            )
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.primary)
+
+            if !isPaused, let action = tab.agentControlAction, !action.isEmpty {
+                Text(verbatim: "· \(action)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 8)
+
+            if isPaused {
+                Button("Resume Agent") {
+                    tab.resumeAgentControl()
+                }
+                .buttonStyle(.settingsPillProminent)
+            } else {
+                Button("Pause") {
+                    tab.pauseAgentControl()
+                }
+                .buttonStyle(.settingsPill)
+
+                Button("Take Over") {
+                    tab.takeOverFromAgent()
+                    isAddressFieldFocused = true
+                }
+                .buttonStyle(.settingsPillProminent)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(AppTheme.composerFill)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(accent.opacity(0.35))
+                .frame(height: 1)
         }
     }
 
