@@ -213,9 +213,6 @@ final class AppState {
     var windowWidth: CGFloat = 1280
 
     static let minInspectorWidth = InspectorCoordinator.minWidth
-    static let maxInspectorWidthCap = InspectorCoordinator.maxWidthCap
-    static let maxReviewInspectorWidthCap = InspectorCoordinator.maxReviewWidthCap
-    static let maxBrowserInspectorWidthCap = InspectorCoordinator.maxBrowserWidthCap
     static let minCenterColumnWidth = InspectorCoordinator.minCenterColumnWidth
     static let minSplitDiffRenderWidth = InspectorCoordinator.minSplitDiffRenderWidth
     static let minSplitDiffInspectorWidth = InspectorCoordinator.minSplitDiffWidth

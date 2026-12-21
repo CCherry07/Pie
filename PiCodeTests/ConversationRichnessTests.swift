@@ -2372,4 +2372,252 @@ final class ConversationRichnessTests: XCTestCase {
         XCTAssertFalse(TranscriptWebTemplate.html.contains("data-action=\"open-tool\""), "Transcript must not open tool details in an Inspector tab")
         XCTAssertFalse(TranscriptWebTemplate.html.contains("post('openTool'"), "Transcript must not post openTool to open a tab")
     }
+
+    @MainActor
+    func testBackgroundTaskSettledRendersAsCompactCollapsibleNotice() throws {
+        // 1. Structured custom_message built via TranscriptBuilder preserves `details`.
+        let structuredMsg = PiMessage(raw: .object([
+            "role": .string("custom"),
+            "customType": .string("background_task_settled"),
+            "display": .bool(true),
+            "content": .string("Background bash task bg-4 completed (exit code 0) after 39s.\nCommand: python3 find_form_impacts.py\nLog file: /tmp/pi-bash-4.log\nOther background tasks still running (1): bg-5."),
+            "details": .object([
+                "taskId": .string("bg-4"),
+                "kind": .string("shell"),
+                "subkind": .string("bash"),
+                "command": .string("python3 find_form_impacts.py --full"),
+                "status": .string("completed"),
+                "exitCode": .number(0),
+                "elapsedMs": .number(39_000),
+                "outputPath": .string("/tmp/pi-bash-4.log"),
+                "previewTail": .string("\u{001B}[32mOK\u{001B}[0m 42 impacts"),
+                "remainingRunning": .array([.string("bg-5")])
+            ])
+        ]))
+        let built = TranscriptBuilder.items(messages: [structuredMsg])
+        XCTAssertEqual(built.count, 1)
+        XCTAssertEqual(built[0].badge, "background_task_settled")
+        XCTAssertNotNil(built[0].toolDetails)
+
+        // 2. Fallback parsing without `details` (legacy logs) also succeeds cleanly.
+        let legacyItem = TranscriptItem(
+            id: "legacy-bg-5",
+            kind: .system,
+            text: "Background bash task bg-5 failed (exit code 2) after 16s.\nCommand: python3 verify.py\nLog file: /tmp/pi-bash-5.log\nOther background tasks still running (2): bg-6, bg-7.\n\nRecent output (tail):\nAssertionError: boom",
+            badge: "background_task_settled"
+        )
+        let controller = makePreviewController(items: [
+            TranscriptItem(id: "u1", kind: .user, text: "Check impacts"),
+            built[0],
+            legacyItem,
+            TranscriptItem(id: "a1", kind: .assistant, text: "Reviewed.")
+        ])
+        let rows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        let bgNotices = rows.compactMap(\.notice).filter { $0.noticeKind == "backgroundTask" }
+        XCTAssertEqual(bgNotices.count, 2)
+
+        let first = try XCTUnwrap(bgNotices[0].backgroundTask)
+        XCTAssertEqual(first.taskId, "bg-4")
+        XCTAssertEqual(first.kind, "shell")
+        XCTAssertEqual(first.status, "completed")
+        XCTAssertEqual(first.command, "python3 find_form_impacts.py --full")
+        XCTAssertEqual(first.outputPath, "/tmp/pi-bash-4.log")
+        XCTAssertEqual(first.previewTail, "OK 42 impacts")
+        XCTAssertEqual(first.remainingRunning, ["bg-5"])
+
+        let second = try XCTUnwrap(bgNotices[1].backgroundTask)
+        XCTAssertEqual(second.taskId, "bg-5")
+        XCTAssertEqual(second.status, "failed")
+        XCTAssertTrue(second.statusLabel.contains("2"))
+        XCTAssertEqual(second.command, "python3 verify.py")
+        XCTAssertEqual(second.elapsedText, "16s")
+        XCTAssertEqual(second.outputPath, "/tmp/pi-bash-5.log")
+        XCTAssertEqual(second.previewTail, "AssertionError: boom")
+        XCTAssertEqual(second.remainingRunning, ["bg-6", "bg-7"])
+
+        // 3. WebView template wires compact backgroundTask collapsible rendering.
+        XCTAssertTrue(TranscriptWebTemplate.html.contains("n.noticeKind === 'backgroundTask'"))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains("bg-task-notice"))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains("renderBackgroundTaskBodyHtml"))
+    }
+
+    @MainActor
+    func testCodemodeStepsDefaultCollapsedAndSingleStepDirectUnfold() async throws {
+        final class FinishDelegate: NSObject, WKNavigationDelegate {
+            var onFinish: (() -> Void)?
+            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                onFinish?()
+            }
+        }
+
+        let codemodeDetails: JSONValue = .object([
+            "calls": .array([
+                .object([
+                    "id": .string("n-read"),
+                    "name": .string("read"),
+                    "status": .string("ok"),
+                    "args": .object(["path": .string("src/App.swift")]),
+                    "durationMs": .number(12)
+                ]),
+                .object([
+                    "id": .string("n-bash"),
+                    "name": .string("bash"),
+                    "status": .string("ok"),
+                    "args": .object(["command": .string("swift test")]),
+                    "output": .string("All tests passed"),
+                    "durationMs": .number(320)
+                ])
+            ])
+        ])
+        let codemodeItem1 = TranscriptItem(
+            id: "cm-multi",
+            kind: .toolCall,
+            text: "codemode",
+            toolCallId: "cm-multi",
+            toolName: "codemode",
+            toolArguments: .object(["code": .string("const f = await tools.read({ path: 'src/App.swift' });\nreturn await tools.bash({ command: 'swift test' });")]),
+            toolOutput: "All tests passed",
+            toolStatus: .success,
+            toolDurationMs: 340,
+            toolDetails: codemodeDetails
+        )
+        let codemodeItem2 = TranscriptItem(
+            id: "cm-single",
+            kind: .toolCall,
+            text: "codemode",
+            toolCallId: "cm-single",
+            toolName: "codemode",
+            toolArguments: .object(["code": .string("return await tools.read({ path: 'src/App.swift' });")]),
+            toolOutput: "ok",
+            toolStatus: .success,
+            toolDurationMs: 120,
+            toolDetails: codemodeDetails
+        )
+
+        let controller = makePreviewController(items: [
+            TranscriptItem(id: "u1", kind: .user, text: "Check multi-step group"),
+            TranscriptItem(id: "th1", kind: .thinking, text: "Inspecting App.swift and running tests."),
+            codemodeItem1,
+            TranscriptItem(id: "a1", kind: .assistant, text: "Done 1."),
+            TranscriptItem(id: "u2", kind: .user, text: "Check single-step codemode group"),
+            codemodeItem2,
+            TranscriptItem(id: "a2", kind: .assistant, text: "Done 2.")
+        ])
+
+        let rows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .expanded,
+            showTurnMetadata: false,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        let activityRows = rows.filter { $0.kind == "activityGroup" }
+        XCTAssertEqual(activityRows.count, 2)
+        XCTAssertEqual(activityRows[0].activityGroup?.defaultExpanded, true)
+        XCTAssertEqual(activityRows[1].activityGroup?.defaultExpanded, false)
+
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = webView
+        defer { window.contentView = nil }
+
+        let loader = FinishDelegate()
+        webView.navigationDelegate = loader
+        let loadExp = XCTestExpectation(description: "Transcript HTML loaded")
+        loader.onFinish = { loadExp.fulfill() }
+        webView.loadHTMLString(TranscriptWebTemplate.html, baseURL: nil)
+        await fulfillment(of: [loadExp], timeout: 5.0)
+
+        let patch = TranscriptWebPatch(op: "full", rows: activityRows, pinToBottom: false, resetExpansion: true)
+        let patchJSON = String(data: try JSONEncoder().encode(patch), encoding: .utf8)!
+        let script = """
+        (() => {
+          window.__pie.applyTheme({
+            dark: false,
+            fontSize: 14,
+            codeFontSize: 13,
+            reduceMotion: true,
+            thinkingDisplayMode: 'expanded'
+          });
+          window.__pie.applyPatch(\(patchJSON));
+
+          const cmStepRow = document.querySelector('.step-row[data-step-row="cm-multi"]');
+          const cmStepBtn = cmStepRow?.querySelector(':scope > .step-btn');
+          const cmStepCollapse = cmStepRow?.querySelector(':scope > .pie-collapse[data-collapse-kind="step-body"]');
+          const initialStepExpanded = cmStepBtn?.getAttribute('aria-expanded');
+          const initialStepOpenClass = !!cmStepCollapse?.classList.contains('open');
+          const initialNestedCount = cmStepRow?.querySelectorAll('.nested-item').length ?? -1;
+
+          // Clicking the codemode step row expands it on first click and shows nested calls (with Script/Output collapsed).
+          cmStepBtn?.click();
+          const afterClickExpanded = cmStepBtn?.getAttribute('aria-expanded');
+          const afterClickOpenClass = !!cmStepCollapse?.classList.contains('open');
+          const afterClickNestedCount = cmStepRow?.querySelectorAll('.nested-item').length ?? -1;
+          const scriptBtnExpanded = cmStepRow?.querySelector('[data-action="toggle-cm-script"]')?.getAttribute('aria-expanded');
+          const outputBtnExpanded = cmStepRow?.querySelector('[data-action="toggle-cm-output"]')?.getAttribute('aria-expanded');
+
+          // Clicking again collapses it back.
+          cmStepBtn?.click();
+          const afterSecondClickExpanded = cmStepBtn?.getAttribute('aria-expanded');
+          const afterSecondClickOpenClass = !!cmStepCollapse?.classList.contains('open');
+
+          // Single-step codemode group starts collapsed; one click unfolds nested calls directly without a nested step-row.
+          const singleRow = document.querySelectorAll('.pie-row')[1];
+          const singleHeader = singleRow?.querySelector('.group-header');
+          const singleInitialExpanded = singleHeader?.getAttribute('aria-expanded');
+          const singleSubtitleIsCode = !!singleHeader?.querySelector('.group-subtitle.code');
+          singleHeader?.click();
+          const singleAfterClickExpanded = singleHeader?.getAttribute('aria-expanded');
+          const singleInnerStepRows = singleRow?.querySelectorAll('.step-row').length ?? -1;
+          const singleNestedCount = singleRow?.querySelectorAll('.nested-item').length ?? -1;
+
+          return {
+            initialStepExpanded,
+            initialStepOpenClass,
+            initialNestedCount,
+            afterClickExpanded,
+            afterClickOpenClass,
+            afterClickNestedCount,
+            scriptBtnExpanded,
+            outputBtnExpanded,
+            afterSecondClickExpanded,
+            afterSecondClickOpenClass,
+            singleInitialExpanded,
+            singleSubtitleIsCode,
+            singleAfterClickExpanded,
+            singleInnerStepRows,
+            singleNestedCount
+          };
+        })()
+        """
+        let rawResult = try await webView.evaluateJavaScript(script)
+        let result = try XCTUnwrap(rawResult as? [String: Any])
+        XCTAssertEqual(result["initialStepExpanded"] as? String, "false")
+        XCTAssertEqual(result["initialStepOpenClass"] as? Bool, false)
+        XCTAssertEqual(result["initialNestedCount"] as? Int, 0)
+        XCTAssertEqual(result["afterClickExpanded"] as? String, "true")
+        XCTAssertEqual(result["afterClickOpenClass"] as? Bool, true)
+        XCTAssertEqual(result["afterClickNestedCount"] as? Int, 2)
+        XCTAssertEqual(result["scriptBtnExpanded"] as? String, "false")
+        XCTAssertEqual(result["outputBtnExpanded"] as? String, "false")
+        XCTAssertEqual(result["afterSecondClickExpanded"] as? String, "false")
+        XCTAssertEqual(result["afterSecondClickOpenClass"] as? Bool, false)
+
+        XCTAssertEqual(result["singleInitialExpanded"] as? String, "false")
+        XCTAssertEqual(result["singleSubtitleIsCode"] as? Bool, false)
+        XCTAssertEqual(result["singleAfterClickExpanded"] as? String, "true")
+        XCTAssertEqual(result["singleInnerStepRows"] as? Int, 0)
+        XCTAssertEqual(result["singleNestedCount"] as? Int, 2)
+    }
 }

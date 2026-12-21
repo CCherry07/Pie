@@ -7,6 +7,7 @@
 //
 
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Pie
 
@@ -35,6 +36,8 @@ final class Stage3Tests: XCTestCase {
     }
 
     func testMaxInspectorWidthFormulaExcludesRemovedRailAndCardInset() {
+        XCTAssertEqual(AppState.minInspectorWidth, 320)
+        XCTAssertEqual(AppState.minCenterColumnWidth, 320)
         XCTAssertEqual(
             AppState.maxInspectorWidth(windowWidth: 1000, sidebarVisible: true, sidebarWidth: 268),
             412,
@@ -44,6 +47,160 @@ final class Stage3Tests: XCTestCase {
             AppState.maxInspectorWidth(windowWidth: 1000, sidebarVisible: false, sidebarWidth: 268),
             680,
             "1000 - 320 (minCenter) = 680 when sidebar is collapsed"
+        )
+    }
+
+    func testChatPaneComposerAndRootSplitRespect320ptMinimumWidth() async throws {
+        let (state, cleanup) = makeIsolatedAppState()
+        defer { cleanup() }
+
+        let longModel = PiModel(json: .object([
+            "provider": .string("ark"),
+            "id": .string("gpt-6.2-sol-7.5x-ark-agent-plan"),
+            "name": .string("gpt-6.2-sol 7.5x · Ark Agent Plan Ultra Long"),
+            "reasoning": .bool(true),
+            "contextWindow": .number(200_000)
+        ]))
+        let controller = PiSessionController(
+            projectPath: "/tmp/picode-320pt-test",
+            sessionFile: nil,
+            isSidecar: false,
+            installation: HarnessInstallation(
+                harnessID: .pi,
+                executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+                version: "1.0.4",
+                origin: "test"
+            ),
+            preferences: state.preferences,
+            drafts: state.drafts
+        )
+        controller.configureForPreview(
+            sessionName: "Narrow Chat Pane",
+            sessionId: "narrow-320",
+            connection: .connected,
+            model: longModel,
+            thinkingLevel: "high"
+        )
+        XCTAssertNotNil(controller.contextBudgetSnapshot)
+
+        let targetWidth = AppState.minCenterColumnWidth
+        let padding = ConversationLayout.responsiveHorizontalPadding(forPaneWidth: targetWidth, isSidecar: false)
+        let tier = ComposerLayoutTier.resolve(availableWidth: targetWidth - padding * 2, isSidecar: false)
+        let composerHost = NSHostingView(
+            rootView: ComposerView(
+                state: state,
+                controller: controller,
+                focusTick: 0,
+                role: .main
+            )
+            .padding(.horizontal, padding)
+            .environment(\.composerLayoutTier, tier)
+            .frame(width: targetWidth)
+        )
+        composerHost.frame = NSRect(x: 0, y: 0, width: targetWidth, height: 180)
+        composerHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(
+            composerHost.fittingSize.width,
+            targetWidth + 1.0,
+            "Main chat Composer must fit cleanly inside the 320pt minimum flex width (got \(composerHost.fittingSize.width))"
+        )
+
+        // Verify live RootView split allows dragging the right inspector (including a Sidecar chat tab)
+        // past the old 720pt cap until the center chat pane reaches 320pt, without crushing below 320pt.
+        let previewState = PreviewFixtures.makeAppState(language: .simplifiedChinese, isInspectorVisible: true)
+        previewState.dockSidecarInInspector(focusComposer: false)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1440, height: 760),
+            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        let rootHost = NSHostingView(rootView: RootView(state: previewState).frame(minWidth: 900, minHeight: 560))
+        window.contentView = rootHost
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        for _ in 0..<6 {
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+
+        func collectSplitViews(in view: NSView) -> [NSSplitView] {
+            var result: [NSSplitView] = []
+            if let sv = view as? NSSplitView, sv.isVertical {
+                result.append(sv)
+            }
+            for sub in view.subviews {
+                result.append(contentsOf: collectSplitViews(in: sub))
+            }
+            return result
+        }
+
+        let splits = collectSplitViews(in: rootHost)
+        XCTAssertFalse(splits.isEmpty, "Expected vertical NSSplitView inside RootView")
+        let inspectorSplit = try XCTUnwrap(splits.first(where: { $0.arrangedSubviews.count >= 2 }))
+        let dividerIndex = inspectorSplit.arrangedSubviews.count - 2
+        // Push the trailing inspector divider all the way left on a 1440pt window with a Sidecar chat tab:
+        // inspector must expand beyond 720pt to 1440 - sidebar - 320 (~852pt), leaving 320pt for center chat.
+        inspectorSplit.setPosition(0, ofDividerAt: dividerIndex)
+        inspectorSplit.layoutSubtreeIfNeeded()
+        for _ in 0..<4 {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let inspectorWidth = inspectorSplit.arrangedSubviews.last?.frame.width ?? 0
+        XCTAssertGreaterThan(
+            inspectorWidth,
+            800,
+            "Sidecar chat tab in Inspector must not be capped at 720pt (got \(inspectorWidth))"
+        )
+        let visibleCenterWidth = previewState.windowWidth - previewState.sidebarWidth - inspectorWidth
+        XCTAssertEqual(
+            visibleCenterWidth,
+            AppState.minCenterColumnWidth,
+            accuracy: 2.0,
+            "Center chat flex column must narrow to and stop at 320pt (window=\(previewState.windowWidth), sidebar=\(previewState.sidebarWidth), inspector=\(inspectorWidth))"
+        )
+
+        // Try shrinking the right inspector down to 320pt (and below): must stop at 320pt minimum.
+        let beforeShrink = inspectorSplit.arrangedSubviews.last?.frame.width ?? 0
+        let pos320 = inspectorSplit.bounds.width - AppState.minInspectorWidth
+        inspectorSplit.setPosition(pos320, ofDividerAt: dividerIndex)
+        inspectorSplit.layoutSubtreeIfNeeded()
+        let immediateAt320 = inspectorSplit.arrangedSubviews.last?.frame.width ?? 0
+        for _ in 0..<4 {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let settledAt320 = inspectorSplit.arrangedSubviews.last?.frame.width ?? 0
+        inspectorSplit.setPosition(inspectorSplit.bounds.width - 100, ofDividerAt: dividerIndex)
+        inspectorSplit.layoutSubtreeIfNeeded()
+        let immediateAt100 = inspectorSplit.arrangedSubviews.last?.frame.width ?? 0
+        for _ in 0..<4 {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let minInspectorWidth = inspectorSplit.arrangedSubviews.last?.frame.width ?? 0
+        XCTAssertEqual(
+            minInspectorWidth,
+            AppState.minInspectorWidth,
+            accuracy: 2.0,
+            "Right Inspector must stop at 320pt minimum width (before=\(beforeShrink), imm320=\(immediateAt320), settled320=\(settledAt320), imm100=\(immediateAt100), final=\(minInspectorWidth), preferred=\(previewState.inspectorPreferredWidth))"
+        )
+
+        // Resize to a narrower window (1000pt) and push inspector divider left again:
+        // inspector must clamp to 1000 - sidebar - 320 so center chat never crushes below 320pt.
+        window.setContentSize(NSSize(width: 1000, height: 760))
+        for _ in 0..<5 {
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+        inspectorSplit.setPosition(0, ofDividerAt: dividerIndex)
+        inspectorSplit.layoutSubtreeIfNeeded()
+        for _ in 0..<4 {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let narrowInspectorWidth = inspectorSplit.arrangedSubviews.last?.frame.width ?? 0
+        let narrowVisibleCenterWidth = previewState.windowWidth - previewState.sidebarWidth - narrowInspectorWidth
+        XCTAssertGreaterThanOrEqual(
+            narrowVisibleCenterWidth,
+            AppState.minCenterColumnWidth - 2.0,
+            "Narrow window must keep center chat column >= 320pt (window=\(previewState.windowWidth), sidebar=\(previewState.sidebarWidth), inspector=\(narrowInspectorWidth))"
         )
     }
 

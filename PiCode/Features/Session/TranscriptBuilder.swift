@@ -341,6 +341,7 @@ enum TranscriptBuilder {
                 kind: .system,
                 text: text,
                 timestamp: message.timestamp,
+                toolDetails: message.details,
                 badge: message.customType ?? L10n.string("Extension")
             ))
         }

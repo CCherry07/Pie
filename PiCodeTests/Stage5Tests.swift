@@ -298,8 +298,7 @@ final class Stage5Tests: XCTestCase {
             isBrowserActive: true
         )
 
-        XCTAssertEqual(normalCap, AppState.maxInspectorWidthCap)
-        XCTAssertGreaterThan(browserCap, AppState.maxInspectorWidthCap)
+        XCTAssertEqual(normalCap, 1600 - 268 - AppState.minCenterColumnWidth)
         XCTAssertEqual(browserCap, 1600 - 268 - AppState.minCenterColumnWidth)
     }
 

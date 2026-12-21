@@ -8543,6 +8543,16 @@
         }
       }
     },
+    "Log file" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日志文件"
+          }
+        }
+      }
+    },
     "Login shell: `command -v pi` in your shell, with your shell's PATH." : {
       "localizations" : {
         "zh-Hans" : {
@@ -15951,6 +15961,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "中途引导"
+          }
+        }
+      }
+    },
+    "Still running" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仍在运行"
           }
         }
       }

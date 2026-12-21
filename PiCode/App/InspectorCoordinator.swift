@@ -71,10 +71,7 @@ final class InspectorCoordinator {
     private var terminalSequenceByKey: [String: Int] = [:]
     private var terminalLabelByID: [UUID: String] = [:]
 
-    static let minWidth: CGFloat = 300
-    static let maxWidthCap: CGFloat = 720
-    static let maxReviewWidthCap: CGFloat = 1200
-    static let maxBrowserWidthCap: CGFloat = 1400
+    static let minWidth: CGFloat = 320
     static let minCenterColumnWidth: CGFloat = 320
     static let minSplitDiffRenderWidth: CGFloat = 400
     static let minSplitDiffWidth: CGFloat = 560
@@ -104,7 +101,7 @@ final class InspectorCoordinator {
     }
 
     var currentMaxWidthCap: CGFloat {
-        guard let app else { return Self.maxWidthCap }
+        guard let app else { return max(Self.minWidth, width) }
         return Self.maxWidth(
             windowWidth: app.windowWidth,
             sidebarVisible: app.isSidebarVisible,
@@ -114,6 +111,9 @@ final class InspectorCoordinator {
         )
     }
 
+    /// Maximum right-inspector width: only reserves the visible sidebar and
+    /// `minCenterColumnWidth` for the center chat column, without arbitrary
+    /// per-tab ceilings so users can drag any inspector tab as wide as fits.
     static func maxWidth(
         windowWidth: CGFloat,
         sidebarVisible: Bool,
@@ -121,17 +121,11 @@ final class InspectorCoordinator {
         isBrowserActive: Bool = false,
         isReviewActive: Bool = false
     ) -> CGFloat {
+        let _ = (isBrowserActive, isReviewActive)
         let sidebarAllowance: CGFloat = sidebarVisible ? sidebarWidth : 0
-        let cap: CGFloat = if isBrowserActive {
-            maxBrowserWidthCap
-        } else if isReviewActive {
-            maxReviewWidthCap
-        } else {
-            maxWidthCap
-        }
         return max(
             minWidth,
-            min(cap, windowWidth - sidebarAllowance - minCenterColumnWidth)
+            windowWidth - sidebarAllowance - minCenterColumnWidth
         )
     }
 
@@ -143,13 +137,7 @@ final class InspectorCoordinator {
         guard newWidth.isFinite, newWidth > 0, abs(newWidth - width) > 0.5 else { return }
         width = newWidth
         if Date() >= splitDiffExpandLockUntil || newWidth >= Self.minSplitDiffWidth - 1 {
-            let upperBound: CGFloat = if isBrowserTabActive {
-                Self.maxBrowserWidthCap
-            } else if isReviewTabActive {
-                Self.maxReviewWidthCap
-            } else {
-                Self.maxWidthCap
-            }
+            let upperBound = app != nil ? currentMaxWidthCap : max(Self.minWidth, newWidth)
             preferredWidth = min(max(newWidth, Self.minWidth), upperBound)
         }
     }

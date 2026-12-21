@@ -1916,6 +1916,64 @@ html.reduce-motion .tool-badge.active::after {
 .notice-compaction-body {
   padding-top: 6px;
 }
+.bg-task-notice {
+  display: flex;
+  flex-direction: column;
+}
+.bg-task-status {
+  color: var(--fg-3);
+  font-size: var(--notice-size);
+  flex-shrink: 0;
+}
+.bg-task-status.ok { color: var(--added); }
+.bg-task-status.error { color: var(--error-fg); }
+.bg-task-status.warn { color: var(--warn-fg); }
+.bg-task-body {
+  margin: 6px 0 2px 30px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--notice-size);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.bg-task-meta-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.bg-task-meta-label {
+  color: var(--fg-3);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+.bg-task-meta-val {
+  color: var(--fg-2);
+  font-family: var(--code-font);
+  font-size: var(--compact-code-size);
+  word-break: break-all;
+  min-width: 0;
+}
+.bg-task-tail {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--code-bg);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--code-font);
+  font-size: var(--compact-code-size);
+  line-height: 1.45;
+  color: var(--fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
 .notice-head {
   display: flex;
   align-items: center;
@@ -3426,13 +3484,25 @@ html.reduce-motion .tool-badge.active::after {
   }
 
   function groupHasDirectCodemodeDetail(g) {
-    if (g.singleAction || !g.steps || g.steps.length !== 1) return false;
+    return !g.singleAction && g.steps && g.steps.length === 1 && g.steps[0].kind === 'codemode';
+  }
+
+  function groupHasDirectCodemodeSubtitle(g) {
+    if (!groupHasDirectCodemodeDetail(g)) return false;
     const s = g.steps[0];
-    return s.kind === 'codemode' && !(s.nestedCalls && s.nestedCalls.length) && !(s.nestedOmitted > 0);
+    return !(s.nestedCalls && s.nestedCalls.length) && !(s.nestedOmitted > 0);
   }
 
   function groupHasDirectThinkingDetail(g) {
     return !g.singleAction && g.steps && g.steps.length === 1 && g.steps[0].kind === 'thinking';
+  }
+
+  function isStepOpenByDefault(step) {
+    if (!step) return false;
+    if (step.kind === 'thinking') {
+      return state.theme.thinkingDisplayMode === 'expanded' || !!step.isStreaming;
+    }
+    return false;
   }
 
   function stepHasInlineBody(step) {
@@ -3454,7 +3524,7 @@ html.reduce-motion .tool-badge.active::after {
 
   function renderGroupHeaderInnerHtml(g, expanded, isSingleDirect) {
     const canExpand = groupHasExpandableBody(g, isSingleDirect);
-    const isDirect = isSingleDirect || (g.stepsDeferred ? !!g.isDirectStyle : (groupHasDirectToolDetail(g) || groupHasDirectCodemodeDetail(g)));
+    const isDirect = isSingleDirect || (g.stepsDeferred ? !!g.isDirectStyle : (groupHasDirectToolDetail(g) || groupHasDirectCodemodeSubtitle(g)));
     let html = '';
     html += toolBadgeHtml(g.icon, g.isActive ? 'active' : (g.failedCount > 0 ? 'error' : ''));
     html += '<span class="group-title' + (g.isActive ? ' shimmer-text' : '') + '">' + escapeHtml(g.title) + '</span>';
@@ -3490,7 +3560,7 @@ html.reduce-motion .tool-badge.active::after {
   }
 
   function renderGroupStepsInnerHtml(g, stagger) {
-    // Single standalone tool, pure-script codemode, or single thinking group: unfold its inline detail directly without duplicating the step header.
+    // Single standalone tool, codemode, or thinking group: unfold its inline detail directly without duplicating the step header.
     if (groupHasDirectToolDetail(g)) {
       return renderToolBodyInnerHtml(g.steps[0], true);
     }
@@ -4013,7 +4083,7 @@ html.reduce-motion .tool-badge.active::after {
   function renderActivityStepHtml(step, stagger, index) {
     const sAttr = staggerAttr(stagger, index || 0);
     if (step.kind === 'thinking') {
-      const open = state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : (state.theme.thinkingDisplayMode === 'expanded' || step.isStreaming);
+      const open = state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : isStepOpenByDefault(step);
       const hasBlocks = !!(step.thinkingBlocks && step.thinkingBlocks.length);
       let h = '<div class="step-row" data-step-row="' + escapeAttr(step.id) + '"' + sAttr + '>';
       h += '<button type="button" class="step-btn" data-action="toggle-step" data-step-id="' + escapeAttr(step.id) + '" aria-expanded="' + (open ? 'true' : 'false') + '">';
@@ -4036,7 +4106,7 @@ html.reduce-motion .tool-badge.active::after {
 
     if (step.kind === 'codemode') {
       const hasBody = stepHasInlineBody(step);
-      const open = hasBody && (state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : true);
+      const open = hasBody && (state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : isStepOpenByDefault(step));
       const isErr = step.status === 'failure' || !!(step.codemode && step.codemode.scriptError);
       const isRunning = step.status === 'running' || !!(step.codemode && step.codemode.runningCalls > 0);
       const titleText = isRunning ? str('runningScript', 'Running script') : step.label;
@@ -4067,7 +4137,7 @@ html.reduce-motion .tool-badge.active::after {
     // Standalone tool step: subagent opens its session tab; every other tool folds/unfolds details inline.
     const isSubagent = !!step.subagentId;
     const hasBody = !isSubagent && stepHasInlineBody(step);
-    const open = hasBody && (state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : false);
+    const open = hasBody && (state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : isStepOpenByDefault(step));
     const isErr = step.status === 'failure';
     const action = isSubagent ? 'open-subagent' : (hasBody ? 'toggle-step' : '');
 
@@ -4153,6 +4223,39 @@ html.reduce-motion .tool-badge.active::after {
       wrapper.innerHTML = h;
       return;
     }
+    if (n.noticeKind === 'backgroundTask' && n.backgroundTask) {
+      const bg = n.backgroundTask;
+      const open = state.expandedNotices.has(n.itemId);
+      const isFailure = bg.status === 'failed' || bg.status === 'timed_out';
+      const isWarn = bg.status === 'interrupted';
+      const iconName = bg.kind === 'codemode' ? 'code' : 'terminal';
+      const statusCls = isFailure ? 'error' : (isWarn ? 'warn' : 'ok');
+      const hasDetails = !!(bg.command || bg.outputPath || bg.previewTail || (bg.remainingRunning && bg.remainingRunning.length));
+      let h = '<div class="group-wrap bg-task-notice"><button type="button" class="group-header" data-action="toggle-notice" data-item-id="' + escapeAttr(n.itemId) + '" aria-expanded="' + (open ? 'true' : 'false') + '">';
+      h += toolBadgeHtml(iconName, isFailure ? 'error' : '');
+      h += '<span class="group-title">' + escapeHtml(bg.taskId) + '</span>';
+      h += '<span class="bg-task-status ' + statusCls + '">· ' + escapeHtml(bg.statusLabel) + '</span>';
+      if (bg.commandPreview) {
+        h += '<span class="group-subtitle code">' + escapeHtml(bg.commandPreview) + '</span>';
+      }
+      if (bg.elapsedText) {
+        h += '<span class="group-dur">' + escapeHtml(bg.elapsedText) + '</span>';
+      }
+      if (hasDetails) {
+        h += '<span class="group-chevron' + (open ? ' open' : '') + '">' + iconHtml('chevron-right', 'ico-xs') + '</span>';
+      }
+      h += '</button>';
+      if (hasDetails) {
+        h += '<div class="pie-collapse' + (open ? ' open' : '') + '" data-collapse-kind="notice-body"><div class="pie-collapse-inner">';
+        if (open) {
+          h += renderBackgroundTaskBodyHtml(bg);
+        }
+        h += '</div></div>';
+      }
+      h += '</div>';
+      wrapper.innerHTML = h;
+      return;
+    }
     if (n.noticeKind === 'subagentParent') {
       wrapper.innerHTML =
         '<div class="notice-card">' +
@@ -4164,6 +4267,24 @@ html.reduce-motion .tool-badge.active::after {
     wrapper.innerHTML = '<div class="notice-card"><div class="assistant-prose">' +
       (n.blocks && n.blocks.length ? n.blocks.map(b => '<div class="md-block">' + renderMarkdown(b.markdown) + '</div>').join('') : escapeHtml(n.text)) +
       '</div></div>';
+  }
+
+  function renderBackgroundTaskBodyHtml(bg) {
+    let h = '<div class="bg-task-body">';
+    if (bg.command) {
+      h += '<div class="bg-task-meta-row"><span class="bg-task-meta-label">' + escapeHtml(bg.subjectLabel || str('script', 'Command')) + '</span><span class="bg-task-meta-val">' + escapeHtml(bg.command) + '</span></div>';
+    }
+    if (bg.outputPath) {
+      h += '<div class="bg-task-meta-row"><span class="bg-task-meta-label">' + escapeHtml(str('logFile', 'Log file')) + '</span><span class="bg-task-meta-val">' + escapeHtml(bg.outputPath) + '</span></div>';
+    }
+    if (bg.remainingRunning && bg.remainingRunning.length) {
+      h += '<div class="bg-task-meta-row"><span class="bg-task-meta-label">' + escapeHtml(str('stillRunning', 'Still running')) + '</span><span class="bg-task-meta-val">' + escapeHtml(bg.remainingRunning.join(', ')) + '</span></div>';
+    }
+    if (bg.previewTail) {
+      h += '<pre class="bg-task-tail">' + escapeHtml(bg.previewTail) + '</pre>';
+    }
+    h += '</div>';
+    return h;
   }
 
   function renderFilesListInnerHtml(f, stagger) {
@@ -4756,9 +4877,7 @@ html.reduce-motion .tool-badge.active::after {
       if (!found || !found.row.activityGroup) return;
       const step = found.row.activityGroup.steps.find(s => s.id === sid);
       if (!step) return;
-      const defaultOpen = step.kind === 'codemode'
-        ? true
-        : (step.kind === 'thinking' ? (state.theme.thinkingDisplayMode === 'expanded' || step.isStreaming) : false);
+      const defaultOpen = isStepOpenByDefault(step);
       const cur = state.expandedSteps.has(sid) ? state.expandedSteps.get(sid) : defaultOpen;
       const next = !cur;
       state.expandedSteps.set(sid, next);
@@ -5131,7 +5250,7 @@ html.reduce-motion .tool-badge.active::after {
       if (next) state.expandedNotices.add(id);
       else state.expandedNotices.delete(id);
 
-      const noticeCollapse = found.el.querySelector('.notice-card > .pie-collapse[data-collapse-kind="notice-body"]');
+      const noticeCollapse = found.el.querySelector('.pie-collapse[data-collapse-kind="notice-body"]');
       const chevronEl = actionEl.querySelector('.group-chevron');
       const n = found.row.notice;
       if (noticeCollapse && n.noticeKind === 'compaction') {
@@ -5142,6 +5261,14 @@ html.reduce-motion .tool-badge.active::after {
           () => (n.blocks && n.blocks.length)
             ? '<div class="assistant-prose notice-compaction-body">' + n.blocks.map(b => '<div class="md-block">' + renderMarkdown(b.markdown) + '</div>').join('') + '</div>'
             : '',
+          { ariaToggleEl: actionEl }
+        );
+      } else if (noticeCollapse && n.noticeKind === 'backgroundTask' && n.backgroundTask) {
+        animateCollapseToggle(
+          noticeCollapse,
+          chevronEl,
+          next,
+          () => renderBackgroundTaskBodyHtml(n.backgroundTask),
           { ariaToggleEl: actionEl }
         );
       } else {
