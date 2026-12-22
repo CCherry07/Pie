@@ -109,14 +109,19 @@ public extension RemoteJSONValue {
     func string(_ key: String) -> String? { self[key]?.stringValue }
     func bool(_ key: String) -> Bool? { self[key]?.boolValue }
     func int(_ key: String) -> Int? { self[key]?.intValue }
+    func double(_ key: String) -> Double? { self[key]?.doubleValue }
     func object(_ key: String) -> RemoteJSONValue? {
         guard case .object = self[key] else { return nil }
         return self[key]
     }
     func array(_ key: String) -> [RemoteJSONValue]? { self[key]?.arrayValue }
 
-    func encodedData() throws -> Data {
-        try JSONEncoder().encode(self)
+    func encodedData(prettyPrinted: Bool = false) throws -> Data {
+        let encoder = JSONEncoder()
+        if prettyPrinted {
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        }
+        return try encoder.encode(self)
     }
 
     static func decode(from data: Data) throws -> RemoteJSONValue {

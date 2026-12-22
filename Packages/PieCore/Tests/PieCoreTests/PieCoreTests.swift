@@ -139,6 +139,103 @@ struct PieCoreTests {
         #expect(tokenStore.loadToken(for: "host-1") == nil)
     }
 
+    @Test("RemoteTranscriptReducer hydrates snapshots, reduces streaming deltas, and syncs approvals")
+    func transcriptReducerLifecycle() throws {
+        var state = RemoteTranscriptState()
+        let snapshotJSON = try RemoteJSONValue.decode(from: Data(#"""
+        {
+          "cwd": "/repo/app",
+          "state": {
+            "sessionName": "Refactor Gateway",
+            "isStreaming": false,
+            "thinkingLevel": "medium",
+            "permissionMode": "accept-edits",
+            "model": { "provider": "anthropic", "id": "claude-sonnet-4" }
+          },
+          "messages": {
+            "messages": [
+              { "role": "user", "content": [{ "type": "text", "text": "Fix the build" }] },
+              {
+                "role": "assistant",
+                "content": [
+                  { "type": "thinking", "thinking": "Inspecting Cargo.toml" },
+                  { "type": "text", "text": "Let me check." },
+                  { "type": "toolCall", "id": "tc-1", "name": "bash", "arguments": { "command": "cargo check" } }
+                ]
+              },
+              {
+                "role": "toolResult",
+                "toolCallId": "tc-1",
+                "content": [{ "type": "text", "text": "Finished dev profile" }],
+                "isError": false
+              }
+            ]
+          },
+          "pendingPermissions": [
+            {
+              "id": "perm-1",
+              "toolCallId": "tc-2",
+              "toolName": "write",
+              "summary": "Write src/main.rs",
+              "risk": "high",
+              "mode": "default",
+              "args": { "path": "src/main.rs" }
+            }
+          ],
+          "pendingExtensionUi": []
+        }
+        """#.utf8))
+
+        RemoteTranscriptReducer.applySnapshot(
+            state: &state,
+            profile: .interactive,
+            epoch: 2,
+            seq: 10,
+            snapshot: snapshotJSON
+        )
+
+        #expect(state.sessionTitle == "Refactor Gateway")
+        #expect(state.cwd == "/repo/app")
+        #expect(state.modelLabel == "anthropic/claude-sonnet-4")
+        #expect(state.thinkingLevel == "medium")
+        #expect(state.permissionMode == "accept-edits")
+        #expect(state.messages.count == 2)
+        #expect(state.messages[0].role == .user)
+        #expect(state.messages[0].text == "Fix the build")
+        #expect(state.messages[1].thinking == "Inspecting Cargo.toml")
+        #expect(state.messages[1].toolCalls.count == 1)
+        #expect(state.messages[1].toolCalls[0].outputText == "Finished dev profile")
+        #expect(state.pendingPermissions.count == 1)
+        #expect(state.pendingPermissions[0].primaryDetail == "src/main.rs")
+
+        // Multi-device resolution dismisses pending permission immediately.
+        RemoteTranscriptReducer.applyInteractionResolved(state: &state, interactionID: "perm-1")
+        #expect(state.pendingPermissions.isEmpty)
+
+        // Streaming turn with text + thinking + tool execution + idempotent duplicate seq check.
+        RemoteTranscriptReducer.applyRPCEvent(state: &state, epoch: 2, seq: 11, payload: .object(["type": .string("agent_start")]))
+        #expect(state.isStreaming)
+
+        let delta1: RemoteJSONValue = .object([
+            "type": .string("message_update"),
+            "assistantMessageEvent": .object(["type": .string("text_delta"), "delta": .string("Done ")]),
+        ])
+        RemoteTranscriptReducer.applyRPCEvent(state: &state, epoch: 2, seq: 12, payload: delta1)
+        // Duplicate seq 12 must be ignored.
+        RemoteTranscriptReducer.applyRPCEvent(state: &state, epoch: 2, seq: 12, payload: delta1)
+
+        let delta2: RemoteJSONValue = .object([
+            "type": .string("message_update"),
+            "assistantMessageEvent": .object(["type": .string("text_delta"), "delta": .string("cleanly!")]),
+        ])
+        RemoteTranscriptReducer.applyRPCEvent(state: &state, epoch: 2, seq: 13, payload: delta2)
+        RemoteTranscriptReducer.applyRPCEvent(state: &state, epoch: 2, seq: 14, payload: .object(["type": .string("agent_end"), "willRetry": .bool(false)]))
+
+        #expect(!state.isStreaming)
+        #expect(state.messages.last?.text == "Done cleanly!")
+        #expect(state.messages.last?.isStreaming == false)
+    }
+
     @Test(
         "Live end-to-end against real Rust pi-daemon (opt-in via PIE_LIVE_PAIR_URI)",
         .enabled(if: ProcessInfo.processInfo.environment["PIE_LIVE_PAIR_URI"] != nil)

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.pi-rs.pie.pairing</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>pie-pair</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_pie-daemon._tcp</string>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Pie uses the camera to scan pairing QR codes from your Mac or server running pi-daemon.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Pie connects directly to your paired Mac or Linux host running pi-daemon on your local network.</string>
+</dict>
+</plist>
