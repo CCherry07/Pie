@@ -236,6 +236,35 @@ struct PieCoreTests {
         #expect(state.messages.last?.isStreaming == false)
     }
 
+    @Test("DiscoveredLanHost builds proper IPv4, IPv6, and Bonjour .local base URLs")
+    func discoveredLanHostURLs() {
+        let ipv4 = DiscoveredLanHost(
+            id: "h1",
+            serviceName: "MacBook Pro",
+            scheme: "https",
+            resolvedHost: "192.168.1.42",
+            port: 7432,
+            certPin: "sha256:abcd"
+        )
+        #expect(ipv4.baseURL?.absoluteString == "https://192.168.1.42:7432")
+
+        let ipv6 = DiscoveredLanHost(
+            id: "h2",
+            serviceName: "Devbox",
+            scheme: "https",
+            resolvedHost: "fe80::1",
+            port: 7432
+        )
+        #expect(ipv6.baseURL?.absoluteString == "https://[fe80::1]:7432")
+
+        let unresolved = DiscoveredLanHost(
+            id: "h3",
+            serviceName: "Studio Mac",
+            scheme: "http"
+        )
+        #expect(unresolved.baseURL?.absoluteString == "http://Studio-Mac.local")
+    }
+
     @Test(
         "Live end-to-end against real Rust pi-daemon (opt-in via PIE_LIVE_PAIR_URI)",
         .enabled(if: ProcessInfo.processInfo.environment["PIE_LIVE_PAIR_URI"] != nil)

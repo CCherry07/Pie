@@ -25,13 +25,54 @@ struct RemoteHostsSettingsView: View {
     @State private var loadingHosts: Set<String> = []
     @State private var hostErrors: [String: String] = [:]
 
+    @State private var localDaemon = LocalDaemonBridge()
+    @State private var lanBrowser = RemoteBonjourBrowser()
+    @State private var selectedPairRole: RemoteDeviceRole = .owner
+    @State private var manualCertPin: String?
+
     var body: some View {
         SettingsPage {
+            SettingsSection("This Mac · Managed Local Daemon & Mobile Pairing") {
+                localDaemonHostSection
+            }
+
             SettingsSection("Pair Remote Host") {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Run `pi daemon start --direct --remote-addr <addr>` then `pi daemon pair --device` on your remote Mac or Linux machine and paste the `pie-pair://v1` URI below.")
+                    Text("Run `pi daemon start --direct --remote-addr 0.0.0.0:7432 --remote-tls-auto` then `pi daemon pair --device` on your remote Mac or Linux machine and paste the `pie-pair://v1` URI below.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+
+                    if !lanBrowser.discoveredHosts.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Nearby on Local Network")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            ForEach(lanBrowser.discoveredHosts) { candidate in
+                                HStack {
+                                    Image(systemName: "bonjour")
+                                        .foregroundStyle(.blue)
+                                    Text(candidate.serviceName)
+                                        .font(.callout.weight(.medium))
+                                    Text(candidate.baseURL?.absoluteString ?? candidate.scheme)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("Use") {
+                                        if let url = candidate.baseURL {
+                                            manualURLInput = url.absoluteString
+                                            manualCertPin = candidate.certPin
+                                            if displayNameInput.isEmpty {
+                                                displayNameInput = candidate.serviceName
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(.settingsPill)
+                                }
+                            }
+                        }
+                        .padding(8)
+                        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    }
 
                     TextField("pie-pair://v1?host=...&code=...&route=...", text: $pairingURIInput)
                         .textFieldStyle(.roundedBorder)
@@ -79,6 +120,8 @@ struct RemoteHostsSettingsView: View {
             }
         }
         .task {
+            lanBrowser.start()
+            await localDaemon.refreshStatus(installation: state.installation)
             for host in state.remoteHosts.hosts {
                 if let sup = state.remoteHosts.supervisor(for: host.id) {
                     await sup.start()
@@ -86,6 +129,178 @@ struct RemoteHostsSettingsView: View {
                 await refreshHost(host)
             }
         }
+        .onDisappear {
+            lanBrowser.stop()
+        }
+    }
+
+    @ViewBuilder
+    private var localDaemonHostSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(localDaemon.status?.remoteGateway != nil ? Color.green : (localDaemon.status?.running == true ? Color.orange : Color.secondary))
+                    .frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    if let gw = localDaemon.status?.remoteGateway {
+                        Text("Local Remote Gateway Running (\(gw.scheme)://\(gw.listenAddr))")
+                            .font(.headline)
+                        Text("Routes: \(gw.routes.joined(separator: ", "))")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    } else if localDaemon.status?.running == true {
+                        Text("Local pi-daemon is running without Remote Gateway")
+                            .font(.headline)
+                        Text("Stop and restart with Remote Gateway enabled to pair iPhone/iPad.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Local pi-daemon Remote Gateway is Stopped")
+                            .font(.headline)
+                        Text("Start with zero-config Auto-TLS (ECDSA P-256 + QR Pinning) and LAN Bonjour so Pie iOS can connect and hand off sessions seamlessly.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if localDaemon.status?.running == true {
+                    Button("Stop") {
+                        Task { await localDaemon.stopLocalDaemon(installation: state.installation) }
+                    }
+                    .buttonStyle(.settingsPill)
+                    .disabled(localDaemon.isBusy)
+                } else {
+                    Button(localDaemon.isBusy ? "Starting…" : "Start Gateway") {
+                        Task { await localDaemon.startLocalGateway(installation: state.installation) }
+                    }
+                    .buttonStyle(.settingsPill)
+                    .disabled(localDaemon.isBusy || state.installation == nil)
+                }
+            }
+
+            if localDaemon.status?.running != true {
+                HStack(spacing: 14) {
+                    Toggle("Auto Self-Signed HTTPS (QR Pinning)", isOn: $localDaemon.useAutoTLS)
+                        .toggleStyle(.checkbox)
+                    HStack(spacing: 4) {
+                        Text("Port:")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("7432", value: $localDaemon.preferredPort, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 72)
+                    }
+                }
+            }
+
+            if localDaemon.status?.remoteGateway != nil {
+                HStack(spacing: 8) {
+                    Picker("Role", selection: $selectedPairRole) {
+                        Text("Owner").tag(RemoteDeviceRole.owner)
+                        Text("Approver").tag(RemoteDeviceRole.approver)
+                        Text("Observer").tag(RemoteDeviceRole.observer)
+                    }
+                    .frame(width: 150)
+
+                    Button("Show Pairing QR for iPhone / iPad") {
+                        Task {
+                            await localDaemon.issuePairingCode(
+                                installation: state.installation,
+                                role: selectedPairRole
+                            )
+                        }
+                    }
+                    .buttonStyle(.settingsPill)
+                    .disabled(localDaemon.isBusy)
+
+                    Button("Attach This Mac (Managed Daemon)") {
+                        Task {
+                            if let host = await localDaemon.attachThisMac(
+                                installation: state.installation,
+                                remoteHosts: state.remoteHosts
+                            ) {
+                                await refreshHost(host)
+                            }
+                        }
+                    }
+                    .buttonStyle(.settingsPill)
+                    .disabled(localDaemon.isBusy)
+                }
+            }
+
+            if let report = localDaemon.activePairReport {
+                HStack(alignment: .top, spacing: 14) {
+                    if let qrImage = localDaemon.activeQRImage {
+                        Image(nsImage: qrImage)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: 156, height: 156)
+                            .padding(8)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Scan with Pie on iPhone / iPad")
+                            .font(.subheadline.weight(.semibold))
+                        Text("6-digit code: \(report.code)")
+                            .font(.title3.monospaced().weight(.bold))
+                            .textSelection(.enabled)
+                        Text(report.pairingUri)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .lineLimit(3)
+                        HStack(spacing: 8) {
+                            Button("Copy Pairing URI") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(report.pairingUri, forType: .string)
+                            }
+                            .buttonStyle(.settingsPill)
+                            Button("Refresh Devices") {
+                                Task { await localDaemon.refreshDevices(installation: state.installation) }
+                            }
+                            .buttonStyle(.settingsPill)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+            }
+
+            if !localDaemon.devices.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Paired Devices (\(localDaemon.devices.count))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(localDaemon.devices) { device in
+                        HStack {
+                            Text(device.deviceName)
+                                .font(.callout)
+                            Text("(\(device.platform) · \(device.role.rawValue))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Revoke") {
+                                Task {
+                                    await localDaemon.revokeDevice(
+                                        id: device.deviceId,
+                                        installation: state.installation
+                                    )
+                                }
+                            }
+                            .buttonStyle(.settingsPill)
+                        }
+                    }
+                }
+            }
+
+            if let err = localDaemon.lastError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(.vertical, 6)
     }
 
     private var canSubmitPairing: Bool {
@@ -120,9 +335,11 @@ struct RemoteHostsSettingsView: View {
                 descriptor = try await state.remoteHosts.pair(
                     routeURLs: [url],
                     code: manualCodeInput.trimmingCharacters(in: .whitespacesAndNewlines),
+                    certPin: manualCertPin,
                     deviceName: deviceName,
                     displayNameOverride: overrideName.isEmpty ? nil : overrideName
                 )
+                manualCertPin = nil
             }
             pairingURIInput = ""
             manualURLInput = ""

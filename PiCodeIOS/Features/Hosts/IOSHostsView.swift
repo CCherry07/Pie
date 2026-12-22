@@ -261,11 +261,13 @@ struct IOSPairHostSheet: View {
     @State private var pairingURI: String = ""
     @State private var manualURL: String = ""
     @State private var manualCode: String = ""
+    @State private var manualCertPin: String?
     @State private var displayName: String = ""
     @State private var deviceName: String = UIDevice.current.name
     @State private var isQRScannerPresented = false
     @State private var isPairing = false
     @State private var errorMessage: String?
+    @State private var lanBrowser = RemoteBonjourBrowser()
 
     var body: some View {
         NavigationStack {
@@ -314,6 +316,40 @@ struct IOSPairHostSheet: View {
                     }
                 }
 
+                if !lanBrowser.discoveredHosts.isEmpty {
+                    Section("Nearby on Local Network") {
+                        ForEach(lanBrowser.discoveredHosts) { candidate in
+                            Button {
+                                if let url = candidate.baseURL {
+                                    manualURL = url.absoluteString
+                                    manualCertPin = candidate.certPin
+                                    if displayName.isEmpty {
+                                        displayName = candidate.serviceName
+                                    }
+                                    mode = .manual
+                                }
+                            } label: {
+                                HStack {
+                                    Image(systemName: "bonjour")
+                                        .foregroundStyle(.blue)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(candidate.serviceName)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                        Text(candidate.baseURL?.absoluteString ?? candidate.scheme)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text("Select")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.blue)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Section("Device Identity") {
                     TextField("Device Name", text: $deviceName)
                     TextField("Host Nickname (optional)", text: $displayName)
@@ -351,6 +387,10 @@ struct IOSPairHostSheet: View {
                     pairingURI = prefilledURI
                     mode = .uri
                 }
+                lanBrowser.start()
+            }
+            .onDisappear {
+                lanBrowser.stop()
             }
         }
     }
@@ -389,6 +429,7 @@ struct IOSPairHostSheet: View {
                 host = try await model.remoteHosts.pair(
                     routeURLs: [url],
                     code: manualCode.trimmingCharacters(in: .whitespacesAndNewlines),
+                    certPin: manualCertPin,
                     deviceName: deviceName,
                     displayNameOverride: displayName.isEmpty ? nil : displayName,
                     platform: platform
