@@ -67,6 +67,9 @@ public enum RemoteSupervisorError: LocalizedError, Sendable {
 public actor RemoteConnectionSupervisor {
     private static let backoffScheduleSeconds: [TimeInterval] = [0.5, 1, 2, 4, 8, 15]
     private static let foregroundProbeTimeoutSeconds: TimeInterval = 1.5
+    private static let keepaliveIntervalSeconds: TimeInterval = 20
+    private static let stableConnectionThresholdSeconds: TimeInterval = 5
+    private static let maxWebSocketMessageBytes: Int = 64 * 1024 * 1024
 
     public let host: HostDescriptor
     private let tokenStore: any RemoteTokenStore
@@ -78,6 +81,7 @@ public actor RemoteConnectionSupervisor {
     private var wsSession: URLSession?
     private var wsDelegate: PinnedTLSSessionDelegate?
     private var wsTask: URLSessionWebSocketTask?
+    private var heartbeatTask: Task<Void, Never>?
     private var isStarted = false
     private var isStopped = false
     private var runLoopTask: Task<Void, Never>?
@@ -371,6 +375,7 @@ public actor RemoteConnectionSupervisor {
             }
 
             // 2. Establish WebSocket + first-frame `auth` handshake.
+            var liveSince: Date?
             do {
                 let task = try openWebSocketTask(route: route)
                 self.activeRoute = route
@@ -384,8 +389,9 @@ public actor RemoteConnectionSupervisor {
                 let firstFrame = try await receiveNextEnvelope(from: task)
                 switch firstFrame {
                 case .authOk:
-                    attempt = 0
+                    liveSince = Date()
                     updateDiagnosis(.live(routeURL: route.baseURL))
+                    startKeepaliveLoop(for: task)
                     // Automatically re-subscribe all active sessions with their `(epoch, lastSeq)` cursors!
                     for (sessionID, record) in subscriptions {
                         record.subscriber.onConnectionStateChanged(.syncingSnapshot)
@@ -435,9 +441,13 @@ public actor RemoteConnectionSupervisor {
             if isStopped || Task.isCancelled {
                 break
             }
-            updateDiagnosis(.reconnecting(attempt: attempt + 1, reason: lastError))
-            broadcastSessionState(.reconnecting(attempt: attempt + 1, reason: lastError))
-            await sleepBackoff(attempt: attempt)
+            if let liveSince, Date().timeIntervalSince(liveSince) >= Self.stableConnectionThresholdSeconds {
+                attempt = 0
+            }
+            let displayAttempt = attempt + 1
+            updateDiagnosis(.reconnecting(attempt: displayAttempt, reason: lastError))
+            broadcastSessionState(.reconnecting(attempt: displayAttempt, reason: lastError))
+            await sleepBackoff(attempt: displayAttempt)
         }
     }
 
@@ -529,12 +539,36 @@ public actor RemoteConnectionSupervisor {
         }
 
         let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 300
+        config.timeoutIntervalForResource = 86_400
         let delegate = host.certSPKIFingerprint.map { PinnedTLSSessionDelegate(expectedFingerprint: $0) }
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         wsSession?.invalidateAndCancel()
         self.wsDelegate = delegate
         self.wsSession = session
-        return session.webSocketTask(with: wsURL)
+        let task = session.webSocketTask(with: wsURL)
+        task.maximumMessageSize = Self.maxWebSocketMessageBytes
+        return task
+    }
+
+    private func startKeepaliveLoop(for task: URLSessionWebSocketTask) {
+        heartbeatTask?.cancel()
+        heartbeatTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(Self.keepaliveIntervalSeconds))
+                guard !Task.isCancelled else { break }
+                let ts = Int64(Date().timeIntervalSince1970 * 1000)
+                guard let text = try? WsClientEnvelope.ping(ts: ts).encodedJSONString() else {
+                    continue
+                }
+                do {
+                    try await task.send(.string(text))
+                } catch {
+                    await self?.teardownActiveSocket(reason: "keepalive_send_failed")
+                    break
+                }
+            }
+        }
     }
 
     private func receiveNextEnvelope(from task: URLSessionWebSocketTask) async throws -> WsServerEnvelope {
@@ -628,6 +662,8 @@ public actor RemoteConnectionSupervisor {
     }
 
     private func teardownActiveSocket(reason: String) {
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
         wsTask?.cancel(with: .goingAway, reason: Data(reason.utf8))
         wsTask = nil
         wsSession?.invalidateAndCancel()
