@@ -380,4 +380,207 @@ final class Stage6Tests: XCTestCase {
         XCTAssertEqual(tokens[0].kind, .gitHubReference)
         XCTAssertEqual(tokens[1].kind, .fileMention)
     }
+
+    func testReviewScopePickerFilteringAndRanking() {
+        let branches = [
+            "origin/cdp_preonline",
+            "feat-oc-anti-hack",
+            "feat-oc-anti-hack-marketing-product",
+            "cdp_preonline",
+            "master",
+            "fix/brief-search"
+        ]
+
+        // Exact > prefix/remote-tail > substring ranking.
+        let ranked = ReviewScopePickerFilter.filterBranches(branches, query: "cdp_preonline")
+        XCTAssertEqual(ranked, ["cdp_preonline", "origin/cdp_preonline"])
+
+        // Multi-token AND search across dashed/slashed names.
+        let multi = ReviewScopePickerFilter.filterBranches(branches, query: "anti marketing")
+        XCTAssertEqual(multi, ["feat-oc-anti-hack-marketing-product"])
+
+        XCTAssertTrue(ReviewScopePickerFilter.canUseCustomBranchRef("origin/main"))
+        XCTAssertFalse(ReviewScopePickerFilter.canUseCustomBranchRef("bad ref name"))
+        XCTAssertFalse(ReviewScopePickerFilter.canUseCustomBranchRef("   "))
+
+        let commits = [
+            GitCommitSummary(
+                sha: "9793d0853faaaaaa",
+                shortSHA: "9793d0853f",
+                subject: "Merge branch 'feat-oc-anti-hack-marketing-product'",
+                authorName: "Alice",
+                relativeDate: "5 hours ago"
+            ),
+            GitCommitSummary(
+                sha: "84e560bc34bbbbbb",
+                shortSHA: "84e560bc34",
+                subject: "feat(ad_web): align playlet anti-hack checks",
+                authorName: "Bob",
+                relativeDate: "5 hours ago"
+            ),
+            GitCommitSummary(
+                sha: "17d28293f1cccccc",
+                shortSHA: "17d28293f1",
+                subject: "Merge 'cdp_preonline' into 'master'",
+                authorName: "Alice",
+                relativeDate: "5 days ago"
+            ),
+            GitCommitSummary(
+                sha: "a2050cc0d3dddddd",
+                shortSHA: "a2050cc0d3",
+                subject: "refactor(ad_web): clean up validator 84e560 reference",
+                authorName: "Charlie",
+                relativeDate: "3 days ago"
+            )
+        ]
+
+        XCTAssertTrue(ReviewScopePickerFilter.isMergeCommit(commits[0]))
+        XCTAssertFalse(ReviewScopePickerFilter.isMergeCommit(commits[1]))
+        XCTAssertTrue(ReviewScopePickerFilter.isMergeCommit(commits[2]))
+
+        // Hide merges filters out both `Merge branch` and `Merge '...' into '...'`.
+        let nonMerges = ReviewScopePickerFilter.filterCommits(commits, query: "", hideMerges: true)
+        XCTAssertEqual(nonMerges.map(\.shortSHA), ["84e560bc34", "a2050cc0d3"])
+
+        // SHA prefix hit ranks ahead of subject mention of the same hex string.
+        let shaSearch = ReviewScopePickerFilter.filterCommits(commits, query: "84e560", hideMerges: false)
+        XCTAssertEqual(shaSearch.map(\.shortSHA), ["84e560bc34", "a2050cc0d3"])
+
+        // Multi-token search combines author + subject words.
+        let authorAndTopic = ReviewScopePickerFilter.filterCommits(commits, query: "bob playlet", hideMerges: false)
+        XCTAssertEqual(authorAndTopic.map(\.shortSHA), ["84e560bc34"])
+    }
+
+    func testSessionTurnDiffSelectionContiguityAndNetCheckpointRangeDiff() async throws {
+        let dir = try await Self.makeTempGitRepo()
+        defer { try? FileManager.default.removeItem(atPath: dir.path) }
+
+        let checkpointService = GitCheckpointService()
+        let gitService = GitStatusService()
+        let fileURL = dir.appendingPathComponent("README.md")
+
+        // Turn 1: add two lines
+        let t1Before = try await checkpointService.captureSnapshot(directory: dir.path, sessionKey: "sess-turns", label: "t0-before")
+        try "hello world\nline-from-turn-1\ntemp-line\n".write(to: fileURL, atomically: true, encoding: .utf8)
+        let t1After = try await checkpointService.captureSnapshot(directory: dir.path, sessionKey: "sess-turns", label: "t0-after")
+
+        // Turn 2: pure Q&A (no workspace diff)
+        let t2Before = try await checkpointService.captureSnapshot(directory: dir.path, sessionKey: "sess-turns", label: "t1-before")
+
+        // Turn 3: remove temp-line and add final line
+        let t3Before = try await checkpointService.captureSnapshot(directory: dir.path, sessionKey: "sess-turns", label: "t2-before")
+        try "hello world\nline-from-turn-1\nline-from-turn-3\n".write(to: fileURL, atomically: true, encoding: .utf8)
+        let t3After = try await checkpointService.captureSnapshot(directory: dir.path, sessionKey: "sess-turns", label: "t2-after")
+
+        // Turn 4: edit a second file
+        let otherURL = dir.appendingPathComponent("Notes.md")
+        let t4Before = try await checkpointService.captureSnapshot(directory: dir.path, sessionKey: "sess-turns", label: "t3-before")
+        try "notes\n".write(to: otherURL, atomically: true, encoding: .utf8)
+        let t4After = try await checkpointService.captureSnapshot(directory: dir.path, sessionKey: "sess-turns", label: "t3-after")
+
+        let cp1 = TurnCheckpointRecord(
+            id: "cp1", sessionKey: "sess-turns", directory: dir.path, turnIndex: 0, forkEntryId: "u1",
+            promptPreview: "Add turn 1 lines", beforeRef: t1Before.refName, beforeTreeSHA: t1Before.treeSHA,
+            beforeHeadSHA: t1Before.headSHA, afterRef: t1After.refName, afterTreeSHA: t1After.treeSHA,
+            afterHeadSHA: t1After.headSHA, skippedLargeUntrackedPaths: [], createdAt: Date()
+        )
+        let cp2 = TurnCheckpointRecord(
+            id: "cp2", sessionKey: "sess-turns", directory: dir.path, turnIndex: 1, forkEntryId: "u2",
+            promptPreview: "Explain it", beforeRef: t2Before.refName, beforeTreeSHA: t2Before.treeSHA,
+            beforeHeadSHA: t2Before.headSHA, afterRef: nil, afterTreeSHA: t2Before.treeSHA,
+            afterHeadSHA: t2Before.headSHA, skippedLargeUntrackedPaths: [], createdAt: Date()
+        )
+        let cp3 = TurnCheckpointRecord(
+            id: "cp3", sessionKey: "sess-turns", directory: dir.path, turnIndex: 2, forkEntryId: "u3",
+            promptPreview: "Refine README", beforeRef: t3Before.refName, beforeTreeSHA: t3Before.treeSHA,
+            beforeHeadSHA: t3Before.headSHA, afterRef: t3After.refName, afterTreeSHA: t3After.treeSHA,
+            afterHeadSHA: t3After.headSHA, skippedLargeUntrackedPaths: [], createdAt: Date()
+        )
+        let cp4 = TurnCheckpointRecord(
+            id: "cp4", sessionKey: "sess-turns", directory: dir.path, turnIndex: 3, forkEntryId: "u4",
+            promptPreview: "Create notes", beforeRef: t4Before.refName, beforeTreeSHA: t4Before.treeSHA,
+            beforeHeadSHA: t4Before.headSHA, afterRef: t4After.refName, afterTreeSHA: t4After.treeSHA,
+            afterHeadSHA: t4After.headSHA, skippedLargeUntrackedPaths: [], createdAt: Date()
+        )
+
+        func makeEditItem(id: String, path: String, diff: String) -> TranscriptItem {
+            var item = TranscriptItem(id: id, kind: .toolCall, text: "")
+            item.toolName = "edit"
+            item.toolStatus = .success
+            item.toolArguments = .object(["path": .string(path)])
+            item.toolDetails = .object(["diff": .string(diff)])
+            return item
+        }
+
+        let transcriptItems: [TranscriptItem] = [
+            TranscriptItem(id: "u1", kind: .user, text: "Add turn 1 lines", forkEntryId: "u1"),
+            makeEditItem(id: "tc1", path: "README.md", diff: "@@ -1 +1,3 @@\n hello world\n+line-from-turn-1\n+temp-line\n"),
+            TranscriptItem(id: "u2", kind: .user, text: "Explain it", forkEntryId: "u2"),
+            TranscriptItem(id: "a2", kind: .assistant, text: "Done."),
+            TranscriptItem(id: "u3", kind: .user, text: "Refine README", forkEntryId: "u3"),
+            makeEditItem(id: "tc3", path: "README.md", diff: "@@ -1,3 +1,3 @@\n hello world\n line-from-turn-1\n-temp-line\n+line-from-turn-3\n"),
+            TranscriptItem(id: "u4", kind: .user, text: "Create notes", forkEntryId: "u4"),
+            makeEditItem(id: "tc4", path: "Notes.md", diff: "@@ -0,0 +1 @@\n+notes\n")
+        ]
+
+        let built = SessionTurnDiffBuilder.buildSnapshots(
+            from: transcriptItems,
+            checkpoints: [cp1, cp2, cp3, cp4],
+            gitChanges: []
+        )
+        XCTAssertEqual(built.snapshots.count, 4)
+        XCTAssertTrue(built.snapshots[0].hasWorkspaceChanges)
+        XCTAssertFalse(built.snapshots[1].hasWorkspaceChanges)
+        XCTAssertTrue(built.snapshots[2].hasWorkspaceChanges)
+        XCTAssertTrue(built.snapshots[3].hasWorkspaceChanges)
+
+        // `.last(2)` picks the latest 2 turns WITH changes (Turn #3 and Turn #4) and yields a contiguous checkpoint range.
+        let last2 = SessionTurnDiffBuilder.resolveScope(
+            selection: .last(2),
+            allTurns: built.snapshots,
+            isGitRepository: true
+        )
+        XCTAssertEqual(last2.selectedTurns.map(\.turnNumber), [3, 4])
+        XCTAssertEqual(last2.checkpointRefRange?.fromRef, t3Before.refName)
+        XCTAssertEqual(last2.checkpointRefRange?.toRef, t4After.refName)
+
+        // Selecting Turn #1 and Turn #3 (skipping unchanged Q&A Turn #2) IS contiguous for net checkpoint diff!
+        let turns1And3 = SessionTurnDiffBuilder.resolveScope(
+            selection: .custom(["u1", "u3"]),
+            allTurns: built.snapshots,
+            isGitRepository: true
+        )
+        let netRange = try XCTUnwrap(turns1And3.checkpointRefRange)
+        XCTAssertEqual(netRange.fromRef, t1Before.refName)
+        XCTAssertEqual(netRange.toRef, t3After.refName)
+
+        // Real Git net diff collapses `temp-line` (added in Turn 1, removed in Turn 3)!
+        let fetchedNetChanges = await gitService.refRangeChanges(directory: dir.path, fromRef: netRange.fromRef, toRef: netRange.toRef)
+        let netChanges = try XCTUnwrap(fetchedNetChanges)
+        XCTAssertEqual(netChanges.map(\.path), ["README.md"])
+        let netDiff = await gitService.refRangeDiff(directory: dir.path, fromRef: netRange.fromRef, toRef: netRange.toRef, path: "README.md")
+        XCTAssertTrue(netDiff.contains("+line-from-turn-1"))
+        XCTAssertTrue(netDiff.contains("+line-from-turn-3"))
+        XCTAssertFalse(netDiff.contains("temp-line"), "Intermediate edit added in Turn 1 and removed in Turn 3 should cancel out in net checkpoint diff")
+
+        // Selecting Turn #1 and Turn #4 (skipping changed Turn #3) is non-contiguous -> falls back to tool patches.
+        let nonContiguous = SessionTurnDiffBuilder.resolveScope(
+            selection: .custom(["u1", "u4"]),
+            allTurns: built.snapshots,
+            isGitRepository: true
+        )
+        XCTAssertNil(nonContiguous.checkpointRefRange)
+        let merged = SessionTurnDiffBuilder.mergedFileChanges(for: nonContiguous.selectedTurns)
+        XCTAssertEqual(merged.map(\.path), ["Notes.md", "README.md"])
+
+        // Invalid checkpoint ref safely returns nil instead of failing.
+        let invalidRange = await gitService.refRangeChanges(directory: dir.path, fromRef: "refs/pie/checkpoints/missing", toRef: t3After.refName)
+        XCTAssertNil(invalidRange)
+
+        // Filtering turns by filename and turn number.
+        let byFile = SessionTurnDiffBuilder.filterTurns(built.snapshots, query: "notes.md", includeUnchanged: false)
+        XCTAssertEqual(byFile.map(\.turnNumber), [4])
+        let byNumber = SessionTurnDiffBuilder.filterTurns(built.snapshots, query: "#2", includeUnchanged: true)
+        XCTAssertEqual(byNumber.map(\.turnNumber), [2])
+    }
 }

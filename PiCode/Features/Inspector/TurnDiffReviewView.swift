@@ -92,12 +92,21 @@ struct TurnDiffReviewView: View {
     @State private var didResolveInitialWorkspaceTab = false
     @State private var gitFilter: GitFilter = .all
     @State private var branchBaseRef: String = ""
+    @State private var defaultBaseRef: String = ""
     @State private var availableBaseRefs: [String] = []
     @State private var branchFileChanges: [GitFileChange] = []
     @State private var recentCommits: [GitCommitSummary] = []
     @State private var selectedCommitSHA: String? = nil
     @State private var commitFileChanges: [GitFileChange] = []
     @State private var isLoadingScopeMetadata = false
+    @State private var showsBranchPicker = false
+    @State private var showsCommitPicker = false
+    @State private var isHoveringBranchPill = false
+    @State private var isHoveringCommitPill = false
+    @State private var sessionTurnSelection: SessionTurnSelection = .all
+    @State private var showsSessionTurnPicker = false
+    @State private var isHoveringSessionTurnPill = false
+    @State private var sessionCheckpointFileChanges: (range: ResolvedSessionTurnScope.RefRange, changes: [GitFileChange])? = nil
     @State private var selectedSource: DiffSource = .workingTree
     @State private var didResolveInitialSource = false
     @State private var entries: [FileDiffEntry] = []
@@ -109,8 +118,12 @@ struct TurnDiffReviewView: View {
     @State private var flattenedUnifiedRows: [FlattenedRow] = []
     @State private var flattenedSplitRows: [FlattenedRow] = []
     @State private var cachedHunkTargets: [TurnHunkTarget] = []
+    @State private var cachedTotalAdditions: Int = 0
+    @State private var cachedTotalDeletions: Int = 0
+    @State private var cachedHasAnyDiffContent = false
     @State private var isLoading = true
     @State private var refreshGeneration = 0
+    @State private var headerHoverCoordinator = ReviewRowHoverCoordinator()
 
     @AppStorage("inspectorReviewShowsFileTree") private var showsFileTree = true
     @AppStorage("inspectorReviewTreeWidth") private var fileTreeWidth: Double = 216
@@ -149,6 +162,10 @@ struct TurnDiffReviewView: View {
         var path: String
         var source: DiffSource
         var status: GitFileChange.Status
+        var change: GitFileChange
+        var fileName: String
+        var directoryPrefix: String?
+        var iconName: String
         var diffText: String
         var lines: [GitDiffLine]
         var hunks: [DiffHunk]
@@ -156,6 +173,64 @@ struct TurnDiffReviewView: View {
         var fileLines: [String]?
         var additions: Int
         var deletions: Int
+
+        init(
+            path: String,
+            source: DiffSource,
+            status: GitFileChange.Status,
+            diffText: String,
+            lines: [GitDiffLine],
+            hunks: [DiffHunk],
+            wordHighlights: [Int: [DiffUTF16Range]],
+            fileLines: [String]?,
+            additions: Int,
+            deletions: Int,
+            change: GitFileChange? = nil
+        ) {
+            self.path = path
+            self.source = source
+            self.status = status
+            self.change = change ?? GitFileChange(
+                path: path,
+                status: status,
+                additions: additions,
+                deletions: deletions
+            )
+            let split = Self.splitDisplayPath(path)
+            self.fileName = split.fileName
+            self.directoryPrefix = split.directoryPrefix
+            self.iconName = FileIconResolver.iconName(for: path)
+            self.diffText = diffText
+            self.lines = lines
+            self.hunks = hunks
+            self.wordHighlights = wordHighlights
+            self.fileLines = fileLines
+            self.additions = additions
+            self.deletions = deletions
+        }
+
+        static func splitDisplayPath(_ path: String) -> (fileName: String, directoryPrefix: String?) {
+            var end = path.endIndex
+            while end > path.startIndex, path[path.index(before: end)] == "/" {
+                end = path.index(before: end)
+            }
+            guard end > path.startIndex else {
+                return (path, nil)
+            }
+            let trimmed = path[..<end]
+            guard let slash = trimmed.lastIndex(of: "/") else {
+                return (String(trimmed), nil)
+            }
+            let name = String(trimmed[trimmed.index(after: slash)...])
+            let dirSlice = trimmed[..<slash]
+            if dirSlice.isEmpty {
+                return (name, "/")
+            }
+            if dirSlice == "." {
+                return (name, nil)
+            }
+            return (name, "\(dirSlice)/")
+        }
 
         var language: SyntaxLanguage {
             SyntaxLanguage(path: path)
@@ -359,8 +434,9 @@ struct TurnDiffReviewView: View {
     ) -> (unified: [FlattenedRow], split: [FlattenedRow]) {
         var unified: [FlattenedRow] = []
         var split: [FlattenedRow] = []
-        unified.reserveCapacity(entries.count * 8)
-        split.reserveCapacity(entries.count * 8)
+        let estimatedCapacity = entries.count + expandedPaths.count * 24
+        unified.reserveCapacity(estimatedCapacity)
+        split.reserveCapacity(estimatedCapacity)
 
         for (index, entry) in entries.enumerated() {
             let path = entry.path
@@ -382,10 +458,10 @@ struct TurnDiffReviewView: View {
                     unified.append(.emptyPlaceholder(entryIndex: index, path: path))
                     split.append(.emptyPlaceholder(entryIndex: index, path: path))
                 }
-            }
 
-            unified.append(.fileBottomDivider(path: path))
-            split.append(.fileBottomDivider(path: path))
+                unified.append(.fileBottomDivider(path: path))
+                split.append(.fileBottomDivider(path: path))
+            }
         }
 
         return (unified, split)
@@ -457,15 +533,49 @@ struct TurnDiffReviewView: View {
     }
 
     private var allExpanded: Bool {
-        !entries.isEmpty && entries.allSatisfy { expandedPaths.contains($0.path) }
+        !entries.isEmpty && expandedPaths.count >= entries.count
     }
 
     private var hasAnyDiffContent: Bool {
-        entries.contains { !$0.lines.isEmpty }
+        cachedHasAnyDiffContent
     }
 
     private var hasStagedGitChanges: Bool {
         controller.git.changes.contains(where: \.hasStagedChanges)
+    }
+
+    private var resolvedSessionTurnScope: ResolvedSessionTurnScope {
+        SessionTurnDiffBuilder.resolveScope(
+            selection: sessionTurnSelection,
+            allTurns: controller.sessionTurnSnapshots,
+            isGitRepository: controller.git.isRepository
+        )
+    }
+
+    private var activeSessionCheckpointRange: ResolvedSessionTurnScope.RefRange? {
+        guard isWorkspaceScope, workspaceTab == .session,
+              let range = resolvedSessionTurnScope.checkpointRefRange,
+              sessionCheckpointFileChanges?.range == range else {
+            return nil
+        }
+        return range
+    }
+
+    private var sessionTurnSelectionKey: String {
+        let resolved = resolvedSessionTurnScope
+        let modePart: String
+        switch sessionTurnSelection {
+        case .all:
+            modePart = "all"
+        case .last(let n):
+            modePart = "last:\(n)"
+        case .custom:
+            modePart = "custom:" + resolved.selectedTurns.map(\.id).joined(separator: ",")
+        }
+        if let range = activeSessionCheckpointRange {
+            return "\(modePart)::cp:\(range.fromRef)..\(range.toRef)"
+        }
+        return modePart
     }
 
     private var activeReviewItems: [ReviewFileTreeItem] {
@@ -473,7 +583,20 @@ struct TurnDiffReviewView: View {
         case .workspace:
             switch workspaceTab {
             case .session:
-                return controller.sessionChanges.map {
+                let resolved = resolvedSessionTurnScope
+                if let range = resolved.checkpointRefRange,
+                   let cached = sessionCheckpointFileChanges,
+                   cached.range == range {
+                    return cached.changes.map {
+                        ReviewFileTreeItem(path: $0.path, change: $0, source: .sessionWrite)
+                    }
+                }
+                if sessionTurnSelection == .all {
+                    return controller.sessionChanges.map {
+                        ReviewFileTreeItem(path: $0.path, change: $0, source: .sessionWrite)
+                    }
+                }
+                return SessionTurnDiffBuilder.mergedFileChanges(for: resolved.selectedTurns).map {
                     ReviewFileTreeItem(path: $0.path, change: $0, source: .sessionWrite)
                 }
             case .git:
@@ -516,48 +639,105 @@ struct TurnDiffReviewView: View {
         }
     }
 
-    private var totalStats: (additions: Int?, deletions: Int?) {
-        let items = entries
-        if !items.isEmpty {
-            let add = items.reduce(0) { $0 + $1.additions }
-            let del = items.reduce(0) { $0 + $1.deletions }
-            if add > 0 || del > 0 {
-                return (add, del)
-            }
+    private func resolvedTotalStats(reviewItems: [ReviewFileTreeItem]) -> (additions: Int?, deletions: Int?) {
+        if !entries.isEmpty && (cachedTotalAdditions > 0 || cachedTotalDeletions > 0) {
+            return (cachedTotalAdditions, cachedTotalDeletions)
         }
         var addTotal = 0
         var hasAdd = false
         var delTotal = 0
         var hasDel = false
-        for item in activeReviewItems {
+        for item in reviewItems {
             if let a = item.change.additions { addTotal += a; hasAdd = true }
             if let d = item.change.deletions { delTotal += d; hasDel = true }
         }
         return (hasAdd ? addTotal : nil, hasDel ? delTotal : nil)
     }
 
-    private var loadKey: String {
+    private struct LoadKey: Equatable {
+        var controllerID: ObjectIdentifier
+        var isWorkspace: Bool
+        var tabRaw: String
+        var filterRaw: String
+        var extraScope: String
+        var sourcePart: String
+        var itemCount: Int
+        var firstPath: String?
+        var lastPath: String?
+        var itemsDigest: Int
+        var ignoreWhitespace: Bool
+        var refreshGeneration: Int
+    }
+
+    private func makeLoadKey(reviewItems: [ReviewFileTreeItem]) -> LoadKey {
+        var hasher = Hasher()
         switch scope {
         case .workspace:
-            let fingerprint = activeReviewItems.map { item in
-                "\(item.path):\(item.change.status.rawValue):\(item.source.rawValue):\(item.change.additions ?? -1):\(item.change.deletions ?? -1)"
-            }.joined(separator: "|")
-            let extraScope = workspaceTab == .branch
-                ? branchBaseRef
-                : (workspaceTab == .commits ? (selectedCommitSHA ?? "") : "")
-            return "\(ObjectIdentifier(controller))::ws::\(workspaceTab.rawValue)::\(gitFilter.rawValue)::\(extraScope)::\(fingerprint)::\(ignoreWhitespace)::\(refreshGeneration)"
+            for item in reviewItems {
+                hasher.combine(item.path)
+                hasher.combine(item.change.status.rawValue)
+                hasher.combine(item.source.rawValue)
+                hasher.combine(item.change.additions ?? -1)
+                hasher.combine(item.change.deletions ?? -1)
+            }
+            let extraScope: String = switch workspaceTab {
+            case .session:
+                sessionTurnSelectionKey
+            case .git:
+                ""
+            case .branch:
+                branchBaseRef
+            case .commits:
+                selectedCommitSHA ?? ""
+            }
+            return LoadKey(
+                controllerID: ObjectIdentifier(controller),
+                isWorkspace: true,
+                tabRaw: workspaceTab.rawValue,
+                filterRaw: gitFilter.rawValue,
+                extraScope: extraScope,
+                sourcePart: "",
+                itemCount: reviewItems.count,
+                firstPath: reviewItems.first?.path,
+                lastPath: reviewItems.last?.path,
+                itemsDigest: hasher.finalize(),
+                ignoreWhitespace: ignoreWhitespace,
+                refreshGeneration: refreshGeneration
+            )
         case .turn(let paths, _):
-            let sourcePart = didResolveInitialSource ? selectedSource.rawValue : "auto"
-            return "\(ObjectIdentifier(controller))::\(paths.joined(separator: "|"))::\(sourcePart)::\(ignoreWhitespace)::\(refreshGeneration)"
+            for path in paths {
+                hasher.combine(path)
+            }
+            return LoadKey(
+                controllerID: ObjectIdentifier(controller),
+                isWorkspace: false,
+                tabRaw: "",
+                filterRaw: "",
+                extraScope: "",
+                sourcePart: didResolveInitialSource ? selectedSource.rawValue : "auto",
+                itemCount: paths.count,
+                firstPath: paths.first,
+                lastPath: paths.last,
+                itemsDigest: hasher.finalize(),
+                ignoreWhitespace: ignoreWhitespace,
+                refreshGeneration: refreshGeneration
+            )
         }
     }
 
     private var scopeIdentityKey: String {
         switch scope {
         case .workspace:
-            let extraScope = workspaceTab == .branch
-                ? branchBaseRef
-                : (workspaceTab == .commits ? (selectedCommitSHA ?? "") : "")
+            let extraScope: String = switch workspaceTab {
+            case .session:
+                sessionTurnSelectionKey
+            case .git:
+                ""
+            case .branch:
+                branchBaseRef
+            case .commits:
+                selectedCommitSHA ?? ""
+            }
             return "\(ObjectIdentifier(controller))::ws::\(workspaceTab.rawValue)::\(gitFilter.rawValue)::\(extraScope)"
         case .turn(let paths, _):
             return "\(ObjectIdentifier(controller))::\(paths.joined(separator: "|"))"
@@ -565,7 +745,13 @@ struct TurnDiffReviewView: View {
     }
 
     private var workspaceMetadataKey: String {
-        "\(ObjectIdentifier(controller))::\(workspaceTab.rawValue)::\(branchBaseRef)::\(selectedCommitSHA ?? "")::\(controller.git.branch ?? "")::\(refreshGeneration)"
+        let sessionRangeKey: String
+        if workspaceTab == .session, let range = resolvedSessionTurnScope.checkpointRefRange {
+            sessionRangeKey = "\(range.fromRef)..\(range.toRef)"
+        } else {
+            sessionRangeKey = ""
+        }
+        return "\(ObjectIdentifier(controller))::\(workspaceTab.rawValue)::\(branchBaseRef)::\(selectedCommitSHA ?? "")::\(sessionRangeKey)::\(controller.git.branch ?? "")::\(refreshGeneration)"
     }
 
     private var activeGlobalMatch: TurnSearchMatch? {
@@ -580,6 +766,8 @@ struct TurnDiffReviewView: View {
         let _ = locale
         let _ = state.preferences.appearanceRevision
         let reviewItems = activeReviewItems
+        let currentLoadKey = makeLoadKey(reviewItems: reviewItems)
+        let currentTotalStats = resolvedTotalStats(reviewItems: reviewItems)
         GeometryReader { geometry in
             let totalWidth = max(0, geometry.size.width)
             let treeVisible = showsFileTree && totalWidth >= 420 && !reviewItems.isEmpty
@@ -591,10 +779,12 @@ struct TurnDiffReviewView: View {
             let isSplitFallback = layoutMode == .split && diffWidth < AppState.minSplitDiffRenderWidth
             let currentActiveMatch = activeGlobalMatch
             let showFindBadge = isFindVisible && !trimmedFindQuery.isEmpty
-            let scrollAxes: Axis.Set = (effectiveLayout == .split || wrapsText) ? .vertical : [.vertical, .horizontal]
+            let usesHorizontalScroll = effectiveLayout == .unified && !wrapsText && !expandedPaths.isEmpty
+            let scrollAxes: Axis.Set = usesHorizontalScroll ? [.vertical, .horizontal] : .vertical
 
             VStack(spacing: 0) {
                 topToolbar(
+                    stats: currentTotalStats,
                     isSplitFallback: isSplitFallback,
                     effectiveLayout: effectiveLayout,
                     hunkTargets: cachedHunkTargets,
@@ -724,9 +914,17 @@ struct TurnDiffReviewView: View {
         .onChange(of: controller.projectPath) { _, _ in
             collapsedTreeDirectoryIDs.removeAll()
             didResolveInitialWorkspaceTab = false
+            sessionTurnSelection = .all
+            sessionCheckpointFileChanges = nil
+            showsSessionTurnPicker = false
             dismissInlineEditors()
             rowFrameTracker.reset()
             resolveInitialWorkspaceTabIfNeeded()
+        }
+        .onChange(of: ObjectIdentifier(controller)) { _, _ in
+            sessionTurnSelection = .all
+            sessionCheckpointFileChanges = nil
+            showsSessionTurnPicker = false
         }
         .onChange(of: scopeIdentityKey) { _, _ in
             didResolveInitialSource = false
@@ -738,6 +936,10 @@ struct TurnDiffReviewView: View {
             flattenedUnifiedRows = []
             flattenedSplitRows = []
             cachedHunkTargets = []
+            cachedTotalAdditions = 0
+            cachedTotalDeletions = 0
+            cachedHasAnyDiffContent = false
+            headerHoverCoordinator.clear()
             clearSearchIndex()
             currentHunkIndex = 0
             currentMatchIndex = 0
@@ -748,7 +950,7 @@ struct TurnDiffReviewView: View {
             guard isWorkspaceScope else { return }
             await loadWorkspaceScopeMetadataIfNeeded()
         }
-        .task(id: loadKey) {
+        .task(id: currentLoadKey) {
             resolveInitialWorkspaceTabIfNeeded()
             await loadAllDiffs()
         }
@@ -766,11 +968,21 @@ struct TurnDiffReviewView: View {
         if reviewItems.isEmpty {
             VStack(spacing: 14) {
                 if isWorkspaceScope && workspaceTab == .session {
-                    EmptyStateView(
-                        systemImage: "checkmark-circle-01",
-                        title: "No files touched yet",
-                        message: "Files Pi edits during this session appear here."
-                    )
+                    if sessionTurnSelection != .all {
+                        EmptyStateView(
+                            systemImage: "checkmark-circle-01",
+                            title: "No changes in selected turns",
+                            message: activeSessionCheckpointRange != nil
+                                ? "Net workspace changes across the selected turns cancelled out to zero."
+                                : "No files were modified during the selected turns."
+                        )
+                    } else {
+                        EmptyStateView(
+                            systemImage: "checkmark-circle-01",
+                            title: "No files touched yet",
+                            message: "Files Pi edits during this session appear here."
+                        )
+                    }
                 } else if isWorkspaceScope && workspaceTab == .branch {
                     if isLoadingScopeMetadata {
                         ProgressView("Loading branch diff…")
@@ -810,7 +1022,12 @@ struct TurnDiffReviewView: View {
                 }
                 if isWorkspaceScope {
                     HStack(spacing: 8) {
-                        if workspaceTab == .session && !controller.git.changes.isEmpty {
+                        if workspaceTab == .session && sessionTurnSelection != .all {
+                            Button("Show All Turns") {
+                                sessionTurnSelection = .all
+                            }
+                            .buttonStyle(.settingsPillProminent)
+                        } else if workspaceTab == .session && !controller.git.changes.isEmpty {
                             Button("View Git Changes") {
                                 didResolveInitialWorkspaceTab = true
                                 workspaceTab = .git
@@ -842,6 +1059,8 @@ struct TurnDiffReviewView: View {
         } else {
             let activeRows = effectiveLayout == .split ? flattenedSplitRows : flattenedUnifiedRows
             let anchoredCommentsByPath = partitionAnchoredCommentsByPath()
+            let constrainsHeaderWidth = !scrollAxes.contains(.horizontal)
+            let hasReviewAnnotations = !controller.reviewAnnotations.isEmpty
             ScrollViewReader { proxy in
                 ScrollView(scrollAxes) {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -851,7 +1070,8 @@ struct TurnDiffReviewView: View {
                                 anchoredCommentsByPath: anchoredCommentsByPath,
                                 currentActiveMatch: currentActiveMatch,
                                 showFindBadge: showFindBadge,
-                                availableWidth: availableWidth
+                                availableWidth: availableWidth,
+                                constrainsHeaderWidth: constrainsHeaderWidth
                             )
                         }
                     }
@@ -859,7 +1079,10 @@ struct TurnDiffReviewView: View {
                     .frame(minWidth: availableWidth, alignment: .leading)
                     .padding(.bottom, 24)
                 }
-                .scrollEdgeEffectStyle(.soft, for: [.bottom])
+                .onScrollPhaseChange { _, phase in
+                    headerHoverCoordinator.setScrolling(phase != .idle)
+                }
+                .scrollEdgeEffectStyle(hasReviewAnnotations ? .soft : .automatic, for: [.bottom])
                 .background(AppTheme.background)
                 .onChange(of: scrollTarget) { _, target in
                     guard let target else { return }
@@ -891,25 +1114,33 @@ struct TurnDiffReviewView: View {
         anchoredCommentsByPath: [String: [DiffReviewComment]],
         currentActiveMatch: TurnSearchMatch?,
         showFindBadge: Bool,
-        availableWidth: CGFloat
+        availableWidth: CGFloat,
+        constrainsHeaderWidth: Bool
     ) -> some View {
         switch row {
         case .fileHeader(let entryIndex, let path):
             if entryIndex < entries.count {
                 let entry = entries[entryIndex]
-                let absPath = InspectorPathHelper.absolutePath(for: entry.path, projectPath: controller.projectPath)
-                let gitMatch = controller.git.changes.first(where: { $0.path == entry.path })
-                let change = resolvedGitChange(for: entry.path)
+                let isExpanded = expandedPaths.contains(path)
                 TurnAccordionFileHeaderRow(
                     path: entry.path,
+                    fileName: entry.fileName,
+                    directoryPrefix: entry.directoryPrefix,
+                    iconName: entry.iconName,
                     status: entry.status,
                     additions: entry.additions,
                     deletions: entry.deletions,
-                    isExpanded: expandedPaths.contains(path),
+                    isExpanded: isExpanded,
                     isSelected: selectedPath == path,
+                    showsBottomDivider: !isExpanded,
+                    constrainsMaxWidth: constrainsHeaderWidth,
                     matchCount: cachedMatchCountsByPath[path] ?? 0,
                     showMatchBadge: showFindBadge,
                     minWidth: availableWidth,
+                    hoverBox: headerHoverCoordinator.box(for: path),
+                    onHoverChanged: { hovering in
+                        headerHoverCoordinator.setHovering(path, hovering: hovering)
+                    },
                     onToggleExpand: {
                         selectedPath = path
                         toggleExpanded(path: path)
@@ -923,10 +1154,8 @@ struct TurnDiffReviewView: View {
                 .equatable()
                 .contextMenu {
                     ChangedFileContextMenu(
-                        change: change,
+                        change: entry.change,
                         source: entry.source,
-                        gitMatch: gitMatch,
-                        canonicalPath: CanonicalPath.of(absPath),
                         relativePath: entry.path,
                         state: state,
                         controller: controller
@@ -1947,6 +2176,7 @@ struct TurnDiffReviewView: View {
     }
 
     private func topToolbar(
+        stats: (additions: Int?, deletions: Int?),
         isSplitFallback: Bool,
         effectiveLayout: DiffLayoutMode,
         hunkTargets: [TurnHunkTarget],
@@ -1954,7 +2184,6 @@ struct TurnDiffReviewView: View {
         treeVisible: Bool,
         totalWidth: CGFloat
     ) -> some View {
-        let stats = totalStats
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 toolbarLeadingScope
@@ -2016,7 +2245,9 @@ struct TurnDiffReviewView: View {
                     style: .embedded
                 )
 
-                if workspaceTab == .branch {
+                if workspaceTab == .session, !controller.sessionTurnSnapshots.isEmpty {
+                    sessionTurnPickerPill
+                } else if workspaceTab == .branch {
                     branchBasePickerPill
                 } else if workspaceTab == .commits {
                     commitPickerPill
@@ -2295,11 +2526,30 @@ struct TurnDiffReviewView: View {
         let entrySnapshot = entries[entryIdx]
         let activeController = self.controller
         let existingRange = expandedRangesByPath[path]
+        let activeCommitRef = selectedCommitSHA
+        let activeCheckpointToRef = activeSessionCheckpointRange?.toRef
 
         Task {
-            var lines = await activeController.diffFileLines(for: entrySnapshot.path, source: entrySnapshot.source)
-            if lines == nil && entrySnapshot.source != .workingTree {
-                lines = await activeController.diffFileLines(for: entrySnapshot.path, source: .workingTree)
+            var lines: [String]?
+            switch entrySnapshot.source {
+            case .branchDiff:
+                lines = await activeController.diffFileLines(for: entrySnapshot.path, atRef: "HEAD")
+            case .commitDiff:
+                if let activeCommitRef {
+                    lines = await activeController.diffFileLines(for: entrySnapshot.path, atRef: activeCommitRef)
+                }
+            case .sessionWrite:
+                if let activeCheckpointToRef {
+                    lines = await activeController.diffFileLines(for: entrySnapshot.path, atRef: activeCheckpointToRef)
+                }
+                if lines == nil {
+                    lines = await activeController.diffFileLines(for: entrySnapshot.path, source: .workingTree)
+                }
+            default:
+                lines = await activeController.diffFileLines(for: entrySnapshot.path, source: entrySnapshot.source)
+                if lines == nil && entrySnapshot.source != .workingTree {
+                    lines = await activeController.diffFileLines(for: entrySnapshot.path, source: .workingTree)
+                }
             }
             guard !Task.isCancelled, let lines else { return }
             let rebuilt = await Task.detached(priority: .userInitiated) { () -> (FileDiffEntry, DiffExpandedRanges, RenderedFileDiffModel) in
@@ -2570,6 +2820,7 @@ struct TurnDiffReviewView: View {
         var path: String
         var source: DiffSource
         var status: GitFileChange.Status
+        var change: GitFileChange
         var diffText: String
         var fileLines: [String]?
         var fallbackAdditions: Int
@@ -2578,10 +2829,14 @@ struct TurnDiffReviewView: View {
 
     private func fetchDiffsConcurrently(
         for items: [(index: Int, path: String, change: GitFileChange, source: DiffSource)],
-        allowSessionWorkingTreeFallback: Bool = false
+        allowSessionWorkingTreeFallback: Bool = false,
+        sessionCheckpointRange: ResolvedSessionTurnScope.RefRange? = nil,
+        sessionTurnIDs: Set<String>? = nil
     ) async -> [Int: (text: String, source: DiffSource)] {
         let controller = self.controller
         let ignoreWS = ignoreWhitespace
+        let activeBaseRef = branchBaseRef
+        let activeCommitSHA = selectedCommitSHA
         let maxConcurrency = 6
         return await withTaskGroup(of: (Int, String, DiffSource).self) { group in
             var nextItemIndex = 0
@@ -2593,8 +2848,6 @@ struct TurnDiffReviewView: View {
                 let idx = item.index
                 let change = item.change
                 let source = item.source
-                let activeBaseRef = branchBaseRef
-                let activeCommitSHA = selectedCommitSHA
                 group.addTask {
                     func fetchNormalized(for src: DiffSource) async -> String {
                         let rawText: String
@@ -2613,11 +2866,30 @@ struct TurnDiffReviewView: View {
                                 path: change.path,
                                 ignoreWhitespace: ignoreWS
                             )
+                        case .sessionWrite:
+                            if let range = sessionCheckpointRange {
+                                rawText = await controller.refRangeDiff(
+                                    fromRef: range.fromRef,
+                                    toRef: range.toRef,
+                                    path: change.path,
+                                    ignoreWhitespace: ignoreWS
+                                )
+                            } else if let sessionTurnIDs {
+                                rawText = await MainActor.run {
+                                    controller.sessionTurnDiff(for: change.path, turnIDs: sessionTurnIDs)
+                                }
+                            } else {
+                                rawText = await controller.diff(
+                                    for: change,
+                                    source: .sessionWrite,
+                                    ignoreWhitespace: false
+                                )
+                            }
                         default:
                             rawText = await controller.diff(
                                 for: change,
                                 source: src,
-                                ignoreWhitespace: src == .sessionWrite ? false : ignoreWS
+                                ignoreWhitespace: ignoreWS
                             )
                         }
                         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2628,6 +2900,9 @@ struct TurnDiffReviewView: View {
                         if src != .sessionWrite && !hasDiffHunk {
                             return ""
                         }
+                        if src == .sessionWrite && sessionCheckpointRange != nil && !hasDiffHunk {
+                            return ""
+                        }
                         return rawText
                     }
 
@@ -2635,7 +2910,7 @@ struct TurnDiffReviewView: View {
                     if !primary.isEmpty {
                         return (idx, primary, source)
                     }
-                    if allowSessionWorkingTreeFallback && source == .sessionWrite {
+                    if allowSessionWorkingTreeFallback && source == .sessionWrite && sessionCheckpointRange == nil {
                         let fallback = await fetchNormalized(for: .workingTree)
                         if !fallback.isEmpty {
                             return (idx, fallback, .workingTree)
@@ -2669,6 +2944,10 @@ struct TurnDiffReviewView: View {
             flattenedUnifiedRows = []
             flattenedSplitRows = []
             cachedHunkTargets = []
+            cachedTotalAdditions = 0
+            cachedTotalDeletions = 0
+            cachedHasAnyDiffContent = false
+            headerHoverCoordinator.clear()
             clearSearchIndex()
             isLoading = false
             return
@@ -2679,13 +2958,20 @@ struct TurnDiffReviewView: View {
         let diffsByIndex: [Int: (text: String, source: DiffSource)]
         let indexedItems: [(index: Int, path: String, change: GitFileChange, source: DiffSource)]
 
+        let checkpointRangeSnapshot = activeSessionCheckpointRange
+        let scopedSessionTurnIDs: Set<String>? = (isWorkspaceScope && workspaceTab == .session && sessionTurnSelection != .all)
+            ? resolvedSessionTurnScope.selectedTurnIDs
+            : nil
+
         if isWorkspaceScope {
             indexedItems = items.enumerated().map {
                 ($0.offset, $0.element.path, $0.element.change, $0.element.source)
             }
             diffsByIndex = await fetchDiffsConcurrently(
                 for: indexedItems,
-                allowSessionWorkingTreeFallback: workspaceTab == .session
+                allowSessionWorkingTreeFallback: workspaceTab == .session && sessionTurnSelection == .all && checkpointRangeSnapshot == nil,
+                sessionCheckpointRange: checkpointRangeSnapshot,
+                sessionTurnIDs: scopedSessionTurnIDs
             )
         } else if didResolveInitialSource {
             indexedItems = items.enumerated().map {
@@ -2745,6 +3031,7 @@ struct TurnDiffReviewView: View {
                 let path = item.path
                 let resolvedSrc = diffsByIndex[item.index]?.source ?? item.source
                 let commitRef = selectedCommitSHA
+                let checkpointToRef = checkpointRangeSnapshot?.toRef
                 group.addTask {
                     var lines: [String]?
                     switch resolvedSrc {
@@ -2753,6 +3040,13 @@ struct TurnDiffReviewView: View {
                     case .commitDiff:
                         if let commitRef {
                             lines = await activeController.diffFileLines(for: path, atRef: commitRef)
+                        }
+                    case .sessionWrite:
+                        if let checkpointToRef {
+                            lines = await activeController.diffFileLines(for: path, atRef: checkpointToRef)
+                        }
+                        if lines == nil {
+                            lines = await activeController.diffFileLines(for: path, source: .workingTree)
                         }
                     default:
                         lines = await activeController.diffFileLines(for: path, source: resolvedSrc)
@@ -2780,6 +3074,7 @@ struct TurnDiffReviewView: View {
                 path: item.path,
                 source: fetched?.source ?? item.source,
                 status: item.change.status,
+                change: item.change,
                 diffText: fetched?.text ?? "",
                 fileLines: fileLinesByIndex[item.index],
                 fallbackAdditions: item.change.additions ?? 0,
@@ -2794,7 +3089,10 @@ struct TurnDiffReviewView: View {
                 entries: [FileDiffEntry],
                 rangesByPath: [String: DiffExpandedRanges],
                 modelsByPath: [String: RenderedFileDiffModel],
-                hunkTargets: [TurnHunkTarget]
+                hunkTargets: [TurnHunkTarget],
+                totalAdditions: Int,
+                totalDeletions: Int,
+                hasAnyDiffContent: Bool
             ) in
             var loadedEntries: [FileDiffEntry] = []
             loadedEntries.reserveCapacity(rawPayloads.count)
@@ -2802,12 +3100,23 @@ struct TurnDiffReviewView: View {
             var nextModels: [String: RenderedFileDiffModel] = [:]
             nextModels.reserveCapacity(rawPayloads.count)
             var allTargets: [TurnHunkTarget] = []
+            var totalAdditions = 0
+            var totalDeletions = 0
+            var hasAnyDiffContent = false
 
             for raw in rawPayloads {
                 let parsed = raw.diffText.isEmpty ? [] : InspectorArtifactRendering.parseDiff(raw.diffText)
                 let hunks = raw.diffText.isEmpty ? [] : DiffHunkExtractor.extractHunks(from: raw.diffText)
                 let wordHighlights = parsed.isEmpty ? [:] : DiffWordHighlighter.highlights(for: parsed)
                 let counts = raw.diffText.isEmpty ? nil : CodemodeNestedParser.diffLineCounts(raw.diffText)
+                let additions = counts?.additions ?? raw.fallbackAdditions
+                let deletions = counts?.deletions ?? raw.fallbackDeletions
+
+                if !parsed.isEmpty {
+                    hasAnyDiffContent = true
+                }
+                totalAdditions += additions
+                totalDeletions += deletions
 
                 let entry = FileDiffEntry(
                     path: raw.path,
@@ -2818,8 +3127,9 @@ struct TurnDiffReviewView: View {
                     hunks: hunks,
                     wordHighlights: wordHighlights,
                     fileLines: raw.fileLines,
-                    additions: counts?.additions ?? raw.fallbackAdditions,
-                    deletions: counts?.deletions ?? raw.fallbackDeletions
+                    additions: additions,
+                    deletions: deletions,
+                    change: raw.change
                 )
                 loadedEntries.append(entry)
 
@@ -2832,7 +3142,15 @@ struct TurnDiffReviewView: View {
                 nextModels[entry.path] = model
                 allTargets.append(contentsOf: model.hunkTargets)
             }
-            return (loadedEntries, nextRanges, nextModels, allTargets)
+            return (
+                loadedEntries,
+                nextRanges,
+                nextModels,
+                allTargets,
+                totalAdditions,
+                totalDeletions,
+                hasAnyDiffContent
+            )
         }.value
 
         guard !Task.isCancelled else { return }
@@ -2841,7 +3159,12 @@ struct TurnDiffReviewView: View {
         expandedRangesByPath = built.rangesByPath
         renderedModelsByPath = built.modelsByPath
         cachedHunkTargets = built.hunkTargets
+        cachedTotalAdditions = built.totalAdditions
+        cachedTotalDeletions = built.totalDeletions
+        cachedHasAnyDiffContent = built.hasAnyDiffContent
         entries = built.entries
+        let validPaths = Set(built.entries.map(\.path))
+        headerHoverCoordinator.prune(keeping: validPaths)
 
         if !didInitializeExpansion {
             didInitializeExpansion = true
@@ -2859,7 +3182,6 @@ struct TurnDiffReviewView: View {
             }
             expandedPaths = initialExpanded
         } else {
-            let validPaths = Set(built.entries.map(\.path))
             expandedPaths = expandedPaths.intersection(validPaths)
             let anyExpandedHasDiff = built.entries.contains { expandedPaths.contains($0.path) && !$0.lines.isEmpty }
             if !anyExpandedHasDiff, let firstWithDiff = built.entries.first(where: { !$0.lines.isEmpty }) {
@@ -2884,42 +3206,133 @@ struct TurnDiffReviewView: View {
         isLoading = false
     }
 
-    // MARK: - Branch & Commit Scope Pickers
+    // MARK: - Session Turn, Branch & Commit Scope Pickers
 
-    private var branchBasePickerPill: some View {
-        Menu {
-            ForEach(availableBaseRefs, id: \.self) { ref in
-                Button {
-                    branchBaseRef = ref
-                } label: {
-                    HStack {
-                        Text(verbatim: ref)
-                        if branchBaseRef == ref {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
+    private var sessionTurnPickerPill: some View {
+        let turns = controller.sessionTurnSnapshots
+        let resolved = resolvedSessionTurnScope
+        let isFiltered = sessionTurnSelection != .all
+        let isNetCheckpoint = activeSessionCheckpointRange != nil
+        let label = SessionTurnDiffBuilder.selectionSummaryLabel(
+            selection: sessionTurnSelection,
+            resolved: resolved,
+            allTurns: turns
+        )
+
+        return Button {
+            showsSessionTurnPicker.toggle()
         } label: {
-            HStack(spacing: 3) {
-                HugeIcon(name: "git-branch", size: 11)
-                    .foregroundStyle(.tertiary)
-                Text(verbatim: branchBaseRef.isEmpty ? "base" : "vs \(branchBaseRef)")
+            HStack(spacing: 4.5) {
+                HugeIcon(name: "list-checks", size: 11)
+                    .foregroundStyle(
+                        showsSessionTurnPicker || isFiltered ? Color.accentColor : Color.secondary.opacity(0.75)
+                    )
+                Text(verbatim: label)
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(
+                        showsSessionTurnPicker || isHoveringSessionTurnPill || isFiltered
+                            ? Color.primary
+                            : Color.secondary
+                    )
                     .lineLimit(1)
+                if isNetCheckpoint {
+                    Circle()
+                        .fill(AppTheme.diffAddedAccent.opacity(0.85))
+                        .frame(width: 5, height: 5)
+                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2.5)
-            .background(Color.primary.opacity(0.05), in: Capsule())
+            .padding(.horizontal, 7.5)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(
+                        showsSessionTurnPicker || isFiltered
+                            ? Color.accentColor.opacity(0.10)
+                            : Color.primary.opacity(isHoveringSessionTurnPill ? 0.085 : 0.05)
+                    )
+            )
+            .overlay(
+                Capsule()
+                    .stroke(
+                        showsSessionTurnPicker || isFiltered ? Color.accentColor.opacity(0.32) : Color.clear,
+                        lineWidth: 0.75
+                    )
+            )
+            .contentShape(Capsule())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .fixedSize()
+        .onHover { isHoveringSessionTurnPill = $0 }
+        .help("Filter session diffs by turn or turn range")
+        .popover(isPresented: $showsSessionTurnPicker, arrowEdge: .bottom) {
+            ReviewSessionTurnPickerPopover(
+                turns: turns,
+                selection: $sessionTurnSelection,
+                resolved: resolved,
+                isNetCheckpointActive: isNetCheckpoint,
+                onDismiss: { showsSessionTurnPicker = false }
+            )
+        }
+    }
+
+    private var branchBasePickerPill: some View {
+        Button {
+            showsBranchPicker.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                HugeIcon(name: "git-branch", size: 11)
+                    .foregroundStyle(showsBranchPicker ? Color.accentColor : Color.secondary.opacity(0.75))
+                Text(verbatim: branchBaseRef.isEmpty ? L10n.string("Base") : "vs \(branchBaseRef)")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(showsBranchPicker || isHoveringBranchPill ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 190, alignment: .leading)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 7.5)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(
+                        showsBranchPicker
+                            ? Color.accentColor.opacity(0.10)
+                            : Color.primary.opacity(isHoveringBranchPill ? 0.085 : 0.05)
+                    )
+            )
+            .overlay(
+                Capsule()
+                    .stroke(
+                        showsBranchPicker ? Color.accentColor.opacity(0.32) : Color.clear,
+                        lineWidth: 0.75
+                    )
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { isHoveringBranchPill = $0 }
         .help("Compare current branch against base ref")
+        .popover(isPresented: $showsBranchPicker, arrowEdge: .bottom) {
+            ReviewBranchPickerPopover(
+                availableRefs: availableBaseRefs,
+                selectedRef: branchBaseRef,
+                defaultBaseRef: defaultBaseRef,
+                currentBranch: controller.git.branch,
+                onSelect: { ref in
+                    if !availableBaseRefs.contains(ref) {
+                        availableBaseRefs.insert(ref, at: 0)
+                    }
+                    branchBaseRef = ref
+                },
+                onDismiss: { showsBranchPicker = false }
+            )
+        }
     }
 
     private var selectedCommitSummary: GitCommitSummary? {
@@ -2928,29 +3341,23 @@ struct TurnDiffReviewView: View {
     }
 
     private var commitPickerPill: some View {
-        Menu {
-            ForEach(recentCommits) { commit in
-                Button {
-                    selectedCommitSHA = commit.sha
-                } label: {
-                    HStack {
-                        Text(verbatim: "\(commit.shortSHA) · \(commit.subject.oneLinePreview(limit: 46)) (\(commit.relativeDate))")
-                        if selectedCommitSummary?.sha == commit.sha {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
+        Button {
+            showsCommitPicker.toggle()
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
+                HugeIcon(name: "clock-01", size: 11)
+                    .foregroundStyle(showsCommitPicker ? Color.accentColor : Color.secondary.opacity(0.75))
                 if let commit = selectedCommitSummary {
-                    Text(verbatim: commit.shortSHA)
+                    Text(verbatim: String(commit.shortSHA.prefix(8)))
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.primary)
-                    Text(verbatim: commit.subject.oneLinePreview(limit: 26))
+                        .foregroundStyle(showsCommitPicker ? Color.accentColor : Color.primary)
+                        .fixedSize()
+                    Text(verbatim: commit.subject)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 165, alignment: .leading)
                 } else {
                     Text("Commits")
                         .font(.system(size: 11.5, weight: .medium))
@@ -2959,15 +3366,41 @@ struct TurnDiffReviewView: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(.tertiary)
+                    .fixedSize()
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
-            .background(Color.primary.opacity(0.05), in: Capsule())
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(
+                        showsCommitPicker
+                            ? Color.accentColor.opacity(0.10)
+                            : Color.primary.opacity(isHoveringCommitPill ? 0.085 : 0.05)
+                    )
+            )
+            .overlay(
+                Capsule()
+                    .stroke(
+                        showsCommitPicker ? Color.accentColor.opacity(0.32) : Color.clear,
+                        lineWidth: 0.75
+                    )
+            )
+            .contentShape(Capsule())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .fixedSize()
+        .onHover { isHoveringCommitPill = $0 }
         .help("Inspect a local commit")
+        .popover(isPresented: $showsCommitPicker, arrowEdge: .bottom) {
+            ReviewCommitPickerPopover(
+                commits: recentCommits,
+                selectedSHA: selectedCommitSummary?.sha,
+                onSelect: { commit in
+                    selectedCommitSHA = commit.sha
+                },
+                onDismiss: { showsCommitPicker = false }
+            )
+        }
     }
 
     private func loadWorkspaceScopeMetadataIfNeeded() async {
@@ -2977,17 +3410,36 @@ struct TurnDiffReviewView: View {
             return
         }
         switch workspaceTab {
-        case .session, .git:
+        case .git:
             return
+        case .session:
+            guard let range = resolvedSessionTurnScope.checkpointRefRange else {
+                sessionCheckpointFileChanges = nil
+                return
+            }
+            if sessionCheckpointFileChanges?.range == range {
+                return
+            }
+            let changes = await controller.refRangeChanges(fromRef: range.fromRef, toRef: range.toRef)
+            guard !Task.isCancelled else { return }
+            if let changes {
+                sessionCheckpointFileChanges = (range: range, changes: changes)
+            } else {
+                sessionCheckpointFileChanges = nil
+            }
         case .branch:
             isLoadingScopeMetadata = true
             defer { isLoadingScopeMetadata = false }
             let defaultBase = await controller.resolveDefaultBaseRef()
+            defaultBaseRef = defaultBase
             let localBranches = await controller.branches()
             var candidates: [String] = []
             if !defaultBase.isEmpty { candidates.append(defaultBase) }
             for b in localBranches where !candidates.contains(b) {
                 candidates.append(b)
+            }
+            if !branchBaseRef.isEmpty, !candidates.contains(branchBaseRef) {
+                candidates.insert(branchBaseRef, at: 0)
             }
             availableBaseRefs = candidates
             let effectiveBase = branchBaseRef.isEmpty ? defaultBase : branchBaseRef
@@ -3043,47 +3495,135 @@ struct TurnDiffReviewView: View {
     }
 }
 
+// MARK: - O(1) Scroll-Aware Review Row Hover Coordinator
+
+/// Per-row hover token box so moving the pointer across 300+ Review rows
+/// invalidates ONLY the previously hovered row and the newly hovered row (O(1))
+/// and suppresses all hover invalidations while actively scrolling.
+@Observable
+@MainActor
+final class ReviewRowHoverBox {
+    var isHovering = false
+}
+
+@MainActor
+@Observable
+final class ReviewRowHoverCoordinator {
+    @ObservationIgnored private var isScrolling = false
+    @ObservationIgnored private var activeID: String?
+    @ObservationIgnored private var pendingID: String?
+    @ObservationIgnored private var boxes: [String: ReviewRowHoverBox] = [:]
+
+    func box(for id: String) -> ReviewRowHoverBox {
+        if let existing = boxes[id] { return existing }
+        let created = ReviewRowHoverBox()
+        created.isHovering = (!isScrolling && activeID == id)
+        boxes[id] = created
+        return created
+    }
+
+    func setScrolling(_ scrolling: Bool) {
+        guard isScrolling != scrolling else { return }
+        isScrolling = scrolling
+        if scrolling {
+            if let old = activeID {
+                boxes[old]?.isHovering = false
+                activeID = nil
+            }
+        } else if let pending = pendingID {
+            activeID = pending
+            box(for: pending).isHovering = true
+        }
+    }
+
+    func setHovering(_ id: String, hovering: Bool) {
+        if hovering {
+            pendingID = id
+            guard !isScrolling else { return }
+            guard activeID != id else { return }
+            if let old = activeID {
+                boxes[old]?.isHovering = false
+            }
+            activeID = id
+            box(for: id).isHovering = true
+        } else {
+            if pendingID == id { pendingID = nil }
+            if activeID == id {
+                boxes[id]?.isHovering = false
+                activeID = nil
+            }
+        }
+    }
+
+    func clear() {
+        pendingID = nil
+        if let old = activeID {
+            boxes[old]?.isHovering = false
+            activeID = nil
+        }
+    }
+
+    func prune(keeping validIDs: Set<String>) {
+        if let active = activeID, !validIDs.contains(active) {
+            boxes[active]?.isHovering = false
+            activeID = nil
+        }
+        if let pending = pendingID, !validIDs.contains(pending) {
+            pendingID = nil
+        }
+        if boxes.count > validIDs.count {
+            boxes = boxes.filter { validIDs.contains($0.key) }
+        }
+    }
+}
+
 // MARK: - Equatable File Accordion Header Row
 
 private struct TurnAccordionFileHeaderRow: View, @MainActor Equatable {
+    static let rowHeight: CGFloat = 32
+
     var path: String
+    var fileName: String
+    var directoryPrefix: String?
+    var iconName: String
     var status: GitFileChange.Status
     var additions: Int
     var deletions: Int
     var isExpanded: Bool
     var isSelected: Bool
+    var showsBottomDivider: Bool
+    var constrainsMaxWidth: Bool
     var matchCount: Int
     var showMatchBadge: Bool
     var minWidth: CGFloat
+    var hoverBox: ReviewRowHoverBox
+    var onHoverChanged: (Bool) -> Void
     var onToggleExpand: () -> Void
     var onCopyPath: () -> Void
     var onOpenSingleDiff: () -> Void
     var onOpenFile: () -> Void
 
-    @State private var isHoveringHeader = false
-
     static func == (lhs: TurnAccordionFileHeaderRow, rhs: TurnAccordionFileHeaderRow) -> Bool {
         lhs.path == rhs.path
+            && lhs.fileName == rhs.fileName
+            && lhs.directoryPrefix == rhs.directoryPrefix
+            && lhs.iconName == rhs.iconName
             && lhs.status == rhs.status
             && lhs.additions == rhs.additions
             && lhs.deletions == rhs.deletions
             && lhs.isExpanded == rhs.isExpanded
             && lhs.isSelected == rhs.isSelected
+            && lhs.showsBottomDivider == rhs.showsBottomDivider
+            && lhs.constrainsMaxWidth == rhs.constrainsMaxWidth
             && lhs.matchCount == rhs.matchCount
             && lhs.showMatchBadge == rhs.showMatchBadge
             && abs(lhs.minWidth - rhs.minWidth) < 0.5
-    }
-
-    private var fileName: String {
-        (path as NSString).lastPathComponent
-    }
-
-    private var directoryPath: String? {
-        let dir = (path as NSString).deletingLastPathComponent
-        return (dir.isEmpty || dir == ".") ? nil : dir
+            && lhs.hoverBox === rhs.hoverBox
     }
 
     var body: some View {
+        let isHovering = hoverBox.isHovering
+
         HStack(spacing: 6) {
             Button(action: onToggleExpand) {
                 HStack(spacing: 6) {
@@ -3092,12 +3632,12 @@ private struct TurnAccordionFileHeaderRow: View, @MainActor Equatable {
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
                         .frame(width: 13, height: 13)
 
-                    FileTypeIcon(path: path, size: 15)
+                    FileTypeIcon(iconName: iconName, size: 15)
                         .frame(width: 16, alignment: .center)
 
                     HStack(spacing: 0) {
-                        if let dir = directoryPath {
-                            Text(verbatim: "\(dir)/")
+                        if let dirPrefix = directoryPrefix {
+                            Text(verbatim: dirPrefix)
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -3136,42 +3676,15 @@ private struct TurnAccordionFileHeaderRow: View, @MainActor Equatable {
 
                     Spacer(minLength: 6)
                 }
+                .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
-            if isHoveringHeader {
-                HStack(spacing: 2) {
-                    Button(action: onCopyPath) {
-                        HugeIcon(name: "copy-01", size: 12)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.light)
-                    .help("Copy relative path")
-
-                    if status != .deleted {
-                        Button(action: onOpenFile) {
-                            HugeIcon(name: "note-01", size: 12)
-                                .foregroundStyle(.secondary)
-                                .frame(width: 20, height: 20)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.light)
-                        .help("Open file in editor")
-                    }
-
-                    Button(action: onOpenSingleDiff) {
-                        HugeIcon(name: "arrow-up-right-01", size: 12)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.light)
-                    .help("Open full interactive diff tab")
+            // Overlay hover actions so showing/hiding them never shrinks or re-truncates the path text.
+            .overlay(alignment: .trailing) {
+                if isHovering {
+                    hoverActionButtons
                 }
-                .transition(.opacity)
             }
 
             if additions > 0 || deletions > 0 {
@@ -3185,19 +3698,80 @@ private struct TurnAccordionFileHeaderRow: View, @MainActor Equatable {
             }
         }
         .padding(.horizontal, 11)
-        .padding(.vertical, 7.5)
-        .frame(minWidth: minWidth, alignment: .leading)
+        .frame(
+            minWidth: minWidth,
+            maxWidth: constrainsMaxWidth ? minWidth : nil,
+            minHeight: Self.rowHeight,
+            maxHeight: Self.rowHeight,
+            alignment: .leading
+        )
         .background(
-            isHoveringHeader
+            isHovering
                 ? AppTheme.sidebarRowHighlight.opacity(0.6)
                 : (isSelected ? AppTheme.sidebarRowHighlight.opacity(0.28) : AppTheme.background)
         )
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.1)) {
-                isHoveringHeader = hovering
+        .overlay(alignment: .bottom) {
+            if showsBottomDivider {
+                AppTheme.cardStroke.opacity(0.65)
+                    .frame(height: 0.5)
+                    .allowsHitTesting(false)
             }
         }
+        .onHover(perform: onHoverChanged)
         .help(path)
+    }
+
+    private var hoverActionButtons: some View {
+        HStack(spacing: 2) {
+            Button(action: onCopyPath) {
+                HugeIcon(name: "copy-01", size: 12)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.light)
+            .help("Copy relative path")
+
+            if status != .deleted {
+                Button(action: onOpenFile) {
+                    HugeIcon(name: "note-01", size: 12)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.light)
+                .help("Open file in editor")
+            }
+
+            Button(action: onOpenSingleDiff) {
+                HugeIcon(name: "arrow-up-right-01", size: 12)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.light)
+            .help("Open full interactive diff tab")
+        }
+        .padding(.leading, 18)
+        .padding(.vertical, 4)
+        .background {
+            ZStack {
+                AppTheme.background
+                AppTheme.sidebarRowHighlight.opacity(0.6)
+            }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: 0.24),
+                        .init(color: .black, location: 1)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
+            .allowsHitTesting(false)
+        }
     }
 }
 

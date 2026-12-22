@@ -250,6 +250,7 @@ struct TranscriptWebView: NSViewRepresentable {
 
                 let sameSessionFile = cached.sessionFile == controller.sessionFile
                 if sameSessionFile && cached.entry.isReady && !cached.committedRows.isEmpty {
+                    self.activeRowCache.ensureImagesRegistered()
                     self.lastSentTheme = cached.lastSentTheme
                     self.committedRows = cached.committedRows
                     self.lastSentRows = cached.committedRows
@@ -446,6 +447,7 @@ struct TranscriptWebView: NSViewRepresentable {
                 _ = controller.summarizationNote
                 _ = controller.sessionFile
                 _ = controller.checkpoints
+                _ = controller.userBranchNavigationByEntryId
                 _ = controller.currentTurnStartedAt
                 _ = state.preferences.thinkingDisplayMode
                 _ = state.preferences.showTurnMetadata
@@ -914,10 +916,24 @@ struct TranscriptWebView: NSViewRepresentable {
                       let requestId = (dict["requestId"] as? NSNumber)?.intValue else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    let sent = await self.controller.fork(fromEntryId: entryId, prefill: false, editedText: text)
+                    let sent = await self.controller.editUserMessageInSession(entryId: entryId, newText: text)
                     let errMsg = sent ? nil : (self.controller.lastError ?? L10n.string("The edit was not sent. Your text has been kept."))
                     let errJSON = errMsg.flatMap { self.encodeJSJSON($0) } ?? "null"
                     self.evaluate("window.__pie.resolveEdit(\(requestId), \(sent ? "true" : "false"), \(errJSON));")
+                }
+
+            case "resendUserMessage":
+                guard let entryId = dict["entryId"] as? String, !entryId.isEmpty else { return }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    _ = await self.controller.resendUserMessageInSession(entryId: entryId)
+                }
+
+            case "switchUserBranch":
+                guard let leafId = dict["leafId"] as? String, !leafId.isEmpty else { return }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    _ = await self.controller.navigateInSessionBranch(toLeafEntryId: leafId)
                 }
 
             case "annotate":
@@ -1472,7 +1488,14 @@ final class TranscriptFileIconAssetStore {
     }
 }
 
-private final class TranscriptAssetSchemeHandler: NSObject, WKURLSchemeHandler {
+final class TranscriptAssetSchemeHandler: NSObject, WKURLSchemeHandler {
+    private let imageStore: TranscriptImageAssetStore
+
+    init(imageStore: TranscriptImageAssetStore = .shared) {
+        self.imageStore = imageStore
+        super.init()
+    }
+
     func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
         guard let url = urlSchemeTask.request.url else {
             urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
@@ -1483,11 +1506,20 @@ private final class TranscriptAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 
         switch url.host {
         case "img":
-            guard let asset = TranscriptImageAssetStore.shared.asset(for: key) else {
+            guard let asset = imageStore.asset(for: key) else {
                 urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
                 return
             }
-            let response = URLResponse(
+            let response: URLResponse = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": asset.mimeType,
+                    "Content-Length": String(asset.data.count),
+                    "Cache-Control": "no-store"
+                ]
+            ) ?? URLResponse(
                 url: url,
                 mimeType: asset.mimeType,
                 expectedContentLength: asset.data.count,
@@ -1505,7 +1537,16 @@ private final class TranscriptAssetSchemeHandler: NSObject, WKURLSchemeHandler {
                 urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
                 return
             }
-            let response = URLResponse(
+            let response: URLResponse = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": "image/png",
+                    "Content-Length": String(png.count),
+                    "Cache-Control": "public, max-age=86400"
+                ]
+            ) ?? URLResponse(
                 url: url,
                 mimeType: "image/png",
                 expectedContentLength: png.count,

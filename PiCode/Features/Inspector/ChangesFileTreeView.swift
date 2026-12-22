@@ -30,6 +30,7 @@ struct ReviewFileTreeSidebar: View {
             id: String,
             path: String,
             displayName: String,
+            iconName: String,
             canonicalPath: String,
             change: GitFileChange,
             source: DiffSource,
@@ -39,9 +40,19 @@ struct ReviewFileTreeSidebar: View {
         var id: String {
             switch self {
             case .directory(let id, _, _, _): return id
-            case .file(let id, _, _, _, _, _, _): return id
+            case .file(let id, _, _, _, _, _, _, _): return id
             }
         }
+    }
+
+    private struct BuildTaskKey: Equatable {
+        var projectPath: String
+        var gitRoot: String
+        var isRepository: Bool
+        var itemCount: Int
+        var firstPath: String?
+        var lastPath: String?
+        var itemsDigest: Int
     }
 
     var items: [ReviewFileTreeItem]
@@ -54,18 +65,24 @@ struct ReviewFileTreeSidebar: View {
 
     @State private var builtTree: ChangesFileTreeBuildResult?
     @State private var flattenedRows: [FlattenedRow] = []
+    @State private var hoverCoordinator = ReviewRowHoverCoordinator()
 
-    private var buildTaskKey: String {
-        var parts = "\(controller.projectPath)::\(controller.git.root ?? "")::\(controller.git.isRepository)::\(items.count)"
+    private var buildTaskKey: BuildTaskKey {
+        var hasher = Hasher()
         for item in items {
-            parts.append("|")
-            parts.append(item.path)
-            parts.append(":")
-            parts.append(item.change.status.rawValue)
-            parts.append(":")
-            parts.append(item.source.rawValue)
+            hasher.combine(item.path)
+            hasher.combine(item.change.status.rawValue)
+            hasher.combine(item.source.rawValue)
         }
-        return parts
+        return BuildTaskKey(
+            projectPath: controller.projectPath,
+            gitRoot: controller.git.root ?? "",
+            isRepository: controller.git.isRepository,
+            itemCount: items.count,
+            firstPath: items.first?.path,
+            lastPath: items.last?.path,
+            itemsDigest: hasher.finalize()
+        )
     }
 
     private var sourceByPath: [String: DiffSource] {
@@ -96,6 +113,7 @@ struct ReviewFileTreeSidebar: View {
                         id: node.id,
                         path: change.path,
                         displayName: (eligibleFile.relativePath as NSString).lastPathComponent,
+                        iconName: FileIconResolver.iconName(for: eligibleFile.relativePath),
                         canonicalPath: eligibleFile.canonicalPath,
                         change: change,
                         source: resolvedSource,
@@ -106,13 +124,13 @@ struct ReviewFileTreeSidebar: View {
         }
         walk(built.roots, depth: 0)
         flattenedRows = rows
+        hoverCoordinator.prune(keeping: Set(rows.map(\.id)))
     }
 
     var body: some View {
         let built = builtTree
         let allDirIDs = built?.directoryIDs ?? []
         let allDirsCollapsed = !allDirIDs.isEmpty && allDirIDs.isSubset(of: collapsedDirectoryIDs)
-        let gitByPath = Dictionary(controller.git.changes.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
 
         VStack(spacing: 0) {
             HStack(spacing: 6) {
@@ -158,6 +176,8 @@ struct ReviewFileTreeSidebar: View {
                                     displayName: displayName,
                                     depth: depth,
                                     isCollapsed: collapsedDirectoryIDs.contains(id),
+                                    hoverBox: hoverCoordinator.box(for: id),
+                                    onHoverChanged: { hoverCoordinator.setHovering(id, hovering: $0) },
                                     onToggle: {
                                         withAnimation(.easeInOut(duration: 0.14)) {
                                             if collapsedDirectoryIDs.contains(id) {
@@ -168,21 +188,31 @@ struct ReviewFileTreeSidebar: View {
                                         }
                                     }
                                 )
-                            case .file(_, let path, let displayName, let canonicalPath, let change, let source, let depth):
+                                .equatable()
+                            case .file(let id, let path, let displayName, let iconName, let canonicalPath, let change, let source, let depth):
                                 ReviewSidebarFileRow(
                                     path: path,
                                     displayName: displayName,
-                                    canonicalPath: canonicalPath,
-                                    change: change,
-                                    source: source,
-                                    gitMatch: gitByPath[path],
+                                    iconName: iconName,
+                                    status: change.status,
                                     depth: depth,
                                     isSelected: selectedPath == path,
-                                    state: state,
-                                    controller: controller,
+                                    hoverBox: hoverCoordinator.box(for: id),
+                                    onHoverChanged: { hoverCoordinator.setHovering(id, hovering: $0) },
                                     onSelect: { onSelectFile(path) },
                                     onOpenStandaloneDiff: { onOpenStandaloneDiff(path, source) }
                                 )
+                                .equatable()
+                                .contextMenu {
+                                    ChangedFileContextMenu(
+                                        change: change,
+                                        source: source,
+                                        canonicalPath: canonicalPath,
+                                        relativePath: path,
+                                        state: state,
+                                        controller: controller
+                                    )
+                                }
                             }
                         }
                     }
@@ -207,25 +237,36 @@ struct ReviewFileTreeSidebar: View {
                             .padding(.bottom, 2)
                         }
                         ForEach(flatRemainder) { item in
-                            let absPath = InspectorPathHelper.absolutePath(for: item.path, projectPath: controller.projectPath)
+                            let rowID = "flat::\(item.path)"
                             ReviewSidebarFileRow(
                                 path: item.path,
-                                displayName: (item.path as NSString).lastPathComponent,
-                                canonicalPath: CanonicalPath.of(absPath),
-                                change: item.change,
-                                source: item.source,
-                                gitMatch: gitByPath[item.path],
+                                displayName: TurnDiffReviewView.FileDiffEntry.splitDisplayPath(item.path).fileName,
+                                iconName: FileIconResolver.iconName(for: item.path),
+                                status: item.change.status,
                                 depth: 0,
                                 isSelected: selectedPath == item.path,
-                                state: state,
-                                controller: controller,
+                                hoverBox: hoverCoordinator.box(for: rowID),
+                                onHoverChanged: { hoverCoordinator.setHovering(rowID, hovering: $0) },
                                 onSelect: { onSelectFile(item.path) },
                                 onOpenStandaloneDiff: { onOpenStandaloneDiff(item.path, item.source) }
                             )
+                            .equatable()
+                            .contextMenu {
+                                ChangedFileContextMenu(
+                                    change: item.change,
+                                    source: item.source,
+                                    relativePath: item.path,
+                                    state: state,
+                                    controller: controller
+                                )
+                            }
                         }
                     }
                 }
                 .padding(.vertical, 4)
+            }
+            .onScrollPhaseChange { _, phase in
+                hoverCoordinator.setScrolling(phase != .idle)
             }
             .scrollEdgeEffectStyle(.soft, for: .top)
         }
@@ -257,17 +298,27 @@ struct ReviewFileTreeSidebar: View {
     }
 }
 
-private struct ReviewSidebarDirectoryRow: View {
+private struct ReviewSidebarDirectoryRow: View, @MainActor Equatable {
     var id: String
     var relativePath: String
     var displayName: String
     var depth: Int
     var isCollapsed: Bool
+    var hoverBox: ReviewRowHoverBox
+    var onHoverChanged: (Bool) -> Void
     var onToggle: () -> Void
 
-    @State private var isHovering = false
+    static func == (lhs: ReviewSidebarDirectoryRow, rhs: ReviewSidebarDirectoryRow) -> Bool {
+        lhs.id == rhs.id
+            && lhs.relativePath == rhs.relativePath
+            && lhs.displayName == rhs.displayName
+            && lhs.depth == rhs.depth
+            && lhs.isCollapsed == rhs.isCollapsed
+            && lhs.hoverBox === rhs.hoverBox
+    }
 
     var body: some View {
+        let isHovering = hoverBox.isHovering
         Button(action: onToggle) {
             HStack(spacing: 5) {
                 HugeIcon(name: isCollapsed ? "arrow-right-01" : "arrow-down-01", size: 9.5)
@@ -285,7 +336,7 @@ private struct ReviewSidebarDirectoryRow: View {
             }
             .padding(.leading, CGFloat(depth) * 12 + 10)
             .padding(.trailing, 10)
-            .padding(.vertical, 4)
+            .frame(height: 24)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -294,29 +345,35 @@ private struct ReviewSidebarDirectoryRow: View {
                 .fill(isHovering ? AppTheme.sidebarRowHighlight.opacity(0.55) : .clear)
                 .padding(.horizontal, 5)
         )
-        .onHover { isHovering = $0 }
+        .onHover(perform: onHoverChanged)
         .help(relativePath)
     }
 }
 
-private struct ReviewSidebarFileRow: View {
+private struct ReviewSidebarFileRow: View, @MainActor Equatable {
     var path: String
     var displayName: String
-    var canonicalPath: String
-    var change: GitFileChange
-    var source: DiffSource
-    var gitMatch: GitFileChange?
+    var iconName: String
+    var status: GitFileChange.Status
     var depth: Int
     var isSelected: Bool
-    @Bindable var state: AppState
-    var controller: PiSessionController
+    var hoverBox: ReviewRowHoverBox
+    var onHoverChanged: (Bool) -> Void
     var onSelect: () -> Void
     var onOpenStandaloneDiff: () -> Void
 
-    @State private var isHovering = false
+    static func == (lhs: ReviewSidebarFileRow, rhs: ReviewSidebarFileRow) -> Bool {
+        lhs.path == rhs.path
+            && lhs.displayName == rhs.displayName
+            && lhs.iconName == rhs.iconName
+            && lhs.status == rhs.status
+            && lhs.depth == rhs.depth
+            && lhs.isSelected == rhs.isSelected
+            && lhs.hoverBox === rhs.hoverBox
+    }
 
     private var statusBadgeLetter: String {
-        switch change.status {
+        switch status {
         case .added, .untracked: return "A"
         case .modified: return "M"
         case .deleted: return "D"
@@ -328,7 +385,7 @@ private struct ReviewSidebarFileRow: View {
     }
 
     private var statusBadgeColor: Color {
-        switch change.status {
+        switch status {
         case .added, .untracked: return AppTheme.diffAddedAccent
         case .modified: return Color(nsColor: .systemTeal)
         case .deleted: return AppTheme.diffRemovedAccent
@@ -338,8 +395,9 @@ private struct ReviewSidebarFileRow: View {
     }
 
     var body: some View {
+        let isHovering = hoverBox.isHovering
         HStack(spacing: 6) {
-            FileTypeIcon(path: canonicalPath, size: 14)
+            FileTypeIcon(iconName: iconName, size: 14)
                 .frame(width: 15, alignment: .center)
 
             Text(verbatim: displayName)
@@ -357,8 +415,7 @@ private struct ReviewSidebarFileRow: View {
         }
         .padding(.leading, CGFloat(depth) * 12 + (depth > 0 ? 18 : 10))
         .padding(.trailing, 10)
-        .padding(.vertical, 4.5)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 25, maxHeight: 25, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(
@@ -375,19 +432,8 @@ private struct ReviewSidebarFileRow: View {
         .onTapGesture(count: 1) {
             onSelect()
         }
-        .onHover { isHovering = $0 }
+        .onHover(perform: onHoverChanged)
         .help(path)
-        .contextMenu {
-            ChangedFileContextMenu(
-                change: change,
-                source: source,
-                gitMatch: gitMatch,
-                canonicalPath: canonicalPath,
-                relativePath: path,
-                state: state,
-                controller: controller
-            )
-        }
     }
 }
 
@@ -460,27 +506,44 @@ enum ChangesFileStatusStyle {
 }
 
 /// Shared context menu for changed-file rows across `Review` and `Files` views.
+/// Resolves `canonicalPath` and `gitMatch` lazily only when right-clicked / invoked
+/// so scrolling large file lists never triggers `CanonicalPath.of` syscalls or
+/// linear `git.changes` scans on `@MainActor`.
 struct ChangedFileContextMenu: View {
     var change: GitFileChange
     var source: DiffSource
-    var gitMatch: GitFileChange?
-    var canonicalPath: String
+    var gitMatch: GitFileChange? = nil
+    var canonicalPath: String? = nil
     var relativePath: String
     @Bindable var state: AppState
     var controller: PiSessionController
+
+    private func resolveCanonicalPath() -> String {
+        if let canonicalPath, !canonicalPath.isEmpty {
+            return canonicalPath
+        }
+        let absPath = InspectorPathHelper.absolutePath(for: relativePath, projectPath: controller.projectPath)
+        return CanonicalPath.of(absPath)
+    }
+
+    private var resolvedGitMatch: GitFileChange? {
+        if let gitMatch { return gitMatch }
+        guard source == .sessionWrite else { return nil }
+        return controller.git.changes.first(where: { $0.path == relativePath })
+    }
 
     var body: some View {
         if source == .sessionWrite {
             Button("View Session Diff") {
                 state.openInspectorTab(.diff(path: change.path, source: .sessionWrite), line: nil)
             }
-            if let gitMatch {
-                if gitMatch.hasUnstagedChanges || gitMatch.status == .untracked {
+            if let resolvedGitMatch {
+                if resolvedGitMatch.hasUnstagedChanges || resolvedGitMatch.status == .untracked {
                     Button("View Working Tree Diff") {
                         state.openInspectorTab(.diff(path: change.path, source: .workingTree), line: nil)
                     }
                 }
-                if gitMatch.hasStagedChanges {
+                if resolvedGitMatch.hasStagedChanges {
                     Button("View Staged Diff") {
                         state.openInspectorTab(.diff(path: change.path, source: .staged), line: nil)
                     }
@@ -500,7 +563,7 @@ struct ChangedFileContextMenu: View {
         }
         if change.status != .deleted {
             Button("Edit File") {
-                state.openInspectorTab(.file(path: canonicalPath), line: nil)
+                state.openInspectorTab(.file(path: resolveCanonicalPath()), line: nil)
             }
             Button("Reference in Composer") {
                 controller.composerInsertion = "@" + relativePath + " "
@@ -508,7 +571,7 @@ struct ChangedFileContextMenu: View {
         }
         Divider()
         Button("Reveal in Finder") {
-            WorkspaceLauncher.reveal(canonicalPath)
+            WorkspaceLauncher.reveal(resolveCanonicalPath())
         }
         Button("Copy Relative Path") {
             state.copyToPasteboard(relativePath)

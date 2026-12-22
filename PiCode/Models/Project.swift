@@ -142,8 +142,8 @@ struct SessionRef: Identifiable, Equatable, Sendable {
 /// Attachment payload prepared in the composer. Images travel through Pi's RPC
 /// `images` field; text files are inlined as a fenced reference so the model can
 /// read them without extra tool calls.
-struct Attachment: Identifiable, Equatable {
-    enum Kind: Equatable {
+struct Attachment: Identifiable, Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
         case image
         case text
         case other

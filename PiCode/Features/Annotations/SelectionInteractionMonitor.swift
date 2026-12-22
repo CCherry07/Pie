@@ -19,10 +19,15 @@ struct SelectionInteractionMonitor: NSViewRepresentable {
     var onAskSidecar: (TextSelectionSnapshot) -> Void
     var onSendToMain: (TextSelectionSnapshot) -> Void
 
+    @Environment(\.piReduceTransparencyOverride) private var reduceTransparencyOverride
+    @Environment(\.locale) private var locale
+
     func makeNSView(context: Context) -> SelectionMonitorNSView {
         let view = SelectionMonitorNSView()
         view.isEnabled = isEnabled
         view.registry = registry
+        view.reduceTransparencyOverride = reduceTransparencyOverride
+        view.locale = locale
         view.onAnnotate = onAnnotate
         view.onAskSidecar = onAskSidecar
         view.onSendToMain = onSendToMain
@@ -32,6 +37,8 @@ struct SelectionInteractionMonitor: NSViewRepresentable {
     func updateNSView(_ nsView: SelectionMonitorNSView, context: Context) {
         nsView.isEnabled = isEnabled
         nsView.registry = registry
+        nsView.reduceTransparencyOverride = reduceTransparencyOverride
+        nsView.locale = locale
         nsView.onAnnotate = onAnnotate
         nsView.onAskSidecar = onAskSidecar
         nsView.onSendToMain = onSendToMain
@@ -53,6 +60,12 @@ final class SelectionMonitorNSView: NSView {
     var onSendToMain: ((TextSelectionSnapshot) -> Void)?
 
     private let panelController = SelectionActionPanelController()
+    var reduceTransparencyOverride = false {
+        didSet { panelController.reduceTransparencyOverride = reduceTransparencyOverride }
+    }
+    var locale: Locale = .autoupdatingCurrent {
+        didSet { panelController.locale = locale }
+    }
     private var mouseDownScreenPoint: CGPoint?
     private var mouseDownHitChromeControl = false
     private var dwellWorkItem: DispatchWorkItem?
@@ -111,8 +124,13 @@ final class SelectionMonitorNSView: NSView {
             dismissSelectionPill()
 
         case .leftMouseDown:
-            // Allow clicks inside the floating pill itself to execute their button actions.
             if event.window !== hostWindow {
+                return
+            }
+            // Allow clicks inside the in-window floating pill itself to execute their button actions.
+            if panelController.containsWindowPoint(event.locationInWindow, in: hostWindow) {
+                mouseDownScreenPoint = nil
+                mouseDownHitChromeControl = false
                 return
             }
             dismissSelectionPill()
@@ -123,6 +141,11 @@ final class SelectionMonitorNSView: NSView {
 
         case .leftMouseUp:
             guard isEnabled, event.window === hostWindow else {
+                mouseDownScreenPoint = nil
+                mouseDownHitChromeControl = false
+                return
+            }
+            if panelController.containsWindowPoint(event.locationInWindow, in: hostWindow) {
                 mouseDownScreenPoint = nil
                 mouseDownHitChromeControl = false
                 return

@@ -98,6 +98,9 @@ struct ComposerView: View {
     @State private var isModelPickerPresented = false
     @State private var isHoveringModelPicker = false
     @State private var previewingSnippetID: UUID?
+    @State private var previewingImageID: UUID?
+    @State private var decodedImages: [UUID: ComposerDecodedImage] = [:]
+    @State private var decodedImageTasks: [UUID: Task<Void, Never>] = [:]
     @State private var pasteImageCounter = 0
     @State private var pasteSnippetCounter = 0
     @State private var measuredWidth: CGFloat = 0
@@ -201,6 +204,9 @@ struct ComposerView: View {
             refreshFileMatchesIfNeeded()
             updateCompletionPanel()
         }
+        .onChange(of: attachments.map(\.id)) { _, _ in
+            syncDecodedImages()
+        }
         .onChange(of: caretContext) { _, newContext in
             handleCaretContextChange(newContext)
         }
@@ -215,10 +221,13 @@ struct ComposerView: View {
         }
         .onDisappear {
             fileSearchTask?.cancel()
+            for task in decodedImageTasks.values { task.cancel() }
+            decodedImageTasks.removeAll()
             completionPanel.onDidHide = nil
             completionPanel.hide()
             isCompletionPanelVisible = false
             previewingSnippetID = nil
+            previewingImageID = nil
         }
     }
 
@@ -353,6 +362,7 @@ struct ComposerView: View {
             let title = pastedSnippetTitle(for: attachment)
             HStack(spacing: 6) {
                 Button {
+                    previewingImageID = nil
                     previewingSnippetID = previewingSnippetID == attachment.id ? nil : attachment.id
                 } label: {
                     HStack(spacing: 6) {
@@ -388,6 +398,68 @@ struct ComposerView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
+        } else if attachment.kind == .image {
+            let decoded = decodedImages[attachment.id]
+            HStack(spacing: 6) {
+                Button {
+                    previewingSnippetID = nil
+                    previewingImageID = previewingImageID == attachment.id ? nil : attachment.id
+                } label: {
+                    HStack(spacing: 6) {
+                        Group {
+                            if let decoded {
+                                Image(nsImage: decoded.image)
+                                    .resizable()
+                                    .scaledToFill()
+                            } else {
+                                HugeIcon(name: attachment.systemImage)
+                                    .imageScale(.small)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(width: 26, height: 26)
+                        .background(.quaternary.opacity(0.35))
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(.primary.opacity(0.12), lineWidth: 0.5)
+                        }
+
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(attachment.fileName)
+                                .font(.caption)
+                                .lineLimit(1)
+                            Text(attachment.displaySize)
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Preview image")
+                .popover(isPresented: imagePopoverBinding(for: attachment.id), arrowEdge: .top) {
+                    ComposerImagePreviewPopover(
+                        attachment: attachment,
+                        decoded: decoded ?? ComposerImagePreviewDecoder.decode(attachment: attachment),
+                        onRemove: { removeAttachment(id: attachment.id) }
+                    )
+                }
+
+                Button {
+                    removeAttachment(id: attachment.id)
+                } label: {
+                    HugeIcon(name: "cancel-circle")
+                        .imageScale(.small)
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Remove \(attachment.fileName)")
+            }
+            .padding(.leading, 5)
+            .padding(.trailing, 8)
+            .padding(.vertical, 4)
             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
         } else {
             HStack(spacing: 6) {
@@ -461,6 +533,7 @@ struct ComposerView: View {
             get: { previewingSnippetID == id },
             set: { isPresented in
                 if isPresented {
+                    previewingImageID = nil
                     previewingSnippetID = id
                 } else if previewingSnippetID == id {
                     previewingSnippetID = nil
@@ -469,10 +542,58 @@ struct ComposerView: View {
         )
     }
 
+    private func imagePopoverBinding(for id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { previewingImageID == id },
+            set: { isPresented in
+                if isPresented {
+                    previewingSnippetID = nil
+                    previewingImageID = id
+                } else if previewingImageID == id {
+                    previewingImageID = nil
+                }
+            }
+        )
+    }
+
+    private func syncDecodedImages() {
+        let activeImageAttachments = attachments.filter { $0.kind == .image }
+        let activeIDs = Set(activeImageAttachments.map(\.id))
+
+        for id in Array(decodedImages.keys) where !activeIDs.contains(id) {
+            decodedImages.removeValue(forKey: id)
+        }
+        for id in Array(decodedImageTasks.keys) where !activeIDs.contains(id) {
+            decodedImageTasks.removeValue(forKey: id)?.cancel()
+        }
+        if let previewingImageID, !activeIDs.contains(previewingImageID) {
+            self.previewingImageID = nil
+        }
+
+        for attachment in activeImageAttachments {
+            let id = attachment.id
+            guard decodedImages[id] == nil, decodedImageTasks[id] == nil else { continue }
+            decodedImageTasks[id] = Task {
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    ComposerImagePreviewDecoder.decode(attachment: attachment)
+                }.value
+                guard !Task.isCancelled else { return }
+                decodedImageTasks.removeValue(forKey: id)
+                guard attachments.contains(where: { $0.id == id }), let decoded else { return }
+                decodedImages[id] = decoded
+            }
+        }
+    }
+
     private func removeAttachment(id: UUID) {
         if previewingSnippetID == id {
             previewingSnippetID = nil
         }
+        if previewingImageID == id {
+            previewingImageID = nil
+        }
+        decodedImageTasks.removeValue(forKey: id)?.cancel()
+        decodedImages.removeValue(forKey: id)
         attachments.removeAll { $0.id == id }
     }
 
@@ -723,6 +844,10 @@ struct ComposerView: View {
         text = ""
         attachments = []
         previewingSnippetID = nil
+        previewingImageID = nil
+        for task in decodedImageTasks.values { task.cancel() }
+        decodedImageTasks.removeAll()
+        decodedImages.removeAll()
         fileSearchTask?.cancel()
         fileMatches = []
         lastFileQuery = nil
@@ -802,10 +927,15 @@ struct ComposerView: View {
         pendingReplacement = nil
         caretContext = nil
         previewingSnippetID = nil
+        previewingImageID = nil
+        for task in decodedImageTasks.values { task.cancel() }
+        decodedImageTasks.removeAll()
+        decodedImages.removeAll()
         attachmentError = nil
         attachments = []
         controller.restoreComposerContextsFromDraftIfNeeded()
         applyInjectedComposerAttachments()
+        syncDecodedImages()
         completionPanel.hide()
         isCompletionPanelVisible = false
 
@@ -1594,5 +1724,115 @@ enum AttachmentLoader {
         }
 
         return .failure(Failure(message: L10n.string("\(name) is not an image or a text file.")))
+    }
+}
+
+// MARK: - Composer Image Attachment Preview
+
+struct ComposerDecodedImage: @unchecked Sendable {
+    let image: NSImage
+    let pixelWidth: Int
+    let pixelHeight: Int
+
+    var dimensionsLabel: String? {
+        guard pixelWidth > 0, pixelHeight > 0 else { return nil }
+        return "\(pixelWidth) × \(pixelHeight)"
+    }
+}
+
+enum ComposerImagePreviewDecoder {
+    static func decode(attachment: Attachment) -> ComposerDecodedImage? {
+        guard attachment.kind == .image else { return nil }
+        let data: Data?
+        if let base64 = attachment.imageData, !base64.isEmpty {
+            data = decodeBase64(base64)
+        } else if let path = attachment.path, !path.isEmpty {
+            data = try? Data(contentsOf: URL(fileURLWithPath: path))
+        } else {
+            data = nil
+        }
+        guard let data, !data.isEmpty, let image = NSImage(data: data) else { return nil }
+        let bestRep = image.representations.max { lhs, rhs in
+            (lhs.pixelsWide * lhs.pixelsHigh) < (rhs.pixelsWide * rhs.pixelsHigh)
+        }
+        let width: Int
+        let height: Int
+        if let bestRep, bestRep.pixelsWide > 0, bestRep.pixelsHigh > 0 {
+            width = bestRep.pixelsWide
+            height = bestRep.pixelsHigh
+        } else {
+            width = Int(image.size.width.rounded())
+            height = Int(image.size.height.rounded())
+        }
+        return ComposerDecodedImage(
+            image: image,
+            pixelWidth: max(0, width),
+            pixelHeight: max(0, height)
+        )
+    }
+
+    private static func decodeBase64(_ raw: String) -> Data? {
+        if raw.hasPrefix("data:"), let comma = raw.firstIndex(of: ",") {
+            let slice = String(raw[raw.index(after: comma)...])
+            return Data(base64Encoded: slice, options: .ignoreUnknownCharacters)
+        }
+        return Data(base64Encoded: raw, options: .ignoreUnknownCharacters)
+    }
+}
+
+struct ComposerImagePreviewPopover: View {
+    var attachment: Attachment
+    var decoded: ComposerDecodedImage?
+    var onRemove: () -> Void
+
+    private var metadataLine: String {
+        if let dimensions = decoded?.dimensionsLabel {
+            return "\(dimensions) · \(attachment.displaySize)"
+        }
+        return attachment.displaySize
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: attachment.fileName)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(verbatim: metadataLine)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 12)
+                Button("Remove") {
+                    onRemove()
+                }
+            }
+            Divider()
+            Group {
+                if let decoded {
+                    Image(nsImage: decoded.image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: 560, maxHeight: 420)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 6) {
+                        HugeIcon(name: "image-01", size: 22)
+                            .foregroundStyle(.tertiary)
+                        Text("Unable to preview image")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(24)
+                }
+            }
+            .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .padding(12)
+        .frame(minWidth: 320, idealWidth: 460, maxWidth: 600, minHeight: 200, idealHeight: 340, maxHeight: 500)
     }
 }

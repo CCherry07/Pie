@@ -873,6 +873,114 @@ final class PerformanceRegressionTests: XCTestCase {
         XCTAssertEqual(afterHydrate["expanded"] as? String, "1")
         XCTAssertTrue((afterHydrate["wellText"] as? String)?.contains("Executed 76 tests") == true)
     }
+
+    // MARK: - Review Diff Accordion Scroll Optimizations
+
+    func testTurnDiffCollapsedEntriesDoNotEmitDuplicateDividerRows() {
+        var entries: [TurnDiffReviewView.FileDiffEntry] = []
+        entries.reserveCapacity(350)
+        for i in 0..<350 {
+            entries.append(TurnDiffReviewView.FileDiffEntry(
+                path: "apps/ad_web/src/views/module-\(i)/index.ts",
+                source: .branchDiff,
+                status: .modified,
+                diffText: "",
+                lines: [],
+                hunks: [],
+                wordHighlights: [:],
+                fileLines: nil,
+                additions: 10,
+                deletions: 2
+            ))
+        }
+
+        let flattened = TurnDiffReviewView.buildFlattenedRows(
+            entries: entries,
+            modelsByPath: [:],
+            expandedPaths: []
+        )
+        // Collapsed rows draw their bottom hairline inline on the header, keeping LazyVStack 1:1 (350 rows, not 700).
+        XCTAssertEqual(flattened.unified.count, 350)
+        XCTAssertEqual(flattened.split.count, 350)
+
+        let splitParts = TurnDiffReviewView.FileDiffEntry.splitDisplayPath("apps/ad_web/src/views/index.vue")
+        XCTAssertEqual(splitParts.fileName, "index.vue")
+        XCTAssertEqual(splitParts.directoryPrefix, "apps/ad_web/src/views/")
+
+        let rootOnly = TurnDiffReviewView.FileDiffEntry.splitDisplayPath("README.md")
+        XCTAssertEqual(rootOnly.fileName, "README.md")
+        XCTAssertNil(rootOnly.directoryPrefix)
+
+        let dotRelative = TurnDiffReviewView.FileDiffEntry.splitDisplayPath("./local.ts")
+        XCTAssertEqual(dotRelative.fileName, "local.ts")
+        XCTAssertNil(dotRelative.directoryPrefix)
+    }
+
+    @MainActor
+    func testReviewRowHoverCoordinatorSuppressesHoverChurnWhileScrolling() {
+        let coordinator = ReviewRowHoverCoordinator()
+        let firstBox = coordinator.box(for: "file-0")
+        coordinator.setHovering("file-0", hovering: true)
+        XCTAssertTrue(firstBox.isHovering)
+
+        // Start scrolling: active hover clears immediately and streamed rows never flip boxes.
+        coordinator.setScrolling(true)
+        XCTAssertFalse(firstBox.isHovering)
+
+        var scrolledBoxes: [ReviewRowHoverBox] = []
+        for i in 1...100 {
+            let id = "file-\(i)"
+            let box = coordinator.box(for: id)
+            scrolledBoxes.append(box)
+            coordinator.setHovering(id, hovering: true)
+            XCTAssertFalse(box.isHovering, "Hover must stay suppressed during active scroll")
+            if i < 100 {
+                coordinator.setHovering(id, hovering: false)
+            }
+        }
+
+        // Scroll settles on file-100: only that row lights up.
+        coordinator.setScrolling(false)
+        XCTAssertTrue(scrolledBoxes.last?.isHovering == true)
+        XCTAssertFalse(firstBox.isHovering)
+    }
+
+    @MainActor
+    func testIconBitmapCachesReuseSharedCGImageAcrossRows() {
+        let firstFileIcon = FileIconBitmapCache.rasterizedImage(iconName: "typescript", size: 15)
+        let secondFileIcon = FileIconBitmapCache.rasterizedImage(iconName: "typescript", size: 15)
+        if let firstFileIcon, let secondFileIcon {
+            XCTAssertTrue(firstFileIcon.image === secondFileIcon.image, "Repeated FileTypeIcon lookups should share one cached CGImage")
+        }
+
+        let firstGlyph = HugeIconBitmapCache.rasterizedImage(name: "arrow-right-01", size: 10.5)
+        let secondGlyph = HugeIconBitmapCache.rasterizedImage(name: "arrow-right-01", size: 10.5)
+        if let firstGlyph, let secondGlyph {
+            XCTAssertTrue(firstGlyph.image === secondGlyph.image, "Repeated HugeIcon lookups should share one cached template CGImage")
+        }
+
+        let fit = FileIconBitmapCache.aspectFitRect(
+            sourceSize: CGSize(width: 24, height: 12),
+            targetSize: CGSize(width: 30, height: 30)
+        )
+        XCTAssertEqual(fit.width, 30, accuracy: 0.01)
+        XCTAssertEqual(fit.height, 15, accuracy: 0.01)
+        XCTAssertEqual(fit.origin.y, 7.5, accuracy: 0.01)
+    }
+
+    @MainActor
+    func testDiffRowFrameTrackerInPlaceUpdatesStayFast() {
+        let tracker = DiffRowFrameTracker()
+        let start = CFAbsoluteTimeGetCurrent()
+        for i in 0..<1_500 {
+            let y = CGFloat(i) * 18
+            tracker.setUnified(lineID: i, scopeID: "big.ts", yRange: y...(y + 18))
+            tracker.setUnifiedTextRect(lineID: i, scopeID: "big.ts", rect: CGRect(x: 40, y: y, width: 400, height: 18))
+        }
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
+        XCTAssertEqual(tracker.lineID(atY: 905, scopeID: "big.ts", forcedSide: nil), 50)
+        XCTAssertLessThan(elapsedMs, 250, "1,500 DiffRowFrameTracker updates should be O(N) without CoW cloning (took \(elapsedMs)ms)")
+    }
 }
 
 private final class PerfTestWebNavDelegate: NSObject, WKNavigationDelegate {

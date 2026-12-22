@@ -302,6 +302,7 @@ enum RPCCommand {
     case newSession(parentSession: String?)
     case switchSession(path: String)
     case fork(entryId: String)
+    case navigateTree(entryId: String, summarize: Bool = false)
     case clone
     case compact(customInstructions: String?)
     case exportHTML(outputPath: String?)
@@ -348,6 +349,7 @@ enum RPCCommand {
         case .newSession: return "new_session"
         case .switchSession: return "switch_session"
         case .fork: return "fork"
+        case .navigateTree: return "navigate_tree"
         case .clone: return "clone"
         case .compact: return "compact"
         case .exportHTML: return "export_html"
@@ -389,6 +391,9 @@ enum RPCCommand {
             object["sessionPath"] = .string(path)
         case .fork(let entryId):
             object["entryId"] = .string(entryId)
+        case .navigateTree(let entryId, let summarize):
+            object["entryId"] = .string(entryId)
+            object["summarize"] = .bool(summarize)
         case .compact(let instructions):
             if let instructions { object["customInstructions"] = .string(instructions) }
         case .exportHTML(let outputPath):

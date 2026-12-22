@@ -138,6 +138,22 @@ enum QuietFamily: String, CaseIterable {
             return L10n.string("Fetched page")
         case "todo", "todoread", "todowrite", "todo_write", "task_list":
             return L10n.string("Updated tasks")
+        case "spawn_agent":
+            return L10n.string("Spawned subagent")
+        case "wait_agent":
+            return L10n.string("Waited for subagent")
+        case "send_message":
+            return L10n.string("Messaged subagent")
+        case "followup_task":
+            return L10n.string("Followed up subagent")
+        case "pause_agent":
+            return L10n.string("Paused subagent")
+        case "resume_agent":
+            return L10n.string("Resumed subagent")
+        case "interrupt_agent":
+            return L10n.string("Interrupted subagent")
+        case "list_agents":
+            return L10n.string("Listed subagents")
         default:
             if SubagentSessionParser.isSubagentToolName(lower) {
                 return L10n.string("Subagent")

@@ -2061,6 +2061,13 @@ final class ConversationRichnessTests: XCTestCase {
         XCTAssertTrue(TranscriptWebTemplate.html.contains(".pie-collapse"))
         XCTAssertTrue(TranscriptWebTemplate.html.contains("pie-stagger"))
         XCTAssertTrue(TranscriptWebTemplate.html.contains("pie-row-enter"))
+
+        // Verify hover foreground darkening across turn summary, sub-groups, steps, nested calls, and codemode drawers
+        XCTAssertTrue(TranscriptWebTemplate.html.contains(".group-header.is-turn-summary:hover:not(:has(.diff-stat-btn:hover)) .group-chevron {\n  color: var(--fg);\n}"))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains(".sub-group-btn:hover {\n  color: var(--fg);\n}"))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains(".step-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-summary"))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains(".nested-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-dir"))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains(".cm-sub-btn:not(.is-error):hover .cm-sub-preview"))
     }
 
     func testCodemodeRichPresentationParsingPayloadAndTemplateHooks() throws {
@@ -2363,7 +2370,8 @@ final class ConversationRichnessTests: XCTestCase {
             "resolveGroupDiffAction",
             "open-step-review",
             "groupHasDirectThinkingDetail",
-            "startBottomAnchor",
+            "syncPinnedAfterLayoutChange",
+            "overflow-anchor: none;",
             "grid-template-columns: minmax(0, 1fr);",
             ".pie-collapse.open:not(.is-animating) > .pie-collapse-inner"
         ] {
@@ -2619,5 +2627,654 @@ final class ConversationRichnessTests: XCTestCase {
         XCTAssertEqual(result["singleAfterClickExpanded"] as? String, "true")
         XCTAssertEqual(result["singleInnerStepRows"] as? Int, 0)
         XCTAssertEqual(result["singleNestedCount"] as? Int, 2)
+    }
+
+    func testCompletedTurnWorkFoldsIntoQuietTurnSummaryAndExpandsInWebView() async throws {
+        final class FinishDelegate: NSObject, WKNavigationDelegate {
+            var onFinish: (() -> Void)?
+            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                onFinish?()
+            }
+        }
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let workerID = "01a298a9-853c-7615-9e3f-353e440083dd"
+
+        let user1 = TranscriptItem(id: "u-release", kind: .user, text: "Release and verify 1.0.5", timestamp: t0)
+        let th1 = TranscriptItem(id: "th-1", kind: .thinking, text: "**Evaluating release processes**\nSpawning worker.", timestamp: t0.addingTimeInterval(2))
+        var spawn = TranscriptItem(id: "tool-spawn", kind: .toolCall, text: "spawn_agent", timestamp: t0.addingTimeInterval(3))
+        spawn.toolCallId = "spawn-1"
+        spawn.toolName = "spawn_agent"
+        spawn.toolStatus = .success
+        spawn.toolStartedAt = t0.addingTimeInterval(3)
+        spawn.toolEndedAt = t0.addingTimeInterval(4)
+        spawn.toolArguments = .object(["agent": .string("worker"), "task": .string("Watch release CI")])
+        spawn.toolDetails = .object(["agentId": .string(workerID), "agent": .string("worker"), "state": .string("running")])
+
+        let midCommentary = TranscriptItem(
+            id: "a-mid",
+            kind: .assistant,
+            text: "Dispatched a worker subagent to monitor the release workflow.",
+            timestamp: t0.addingTimeInterval(10)
+        )
+        let th2 = TranscriptItem(id: "th-2", kind: .thinking, text: "**Clarifying workflow management**\nWaiting for completion.", timestamp: t0.addingTimeInterval(12))
+        var waitRunning = TranscriptItem(id: "tool-wait", kind: .toolCall, text: "wait_agent", timestamp: t0.addingTimeInterval(15))
+        waitRunning.toolCallId = "wait-1"
+        waitRunning.toolName = "wait_agent"
+        waitRunning.toolStatus = .running
+        waitRunning.toolStartedAt = t0.addingTimeInterval(15)
+        waitRunning.toolArguments = .object(["mode": .string("any"), "targets": .array([.string(workerID)]), "timeoutMs": .number(360_000)])
+
+        // 1. While the turn is still live, intermediate commentary and running tool group stay separate and unfolded
+        let liveController = makePreviewController(items: [user1, th1, spawn, midCommentary, th2, waitRunning])
+        let liveRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: liveController,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: false,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        XCTAssertFalse(liveRows.contains(where: { $0.activityGroup?.headerStyle == "turnSummary" }))
+        XCTAssertTrue(liveRows.contains(where: { $0.id == "a-mid" && $0.kind == "assistantProse" }))
+
+        // 2. Once the turn completes with a final assistant reply (7m 2s = 422s), all pre-reply CoT + tools + commentary fold into ONE turnSummary row
+        var waitDone = waitRunning
+        waitDone.toolStatus = .success
+        waitDone.toolEndedAt = t0.addingTimeInterval(420)
+        let finalReply = TranscriptItem(
+            id: "a-final",
+            kind: .assistant,
+            text: "Release 1.0.5 succeeded and all artifacts are verified.",
+            timestamp: t0.addingTimeInterval(424)
+        )
+
+        // Pure thinking turn (12s recovered from prompt -> final reply timestamp)
+        let tPure = t0.addingTimeInterval(600)
+        let userPure = TranscriptItem(id: "u-pure", kind: .user, text: "Explain the design", timestamp: tPure)
+        let thPure = TranscriptItem(id: "th-pure", kind: .thinking, text: "**Analyzing design tradeoffs**\nKeeping it concise.", timestamp: tPure.addingTimeInterval(12))
+        let replyPure = TranscriptItem(id: "a-pure", kind: .assistant, text: "Here is the concise explanation.", timestamp: tPure.addingTimeInterval(12))
+
+        let settledController = makePreviewController(items: [
+            user1, th1, spawn, midCommentary, th2, waitDone, finalReply,
+            userPure, thPure, replyPure
+        ])
+
+        let settledRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: settledController,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        let foldedGroups = settledRows.compactMap(\.activityGroup)
+        XCTAssertEqual(foldedGroups.count, 2)
+
+        let multiTurnFold = foldedGroups[0]
+        XCTAssertEqual(multiTurnFold.groupId, "turn-work-u-release")
+        XCTAssertEqual(multiTurnFold.headerStyle, "turnSummary")
+        XCTAssertEqual(multiTurnFold.defaultExpanded, false)
+        XCTAssertEqual(multiTurnFold.isThinkingOnly, false)
+        XCTAssertNil(multiTurnFold.singleAction)
+        XCTAssertEqual(
+            multiTurnFold.title,
+            ProcessFocusNarrator.turnFoldSummaryTitle(isThinkingOnly: false, duration: 422, actionCount: 3)
+        )
+        // Multi-round turn folds each activity cluster into a quiet Codex-style collapsible `subGroup`
+        // interleaved with full-contrast `commentary` paragraphs.
+        XCTAssertEqual(multiTurnFold.steps.map(\.kind), ["subGroup", "commentary", "subGroup"])
+        XCTAssertEqual(multiTurnFold.steps[0].subSteps?.map(\.kind), ["thinking", "tool"])
+        XCTAssertEqual(multiTurnFold.steps[2].subSteps?.map(\.kind), ["thinking", "tool"])
+        XCTAssertEqual(multiTurnFold.steps[2].subSteps?[1].subagentId, workerID)
+        // Intermediate commentary must NOT also remain as a top-level assistantProse row
+        XCTAssertFalse(settledRows.contains(where: { $0.id == "a-mid" }))
+        XCTAssertTrue(settledRows.contains(where: { $0.id == "a-final" && $0.kind == "assistantProse" }))
+
+        // Verify Codex-style compact sub-group narrative wording for multi-family tool rounds
+        let r1 = TranscriptItem(id: "r1", kind: .toolCall, text: "read", toolName: "read", toolArguments: .object(["path": .string("a.ts")]), toolStatus: .success)
+        let r2 = TranscriptItem(id: "r2", kind: .toolCall, text: "read", toolName: "read", toolArguments: .object(["path": .string("b.ts")]), toolStatus: .success)
+        let r3 = TranscriptItem(id: "r3", kind: .toolCall, text: "read", toolName: "read", toolArguments: .object(["path": .string("c.ts")]), toolStatus: .success)
+        let ls1 = TranscriptItem(id: "ls1", kind: .toolCall, text: "ls", toolName: "ls", toolArguments: .object(["path": .string("src")]), toolStatus: .success)
+        let b1 = TranscriptItem(id: "b1", kind: .toolCall, text: "bash", toolName: "bash", toolArguments: .object(["command": .string("pnpm test")]), toolStatus: .success)
+        let w1 = TranscriptItem(id: "w1", kind: .toolCall, text: "web_search", toolName: "web_search", toolArguments: .object(["query": .string("Vue 3.5.45 Set reactivity")]), toolStatus: .success)
+        let roundSummary = ProcessFocusNarrator.compactSubGroupSummary(
+            for: .group([r1, r2, r3, ls1, b1, w1], isLiveTurn: false),
+            includingThinking: true
+        )
+        XCTAssertEqual(roundSummary.icon, "note-01")
+        XCTAssertFalse(roundSummary.title.isEmpty)
+        XCTAssertTrue(roundSummary.title.contains("3"), "Sub-group summary should reflect read count: \(roundSummary.title)")
+
+        let pureTurnFold = foldedGroups[1]
+        XCTAssertEqual(pureTurnFold.groupId, "turn-work-u-pure")
+        XCTAssertEqual(pureTurnFold.headerStyle, "turnSummary")
+        XCTAssertEqual(pureTurnFold.isThinkingOnly, true)
+        XCTAssertEqual(
+            pureTurnFold.title,
+            ProcessFocusNarrator.turnFoldSummaryTitle(isThinkingOnly: true, duration: 12, actionCount: 0)
+        )
+        XCTAssertEqual(pureTurnFold.steps.map(\.kind), ["thinking"])
+
+        // 3. Deferred lazy hydration works on folded turn-work groups
+        let deferredRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: settledController,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil,
+            rowCache: settledController.webRowCache,
+            deferCollapsedDetails: true
+        )
+        let deferredFold = try XCTUnwrap(deferredRows.compactMap(\.activityGroup).first)
+        XCTAssertEqual(deferredFold.groupId, "turn-work-u-release")
+        XCTAssertEqual(deferredFold.headerStyle, "turnSummary")
+        XCTAssertEqual(deferredFold.stepsDeferred, true)
+        XCTAssertTrue(deferredFold.steps.isEmpty)
+
+        let hydrated = try XCTUnwrap(
+            TranscriptWebPayloadBuilder.buildHydratedActivityGroup(
+                groupID: deferredFold.groupId,
+                controller: settledController,
+                thinkingDisplayMode: .summary,
+                rowCache: settledController.webRowCache
+            )
+        )
+        XCTAssertNil(hydrated.stepsDeferred)
+        XCTAssertEqual(hydrated.headerStyle, "turnSummary")
+        XCTAssertEqual(hydrated.steps.map(\.kind), ["subGroup", "commentary", "subGroup"])
+
+        // 4. Always-expanded mode preserves expanded groups instead of collapsing to turnSummary
+        let expandedRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: settledController,
+            thinkingDisplayMode: .expanded,
+            showTurnMetadata: false,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        XCTAssertFalse(expandedRows.contains(where: { $0.activityGroup?.headerStyle == "turnSummary" }))
+        XCTAssertTrue(expandedRows.contains(where: { $0.id == "a-mid" && $0.kind == "assistantProse" }))
+
+        // 5. Safeguards: error turns and intermediate visual replies are never swallowed
+        let errorController = makePreviewController(items: [
+            TranscriptItem(id: "u-err", kind: .user, text: "Try deploy", timestamp: t0),
+            th1,
+            TranscriptItem(id: "err-1", kind: .error, text: "Network timeout", timestamp: t0.addingTimeInterval(5)),
+            TranscriptItem(id: "a-err", kind: .assistant, text: "Aborted.", timestamp: t0.addingTimeInterval(6))
+        ])
+        let errRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: errorController,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: false,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        XCTAssertFalse(errRows.contains(where: { $0.activityGroup?.headerStyle == "turnSummary" }))
+
+        let visualMid = TranscriptItem(
+            id: "a-vis",
+            kind: .assistant,
+            text: "```html\n<div>Preview</div><div>Chart</div>\n```",
+            timestamp: t0.addingTimeInterval(10)
+        )
+        let visualController = makePreviewController(items: [
+            user1, th1, spawn, visualMid, th2, waitDone, finalReply
+        ])
+        let visualRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: visualController,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: false,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        XCTAssertTrue(visualRows.contains(where: { $0.id == "a-vis" && $0.kind == "assistantProse" }), "Intermediate visual reply must stay surfaced outside the fold")
+
+        // 6. Verify WebView renders Codex-style quiet turn-summary header, flush commentary + quiet collapsible sub-groups, and nested step drill-down
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = webView
+        defer { window.contentView = nil }
+
+        let loader = FinishDelegate()
+        webView.navigationDelegate = loader
+        let loadExp = XCTestExpectation(description: "Transcript HTML loaded")
+        loader.onFinish = { loadExp.fulfill() }
+        webView.loadHTMLString(TranscriptWebTemplate.html, baseURL: nil)
+        await fulfillment(of: [loadExp], timeout: 5.0)
+
+        let onlyFoldRows = settledRows.filter { $0.kind == "activityGroup" }
+        let patch = TranscriptWebPatch(op: "full", rows: onlyFoldRows, pinToBottom: false, resetExpansion: true)
+        let patchJSON = String(data: try JSONEncoder().encode(patch), encoding: .utf8)!
+        let script = """
+        (() => {
+          window.__pie.applyTheme({
+            dark: false,
+            fontSize: 14,
+            codeFontSize: 13,
+            reduceMotion: true,
+            thinkingDisplayMode: 'summary'
+          });
+          window.__pie.applyPatch(\(patchJSON));
+
+          const multiRow = document.querySelectorAll('.pie-row')[0];
+          const multiHead = multiRow?.querySelector('.group-header.is-turn-summary');
+          const multiHasBadge = !!multiHead?.querySelector('.tool-badge');
+          const multiInitialExpanded = multiHead?.getAttribute('aria-expanded');
+
+          // Scroll down into a tall document so expanding would shift the header upward if bottom-anchored.
+          document.body.style.paddingTop = '600px';
+          document.body.style.paddingBottom = '600px';
+          const targetScrollY = Math.max(0, multiHead.getBoundingClientRect().top + window.scrollY - 120);
+          window.scrollTo(0, targetScrollY);
+          const scrollBeforeExpand = window.scrollY;
+          const headTopBeforeExpand = multiHead.getBoundingClientRect().top;
+
+          multiHead?.click();
+          const scrollAfterExpand = window.scrollY;
+          const headTopAfterExpand = multiHead.getBoundingClientRect().top;
+          const multiAfterClickExpanded = multiHead?.getAttribute('aria-expanded');
+          const isTurnNarrative = !!multiRow?.querySelector('.group-steps.is-turn-narrative');
+          const commentaryCount = multiRow?.querySelectorAll('.step-commentary').length ?? -1;
+          const subGroupBtns = multiRow?.querySelectorAll('.sub-group-btn') ?? [];
+          const subGroupCount = subGroupBtns.length;
+          // Sub-groups start collapsed inside the narrative timeline; clicking drills down to nested thinking + subagent steps.
+          const nestedSubagentBefore = multiRow?.querySelectorAll('[data-action="open-subagent"]').length ?? -1;
+          subGroupBtns[1]?.click();
+          const subGroupExpanded = subGroupBtns[1]?.getAttribute('aria-expanded');
+          const nestedSubagentAfter = multiRow?.querySelectorAll('[data-action="open-subagent"]').length ?? -1;
+          multiHead?.click();
+          const scrollAfterCollapse = window.scrollY;
+          const headTopAfterCollapse = multiHead.getBoundingClientRect().top;
+          const multiReCollapsed = multiHead?.getAttribute('aria-expanded');
+
+          const pureRow = document.querySelectorAll('.pie-row')[1];
+          const pureHead = pureRow?.querySelector('.group-header.is-turn-summary');
+          pureHead?.click();
+          const pureDirectThinking = !!pureRow?.querySelector('.step-rail.is-direct .thinking-body');
+          const pureNestedStepRows = pureRow?.querySelectorAll('.step-row').length ?? -1;
+
+          return {
+            multiHasBadge,
+            multiInitialExpanded,
+            multiAfterClickExpanded,
+            isTurnNarrative,
+            commentaryCount,
+            subGroupCount,
+            nestedSubagentBefore,
+            subGroupExpanded,
+            nestedSubagentAfter,
+            multiReCollapsed,
+            scrollDeltaExpand: Math.abs(scrollAfterExpand - scrollBeforeExpand),
+            headTopDeltaExpand: Math.abs(headTopAfterExpand - headTopBeforeExpand),
+            scrollDeltaCollapse: Math.abs(scrollAfterCollapse - scrollBeforeExpand),
+            headTopDeltaCollapse: Math.abs(headTopAfterCollapse - headTopBeforeExpand),
+            pureDirectThinking,
+            pureNestedStepRows
+          };
+        })()
+        """
+        let rawResult = try await webView.evaluateJavaScript(script)
+        let dom = try XCTUnwrap(rawResult as? [String: Any])
+        XCTAssertEqual(dom["multiHasBadge"] as? Bool, false)
+        XCTAssertEqual(dom["multiInitialExpanded"] as? String, "false")
+        XCTAssertEqual(dom["multiAfterClickExpanded"] as? String, "true")
+        XCTAssertEqual(dom["isTurnNarrative"] as? Bool, true)
+        XCTAssertEqual(dom["commentaryCount"] as? Int, 1)
+        XCTAssertEqual(dom["subGroupCount"] as? Int, 2)
+        XCTAssertEqual(dom["nestedSubagentBefore"] as? Int, 0)
+        XCTAssertEqual(dom["subGroupExpanded"] as? String, "true")
+        XCTAssertEqual(dom["nestedSubagentAfter"] as? Int, 1)
+        XCTAssertEqual(dom["multiReCollapsed"] as? String, "false")
+        XCTAssertLessThan(dom["scrollDeltaExpand"] as? Double ?? 999, 1.0, "Expanding must push downward rather than scrolling the header upward")
+        XCTAssertLessThan(dom["headTopDeltaExpand"] as? Double ?? 999, 1.0, "Clicked header must stay stationary under cursor when expanding")
+        XCTAssertLessThan(dom["scrollDeltaCollapse"] as? Double ?? 999, 1.0, "Collapsing must pull content below upward while keeping header stationary")
+        XCTAssertLessThan(dom["headTopDeltaCollapse"] as? Double ?? 999, 1.0)
+        XCTAssertEqual(dom["pureDirectThinking"] as? Bool, true)
+        XCTAssertEqual(dom["pureNestedStepRows"] as? Int, 0)
+    }
+
+    func testInSessionNavigateTreeResendEditAndBranchSwitcher() async throws {
+        final class FinishDelegate: NSObject, WKNavigationDelegate {
+            var onFinish: (() -> Void)?
+            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                onFinish?()
+            }
+        }
+
+        // 1. Verify `navigate_tree` RPC wire payload matches pi-rs camelCase protocol
+        let rpcJSON = RPCCommand.navigateTree(entryId: "entry-parent-1", summarize: false).json(id: "req-42")
+        XCTAssertEqual(rpcJSON.string("id"), "req-42")
+        XCTAssertEqual(rpcJSON.string("type"), "navigate_tree")
+        XCTAssertEqual(rpcJSON.string("entryId"), "entry-parent-1")
+        XCTAssertEqual(rpcJSON.bool("summarize"), false)
+
+        func makeEntry(id: String, parentId: String?, type: String, role: String? = nil, text: String = "") -> PiSessionEntry {
+            var dict: [String: JSONValue] = [
+                "id": .string(id),
+                "type": .string(type)
+            ]
+            if let parentId {
+                dict["parentId"] = .string(parentId)
+            }
+            if let role {
+                dict["message"] = .object([
+                    "role": .string(role),
+                    "content": .array([
+                        .object(["type": .string("text"), "text": .string(text)])
+                    ])
+                ])
+            }
+            return PiSessionEntry(json: .object(dict))
+        }
+
+        // 2. Verify branchAnchorParentId handles Turn 1 preamble (with or without system entry) and config changes
+        let preambleOnlyEntries: [PiSessionEntry] = [
+            makeEntry(id: "m0", parentId: nil, type: "model_change"),
+            makeEntry(id: "t0", parentId: "m0", type: "thinking_level_change"),
+            makeEntry(id: "u1", parentId: "t0", type: "message", role: "user", text: "First prompt")
+        ]
+        XCTAssertEqual(
+            PiSessionController.branchAnchorParentId(forEntryId: "u1", entries: preambleOnlyEntries),
+            "m0",
+            "First user turn without system entry must still resolve a non-nil root preamble anchor"
+        )
+
+        // 3. Multi-branch DAG:
+        // m0 -> sys0 -> u1 -> a1
+        //   ├─ Branch 1: u2a -> a2a -> u3a -> a3a
+        //   ├─ Branch 2: t2b (thinking_level_change) -> u2b -> a2b
+        //   └─ Orphan config-only node: t2_orphan (no user message yet; must not count as a branch)
+        let entries: [PiSessionEntry] = [
+            makeEntry(id: "m0", parentId: nil, type: "model_change"),
+            makeEntry(id: "sys0", parentId: "m0", type: "message", role: "system", text: ""),
+            makeEntry(id: "u1", parentId: "sys0", type: "message", role: "user", text: "Hello"),
+            makeEntry(id: "a1", parentId: "u1", type: "message", role: "assistant", text: "Hi"),
+            makeEntry(id: "u2a", parentId: "a1", type: "message", role: "user", text: "Try approach A"),
+            makeEntry(id: "a2a", parentId: "u2a", type: "message", role: "assistant", text: "Result A"),
+            makeEntry(id: "u3a", parentId: "a2a", type: "message", role: "user", text: "Follow up A"),
+            makeEntry(id: "a3a", parentId: "u3a", type: "message", role: "assistant", text: "Done A"),
+            makeEntry(id: "t2b", parentId: "a1", type: "thinking_level_change"),
+            makeEntry(id: "u2b", parentId: "t2b", type: "message", role: "user", text: "Try approach B"),
+            makeEntry(id: "a2b", parentId: "u2b", type: "message", role: "assistant", text: "Result B"),
+            makeEntry(id: "t2_orphan", parentId: "a1", type: "thinking_level_change")
+        ]
+
+        XCTAssertEqual(PiSessionController.branchAnchorParentId(forEntryId: "u1", entries: entries), "sys0")
+        XCTAssertEqual(PiSessionController.branchAnchorParentId(forEntryId: "u2a", entries: entries), "a1")
+        XCTAssertEqual(PiSessionController.branchAnchorParentId(forEntryId: "u2b", entries: entries), "a1")
+
+        let navOnBranch1 = PiSessionController.computeUserBranchNavigation(entries: entries, leafId: "a3a")
+        XCTAssertNil(navOnBranch1["u1"], "Unbranched turn must not show a 1/1 switcher")
+        XCTAssertEqual(
+            navOnBranch1["u2a"],
+            UserBranchNavigation(currentIndex: 1, totalCount: 2, previousLeafId: nil, nextLeafId: "a2b")
+        )
+
+        let navOnBranch2 = PiSessionController.computeUserBranchNavigation(entries: entries, leafId: "a2b")
+        XCTAssertNil(navOnBranch2["u1"])
+        XCTAssertEqual(
+            navOnBranch2["u2b"],
+            UserBranchNavigation(currentIndex: 2, totalCount: 2, previousLeafId: "a3a", nextLeafId: nil),
+            "Switching back to Branch 1 must target its deepest leaf a3a"
+        )
+
+        // 4. Verify WebView renders `< 2/2 >` branch switcher, one-click resend button, and edit-and-resend button
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 320),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = webView
+        defer { window.contentView = nil }
+
+        let loader = FinishDelegate()
+        webView.navigationDelegate = loader
+        let loadExp = XCTestExpectation(description: "Transcript HTML loaded")
+        loader.onFinish = { loadExp.fulfill() }
+        webView.loadHTMLString(TranscriptWebTemplate.html, baseURL: nil)
+        await fulfillment(of: [loadExp], timeout: 5.0)
+
+        let row = TranscriptWebRow(
+            id: "u-row-2",
+            kind: "userPrompt",
+            scrollTargets: ["u-row-2", "u2b"],
+            bottomGap: 16,
+            userPrompt: WebUserPromptPayload(
+                itemId: "u-row-2",
+                text: "Try approach B",
+                rawText: nil,
+                rawContextPrefix: nil,
+                previewText: nil,
+                skillName: nil,
+                contexts: [],
+                timestampText: "00:32",
+                forkEntryId: "u2b",
+                checkpointId: nil,
+                branchNav: navOnBranch2["u2b"],
+                images: []
+            )
+        )
+        let patch = TranscriptWebPatch(op: "full", rows: [row], pinToBottom: false, resetExpansion: true)
+        let patchJSON = String(data: try JSONEncoder().encode(patch), encoding: .utf8)!
+
+        let script = """
+        (() => {
+          window.__pie.applyTheme({
+            dark: false,
+            fontSize: 14,
+            codeFontSize: 13,
+            reduceMotion: true,
+            isReadOnly: false
+          });
+          window.__pie.applyPatch(\(patchJSON));
+          const rowEl = document.querySelector('.pie-row');
+          const countText = rowEl?.querySelector('.branch-nav-count')?.textContent ?? '';
+          const navBtns = rowEl?.querySelectorAll('.branch-nav-btn') ?? [];
+          const prevLeaf = navBtns[0]?.getAttribute('data-leaf-id') ?? '';
+          const prevDisabled = navBtns[0]?.disabled ?? true;
+          const nextDisabled = navBtns[1]?.disabled ?? false;
+          const hasResend = !!rowEl?.querySelector('[data-action="resend-user"][data-entry-id="u2b"]');
+          const hasEdit = !!rowEl?.querySelector('[data-action="edit-user"][data-entry-id="u2b"]');
+          return { countText, prevLeaf, prevDisabled, nextDisabled, hasResend, hasEdit };
+        })()
+        """
+        let rawResult = try await webView.evaluateJavaScript(script)
+        let dom = try XCTUnwrap(rawResult as? [String: Any])
+        XCTAssertEqual(dom["countText"] as? String, "2/2")
+        XCTAssertEqual(dom["prevLeaf"] as? String, "a3a")
+        XCTAssertEqual(dom["prevDisabled"] as? Bool, false)
+        XCTAssertEqual(dom["nextDisabled"] as? Bool, true)
+        XCTAssertEqual(dom["hasResend"] as? Bool, true)
+        XCTAssertEqual(dom["hasEdit"] as? Bool, true)
+    }
+
+    func testTranscriptImageAssetStoreLRUReRegistrationAndWebViewRendering() async throws {
+        // 1×1 solid blue PNG generated via AppKit so test payload is guaranteed valid.
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 16,
+            pixelsHigh: 12,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            XCTFail("Could not allocate bitmap")
+            return
+        }
+        rep.setColor(.systemBlue, atX: 0, y: 0)
+        let pngData = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        let base64 = pngData.base64EncodedString()
+
+        // 1. Deterministic LRU store: respects entry count budget, preserves MRU, decodes data-URI prefixes.
+        let isolatedStore = TranscriptImageAssetStore(maxTotalBytes: 64 * 1024, maxEntryCount: 2)
+        _ = isolatedStore.register(id: "img-a", mimeType: "IMAGE/PNG", base64Data: base64)
+        _ = isolatedStore.register(id: "img-b", mimeType: "image/png", base64Data: "data:image/png;base64,\(base64)")
+        // Touch img-a so img-b becomes LRU.
+        let decodedA = try XCTUnwrap(isolatedStore.asset(for: "img-a"))
+        XCTAssertEqual(decodedA.mimeType, "image/png")
+        XCTAssertEqual(decodedA.data, pngData)
+        // Registering img-c evicts img-b (LRU) while keeping img-a and img-c.
+        _ = isolatedStore.register(id: "img-c", mimeType: "image/png", base64Data: base64)
+        XCTAssertTrue(isolatedStore.contains(id: "img-a"))
+        XCTAssertFalse(isolatedStore.contains(id: "img-b"))
+        XCTAssertTrue(isolatedStore.contains(id: "img-c"))
+        // Verify data-URI decode on fresh insert.
+        _ = isolatedStore.register(id: "img-uri", mimeType: " ", base64Data: "data:image/png;base64,\(base64)")
+        let decodedURI = try XCTUnwrap(isolatedStore.asset(for: "img-uri"))
+        XCTAssertEqual(decodedURI.mimeType, "image/png")
+        XCTAssertEqual(decodedURI.data, pngData)
+
+        // 2. TranscriptWebRowCache hit self-heals evicted assets in TranscriptImageAssetStore.shared.
+        let imageBlock = PiContentBlock(json: .object([
+            "type": .string("image"),
+            "mimeType": .string("image/png"),
+            "data": .string(base64)
+        ]))
+        let preferences = PreferencesStore()
+        let drafts = DraftStore()
+        let controller = PiSessionController(
+            projectPath: "/tmp/image-cache-test",
+            sessionFile: nil,
+            isSidecar: false,
+            installation: HarnessInstallation(
+                harnessID: .pi,
+                executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+                version: "1.0.0",
+                origin: "test"
+            ),
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        controller.configureForPreview(
+            sessionName: "Image Cache Test",
+            sessionId: "img-cache-1",
+            connection: .connected,
+            items: [
+                TranscriptItem(
+                    id: "msg-0-user",
+                    kind: .user,
+                    text: "Check this screenshot",
+                    images: [imageBlock]
+                )
+            ]
+        )
+
+        let rowCache = TranscriptWebRowCache()
+        let firstRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 20,
+            thinkingIndicatorStartedAt: nil,
+            rowCache: rowCache
+        )
+        let firstURL = try XCTUnwrap(firstRows.first?.userPrompt?.images.first?.url)
+        let assetKey = String(firstURL.dropFirst("pie-asset://img/".count))
+        XCTAssertTrue(TranscriptImageAssetStore.shared.contains(id: assetKey))
+
+        // Simulate eviction: rowCache hit MUST re-register the image asset transparently.
+        TranscriptImageAssetStore.shared.remove(id: assetKey)
+        XCTAssertFalse(TranscriptImageAssetStore.shared.contains(id: assetKey))
+
+        let cachedRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 20,
+            thinkingIndicatorStartedAt: nil,
+            rowCache: rowCache
+        )
+        XCTAssertEqual(cachedRows.first?.userPrompt?.images.first?.url, firstURL)
+        XCTAssertTrue(TranscriptImageAssetStore.shared.contains(id: assetKey))
+        XCTAssertEqual(TranscriptImageAssetStore.shared.asset(for: assetKey)?.data, pngData)
+
+        // Verify ensureImagesRegistered() restores evicted entries for parked WebView checkouts.
+        TranscriptImageAssetStore.shared.remove(id: assetKey)
+        XCTAssertFalse(TranscriptImageAssetStore.shared.contains(id: assetKey))
+        rowCache.ensureImagesRegistered()
+        XCTAssertTrue(TranscriptImageAssetStore.shared.contains(id: assetKey))
+
+        // 3. Template omits loading="lazy" on local pie-asset://img/ thumbnails and supports Escape to close lightbox.
+        XCTAssertFalse(TranscriptWebTemplate.html.contains(#"<img class="img-thumb" src="' + escapeAttr(img.url) + '" loading="lazy""#))
+        XCTAssertTrue(TranscriptWebTemplate.html.contains("e.key === 'Escape' && lightbox.classList.contains('visible')"))
+
+        // 4. End-to-end WKWebView rendering through real TranscriptAssetSchemeHandler with HTTPURLResponse(200).
+        final class FinishDelegate: NSObject, WKNavigationDelegate {
+            var onFinish: (() -> Void)?
+            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                onFinish?()
+            }
+        }
+
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(TranscriptAssetSchemeHandler(), forURLScheme: "pie-asset")
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 320), configuration: config)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 320),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = webView
+        defer { window.contentView = nil }
+
+        let loader = FinishDelegate()
+        webView.navigationDelegate = loader
+        let loadExp = XCTestExpectation(description: "Transcript HTML with pie-asset baseURL loaded")
+        loader.onFinish = { loadExp.fulfill() }
+        webView.loadHTMLString(TranscriptWebTemplate.html, baseURL: URL(string: "pie-asset://transcript/"))
+        await fulfillment(of: [loadExp], timeout: 5.0)
+
+        let patch = TranscriptWebPatch(op: "full", rows: cachedRows, pinToBottom: false, resetExpansion: true)
+        let patchJSON = String(data: try JSONEncoder().encode(patch), encoding: .utf8)!
+        _ = try await webView.evaluateJavaScript("window.__pie.applyPatch(\(patchJSON)); true;")
+
+        // Wait briefly for WebKit's custom scheme fetch + PNG decode.
+        var renderedSize: (Int, Int) = (0, 0)
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline {
+            if let info = try await webView.evaluateJavaScript("""
+            (() => {
+              const img = document.querySelector('img.img-thumb');
+              if (!img) return null;
+              return { complete: img.complete, nw: img.naturalWidth, nh: img.naturalHeight };
+            })()
+            """) as? [String: Any],
+               (info["complete"] as? Bool) == true,
+               let nw = (info["nw"] as? NSNumber)?.intValue,
+               let nh = (info["nh"] as? NSNumber)?.intValue,
+               nw > 0 && nh > 0 {
+                renderedSize = (nw, nh)
+                break
+            }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertEqual(renderedSize.0, 16)
+        XCTAssertEqual(renderedSize.1, 12)
+
+        // Verify clicking thumbnail opens lightbox and Escape closes it.
+        let lightboxFlow = try await webView.evaluateJavaScript("""
+        (() => {
+          const img = document.querySelector('img.img-thumb');
+          const lb = document.getElementById('lightbox');
+          img.click();
+          const opened = lb.classList.contains('visible');
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          const closed = !lb.classList.contains('visible');
+          return { opened, closed };
+        })()
+        """) as? [String: Any]
+        XCTAssertEqual(lightboxFlow?["opened"] as? Bool, true)
+        XCTAssertEqual(lightboxFlow?["closed"] as? Bool, true)
     }
 }

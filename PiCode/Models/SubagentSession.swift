@@ -125,7 +125,14 @@ enum SubagentSessionParser {
 
     /// Tool names belonging to `pi-rs` subagent orchestration.
     static let subagentToolNames: Set<String> = [
-        "spawn_agent", "wait_agent", "send_message", "followup_task", "interrupt_agent"
+        "spawn_agent",
+        "wait_agent",
+        "send_message",
+        "followup_task",
+        "pause_agent",
+        "resume_agent",
+        "interrupt_agent",
+        "list_agents"
     ]
 
     static func isSubagentToolName(_ name: String?) -> Bool {
@@ -190,32 +197,58 @@ enum SubagentSessionParser {
         }
     }
 
-    /// Extracts an associated subagent ID from a subagent orchestration tool call
-    /// (`spawn_agent`, `wait_agent`, `send_message`, `followup_task`, `interrupt_agent`)
-    /// or a non-parent `.subagentEvent` callback row.
+    private static func normalizedChildAgentID(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed != "parent" else { return nil }
+        return trimmed
+    }
+
+    /// Extracts ordered target IDs from `wait_agent` arguments (`targets`, or legacy `ids`).
+    static func waitTargetIDs(for item: TranscriptItem) -> [String] {
+        let rawList = item.toolArguments?.array("targets")
+            ?? item.toolArguments?.array("ids")
+            ?? []
+        return rawList.compactMap { entry -> String? in
+            guard let raw = entry.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else { return nil }
+            return raw
+        }
+    }
+
+    /// Extracts an associated child subagent ID from a subagent orchestration tool call
+    /// (`spawn_agent`, `wait_agent`, `send_message`, `followup_task`, `pause_agent`,
+    /// `resume_agent`, `interrupt_agent`) or a non-parent `.subagentEvent` callback row.
     static func agentID(forToolItem item: TranscriptItem) -> String? {
         if item.kind == .subagentEvent {
-            guard let id = item.subagentId, !id.isEmpty, id != "parent" else { return nil }
-            return id
+            return normalizedChildAgentID(item.subagentId)
         }
         guard item.kind == .toolCall, let name = item.toolName?.lowercased() else { return nil }
         switch name {
         case "spawn_agent":
-            return item.toolDetails?.string("agentId")
-                ?? item.toolDetails?.string("id")
-        case "send_message", "followup_task", "interrupt_agent":
-            return item.toolDetails?.string("target")
-                ?? item.toolDetails?.string("agentId")
-                ?? item.toolArguments?.string("target")
-                ?? item.toolArguments?.string("agentId")
-                ?? item.toolArguments?.string("agent_id")
-                ?? item.toolArguments?.string("id")
+            return normalizedChildAgentID(
+                item.toolDetails?.string("agentId")
+                    ?? item.toolDetails?.string("id")
+            )
+        case "send_message", "followup_task", "pause_agent", "resume_agent", "interrupt_agent":
+            return normalizedChildAgentID(
+                item.toolDetails?.object("agent")?.string("id")
+                    ?? item.toolDetails?.string("target")
+                    ?? item.toolDetails?.string("agentId")
+                    ?? item.toolArguments?.string("target")
+                    ?? item.toolArguments?.string("agentId")
+                    ?? item.toolArguments?.string("agent_id")
+                    ?? item.toolArguments?.string("id")
+            )
         case "wait_agent":
-            if let agents = item.toolDetails?.array("agents"), agents.count == 1 {
-                return agents[0].string("id") ?? agents[0].string("agentId")
+            let targets = waitTargetIDs(for: item)
+            if targets.count == 1 {
+                return normalizedChildAgentID(targets[0])
             }
-            if let ids = item.toolArguments?.array("ids"), ids.count == 1 {
-                return ids[0].stringValue
+            if targets.isEmpty, let agents = item.toolDetails?.array("agents"), agents.count == 1 {
+                return normalizedChildAgentID(
+                    agents[0].string("id") ?? agents[0].string("agentId")
+                )
             }
             return nil
         default:
@@ -237,9 +270,42 @@ enum SubagentSessionParser {
         )
     }
 
+    private static func resolvedProfileName(
+        forAgentID id: String?,
+        subagentsByID: [String: SubagentSessionSummary],
+        fallbackProfile: String? = nil
+    ) -> String? {
+        if let id, let summary = subagentsByID[id] {
+            let trimmed = summary.profileName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        if let fallback = fallbackProfile?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !fallback.isEmpty {
+            return fallback
+        }
+        return nil
+    }
+
+    private static func targetDisplayLabel(
+        for rawID: String,
+        subagentsByID: [String: SubagentSessionSummary],
+        detailProfilesByID: [String: String] = [:]
+    ) -> String {
+        if rawID == "parent" {
+            return L10n.string("Main session")
+        }
+        if let profile = resolvedProfileName(
+            forAgentID: rawID,
+            subagentsByID: subagentsByID,
+            fallbackProfile: detailProfilesByID[rawID]
+        ) {
+            return profile
+        }
+        return String(rawID.prefix(8))
+    }
+
     /// Compact single-line summary for a folded subagent step (either an
-    /// orchestration tool call or a `.subagentEvent` callback). Always non-empty
-    /// so folded tool headers and expanded step lists stay descriptive.
+    /// orchestration tool call or a `.subagentEvent` callback).
     static func foldedStepSummary(
         for item: TranscriptItem,
         subagentsByID: [String: SubagentSessionSummary] = [:]
@@ -265,9 +331,15 @@ enum SubagentSessionParser {
         let lower = (item.toolName ?? "").lowercased()
         let resolvedID = agentID(forToolItem: item)
         let summary = resolvedID.flatMap { subagentsByID[$0] }
-        let argProfile = item.toolArguments?.string("agent") ?? item.toolArguments?.string("profile")
-        let profile = summary?.displayTitle
-            ?? (argProfile?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? argProfile : nil)
+        let argProfile = item.toolDetails?.object("agent")?.string("agent")
+            ?? item.toolDetails?.string("agent")
+            ?? item.toolArguments?.string("agent")
+            ?? item.toolArguments?.string("profile")
+        let profile = resolvedProfileName(
+            forAgentID: resolvedID,
+            subagentsByID: subagentsByID,
+            fallbackProfile: argProfile
+        )
 
         var parts: [String] = []
         switch lower {
@@ -280,7 +352,14 @@ enum SubagentSessionParser {
                 parts.append(preview)
             }
         case "send_message", "followup_task":
-            if let profile { parts.append(profile) }
+            let rawTarget = item.toolArguments?.string("target")
+                ?? item.toolDetails?.string("target")
+                ?? resolvedID
+            if let rawTarget = rawTarget?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTarget.isEmpty {
+                parts.append(targetDisplayLabel(for: rawTarget, subagentsByID: subagentsByID))
+            } else if let profile {
+                parts.append(profile)
+            }
             let body = item.toolArguments?.string("message")
                 ?? item.toolArguments?.string("task")
                 ?? item.toolArguments?.string("prompt")
@@ -288,32 +367,92 @@ enum SubagentSessionParser {
                 parts.append(preview)
             }
         case "wait_agent":
-            if let profile {
-                parts.append(profile)
-            } else if let agents = item.toolDetails?.array("agents"), !agents.isEmpty {
-                let names = agents.compactMap { entry -> String? in
-                    if let name = entry.string("agent"), !name.isEmpty { return name }
-                    if let id = entry.string("id") ?? entry.string("agentId"),
-                       let hit = subagentsByID[id] {
-                        return hit.displayTitle
+            var detailProfilesByID: [String: String] = [:]
+            let detailAgents = item.toolDetails?.array("agents") ?? []
+            for entry in detailAgents {
+                if let id = entry.string("id") ?? entry.string("agentId"),
+                   let name = entry.string("agent")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !id.isEmpty, !name.isEmpty {
+                    detailProfilesByID[id] = name
+                }
+            }
+            let targets = waitTargetIDs(for: item)
+            if !targets.isEmpty {
+                let names = targets.map {
+                    targetDisplayLabel(
+                        for: $0,
+                        subagentsByID: subagentsByID,
+                        detailProfilesByID: detailProfilesByID
+                    )
+                }
+                var label = names.joined(separator: ", ")
+                if targets.count > 1,
+                   let mode = (item.toolDetails?.string("mode") ?? item.toolArguments?.string("mode"))?.lowercased(),
+                   mode == "any" || mode == "all" {
+                    label += " (\(mode))"
+                }
+                parts.append(label)
+            } else if !detailAgents.isEmpty {
+                let names = detailAgents.compactMap { entry -> String? in
+                    if let name = entry.string("agent")?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                        return name
+                    }
+                    if let id = entry.string("id") ?? entry.string("agentId"), !id.isEmpty {
+                        return targetDisplayLabel(for: id, subagentsByID: subagentsByID)
                     }
                     return nil
                 }
                 if !names.isEmpty {
                     parts.append(names.joined(separator: ", "))
                 }
-            } else if let ids = item.toolArguments?.array("ids"), !ids.isEmpty {
-                let names = ids.compactMap { entry -> String? in
-                    guard let id = entry.stringValue, !id.isEmpty else { return nil }
-                    return subagentsByID[id]?.displayTitle ?? String(id.prefix(8))
-                }
-                if !names.isEmpty {
-                    parts.append(names.joined(separator: ", "))
-                }
             }
+            return parts.joined(separator: " · ")
+        case "pause_agent":
+            if let profile {
+                parts.append(profile)
+            } else if let resolvedID {
+                parts.append(String(resolvedID.prefix(8)))
+            }
+            if let preview = SidecarPillSnapshot.sanitizePreview(item.toolArguments?.string("reason"), maxLength: 80),
+               !preview.isEmpty {
+                parts.append(preview)
+            }
+            return parts.joined(separator: " · ")
+        case "resume_agent":
+            if let profile {
+                parts.append(profile)
+            } else if let resolvedID {
+                parts.append(String(resolvedID.prefix(8)))
+            }
+            if let preview = SidecarPillSnapshot.sanitizePreview(item.toolArguments?.string("task"), maxLength: 80),
+               !preview.isEmpty {
+                parts.append(preview)
+            }
+            return parts.joined(separator: " · ")
         case "interrupt_agent":
-            if let profile { parts.append(profile) }
-            parts.append(L10n.string("Interrupted"))
+            if let profile {
+                parts.append(profile)
+            } else if let resolvedID {
+                parts.append(String(resolvedID.prefix(8)))
+            }
+            return parts.joined(separator: " · ")
+        case "list_agents":
+            guard let agents = item.toolDetails?.array("agents"), !agents.isEmpty else {
+                return ""
+            }
+            if agents.count > 3 {
+                return L10n.string("\(agents.count) subagents")
+            }
+            let names = agents.compactMap { entry -> String? in
+                if let name = entry.string("agent")?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                    return name
+                }
+                if let id = entry.string("id") ?? entry.string("agentId"), !id.isEmpty {
+                    return targetDisplayLabel(for: id, subagentsByID: subagentsByID)
+                }
+                return nil
+            }
+            return names.joined(separator: ", ")
         default:
             break
         }
@@ -424,14 +563,56 @@ enum SubagentSessionParser {
         }
 
         // Enrich from transcript items (covers live turns before entries refresh).
+        func absorbAgentSnapshot(_ agentObj: JSONValue, from item: TranscriptItem) {
+            guard let id = normalizedChildAgentID(agentObj.string("id") ?? agentObj.string("agentId")) else { return }
+            let report = agentObj.object("lastReport")
+            let outcome = report?.string("outcome")
+            var current = result[id] ?? SubagentSessionSummary(
+                id: id,
+                profileName: agentObj.string("agent") ?? "",
+                task: nil,
+                childSessionId: agentObj.string("childSessionId"),
+                childPath: nil,
+                state: SubagentLifecycleState(rawState: agentObj.string("state"), outcome: outcome),
+                outcome: outcome,
+                lastReportSummary: report?.string("summary"),
+                totalTokens: nil,
+                cost: nil,
+                createdAt: item.timestamp,
+                updatedAt: item.timestamp
+            )
+            if current.profileName.isEmpty, let name = agentObj.string("agent") {
+                current.profileName = name
+            }
+            if current.childSessionId == nil {
+                current.childSessionId = agentObj.string("childSessionId")
+            }
+            if current.childPath == nil {
+                current.childPath = resolvedChildPath(
+                    explicit: agentObj.string("childPath"),
+                    childSessionId: current.childSessionId,
+                    parentSessionFile: parentSessionFile
+                )
+            }
+            if let outcome, current.outcome == nil {
+                current.outcome = outcome
+            }
+            if let summaryText = report?.string("summary"), !summaryText.isEmpty, current.lastReportSummary == nil {
+                current.lastReportSummary = summaryText
+            }
+            result[id] = current
+        }
+
         for item in fallbackItems {
             if item.kind == .toolCall, let name = item.toolName?.lowercased() {
                 if name == "spawn_agent", let id = agentID(forToolItem: item) {
+                    let childSessionId = item.toolDetails?.string("childSessionId")
+                        ?? item.toolDetails?.string("sessionId")
                     var current = result[id] ?? SubagentSessionSummary(
                         id: id,
                         profileName: item.toolDetails?.string("agent") ?? item.toolArguments?.string("agent") ?? "",
                         task: item.toolArguments?.string("task"),
-                        childSessionId: item.toolDetails?.string("childSessionId"),
+                        childSessionId: childSessionId,
                         childPath: nil,
                         state: SubagentLifecycleState(rawState: item.toolDetails?.string("state") ?? "running"),
                         outcome: nil,
@@ -447,6 +628,9 @@ enum SubagentSessionParser {
                     if current.task == nil {
                         current.task = item.toolArguments?.string("task")
                     }
+                    if current.childSessionId == nil {
+                        current.childSessionId = childSessionId
+                    }
                     if current.childPath == nil {
                         current.childPath = resolvedChildPath(
                             explicit: item.toolDetails?.string("childPath"),
@@ -455,38 +639,14 @@ enum SubagentSessionParser {
                         )
                     }
                     result[id] = current
-                } else if name == "wait_agent", let agents = item.toolDetails?.array("agents") {
+                } else if (name == "wait_agent" || name == "list_agents"),
+                          let agents = item.toolDetails?.array("agents") {
                     for agentObj in agents {
-                        guard let id = agentObj.string("id") ?? agentObj.string("agentId"), !id.isEmpty else { continue }
-                        var current = result[id] ?? SubagentSessionSummary(
-                            id: id,
-                            profileName: agentObj.string("agent") ?? "",
-                            task: nil,
-                            childSessionId: agentObj.string("childSessionId"),
-                            childPath: nil,
-                            state: SubagentLifecycleState(rawState: agentObj.string("state")),
-                            outcome: nil,
-                            lastReportSummary: nil,
-                            totalTokens: nil,
-                            cost: nil,
-                            createdAt: item.timestamp,
-                            updatedAt: item.timestamp
-                        )
-                        if current.profileName.isEmpty, let name = agentObj.string("agent") {
-                            current.profileName = name
-                        }
-                        if current.childSessionId == nil {
-                            current.childSessionId = agentObj.string("childSessionId")
-                        }
-                        if current.childPath == nil {
-                            current.childPath = resolvedChildPath(
-                                explicit: agentObj.string("childPath"),
-                                childSessionId: current.childSessionId,
-                                parentSessionFile: parentSessionFile
-                            )
-                        }
-                        result[id] = current
+                        absorbAgentSnapshot(agentObj, from: item)
                     }
+                } else if (name == "pause_agent" || name == "interrupt_agent"),
+                          let agentObj = item.toolDetails?.object("agent") {
+                    absorbAgentSnapshot(agentObj, from: item)
                 }
             } else if item.kind == .subagentEvent, let id = item.subagentId, !id.isEmpty, id != "parent" {
                 var current = result[id] ?? SubagentSessionSummary(

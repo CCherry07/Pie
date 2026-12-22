@@ -2,10 +2,12 @@
 //  SelectionActionPanelController.swift
 //  PiCode
 //
-//  Non-activating macOS 27 Liquid Glass floating capsule shown briefly near a
-//  completed text selection across any readable Pie surface. Clicking actions
-//  routes the selection to Quick Annotation, Sidecar Chat, or Main Chat without
-//  ever stealing focus while hovering or interrupting normal ⌘C copy workflows.
+//  In-window macOS 27 Liquid Glass floating capsule shown briefly near a
+//  completed text selection across any readable Pie surface. Hosted directly
+//  inside the active key `NSWindow` so `.piGlassSurface` renders full active
+//  refraction and specular rim highlights (avoiding non-key `NSPanel` inactive
+//  material degradation) while never stealing `firstResponder` or interrupting
+//  normal ⌘C copy workflows.
 //
 
 import AppKit
@@ -19,14 +21,30 @@ final class SelectionActionPanelController {
     }
 
     nonisolated static let anchorGap: CGFloat = 8
-    private static let cornerRadius: CGFloat = 18
 
     nonisolated static func usesGlassEffect(reduceTransparency: Bool) -> Bool {
         !reduceTransparency
     }
 
+    nonisolated static func usesGlassEffect(
+        reduceTransparency: Bool,
+        reduceTransparencyOverride: Bool
+    ) -> Bool {
+        !reduceTransparency && !reduceTransparencyOverride
+    }
+
     nonisolated static func backdropKind(reduceTransparency: Bool) -> BackdropKind {
         usesGlassEffect(reduceTransparency: reduceTransparency) ? .glass : .solidFallback
+    }
+
+    nonisolated static func backdropKind(
+        reduceTransparency: Bool,
+        reduceTransparencyOverride: Bool
+    ) -> BackdropKind {
+        usesGlassEffect(
+            reduceTransparency: reduceTransparency,
+            reduceTransparencyOverride: reduceTransparencyOverride
+        ) ? .glass : .solidFallback
     }
 
     /// Computes screen frame centered above `anchorScreenRect`, flipping below
@@ -58,12 +76,28 @@ final class SelectionActionPanelController {
 
     var isVisible: Bool { isPresented }
     private(set) var currentSnapshot: TextSelectionSnapshot?
+    private(set) var appliedBackdropKind: BackdropKind?
+
+    var reduceTransparencyOverride = false {
+        didSet {
+            if reduceTransparencyOverride != oldValue {
+                refreshActivePresentationIfNeeded()
+            }
+        }
+    }
+
+    var locale: Locale = .autoupdatingCurrent {
+        didSet {
+            if locale != oldValue {
+                refreshActivePresentationIfNeeded()
+            }
+        }
+    }
+
+    var pillView: NSView? { hostingView }
 
     private var isPresented = false
-    private var panel: NonActivatingSelectionPanel?
-    private var glassView: NSGlassEffectView?
-    private var hostingView: NSHostingView<SelectionActionPillContent>?
-    private var appliedBackdropKind: BackdropKind?
+    private var hostingView: NonFocusableSelectionHostingView<SelectionActionPillRootView>?
     private weak var observedWindow: NSWindow?
     nonisolated(unsafe) private var windowObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var accessibilityObserver: NSObjectProtocol?
@@ -101,7 +135,9 @@ final class SelectionActionPanelController {
         onAskSidecar: @escaping (TextSelectionSnapshot) -> Void,
         onSendToMain: @escaping (TextSelectionSnapshot) -> Void
     ) {
-        guard parentWindow.isKeyWindow || parentWindow.isMainWindow, !snapshot.isEmpty else {
+        guard parentWindow.isKeyWindow || parentWindow.isMainWindow,
+              !snapshot.isEmpty,
+              let hostContainer = parentWindow.contentView else {
             hide()
             return
         }
@@ -111,67 +147,108 @@ final class SelectionActionPanelController {
         lastOnAskSidecar = onAskSidecar
         lastOnSendToMain = onSendToMain
 
-        let backdrop = Self.backdropKind(
-            reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        )
-        let content = makeContent(snapshot: snapshot, backdrop: backdrop)
+        let backdrop = currentBackdropKind()
+        let content = makeRootView(snapshot: snapshot, backdrop: backdrop)
 
-        ensurePanel(backdrop: backdrop, content: content)
-        guard let panel, let hostingView else { return }
-
-        if appliedBackdropKind != backdrop {
-            rebuildPanelBackdrop(panel: panel, backdrop: backdrop, content: content)
+        let host: NonFocusableSelectionHostingView<SelectionActionPillRootView>
+        if let existing = hostingView {
+            existing.rootView = content
+            host = existing
         } else {
-            hostingView.rootView = content
+            let created = NonFocusableSelectionHostingView(rootView: content)
+            created.translatesAutoresizingMaskIntoConstraints = true
+            created.clipsToBounds = false
+            hostingView = created
+            host = created
+        }
+        appliedBackdropKind = backdrop
+
+        if host.superview !== hostContainer || hostContainer.subviews.last !== host {
+            host.removeFromSuperview()
+            hostContainer.addSubview(host, positioned: .above, relativeTo: nil)
         }
 
-        let fittingSize = hostingView.fittingSize
+        host.layoutSubtreeIfNeeded()
+        let fittingSize = host.fittingSize
         let size = CGSize(
             width: max(220, ceil(fittingSize.width)),
             height: max(32, ceil(fittingSize.height))
         )
-        let screenFrame = parentWindow.screen?.visibleFrame
-            ?? NSScreen.main?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let frame = Self.panelFrame(
+
+        let visibleFrame = Self.effectiveVisibleScreenFrame(for: parentWindow)
+        let screenFrame = Self.panelFrame(
             relativeTo: snapshot.screenRect,
-            visibleScreenFrame: screenFrame,
+            visibleScreenFrame: visibleFrame,
             panelSize: size
         )
-        panel.setFrame(frame, display: true)
-        glassView?.cornerRadius = size.height / 2
+        let windowFrame = parentWindow.convertFromScreen(screenFrame)
+        let localFrame = hostContainer.convert(windowFrame, from: nil)
+        host.frame = localFrame
+        host.isHidden = false
 
         observeWindow(parentWindow)
-        if panel.parent !== parentWindow {
-            panel.parent?.removeChildWindow(panel)
-            parentWindow.addChildWindow(panel, ordered: .above)
-        }
-        panel.orderFront(nil)
         isPresented = true
     }
 
     func hide() {
-        guard isPresented || currentSnapshot != nil || panel?.isVisible == true else { return }
+        guard isPresented || currentSnapshot != nil || hostingView?.superview != nil else { return }
         isPresented = false
         currentSnapshot = nil
         lastOnAnnotate = nil
         lastOnAskSidecar = nil
         lastOnSendToMain = nil
         stopObservingWindow()
-        if let panel {
-            panel.parent?.removeChildWindow(panel)
-            panel.orderOut(nil)
-        }
+        hostingView?.removeFromSuperview()
     }
 
-    // MARK: - Panel construction
+    /// Returns true when `pointInWindow` (in `window` coordinates) hits inside
+    /// the visible floating selection pill so `SelectionInteractionMonitor` lets
+    /// pill button clicks pass through without premature dismissal.
+    func containsWindowPoint(_ pointInWindow: NSPoint, in window: NSWindow) -> Bool {
+        guard isPresented,
+              let host = hostingView,
+              host.window === window,
+              let superview = host.superview,
+              !host.isHiddenOrHasHiddenAncestor else {
+            return false
+        }
+        let pointInSuperview = superview.convert(pointInWindow, from: nil)
+        return host.frame.contains(pointInSuperview)
+    }
 
-    private func makeContent(
+    // MARK: - Overlay construction
+
+    private func currentBackdropKind() -> BackdropKind {
+        Self.backdropKind(
+            reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
+            reduceTransparencyOverride: reduceTransparencyOverride
+        )
+    }
+
+    private static func effectiveVisibleScreenFrame(for window: NSWindow) -> NSRect {
+        let screenFrame = window.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let layoutRect = window.contentLayoutRect.isEmpty
+            ? (window.contentView?.bounds ?? .zero)
+            : window.contentLayoutRect
+        let windowContentScreenRect = layoutRect.isEmpty
+            ? window.frame
+            : window.convertToScreen(layoutRect)
+        guard !windowContentScreenRect.isEmpty else {
+            return screenFrame
+        }
+        let intersected = screenFrame.intersection(windowContentScreenRect)
+        return intersected.isNull || intersected.isEmpty ? windowContentScreenRect : intersected
+    }
+
+    private func makeRootView(
         snapshot: TextSelectionSnapshot,
         backdrop: BackdropKind
-    ) -> SelectionActionPillContent {
-        SelectionActionPillContent(
+    ) -> SelectionActionPillRootView {
+        SelectionActionPillRootView(
             usesSolidFallback: backdrop == .solidFallback,
+            locale: locale,
             onAnnotate: { [weak self] in
                 guard let self else { return }
                 let action = self.lastOnAnnotate
@@ -193,60 +270,35 @@ final class SelectionActionPanelController {
         )
     }
 
-    private func ensurePanel(backdrop: BackdropKind, content: SelectionActionPillContent) {
-        if panel != nil { return }
-        let newPanel = NonActivatingSelectionPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 250, height: 34),
-            styleMask: [.nonactivatingPanel, .borderless],
-            backing: .buffered,
-            defer: false
-        )
-        newPanel.isFloatingPanel = true
-        newPanel.level = .floating
-        newPanel.backgroundColor = .clear
-        newPanel.isOpaque = false
-        newPanel.hasShadow = true
-        newPanel.hidesOnDeactivate = true
-        newPanel.collectionBehavior = [.moveToActiveSpace, .transient]
-        panel = newPanel
-        rebuildPanelBackdrop(panel: newPanel, backdrop: backdrop, content: content)
-    }
-
-    private func rebuildPanelBackdrop(
-        panel: NonActivatingSelectionPanel,
-        backdrop: BackdropKind,
-        content: SelectionActionPillContent
-    ) {
-        let host = NSHostingView(rootView: content)
-        host.translatesAutoresizingMaskIntoConstraints = true
-        host.autoresizingMask = [.width, .height]
-
-        switch backdrop {
-        case .glass:
-            let glass = NSGlassEffectView(frame: panel.contentView?.bounds ?? .zero)
-            glass.style = .regular
-            glass.cornerRadius = Self.cornerRadius
-            glass.effectIsInteractive = true
-            glass.contentView = host
-            panel.contentView = glass
-            glassView = glass
-        case .solidFallback:
-            panel.contentView = host
-            glassView = nil
-        }
-
-        hostingView = host
-        appliedBackdropKind = backdrop
-    }
-
     private func handleAccessibilityOptionsDidChange() {
-        guard isPresented, let panel, let snapshot = currentSnapshot else { return }
-        let backdrop = Self.backdropKind(
-            reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        )
-        guard backdrop != appliedBackdropKind else { return }
-        let content = makeContent(snapshot: snapshot, backdrop: backdrop)
-        rebuildPanelBackdrop(panel: panel, backdrop: backdrop, content: content)
+        refreshActivePresentationIfNeeded()
+    }
+
+    private func refreshActivePresentationIfNeeded() {
+        guard isPresented,
+              let window = observedWindow,
+              let snapshot = currentSnapshot,
+              let host = hostingView else {
+            return
+        }
+        let backdrop = currentBackdropKind()
+        host.rootView = makeRootView(snapshot: snapshot, backdrop: backdrop)
+        appliedBackdropKind = backdrop
+        host.layoutSubtreeIfNeeded()
+        if let hostContainer = window.contentView {
+            let fittingSize = host.fittingSize
+            let size = CGSize(
+                width: max(220, ceil(fittingSize.width)),
+                height: max(32, ceil(fittingSize.height))
+            )
+            let visibleFrame = Self.effectiveVisibleScreenFrame(for: window)
+            let screenFrame = Self.panelFrame(
+                relativeTo: snapshot.screenRect,
+                visibleScreenFrame: visibleFrame,
+                panelSize: size
+            )
+            host.frame = hostContainer.convert(window.convertFromScreen(screenFrame), from: nil)
+        }
     }
 
     private func observeWindow(_ window: NSWindow) {
@@ -282,13 +334,33 @@ final class SelectionActionPanelController {
     }
 }
 
-private final class NonActivatingSelectionPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
+private final class NonFocusableSelectionHostingView<Content: View>: NSHostingView<Content> {
+    override var acceptsFirstResponder: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+}
+
+private struct SelectionActionPillRootView: View {
+    var usesSolidFallback: Bool
+    var locale: Locale
+    var onAnnotate: () -> Void
+    var onAskSidecar: () -> Void
+    var onSendToMain: () -> Void
+
+    var body: some View {
+        SelectionActionPillContent(
+            onAnnotate: onAnnotate,
+            onAskSidecar: onAskSidecar,
+            onSendToMain: onSendToMain
+        )
+        .environment(\.piReduceTransparencyOverride, usesSolidFallback)
+        .environment(\.locale, locale)
+    }
 }
 
 private struct SelectionActionPillContent: View {
-    var usesSolidFallback: Bool
     var onAnnotate: () -> Void
     var onAskSidecar: () -> Void
     var onSendToMain: () -> Void
@@ -320,21 +392,18 @@ private struct SelectionActionPillContent: View {
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 4)
-        .background {
-            if usesSolidFallback {
-                Capsule()
-                    .fill(AppTheme.elevated)
-                    .overlay(
-                        Capsule()
-                            .stroke(AppTheme.cardStroke, lineWidth: 1)
-                    )
-            }
-        }
+        .piGlassSurface(
+            in: Capsule(),
+            interactive: true,
+            fallbackFill: AppTheme.elevated,
+            fallbackStroke: AppTheme.cardStroke,
+            fallbackShadow: AppTheme.composerShadow
+        )
     }
 
     private var pillDivider: some View {
         Rectangle()
-            .fill(Color.primary.opacity(0.10))
+            .fill(AppTheme.popoverDivider)
             .frame(width: 0.5, height: 14)
     }
 }
@@ -360,7 +429,7 @@ private struct SelectionPillButton: View {
             .padding(.vertical, 5)
             .background(
                 Capsule()
-                    .fill(isHovered ? AppTheme.sidebarRowHighlight.opacity(0.9) : Color.clear)
+                    .fill(isHovered ? AppTheme.popoverRowHover : Color.clear)
             )
             .contentShape(Capsule())
         }

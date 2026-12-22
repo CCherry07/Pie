@@ -1389,6 +1389,92 @@ final class ComposerTests: XCTestCase {
         XCTAssertLessThanOrEqual(compactChipFit.height, ComposerMetrics.controlRowHeight)
     }
 
+    func testComposerImagePreviewDecoderAndPopoverRendering() throws {
+        let pngData = try makeSolidImageData(type: .png)
+        let base64 = pngData.base64EncodedString()
+
+        // 1. Standard base64 image attachment decodes with exact pixel dimensions.
+        let imageAttachment = Attachment(
+            kind: .image,
+            fileName: "pasted-image-1.png",
+            mimeType: "image/png",
+            byteSize: pngData.count,
+            path: nil,
+            imageData: base64,
+            textContent: nil,
+            error: nil
+        )
+        let decoded = try XCTUnwrap(ComposerImagePreviewDecoder.decode(attachment: imageAttachment))
+        XCTAssertEqual(decoded.pixelWidth, 2)
+        XCTAssertEqual(decoded.pixelHeight, 2)
+        XCTAssertEqual(decoded.dimensionsLabel, "2 × 2")
+
+        // 2. Data-URI prefixed base64 also decodes cleanly.
+        var dataURIAttachment = imageAttachment
+        dataURIAttachment.imageData = "data:image/png;base64,\(base64)"
+        let decodedURI = try XCTUnwrap(ComposerImagePreviewDecoder.decode(attachment: dataURIAttachment))
+        XCTAssertEqual(decodedURI.pixelWidth, 2)
+        XCTAssertEqual(decodedURI.pixelHeight, 2)
+
+        // 3. File path fallback works when imageData is nil.
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pie-composer-preview-\(UUID().uuidString).png")
+        try pngData.write(to: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        var pathOnlyAttachment = imageAttachment
+        pathOnlyAttachment.imageData = nil
+        pathOnlyAttachment.path = tempURL.path
+        let decodedFromPath = try XCTUnwrap(ComposerImagePreviewDecoder.decode(attachment: pathOnlyAttachment))
+        XCTAssertEqual(decodedFromPath.pixelWidth, 2)
+        XCTAssertEqual(decodedFromPath.pixelHeight, 2)
+
+        // 4. Corrupt image data and non-image attachments safely return nil.
+        var corruptAttachment = imageAttachment
+        corruptAttachment.imageData = "not-valid-png-bytes!!!"
+        XCTAssertNil(ComposerImagePreviewDecoder.decode(attachment: corruptAttachment))
+
+        let textAttachment = Attachment.pastedSnippet(text: "hello\nworld", index: 1)
+        XCTAssertNil(ComposerImagePreviewDecoder.decode(attachment: textAttachment))
+
+        // 5. ComposerImagePreviewPopover renders cleanly in both light & dark modes (valid + nil fallback).
+        func renderPopover<V: View>(_ view: V, size: CGSize, appearance: NSAppearance.Name) -> CGSize {
+            let host = NSHostingView(rootView: view)
+            let window = KeyTestWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: appearance)
+            window.contentView = host
+            host.frame = NSRect(origin: .zero, size: size)
+            host.layoutSubtreeIfNeeded()
+            let fit = host.fittingSize
+            window.close()
+            return fit
+        }
+
+        let validFitLight = renderPopover(
+            ComposerImagePreviewPopover(attachment: imageAttachment, decoded: decoded, onRemove: {}),
+            size: CGSize(width: 460, height: 340),
+            appearance: .aqua
+        )
+        let validFitDark = renderPopover(
+            ComposerImagePreviewPopover(attachment: imageAttachment, decoded: decoded, onRemove: {}),
+            size: CGSize(width: 460, height: 340),
+            appearance: .darkAqua
+        )
+        let fallbackFit = renderPopover(
+            ComposerImagePreviewPopover(attachment: corruptAttachment, decoded: nil, onRemove: {}),
+            size: CGSize(width: 360, height: 220),
+            appearance: .aqua
+        )
+        XCTAssertGreaterThanOrEqual(validFitLight.width, 320)
+        XCTAssertGreaterThanOrEqual(validFitDark.height, 200)
+        XCTAssertGreaterThanOrEqual(fallbackFit.width, 320)
+    }
+
     private func makeHostedTextView() -> (NSScrollView, ComposerSTTextView, NSWindow) {
         let scrollView = ComposerSTTextView.scrollableTextView()
         let textView = scrollView.documentView as! ComposerSTTextView

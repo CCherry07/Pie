@@ -1081,8 +1081,72 @@ final class Stage4Tests: XCTestCase {
     func testSelectionActionPanelRespectsReduceTransparency() {
         XCTAssertTrue(SelectionActionPanelController.usesGlassEffect(reduceTransparency: false))
         XCTAssertFalse(SelectionActionPanelController.usesGlassEffect(reduceTransparency: true))
+        XCTAssertFalse(
+            SelectionActionPanelController.usesGlassEffect(
+                reduceTransparency: false,
+                reduceTransparencyOverride: true
+            )
+        )
         XCTAssertEqual(SelectionActionPanelController.backdropKind(reduceTransparency: false), .glass)
         XCTAssertEqual(SelectionActionPanelController.backdropKind(reduceTransparency: true), .solidFallback)
+        XCTAssertEqual(
+            SelectionActionPanelController.backdropKind(
+                reduceTransparency: false,
+                reduceTransparencyOverride: true
+            ),
+            .solidFallback
+        )
+    }
+
+    func testSelectionActionPanelHostsInKeyWindowWithoutSeparatePanel() {
+        final class KeyTestWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+
+        let window = KeyTestWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 800, height: 600),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let rootView = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        window.contentView = rootView
+
+        let controller = SelectionActionPanelController()
+        let snapshot = TextSelectionSnapshot(
+            source: .transcript(messageID: "m1", role: .assistant, label: nil),
+            selectedText: "Liquid Glass selection",
+            screenRect: NSRect(x: 340, y: 360, width: 120, height: 22),
+            windowNumber: window.windowNumber,
+            origin: .mainSession
+        )
+
+        controller.show(
+            snapshot: snapshot,
+            in: window,
+            onAnnotate: { _ in },
+            onAskSidecar: { _ in },
+            onSendToMain: { _ in }
+        )
+
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertTrue(window.childWindows?.isEmpty ?? true, "Pill must render inside key window instead of non-key child NSPanel")
+        guard let pillView = controller.pillView else {
+            return XCTFail("Expected in-window pill hosting view")
+        }
+        XCTAssertTrue(pillView.window === window)
+        XCTAssertFalse(pillView.acceptsFirstResponder)
+
+        let pillMidInWindow = pillView.convert(NSPoint(x: pillView.bounds.midX, y: pillView.bounds.midY), to: nil)
+        XCTAssertTrue(controller.containsWindowPoint(pillMidInWindow, in: window))
+        XCTAssertFalse(controller.containsWindowPoint(NSPoint(x: 4, y: 4), in: window))
+
+        controller.reduceTransparencyOverride = true
+        XCTAssertEqual(controller.appliedBackdropKind, .solidFallback)
+
+        controller.hide()
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertNil(pillView.superview)
     }
 
     // MARK: - Editable Responder Exclusion & Shortcuts Discovery
@@ -1491,6 +1555,192 @@ final class Stage4Tests: XCTestCase {
             thinkingIndicatorStartedAt: nil
         )
         XCTAssertTrue(multiRows.contains(where: { $0.kind == "activityGroup" && ($0.activityGroup?.steps.count ?? 0) >= 2 }))
+    }
+
+    func testWaitAgentTargetsAndAllSubagentToolLabelsAndRouting() {
+        let (_, main, _, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar()
+        defer { cleanup() }
+
+        let workerID = "01a298a9-853c-7615-9e3f-353e440083dd"
+        let reviewerID = "02b398a9-853c-7615-9e3f-353e440083ee"
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // 1. All 8 pi-rs subagent tools belong to QuietFamily.subagent with distinct action labels
+        let expectedTools = [
+            "spawn_agent", "wait_agent", "send_message", "followup_task",
+            "pause_agent", "resume_agent", "interrupt_agent", "list_agents"
+        ]
+        var seenLabels = Set<String>()
+        for name in expectedTools {
+            XCTAssertEqual(QuietFamily.of(toolName: name), .subagent, "\(name) must classify as .subagent")
+            let label = QuietFamily.stepLabel(forToolName: name)
+            XCTAssertNotEqual(label, L10n.string("Subagent"), "\(name) must have a specific action label, not generic Subagent")
+            XCTAssertTrue(seenLabels.insert(label).inserted, "\(name) label '\(label)' should be distinct")
+        }
+
+        // 2. Live wait_agent using `targets` (before toolDetails arrive) resolves ID, profile, and live phrase
+        var spawnWorker = TranscriptItem(id: "spawn-w", kind: .toolCall, text: "spawn_agent", timestamp: t0)
+        spawnWorker.toolName = "spawn_agent"
+        spawnWorker.toolStatus = .success
+        spawnWorker.toolArguments = .object(["agent": .string("worker"), "task": .string("Verify release workflow")])
+        spawnWorker.toolDetails = .object([
+            "agentId": .string(workerID),
+            "agent": .string("worker"),
+            "sessionId": .string("child-sess-worker"),
+            "state": .string("running")
+        ])
+
+        let thinking = TranscriptItem(
+            id: "th-wait",
+            kind: .thinking,
+            text: "**Evaluating release processes**\nWaiting for worker progress.",
+            timestamp: t0.addingTimeInterval(2)
+        )
+        var liveWait = TranscriptItem(id: "wait-1", kind: .toolCall, text: "wait_agent", timestamp: t0.addingTimeInterval(3))
+        liveWait.toolCallId = "wait-1"
+        liveWait.toolName = "wait_agent"
+        liveWait.toolStatus = .running
+        liveWait.toolStartedAt = t0.addingTimeInterval(3)
+        liveWait.toolArguments = .object([
+            "mode": .string("any"),
+            "targets": .array([.string(workerID)]),
+            "timeoutMs": .number(360_000)
+        ])
+
+        // Extract sessions picks up `sessionId` from spawn_agent details
+        let extracted = SubagentSessionParser.extractSessions(
+            from: [],
+            parentSessionFile: "/tmp/parent.jsonl",
+            fallbackItems: [spawnWorker]
+        )
+        XCTAssertEqual(extracted[workerID]?.profileName, "worker")
+        XCTAssertEqual(extracted[workerID]?.childSessionId, "child-sess-worker")
+        XCTAssertEqual(extracted[workerID]?.childPath, "/tmp/parent/isolated/child-sess-worker.jsonl")
+
+        XCTAssertEqual(SubagentSessionParser.agentID(forToolItem: liveWait), workerID)
+        XCTAssertEqual(
+            SubagentSessionParser.foldedStepSummary(for: liveWait, subagentsByID: extracted),
+            "worker"
+        )
+        // Unknown target falls back to short UUID prefix, NEVER `mode: any`
+        XCTAssertEqual(
+            SubagentSessionParser.foldedStepSummary(for: liveWait, subagentsByID: [:]),
+            "01a298a9"
+        )
+
+        let liveFocus = ProcessFocusNarrator.summarize(
+            row: .group([thinking, liveWait], isLiveTurn: true),
+            includingThinking: true,
+            subagentsByID: extracted
+        )
+        XCTAssertTrue(liveFocus.isActive)
+        XCTAssertTrue(liveFocus.title.contains("worker"), "Live header should name waited subagent: \(liveFocus.title)")
+        XCTAssertFalse(liveFocus.title.contains("mode: any"), "Live header must never dump raw mode: any: \(liveFocus.title)")
+
+        // Web payload binds wait_agent to the child subagent tab instead of raw JSON toolDetail
+        main.configureForPreview(
+            sessionName: "Main",
+            sessionId: "stage4-wait-agent",
+            connection: .connected,
+            items: [spawnWorker, thinking, liveWait]
+        )
+        let builtRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: main,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: false,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        let waitStep = builtRows
+            .compactMap(\.activityGroup)
+            .flatMap(\.steps)
+            .first(where: { $0.id == "wait-1" })
+        XCTAssertEqual(waitStep?.label, QuietFamily.stepLabel(forToolName: "wait_agent"))
+        XCTAssertEqual(waitStep?.summary, "worker")
+        XCTAssertEqual(waitStep?.subagentId, workerID)
+        XCTAssertNil(waitStep?.toolDetail, "Single-target wait_agent routes to subagent tab rather than raw JSON well")
+
+        // 3. Single-target wait_agent keeps its targeted ID even if timeout details list multiple sibling agents
+        var timedOutWait = liveWait
+        timedOutWait.toolStatus = .success
+        timedOutWait.toolDetails = .object([
+            "state": .string("running"),
+            "timedOut": .bool(true),
+            "agents": .array([
+                .object(["id": .string(workerID), "agent": .string("worker"), "state": .string("running")]),
+                .object(["id": .string(reviewerID), "agent": .string("reviewer"), "state": .string("running")])
+            ])
+        ])
+        XCTAssertEqual(SubagentSessionParser.agentID(forToolItem: timedOutWait), workerID)
+        XCTAssertEqual(SubagentSessionParser.foldedStepSummary(for: timedOutWait, subagentsByID: [:]), "worker")
+
+        // 4. Multi-target wait_agent lists all targets + mode and stays inline (subagentId == nil)
+        var multiWait = TranscriptItem(id: "wait-2", kind: .toolCall, text: "wait_agent", timestamp: t0)
+        multiWait.toolName = "wait_agent"
+        multiWait.toolStatus = .running
+        multiWait.toolArguments = .object([
+            "mode": .string("all"),
+            "targets": .array([.string(workerID), .string(reviewerID)])
+        ])
+        let registry: [String: SubagentSessionSummary] = [
+            workerID: SubagentSessionSummary(id: workerID, profileName: "worker", task: nil, childSessionId: nil, childPath: nil, state: .running),
+            reviewerID: SubagentSessionSummary(id: reviewerID, profileName: "reviewer", task: nil, childSessionId: nil, childPath: nil, state: .running)
+        ]
+        XCTAssertNil(SubagentSessionParser.agentID(forToolItem: multiWait))
+        XCTAssertEqual(SubagentSessionParser.foldedStepSummary(for: multiWait, subagentsByID: registry), "worker, reviewer (all)")
+
+        // 5. Child wait_agent targeting "parent" does not open a bogus subagent tab
+        var parentWait = TranscriptItem(id: "wait-parent", kind: .toolCall, text: "wait_agent", timestamp: t0)
+        parentWait.toolName = "wait_agent"
+        parentWait.toolArguments = .object(["targets": .array([.string("parent")])])
+        XCTAssertNil(SubagentSessionParser.agentID(forToolItem: parentWait))
+        XCTAssertEqual(SubagentSessionParser.foldedStepSummary(for: parentWait), L10n.string("Main session"))
+
+        // 6. pause_agent, resume_agent, and list_agents parse IDs, summaries, and snapshot details cleanly
+        var pauseTool = TranscriptItem(id: "pause-1", kind: .toolCall, text: "pause_agent", timestamp: t0)
+        pauseTool.toolName = "pause_agent"
+        pauseTool.toolArguments = .object(["target": .string(workerID), "reason": .string("Wait for CI")])
+        pauseTool.toolDetails = .object([
+            "agent": .object(["id": .string(workerID), "agent": .string("worker"), "state": .string("suspended")])
+        ])
+        XCTAssertEqual(SubagentSessionParser.agentID(forToolItem: pauseTool), workerID)
+        XCTAssertEqual(SubagentSessionParser.foldedStepSummary(for: pauseTool, subagentsByID: registry), "worker · Wait for CI")
+
+        var listTool = TranscriptItem(id: "list-1", kind: .toolCall, text: "list_agents", timestamp: t0)
+        listTool.toolName = "list_agents"
+        listTool.toolArguments = .object([:])
+        XCTAssertEqual(SubagentSessionParser.foldedStepSummary(for: listTool), "")
+        listTool.toolDetails = .object([
+            "agents": .array([
+                .object(["id": .string(workerID), "agent": .string("worker"), "state": .string("running")]),
+                .object(["id": .string(reviewerID), "agent": .string("reviewer"), "state": .string("idle")])
+            ])
+        ])
+        XCTAssertEqual(SubagentSessionParser.foldedStepSummary(for: listTool), "worker, reviewer")
+
+        // 7. Failed wait_agent for an unknown ID keeps inline error detail instead of routing to an empty subagent tab
+        var failedWait = TranscriptItem(id: "wait-err", kind: .toolCall, text: "wait_agent", timestamp: t0)
+        failedWait.toolCallId = "wait-err"
+        failedWait.toolName = "wait_agent"
+        failedWait.toolStatus = .failure
+        failedWait.toolArguments = .object(["targets": .array([.string("missing-agent-id")])])
+        failedWait.toolOutput = "Unknown agent target: missing-agent-id"
+        main.configureForPreview(
+            sessionName: "Main",
+            sessionId: "stage4-wait-err",
+            connection: .connected,
+            items: [failedWait]
+        )
+        let errRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: main,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: false,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        let errStep = errRows.compactMap(\.activityGroup).flatMap(\.steps).first(where: { $0.id == "wait-err" })
+        XCTAssertNil(errStep?.subagentId)
+        XCTAssertNotNil(errStep?.toolDetail)
     }
 
     func testSidecarPresentationTransitionsTrackDirectionAcrossAllModesAndTabOverlays() async {

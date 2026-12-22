@@ -73,7 +73,13 @@ final class PiSessionController {
     private let checkpointCatalog = CheckpointCatalogStore()
 
     /// Turn-level hidden Git-ref checkpoints captured for this session.
-    private(set) var checkpoints: [TurnCheckpointRecord] = []
+    private(set) var checkpoints: [TurnCheckpointRecord] = [] {
+        didSet {
+            if oldValue != checkpoints {
+                recomputeSessionTurnSnapshots()
+            }
+        }
+    }
     /// Most recent `beforeRestore` snapshot allowing one-click Undo after restoring files.
     private(set) var lastUndoCheckpoint: CheckpointSnapshot?
     @ObservationIgnored private var pendingTurnCheckpoint: TurnCheckpointRecord?
@@ -269,6 +275,7 @@ final class PiSessionController {
     private(set) var state: PiSessionState?
     private(set) var entries: [PiSessionEntry] = []
     private(set) var leafId: String?
+    private(set) var userBranchNavigationByEntryId: [String: UserBranchNavigation] = [:]
     /// Last entry id PiCode has seen; the cursor for cheap incremental refreshes.
     @ObservationIgnored private var lastEntryId: String?
     /// True while Pi is walking a long session history.
@@ -313,6 +320,9 @@ final class PiSessionController {
     /// Updated only when `recentFileChanges` or `git.changes` mutate so sidebar
     /// and Inspector views read it in O(1) instead of filtering/sorting per frame.
     private(set) var sessionChanges: [GitFileChange] = []
+    /// Cached per-turn file change and checkpoint snapshots for Review's `Session` turn selector.
+    private(set) var sessionTurnSnapshots: [SessionTurnDiffSnapshot] = []
+    @ObservationIgnored private var sessionTurnItemsByID: [String: [TranscriptItem]] = [:]
     /// Cached aggregated line-count diff summary for files touched during this session.
     private(set) var sessionDiffSummary: (additions: Int, deletions: Int)? = nil
 
@@ -539,6 +549,7 @@ final class PiSessionController {
         self.trustState = initialTrustState
         if !isSidecar && !isReadOnlySubagent {
             self.checkpoints = checkpointCatalog.load(sessionKey: self.checkpointSessionKey)
+            recomputeSessionTurnSnapshots()
         }
         // The session file is on disk and Pi's process is not: reading it here
         // puts the transcript on screen immediately, while Pi is still booting.
@@ -593,6 +604,7 @@ final class PiSessionController {
         self.recentFileChanges = recentFileChanges
         self.isStreaming = isStreaming
         transcript.setDirectItems(items, isStreaming: isStreaming)
+        recomputeSessionTurnSnapshots()
         recomputeSubagents()
     }
     #endif
@@ -1115,7 +1127,9 @@ final class PiSessionController {
         text: String,
         attachments: [Attachment] = [],
         contexts: [PromptContext]? = nil,
-        delivery: PromptDelivery = .automatic
+        delivery: PromptDelivery = .automatic,
+        preservedImages: [PiImagePayload] = [],
+        clearComposerDraft: Bool = true
     ) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let textParts = attachments.compactMap(\.promptSnippet)
@@ -1124,7 +1138,7 @@ final class PiSessionController {
             let header = textParts.joined(separator: "\n\n")
             userBody = userBody.isEmpty ? header : userBody + "\n\n" + header
         }
-        let images = attachments.compactMap(\.imagePayload)
+        let images = preservedImages + attachments.compactMap(\.imagePayload)
         let explicitContexts = contexts ?? composerContexts
         guard !userBody.isEmpty || !images.isEmpty || !explicitContexts.isEmpty else { return false }
 
@@ -1141,7 +1155,7 @@ final class PiSessionController {
             didInjectSidecarContext = true
         }
         allContexts.append(contentsOf: explicitContexts)
-        if !composerContexts.isEmpty {
+        if clearComposerDraft, !composerContexts.isEmpty {
             composerContexts.removeAll()
         }
 
@@ -1176,7 +1190,9 @@ final class PiSessionController {
                     behavior: busy ? .steer : nil
                 ), timeout: promptTimeout(for: body))
             }
-            drafts.clear(for: draftKey)
+            if clearComposerDraft {
+                drafts.clear(for: draftKey)
+            }
             if !isSidecar {
                 let titleSource = PromptContextCodec.cleanPromptSummary(from: body, limit: 240) ?? userBody
                 if !titleSource.isEmpty {
@@ -1471,6 +1487,94 @@ final class PiSessionController {
             report(error, context: "Forking failed")
             return false
         }
+    }
+
+    /// Checks out `targetLeafId` inside the *same* session via `navigate_tree`
+    /// without spawning a new sidebar session file.
+    @discardableResult
+    func navigateInSessionBranch(toLeafEntryId targetLeafId: String) async -> Bool {
+        guard !runtime.isBusy, !isChangingBranch, !targetLeafId.isEmpty else { return false }
+        isChangingBranch = true
+        defer { isChangingBranch = false }
+        do {
+            let response = try await request(.navigateTree(entryId: targetLeafId, summarize: false))
+            if response.data?.bool("cancelled") == true {
+                record(kind: .sessionChange, title: L10n.string("Branch switch cancelled by an extension"))
+                return false
+            }
+            applyInSessionCheckoutReset(newLeafId: targetLeafId)
+            rebuildBaseItems()
+            async let messagesTask: Void = refreshMessages()
+            async let entriesTask: Void = refreshEntries()
+            async let forkTask: Void = refreshForkPoints()
+            async let statsTask: Void = refreshStats()
+            _ = await (messagesTask, entriesTask, forkTask, statsTask)
+            return true
+        } catch {
+            report(error, context: "Switching branch failed")
+            return false
+        }
+    }
+
+    /// Rewinds the active session leaf to the parent entry before `entryId` via
+    /// `navigate_tree` and immediately sends `newText` in the *same* session.
+    /// Falls back to `fork(fromEntryId:)` only if the entry has no parent anchor.
+    @discardableResult
+    func editUserMessageInSession(entryId: String, newText: String) async -> Bool {
+        guard !runtime.isBusy, !isChangingBranch else { return false }
+        let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if entries.isEmpty {
+            await refreshEntries()
+        }
+        let sourceEntry = entries.first(where: { $0.id == entryId })
+        let preservedImages = Self.imagePayloads(from: sourceEntry?.message)
+        guard !trimmed.isEmpty || !preservedImages.isEmpty else { return false }
+
+        guard let anchorId = Self.branchAnchorParentId(forEntryId: entryId, entries: entries) else {
+            return await fork(fromEntryId: entryId, prefill: false, editedText: newText)
+        }
+
+        isChangingBranch = true
+        do {
+            let response = try await request(.navigateTree(entryId: anchorId, summarize: false))
+            if response.data?.bool("cancelled") == true {
+                isChangingBranch = false
+                record(kind: .sessionChange, title: L10n.string("Branch switch cancelled by an extension"))
+                return false
+            }
+            applyInSessionCheckoutReset(newLeafId: anchorId)
+            await refreshMessages()
+            isChangingBranch = false
+        } catch {
+            isChangingBranch = false
+            report(error, context: "Navigating to earlier message failed")
+            return false
+        }
+
+        let sent = await send(
+            text: newText,
+            contexts: [],
+            preservedImages: preservedImages,
+            clearComposerDraft: false
+        )
+        Task {
+            await self.refreshEntries()
+            await self.refreshForkPoints()
+        }
+        return sent
+    }
+
+    /// One-click resend of an existing user turn (`entryId`) in the same session.
+    @discardableResult
+    func resendUserMessageInSession(entryId: String) async -> Bool {
+        guard !runtime.isBusy, !isChangingBranch else { return false }
+        if entries.isEmpty {
+            await refreshEntries()
+        }
+        let rawText = entries.first(where: { $0.id == entryId })?.message?.textContent
+            ?? items.first(where: { $0.kind == .user && $0.forkEntryId == entryId })?.text
+            ?? ""
+        return await editUserMessageInSession(entryId: entryId, newText: rawText)
     }
 
     func switchSession(to path: String) async {
@@ -2358,6 +2462,37 @@ final class PiSessionController {
         }
     }
 
+    func sessionTurnDiff(for path: String, turnIDs: Set<String>) -> String {
+        guard !turnIDs.isEmpty else { return "" }
+        var scopedItems: [TranscriptItem] = []
+        for turn in sessionTurnSnapshots where turnIDs.contains(turn.id) {
+            if let body = sessionTurnItemsByID[turn.id] {
+                scopedItems.append(contentsOf: body)
+            }
+        }
+        guard !scopedItems.isEmpty else { return "" }
+        return SessionWriteDiffBuilder.combinedDiff(for: path, in: scopedItems)
+    }
+
+    func refRangeChanges(fromRef: String, toRef: String) async -> [GitFileChange]? {
+        await gitService.refRangeChanges(directory: projectPath, fromRef: fromRef, toRef: toRef)
+    }
+
+    func refRangeDiff(
+        fromRef: String,
+        toRef: String,
+        path: String,
+        ignoreWhitespace: Bool = false
+    ) async -> String {
+        await gitService.refRangeDiff(
+            directory: projectPath,
+            fromRef: fromRef,
+            toRef: toRef,
+            path: path,
+            ignoreWhitespace: ignoreWhitespace
+        )
+    }
+
     func resolveDefaultBaseRef() async -> String {
         await gitService.resolveDefaultBaseRef(directory: projectPath)
     }
@@ -2468,6 +2603,20 @@ final class PiSessionController {
             || sessionDiffSummary?.deletions != nextSummary?.deletions
         if summaryChanged {
             sessionDiffSummary = nextSummary
+        }
+        recomputeSessionTurnSnapshots()
+    }
+
+    private func recomputeSessionTurnSnapshots() {
+        let sourceItems = transcript.allBaseItems.isEmpty ? transcript.items : transcript.allBaseItems
+        let built = SessionTurnDiffBuilder.buildSnapshots(
+            from: sourceItems,
+            checkpoints: checkpoints,
+            gitChanges: git.changes
+        )
+        sessionTurnItemsByID = built.itemsByTurnID
+        if sessionTurnSnapshots != built.snapshots {
+            sessionTurnSnapshots = built.snapshots
         }
     }
 
@@ -3560,6 +3709,10 @@ final class PiSessionController {
     private func rebuildBaseItems() {
         baseRebuildGeneration &+= 1
         let activeBranch = TranscriptBuilder.activeBranchEntries(entries: entries, leafId: leafId)
+        let nextBranchNav = Self.computeUserBranchNavigation(entries: entries, activeBranch: activeBranch)
+        if userBranchNavigationByEntryId != nextBranchNav {
+            userBranchNavigationByEntryId = nextBranchNav
+        }
         let history = TranscriptHistory.messages(activeBranch: activeBranch, context: baseMessages)
         transcriptMessageOffset = history.count - baseMessages.count
         let userIds = Self.visibleUserEntryIDs(messages: history, activeBranch: activeBranch, forkPoints: forkPoints)
@@ -3576,6 +3729,7 @@ final class PiSessionController {
         // of `recomposeItems` so the streaming hot path does not re-aggregate the
         // whole session for a value that cannot have moved.
         recentFileChanges = aggregateFileChanges()
+        recomputeSessionTurnSnapshots()
         recomputeSubagents()
     }
 
@@ -3599,6 +3753,10 @@ final class PiSessionController {
 
         let prepared = await Task.detached(priority: .userInitiated) {
             let activeBranch = TranscriptBuilder.activeBranchEntries(entries: snapshotEntries, leafId: snapshotLeafId)
+            let branchNavigation = PiSessionController.computeUserBranchNavigation(
+                entries: snapshotEntries,
+                activeBranch: activeBranch
+            )
             let history = TranscriptHistory.messages(activeBranch: activeBranch, context: snapshotBaseMessages)
             let offset = history.count - snapshotBaseMessages.count
             let userIds = PiSessionController.visibleUserEntryIDs(
@@ -3619,12 +3777,16 @@ final class PiSessionController {
                 messageOffset: offset,
                 items: built,
                 fileChanges: fileChanges,
-                subagents: subagents
+                subagents: subagents,
+                branchNavigation: branchNavigation
             )
         }.value
 
         guard !Task.isCancelled, self.baseRebuildGeneration == generation else { return }
         self.transcriptMessageOffset = prepared.messageOffset
+        if self.userBranchNavigationByEntryId != prepared.branchNavigation {
+            self.userBranchNavigationByEntryId = prepared.branchNavigation
+        }
         var built = prepared.items
         self.applyToolRuntime(to: &built)
 
@@ -3648,6 +3810,7 @@ final class PiSessionController {
         if self.recentFileChanges != prepared.fileChanges {
             self.recentFileChanges = prepared.fileChanges
         }
+        recomputeSessionTurnSnapshots()
         if !isSubagent, prepared.subagents != self.subagentsByID {
             self.subagentsByID = prepared.subagents
             self.onSubagentRegistryUpdated?()
@@ -3771,6 +3934,7 @@ final class PiSessionController {
                     isStreaming: self.isStreaming
                 )
                 self.recentFileChanges = prepared.fileChanges
+                self.recomputeSessionTurnSnapshots()
                 if !isSubagent, prepared.subagents != self.subagentsByID {
                     self.subagentsByID = prepared.subagents
                     self.onSubagentRegistryUpdated?()
@@ -3983,6 +4147,7 @@ final class PiSessionController {
         liveCompaction = false
         entries = []
         leafId = nil
+        userBranchNavigationByEntryId = [:]
         lastEntryId = nil
         stats = nil
         forkPoints = []
@@ -4013,6 +4178,29 @@ final class PiSessionController {
         didInjectSidecarContext = false
         storedAttention = .none
         subagentsByID = [:]
+    }
+
+    /// Clears active-branch message state when `navigate_tree` checks out another
+    /// node inside the *same* session, while preserving `entries` and `lastEntryId`
+    /// so sibling branch metadata and O(1) incremental `get_entries(since:)` stay hot.
+    func applyInSessionCheckoutReset(newLeafId: String) {
+        baseRebuildGeneration &+= 1
+        transcriptMessageOffset = 0
+        baseMessages = []
+        webRowCache.clear()
+        optimisticUserItems = []
+        liveTurn = nil
+        liveCompaction = false
+        lastAssistantText = nil
+        isStreaming = false
+        isCompacting = false
+        streamingModel = nil
+        streamingStartedAt = nil
+        currentTurnStartedAt = nil
+        lastTurnDuration = nil
+        retryDescription = nil
+        summarizationNote = nil
+        leafId = newLeafId
     }
 
     // MARK: - Presentation helpers

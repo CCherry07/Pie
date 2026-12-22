@@ -304,6 +304,146 @@ enum ProcessFocusNarrator {
         return "\(minutes)m \(remainder)s"
     }
 
+    /// Localized natural elapsed duration for completed-turn CoT/work summaries
+    /// (`"42s"` / `"42秒"`, `"7m 2s"` / `"7分钟 2秒"`, `"1h 5m"` / `"1小时 5分钟"`).
+    static func localizedElapsedDuration(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return L10n.string("\(0)s") }
+        let total = max(1, Int(seconds.rounded(.down)))
+        if total < 60 {
+            return L10n.string("\(total)s")
+        }
+        if total < 3_600 {
+            let minutes = total / 60
+            let remainder = total % 60
+            if remainder == 0 {
+                return L10n.string("\(minutes)m")
+            }
+            return L10n.string("\(minutes)m \(remainder)s")
+        }
+        let hours = total / 3_600
+        let minutes = (total % 3_600) / 60
+        if minutes == 0 {
+            return L10n.string("\(hours)h")
+        }
+        return L10n.string("\(hours)h \(minutes)m")
+    }
+
+    /// Compact Codex-style single-line narrative summary for a collapsed tool/thinking
+    /// sub-group inside an expanded completed-turn timeline (e.g. `"Edited 3 files, ran 6 commands"` /
+    /// `"编辑了 3 个文件，执行了 6 条命令"`).
+    static func compactSubGroupSummary(
+        for row: TranscriptRow,
+        includingThinking: Bool,
+        subagentsByID: [String: SubagentSessionSummary] = [:]
+    ) -> (title: String, icon: String) {
+        if row.isThinkingOnly {
+            let title = ThinkingHeadlineExtractor.settledFocus(in: row.thinkingItems)
+                ?? L10n.string("Thought")
+            return (title, "bulb")
+        }
+
+        let facts = collectToolFacts(from: row.visibleSteps, subagentsByID: subagentsByID)
+        let ordered = facts.appearanceOrder.filter { (facts.counts[$0] ?? 0) > 0 }
+        guard !ordered.isEmpty else {
+            let fallbackTitle = row.groupTitle(includingThinking: includingThinking)
+            return (fallbackTitle, row.groupSystemImage(includingThinking: includingThinking))
+        }
+
+        let icon = ordered.first?.systemImage ?? row.groupSystemImage(includingThinking: includingThinking)
+        var clauses: [String] = []
+        for family in ordered {
+            let count = facts.counts[family] ?? 0
+            guard count > 0 else { continue }
+            switch family {
+            case .read:
+                clauses.append(count == 1 ? L10n.string("Read 1 file") : L10n.string("Read \(count) files"))
+            case .edit:
+                clauses.append(count == 1 ? L10n.string("Edited 1 file") : L10n.string("Edited \(count) files"))
+            case .search:
+                if facts.hasListTools && !facts.hasPatternSearchTools {
+                    clauses.append(L10n.string("Listed files"))
+                } else if facts.hasListTools && facts.hasPatternSearchTools {
+                    clauses.append(L10n.string("Listed files"))
+                    let searchCount = facts.patternSearchCount
+                    clauses.append(searchCount == 1 ? L10n.string("Searched files") : L10n.string("Searched \(searchCount) times"))
+                } else {
+                    clauses.append(count == 1 ? L10n.string("Searched files") : L10n.string("Searched \(count) times"))
+                }
+            case .command:
+                clauses.append(count == 1 ? L10n.string("Ran 1 command") : L10n.string("Ran \(count) commands"))
+            case .web:
+                clauses.append(count == 1 ? L10n.string("Searched the web") : L10n.string("Ran \(count) web lookups"))
+            case .subagent:
+                if count == 1, let first = facts.subagentNames.first {
+                    if let action = facts.singleSubagentLabel {
+                        clauses.append("\(action) · \(first)")
+                    } else {
+                        clauses.append(L10n.string("Subagent · \(first)"))
+                    }
+                } else if count == 1, let action = facts.singleSubagentLabel {
+                    clauses.append(action)
+                } else {
+                    clauses.append(L10n.string("Ran \(count) subagent actions"))
+                }
+            case .mcp:
+                clauses.append(count == 1 ? L10n.string("Called 1 MCP tool") : L10n.string("Called \(count) MCP tools"))
+            case .script:
+                clauses.append(count == 1 ? L10n.string("Ran 1 script") : L10n.string("Ran \(count) scripts"))
+            case .todo:
+                clauses.append(L10n.string("Updated tasks"))
+            case .thinking:
+                break
+            }
+        }
+
+        guard !clauses.isEmpty else {
+            return (row.groupTitle(includingThinking: includingThinking), icon)
+        }
+        return (joinNarrativeClauses(clauses), icon)
+    }
+
+    private static func joinNarrativeClauses(_ clauses: [String]) -> String {
+        guard let first = clauses.first else { return "" }
+        return clauses.dropFirst().reduce(first) { acc, next in
+            let lowered = lowercasedLeadingASCIIWord(next)
+            return L10n.string("\(acc), \(lowered)")
+        }
+    }
+
+    private static func lowercasedLeadingASCIIWord(_ text: String) -> String {
+        guard let first = text.first, first.isASCII, first.isUppercase else { return text }
+        let second = text.dropFirst().first
+        // Preserve acronyms like "MCP" or "HTML".
+        if let second, second.isASCII, second.isUppercase { return text }
+        return first.lowercased() + text.dropFirst()
+    }
+
+    /// Quiet disclosure title for a completed turn whose CoT and intermediate work
+    /// have folded above its final assistant reply (`"Worked for 7m 2s"` / `"用时 7分钟 2秒"`).
+    static func turnFoldSummaryTitle(
+        isThinkingOnly: Bool,
+        duration: TimeInterval?,
+        actionCount: Int
+    ) -> String {
+        if let duration, duration.isFinite, duration >= 0.5 {
+            let formatted = localizedElapsedDuration(duration)
+            if isThinkingOnly {
+                return L10n.string("Thought for \(formatted)")
+            }
+            return L10n.string("Worked for \(formatted)")
+        }
+        if isThinkingOnly {
+            return L10n.string("Thought")
+        }
+        if actionCount == 1 {
+            return L10n.string("Worked · 1 step")
+        }
+        if actionCount > 1 {
+            return L10n.string("Worked · \(actionCount) steps")
+        }
+        return L10n.string("Thought & worked")
+    }
+
     // MARK: - Live Narration
 
     private static func liveSummary(
@@ -394,10 +534,7 @@ enum ProcessFocusNarrator {
 
         if QuietFamily.of(item) == .subagent {
             let summary = SubagentSessionParser.foldedStepSummary(for: item, subagentsByID: subagentsByID)
-            if !summary.isEmpty {
-                return (L10n.string("Subagent · \(summary)"), "user-multiple")
-            }
-            return (L10n.string("Running subagent…"), "user-multiple")
+            return (liveSubagentPhrase(for: item, summary: summary), "user-multiple")
         }
 
         if let core = liveCommonToolPhrase(
@@ -414,6 +551,33 @@ enum ProcessFocusNarrator {
             return (L10n.string("Running \(name)"), QuietFamily.stepIcon(for: item))
         }
         return (L10n.string("Working…"), "wrench-01")
+    }
+
+    private static func liveSubagentPhrase(for item: TranscriptItem, summary: String) -> String {
+        let hasSummary = !summary.isEmpty
+        guard item.kind == .toolCall, let lower = item.toolName?.lowercased() else {
+            return hasSummary ? L10n.string("Subagent · \(summary)") : L10n.string("Running subagent…")
+        }
+        switch lower {
+        case "spawn_agent":
+            return hasSummary ? L10n.string("Spawning subagent · \(summary)") : L10n.string("Spawning subagent…")
+        case "wait_agent":
+            return hasSummary ? L10n.string("Waiting for subagent · \(summary)") : L10n.string("Waiting for subagent…")
+        case "send_message":
+            return hasSummary ? L10n.string("Messaging subagent · \(summary)") : L10n.string("Messaging subagent…")
+        case "followup_task":
+            return hasSummary ? L10n.string("Following up subagent · \(summary)") : L10n.string("Following up subagent…")
+        case "pause_agent":
+            return hasSummary ? L10n.string("Pausing subagent · \(summary)") : L10n.string("Pausing subagent…")
+        case "resume_agent":
+            return hasSummary ? L10n.string("Resuming subagent · \(summary)") : L10n.string("Resuming subagent…")
+        case "interrupt_agent":
+            return hasSummary ? L10n.string("Interrupting subagent · \(summary)") : L10n.string("Interrupting subagent…")
+        case "list_agents":
+            return hasSummary ? L10n.string("Listing subagents · \(summary)") : L10n.string("Listing subagents…")
+        default:
+            return hasSummary ? L10n.string("Subagent · \(summary)") : L10n.string("Running subagent…")
+        }
     }
 
     private static func liveNestedCallPhrase(for call: CodemodeNestedCall) -> (title: String, icon: String) {
@@ -583,6 +747,10 @@ enum ProcessFocusNarrator {
         var commands: [String] = []
         var searchQueries: [String] = []
         var subagentNames: [String] = []
+        var singleSubagentLabel: String? = nil
+        var hasListTools: Bool = false
+        var hasPatternSearchTools: Bool = false
+        var patternSearchCount: Int = 0
         var totalToolCount: Int = 0
 
         var orderedFamilies: [QuietFamily] {
@@ -617,7 +785,14 @@ enum ProcessFocusNarrator {
     ) -> GroupToolFacts {
         var facts = GroupToolFacts()
 
-        func absorb(toolName: String?, fileName: String?, command: String?, query: String?, subagentLabel: String?) {
+        func absorb(
+            toolName: String?,
+            fileName: String?,
+            command: String?,
+            query: String?,
+            subagentLabel: String?,
+            subagentActionLabel: String? = nil
+        ) {
             guard let family = QuietFamily.of(toolName: toolName) else { return }
             facts.recordFamily(family)
             switch family {
@@ -628,8 +803,18 @@ enum ProcessFocusNarrator {
             case .command:
                 GroupToolFacts.appendUnique(command?.oneLinePreview(limit: 36), to: &facts.commands)
             case .search:
+                let lowerTool = (toolName ?? "").lowercased()
+                if lowerTool == "ls" || lowerTool == "find" || lowerTool == "glob" {
+                    facts.hasListTools = true
+                } else {
+                    facts.hasPatternSearchTools = true
+                    facts.patternSearchCount += 1
+                }
                 GroupToolFacts.appendUnique(query?.oneLinePreview(limit: 32), to: &facts.searchQueries)
             case .subagent:
+                if facts.singleSubagentLabel == nil, let subagentActionLabel {
+                    facts.singleSubagentLabel = subagentActionLabel
+                }
                 GroupToolFacts.appendUnique(subagentLabel?.oneLinePreview(limit: 28), to: &facts.subagentNames)
             default:
                 break
@@ -643,13 +828,18 @@ enum ProcessFocusNarrator {
                     if QuietFamily.of(toolName: call.name) != nil {
                         hadMapped = true
                         let q = call.args?.string("pattern") ?? call.args?.string("query") ?? call.args?.string("glob")
-                        let sub = call.args?.string("agent") ?? call.args?.string("target")
+                        let sub = call.args?.string("agent")
+                            ?? call.args?.string("target")
+                            ?? call.args?.array("targets")?.first?.stringValue.map { String($0.prefix(8)) }
                         absorb(
                             toolName: call.name,
                             fileName: call.fileDisplayName,
                             command: call.commandText,
                             query: q,
-                            subagentLabel: sub
+                            subagentLabel: sub,
+                            subagentActionLabel: QuietFamily.of(toolName: call.name) == .subagent
+                                ? QuietFamily.stepLabel(forToolName: call.name)
+                                : nil
                         )
                     }
                 }
@@ -669,7 +859,8 @@ enum ProcessFocusNarrator {
             let q = item.toolArguments?.string("pattern")
                 ?? item.toolArguments?.string("query")
                 ?? item.toolArguments?.string("glob")
-            let sub: String? = QuietFamily.of(item) == .subagent
+            let isSubagent = QuietFamily.of(item) == .subagent
+            let sub: String? = isSubagent
                 ? SubagentSessionParser.foldedStepSummary(for: item, subagentsByID: subagentsByID)
                 : nil
             absorb(
@@ -677,7 +868,8 @@ enum ProcessFocusNarrator {
                 fileName: item.toolFileDisplayName,
                 command: item.commandText,
                 query: q,
-                subagentLabel: sub
+                subagentLabel: sub,
+                subagentActionLabel: isSubagent ? QuietFamily.stepLabel(for: item) : nil
             )
         }
 
@@ -710,8 +902,16 @@ enum ProcessFocusNarrator {
                 return L10n.string("Searched \"\(first)\" & \(count - 1) more")
             }
         case .subagent:
-            if count == 1, let first = facts.subagentNames.first {
-                return L10n.string("Subagent · \(first)")
+            if count == 1 {
+                if let first = facts.subagentNames.first {
+                    if let action = facts.singleSubagentLabel {
+                        return "\(action) · \(first)"
+                    }
+                    return L10n.string("Subagent · \(first)")
+                }
+                if let action = facts.singleSubagentLabel {
+                    return action
+                }
             }
             return family.countedBadge(count: count)
         default:

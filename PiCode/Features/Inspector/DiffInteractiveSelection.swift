@@ -127,52 +127,52 @@ final class DiffRowFrameTracker {
         splitNewTextRects.removeValue(forKey: scopeID)
     }
 
-    private func trimIfOversized<T>(_ dict: inout [Int: T]) {
-        if dict.count > Self.maxEntriesPerScope {
-            dict.removeAll(keepingCapacity: true)
-        }
-    }
-
     func setUnified(lineID: Int, scopeID: String = "", yRange: ClosedRange<CGFloat>) {
-        var bucket = unifiedFrames[scopeID] ?? [:]
-        trimIfOversized(&bucket)
-        bucket[lineID] = yRange
-        unifiedFrames[scopeID] = bucket
+        if unifiedFrames[scopeID]?[lineID] == yRange { return }
+        if (unifiedFrames[scopeID]?.count ?? 0) > Self.maxEntriesPerScope {
+            unifiedFrames[scopeID]?.removeAll(keepingCapacity: true)
+        }
+        unifiedFrames[scopeID, default: [:]][lineID] = yRange
     }
 
     func setSplitOld(lineID: Int, scopeID: String = "", yRange: ClosedRange<CGFloat>) {
-        var bucket = splitOldFrames[scopeID] ?? [:]
-        trimIfOversized(&bucket)
-        bucket[lineID] = yRange
-        splitOldFrames[scopeID] = bucket
+        if splitOldFrames[scopeID]?[lineID] == yRange { return }
+        if (splitOldFrames[scopeID]?.count ?? 0) > Self.maxEntriesPerScope {
+            splitOldFrames[scopeID]?.removeAll(keepingCapacity: true)
+        }
+        splitOldFrames[scopeID, default: [:]][lineID] = yRange
     }
 
     func setSplitNew(lineID: Int, scopeID: String = "", yRange: ClosedRange<CGFloat>) {
-        var bucket = splitNewFrames[scopeID] ?? [:]
-        trimIfOversized(&bucket)
-        bucket[lineID] = yRange
-        splitNewFrames[scopeID] = bucket
+        if splitNewFrames[scopeID]?[lineID] == yRange { return }
+        if (splitNewFrames[scopeID]?.count ?? 0) > Self.maxEntriesPerScope {
+            splitNewFrames[scopeID]?.removeAll(keepingCapacity: true)
+        }
+        splitNewFrames[scopeID, default: [:]][lineID] = yRange
     }
 
     func setUnifiedTextRect(lineID: Int, scopeID: String = "", rect: CGRect) {
-        var bucket = unifiedTextRects[scopeID] ?? [:]
-        trimIfOversized(&bucket)
-        bucket[lineID] = rect
-        unifiedTextRects[scopeID] = bucket
+        if unifiedTextRects[scopeID]?[lineID] == rect { return }
+        if (unifiedTextRects[scopeID]?.count ?? 0) > Self.maxEntriesPerScope {
+            unifiedTextRects[scopeID]?.removeAll(keepingCapacity: true)
+        }
+        unifiedTextRects[scopeID, default: [:]][lineID] = rect
     }
 
     func setSplitOldTextRect(lineID: Int, scopeID: String = "", rect: CGRect) {
-        var bucket = splitOldTextRects[scopeID] ?? [:]
-        trimIfOversized(&bucket)
-        bucket[lineID] = rect
-        splitOldTextRects[scopeID] = bucket
+        if splitOldTextRects[scopeID]?[lineID] == rect { return }
+        if (splitOldTextRects[scopeID]?.count ?? 0) > Self.maxEntriesPerScope {
+            splitOldTextRects[scopeID]?.removeAll(keepingCapacity: true)
+        }
+        splitOldTextRects[scopeID, default: [:]][lineID] = rect
     }
 
     func setSplitNewTextRect(lineID: Int, scopeID: String = "", rect: CGRect) {
-        var bucket = splitNewTextRects[scopeID] ?? [:]
-        trimIfOversized(&bucket)
-        bucket[lineID] = rect
-        splitNewTextRects[scopeID] = bucket
+        if splitNewTextRects[scopeID]?[lineID] == rect { return }
+        if (splitNewTextRects[scopeID]?.count ?? 0) > Self.maxEntriesPerScope {
+            splitNewTextRects[scopeID]?.removeAll(keepingCapacity: true)
+        }
+        splitNewTextRects[scopeID, default: [:]][lineID] = rect
     }
 
     func textRect(

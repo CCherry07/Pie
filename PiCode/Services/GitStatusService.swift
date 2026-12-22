@@ -439,6 +439,47 @@ struct GitStatusService {
         return truncate(result.stdout, wasProcessTruncated: result.wasTruncated)
     }
 
+    /// Returns all file changes between two Git refs (`fromRef` .. `toRef`), such as
+    /// hidden turn checkpoint snapshots (`beforeRef` -> `afterRef`).
+    /// Returns `nil` if either ref cannot be verified in this repository.
+    func refRangeChanges(directory: String, fromRef: String, toRef: String) async -> [GitFileChange]? {
+        async let verifyFrom = git(["-C", directory, "rev-parse", "--verify", "--quiet", "\(fromRef)^{commit}"])
+        async let verifyTo = git(["-C", directory, "rev-parse", "--verify", "--quiet", "\(toRef)^{commit}"])
+        guard (await verifyFrom).exitCode == 0, (await verifyTo).exitCode == 0 else {
+            return nil
+        }
+        async let nameStatus = git([
+            "-C", directory, "--no-optional-locks",
+            "diff", "--name-status", "-z", fromRef, toRef
+        ])
+        async let numstat = git([
+            "-C", directory, "--no-optional-locks",
+            "diff", "--numstat", "-z", fromRef, toRef
+        ])
+        let statusOutput = await nameStatus
+        guard statusOutput.exitCode == 0 else { return nil }
+        let stats = Self.parseNumstat(await numstat.stdout)
+        return Self.parseNameStatusZ(statusOutput.stdout, numstat: stats)
+    }
+
+    /// Returns unified diff for one file between two Git refs (`fromRef` .. `toRef`).
+    func refRangeDiff(
+        directory: String,
+        fromRef: String,
+        toRef: String,
+        path: String,
+        ignoreWhitespace: Bool = false
+    ) async -> String {
+        var args = ["-C", directory, "--no-optional-locks", "diff", "--no-color"]
+        if ignoreWhitespace { args.append("-w") }
+        args.append(contentsOf: [fromRef, toRef, "--", path])
+        let result = await git(args, timeout: 30, maxOutputBytes: maxDiffBytes + 4096)
+        if result.exitCode != 0, !result.stderr.isEmpty {
+            return L10n.string("Could not read the diff for \(path):\n\(result.stderr)")
+        }
+        return truncate(result.stdout, wasProcessTruncated: result.wasTruncated)
+    }
+
     /// Returns up to `limit` newest local commits on the current branch.
     func recentCommits(directory: String, limit: Int = 100) async -> [GitCommitSummary] {
         let clamped = max(1, min(limit, 200))

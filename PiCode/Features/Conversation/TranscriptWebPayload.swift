@@ -17,6 +17,9 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
     var copyMessage: String
     var copyResponse: String
     var editMessage: String
+    var resendMessage: String
+    var previousBranch: String
+    var nextBranch: String
     var restoreFiles: String
     var askSidecar: String
     var branchFromResponse: String
@@ -86,7 +89,10 @@ struct TranscriptWebStrings: Equatable, Codable, Sendable {
             copied: L10n.string("Copied"),
             copyMessage: L10n.string("Copy this message"),
             copyResponse: L10n.string("Copy Response"),
-            editMessage: L10n.string("Edit and branch from this message"),
+            editMessage: L10n.string("Edit and resend"),
+            resendMessage: L10n.string("Resend this message"),
+            previousBranch: L10n.string("Previous branch"),
+            nextBranch: L10n.string("Next branch"),
             restoreFiles: L10n.string("Restore files to before this turn"),
             askSidecar: L10n.string("Ask Sidecar about this response"),
             branchFromResponse: L10n.string("Branch from this response"),
@@ -185,12 +191,14 @@ struct TranscriptWebTheme: Equatable, Codable, Sendable {
 
 // MARK: - Zero-Copy Local Image Asset Store (`pie-asset://img/<key>`)
 
-/// Stores decoded transcript image payloads in memory so `evaluateJavaScript`
-/// passes a 35-byte `pie-asset://img/...` URL instead of multi-MB base64 strings.
+/// Stores decoded transcript image payloads in a deterministic bounded LRU
+/// store so `evaluateJavaScript` passes a short `pie-asset://img/...` URL
+/// instead of multi-MB base64 strings without risking opaque `NSCache`
+/// evictions under macOS memory pressure.
 final class TranscriptImageAssetStore: @unchecked Sendable {
     static let shared = TranscriptImageAssetStore()
 
-    private final class Entry: NSObject, @unchecked Sendable {
+    private final class Entry {
         let mimeType: String
         private let lock = NSLock()
         private var base64: String?
@@ -212,7 +220,7 @@ final class TranscriptImageAssetStore: @unchecked Sendable {
             let raw = base64
             lock.unlock()
 
-            let decoded = raw.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+            let decoded = raw.flatMap(Self.decodeBase64Payload)
             lock.lock()
             if !didDecode {
                 cachedData = decoded
@@ -224,29 +232,133 @@ final class TranscriptImageAssetStore: @unchecked Sendable {
             lock.unlock()
             return result
         }
+
+        private static func decodeBase64Payload(_ raw: String) -> Data? {
+            guard !raw.isEmpty else { return nil }
+            if raw.hasPrefix("data:"), let comma = raw.firstIndex(of: ",") {
+                let slice = String(raw[raw.index(after: comma)...])
+                return Data(base64Encoded: slice, options: .ignoreUnknownCharacters)
+            }
+            return Data(base64Encoded: raw, options: .ignoreUnknownCharacters)
+        }
     }
 
-    private let cache: NSCache<NSString, Entry> = {
-        let c = NSCache<NSString, Entry>()
-        c.totalCostLimit = 64 * 1024 * 1024 // 64 MB bounded image asset cache
-        return c
-    }()
+    private struct StoredEntry {
+        var entry: Entry
+        var cost: Int
+        var lastUsedTick: UInt64
+    }
 
-    func register(id: String, mimeType: String, base64Data: String) -> String {
-        let key = id as NSString
-        if cache.object(forKey: key) == nil {
-            let entry = Entry(mimeType: mimeType, base64: base64Data)
-            cache.setObject(entry, forKey: key, cost: max(1024, base64Data.utf8.count))
-        }
+    private let lock = NSLock()
+    private let maxTotalBytes: Int
+    private let maxEntryCount: Int
+    private var entries: [String: StoredEntry] = [:]
+    private var totalBytes: Int = 0
+    private var accessTick: UInt64 = 0
+
+    init(maxTotalBytes: Int = 96 * 1024 * 1024, maxEntryCount: Int = 256) {
+        self.maxTotalBytes = max(1024, maxTotalBytes)
+        self.maxEntryCount = max(1, maxEntryCount)
+    }
+
+    static func assetURL(for id: String) -> String {
         let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         return "pie-asset://img/\(encoded)"
     }
 
+    @discardableResult
+    func register(id: String, mimeType: String, base64Data: String) -> String {
+        let normalizedMime = Self.normalizeMimeType(mimeType)
+        let estimatedCost = max(1024, base64Data.utf8.count)
+        lock.lock()
+        accessTick &+= 1
+        let tick = accessTick
+        if var existing = entries[id] {
+            existing.lastUsedTick = tick
+            entries[id] = existing
+        } else {
+            let entry = Entry(mimeType: normalizedMime, base64: base64Data)
+            entries[id] = StoredEntry(entry: entry, cost: estimatedCost, lastUsedTick: tick)
+            totalBytes += estimatedCost
+            evictIfNeededLocked(preserving: id)
+        }
+        lock.unlock()
+        return Self.assetURL(for: id)
+    }
+
     func asset(for id: String) -> (mimeType: String, data: Data)? {
-        guard let entry = cache.object(forKey: id as NSString),
-              let data = entry.resolvedData() else { return nil }
+        lock.lock()
+        guard var stored = entries[id] else {
+            lock.unlock()
+            return nil
+        }
+        accessTick &+= 1
+        stored.lastUsedTick = accessTick
+        entries[id] = stored
+        let entry = stored.entry
+        lock.unlock()
+
+        guard let data = entry.resolvedData() else { return nil }
+
+        // Tighten tracked byte cost once base64 has been released into decoded bytes.
+        let decodedCost = max(1024, data.count)
+        lock.lock()
+        if var current = entries[id], current.entry === entry, current.cost != decodedCost {
+            totalBytes = max(0, totalBytes - current.cost) + decodedCost
+            current.cost = decodedCost
+            entries[id] = current
+            evictIfNeededLocked(preserving: id)
+        }
+        lock.unlock()
         return (entry.mimeType, data)
     }
+
+    func contains(id: String) -> Bool {
+        lock.lock()
+        let exists = entries[id] != nil
+        lock.unlock()
+        return exists
+    }
+
+    func remove(id: String) {
+        lock.lock()
+        if let removed = entries.removeValue(forKey: id) {
+            totalBytes = max(0, totalBytes - removed.cost)
+        }
+        lock.unlock()
+    }
+
+    func removeAll() {
+        lock.lock()
+        entries.removeAll(keepingCapacity: false)
+        totalBytes = 0
+        lock.unlock()
+    }
+
+    private func evictIfNeededLocked(preserving protectedID: String) {
+        while (totalBytes > maxTotalBytes || entries.count > maxEntryCount), entries.count > 1 {
+            guard let victimKey = entries
+                .filter({ $0.key != protectedID })
+                .min(by: { $0.value.lastUsedTick < $1.value.lastUsedTick })?
+                .key else {
+                break
+            }
+            if let removed = entries.removeValue(forKey: victimKey) {
+                totalBytes = max(0, totalBytes - removed.cost)
+            }
+        }
+    }
+
+    private static func normalizeMimeType(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed.isEmpty ? "image/png" : trimmed
+    }
+}
+
+struct TranscriptCachedImageAssetRef {
+    var id: String
+    var mimeType: String
+    var base64Data: String
 }
 
 // MARK: - Row Payloads
@@ -330,7 +442,7 @@ struct WebNestedCall: Equatable, Codable, Sendable {
 
 struct WebActivityStep: Equatable, Codable, Sendable {
     var id: String
-    var kind: String // "thinking" | "codemode" | "tool"
+    var kind: String // "thinking" | "codemode" | "tool" | "commentary" | "subGroup"
     var icon: String
     var fileIcon: String?
     var label: String
@@ -354,6 +466,7 @@ struct WebActivityStep: Equatable, Codable, Sendable {
     var nestedOmitted: Int
     var codemode: WebCodemodePayload?
     var toolDetail: WebToolDetailPayload?
+    var subSteps: [WebActivityStep]? = nil
 }
 
 struct WebSingleStepAction: Equatable, Codable, Sendable {
@@ -391,6 +504,7 @@ struct WebUserPromptPayload: Equatable, Codable, Sendable {
     var timestampText: String?
     var forkEntryId: String?
     var checkpointId: String?
+    var branchNav: UserBranchNavigation? = nil
     var images: [WebImageItem]
 }
 
@@ -417,6 +531,9 @@ struct WebActivityGroupPayload: Equatable, Codable, Sendable {
     var isDirectStyle: Bool? = nil
     var deferredDiffAction: WebGroupDiffAction? = nil
     var deferredDiffPaths: [String]? = nil
+    /// Optional header style variant: `nil` = standard tool/focus badge header;
+    /// `"turnSummary"` = quiet Codex-style completed-turn CoT/work fold (`Worked for 7m 2s >`).
+    var headerStyle: String? = nil
 }
 
 struct WebAssistantProsePayload: Equatable, Codable, Sendable {
@@ -666,6 +783,7 @@ final class TranscriptWebRowCache {
         var gitChangesFingerprint: Int
         var isDeferred: Bool
         var row: TranscriptWebRow?
+        var imageAssets: [TranscriptCachedImageAssetRef]
     }
 
     private struct CachedStepEntry {
@@ -673,9 +791,21 @@ final class TranscriptWebRowCache {
         var localeID: String
         var subagentsFingerprint: Int
         var step: WebActivityStep
+        var imageAssets: [TranscriptCachedImageAssetRef]
+    }
+
+    private struct CachedFoldedTurnEntry {
+        var source: FoldedTurnWorkSlice
+        var bottomGap: Double
+        var localeID: String
+        var subagentsFingerprint: Int
+        var isDeferred: Bool
+        var row: TranscriptWebRow?
+        var imageAssets: [TranscriptCachedImageAssetRef]
     }
 
     private var entries: [String: CachedEntry] = [:]
+    private var foldedTurnEntries: [String: CachedFoldedTurnEntry] = [:]
     private var stepEntries: [String: CachedStepEntry] = [:]
 
     static func fingerprint(subagents: [String: SubagentSessionSummary]) -> Int {
@@ -723,6 +853,7 @@ final class TranscriptWebRowCache {
            cached.localeID == localeID,
            cached.subagentsFingerprint == subagentsFingerprint,
            cached.source == item {
+            reRegisterImages(cached.imageAssets)
             return cached.step
         }
         let built = build()
@@ -734,7 +865,8 @@ final class TranscriptWebRowCache {
                 source: item,
                 localeID: localeID,
                 subagentsFingerprint: subagentsFingerprint,
-                step: built
+                step: built,
+                imageAssets: TranscriptWebPayloadBuilder.imageAssetRefs(for: item)
             )
         }
         return built
@@ -791,6 +923,7 @@ final class TranscriptWebRowCache {
            cached.gitChangesFingerprint == relevantGitChangesFingerprint,
            cached.isDeferred == relevantIsDeferred,
            cached.source == entry {
+            reRegisterImages(cached.imageAssets)
             return cached.row
         }
         let built = build()
@@ -804,24 +937,91 @@ final class TranscriptWebRowCache {
                 subagentsFingerprint: relevantSubagentsFingerprint,
                 gitChangesFingerprint: relevantGitChangesFingerprint,
                 isDeferred: relevantIsDeferred,
-                row: built
+                row: built,
+                imageAssets: TranscriptWebPayloadBuilder.imageAssetRefs(for: entry)
             )
         }
         return built
+    }
+
+    func foldedTurnRow(
+        for slice: FoldedTurnWorkSlice,
+        bottomGap: Double,
+        localeID: String,
+        subagentsFingerprint: Int,
+        isDeferred: Bool,
+        build: () -> TranscriptWebRow?
+    ) -> TranscriptWebRow? {
+        if let cached = foldedTurnEntries[slice.groupID],
+           cached.localeID == localeID,
+           abs(cached.bottomGap - bottomGap) < 0.1,
+           cached.subagentsFingerprint == subagentsFingerprint,
+           cached.isDeferred == isDeferred,
+           cached.source == slice {
+            reRegisterImages(cached.imageAssets)
+            return cached.row
+        }
+        let built = build()
+        foldedTurnEntries[slice.groupID] = CachedFoldedTurnEntry(
+            source: slice,
+            bottomGap: bottomGap,
+            localeID: localeID,
+            subagentsFingerprint: subagentsFingerprint,
+            isDeferred: isDeferred,
+            row: built,
+            imageAssets: TranscriptWebPayloadBuilder.imageAssetRefs(for: slice)
+        )
+        return built
+    }
+
+    /// Re-registers every image asset referenced by cached rows in this session
+    /// so checking out a warm parked WebView always has live assets in the store.
+    func ensureImagesRegistered(in store: TranscriptImageAssetStore = .shared) {
+        for cached in entries.values where !cached.imageAssets.isEmpty {
+            reRegisterImages(cached.imageAssets, in: store)
+        }
+        for cached in foldedTurnEntries.values where !cached.imageAssets.isEmpty {
+            reRegisterImages(cached.imageAssets, in: store)
+        }
+        for cached in stepEntries.values where !cached.imageAssets.isEmpty {
+            reRegisterImages(cached.imageAssets, in: store)
+        }
+    }
+
+    private func reRegisterImages(
+        _ refs: [TranscriptCachedImageAssetRef],
+        in store: TranscriptImageAssetStore = .shared
+    ) {
+        guard !refs.isEmpty else { return }
+        for ref in refs {
+            store.register(id: ref.id, mimeType: ref.mimeType, base64Data: ref.base64Data)
+        }
     }
 
     /// Removes entries no longer present in the current visible window once the
     /// cache exceeds its soft budget, preventing the >400-row 0% hit-rate cliff.
     func pruneUnused(keeping activeIDs: Set<String>) {
         let softLimit = max(2048, activeIDs.count + 256)
-        guard entries.count > softLimit else { return }
-        entries = entries.filter { activeIDs.contains($0.key) }
+        if entries.count > softLimit {
+            entries = entries.filter { activeIDs.contains($0.key) }
+        }
+        if foldedTurnEntries.count > softLimit {
+            foldedTurnEntries = foldedTurnEntries.filter { activeIDs.contains($0.key) }
+        }
     }
 
     func clear() {
         entries.removeAll(keepingCapacity: true)
+        foldedTurnEntries.removeAll(keepingCapacity: true)
         stepEntries.removeAll(keepingCapacity: true)
     }
+}
+
+struct FoldedTurnWorkSlice: Equatable {
+    var turnID: String
+    var groupID: String
+    var segments: [TurnSegment]
+    var duration: TimeInterval?
 }
 
 @MainActor
@@ -917,25 +1117,56 @@ enum TranscriptWebPayloadBuilder {
             )
         }
 
-        let rawEntries = controller.renderEntries
-        var visibleEntries: [TranscriptRenderEntry] = []
-        visibleEntries.reserveCapacity(rawEntries.count)
-        for entry in rawEntries {
-            if hidingThinking && entry.isThinkingOnly { continue }
-            if case .turnFooter(_, let response, let isLastTurn, _) = entry {
-                if isLastTurn && isBusy { continue }
+        var visibleEntries: [DisplayEntry] = []
+        visibleEntries.reserveCapacity(controller.renderEntries.count)
+        for turn in controller.turns {
+            if let prompt = turn.prompt {
+                visibleEntries.append(.standard(.userPrompt(turnID: turn.id, item: prompt)))
+            }
+
+            if let folded = extractFoldedTurnWork(
+                from: turn,
+                thinkingDisplayMode: thinkingDisplayMode,
+                isBusy: isBusy
+            ) {
+                for seg in turn.segments[..<folded.range.lowerBound] {
+                    appendVisibleSegment(seg, turnID: turn.id, hidingThinking: hidingThinking, into: &visibleEntries)
+                }
+                visibleEntries.append(.foldedTurnWork(folded.slice))
+                for seg in turn.segments[folded.range.upperBound...] {
+                    appendVisibleSegment(seg, turnID: turn.id, hidingThinking: hidingThinking, into: &visibleEntries)
+                }
+            } else {
+                for seg in turn.segments {
+                    appendVisibleSegment(seg, turnID: turn.id, hidingThinking: hidingThinking, into: &visibleEntries)
+                }
+            }
+
+            if let summary = turn.summary {
+                if turn.isLastTurn && isBusy { continue }
+                let response = summary.asResponseMetadata(endsTurn: true, isLastTurn: turn.isLastTurn)
                 let hasFileStrip = showTurnMetadata && !response.modifiedFiles.isEmpty
                 let hasFooter = !response.text.isEmpty
-                if !hasFileStrip && !hasFooter { continue }
+                if hasFileStrip || hasFooter {
+                    visibleEntries.append(
+                        .standard(
+                            .turnFooter(
+                                turnID: turn.id,
+                                response: response,
+                                isLastTurn: turn.isLastTurn,
+                                hasPrecedingSegments: !turn.segments.isEmpty
+                            )
+                        )
+                    )
+                }
             }
-            visibleEntries.append(entry)
         }
 
         var userTurnCounter = 0
         for idx in visibleEntries.indices {
-            let entry = visibleEntries[idx]
+            let displayEntry = visibleEntries[idx]
             let currentUserTurnIndex: Int
-            if case .userPrompt = entry {
+            if case .standard(.userPrompt) = displayEntry {
                 currentUserTurnIndex = userTurnCounter
                 userTurnCounter += 1
             } else {
@@ -943,29 +1174,21 @@ enum TranscriptWebPayloadBuilder {
             }
             let nextEntry = idx + 1 < visibleEntries.count ? visibleEntries[idx + 1] : nil
             let gap: Double
-            if case .turnFooter(_, _, _, let hasPreceding) = nextEntry, hasPreceding {
+            if case .standard(.turnFooter(_, _, _, let hasPreceding)) = nextEntry, hasPreceding {
                 gap = 6
+            } else if case .foldedTurnWork = displayEntry, case .standard(.assistantProse) = nextEntry {
+                gap = min(spacing, 10)
             } else {
                 gap = spacing
             }
 
-            let entryIsDeferred: Bool
-            if deferCollapsedDetails, case .activityGroup(_, let row) = entry {
-                entryIsDeferred = !row.isLiveTurn && !hydratedGroupIDs.contains(row.id)
-            } else {
-                entryIsDeferred = false
-            }
-
             let builtRow: TranscriptWebRow?
-            let buildBlock: () -> TranscriptWebRow? = {
-                switch entry {
-                case .userPrompt(let turnID, let item):
-                    return buildUserPromptRow(turnID: turnID, item: item, bottomGap: gap)
-                case .activityGroup(let turnID, let row):
-                    return buildActivityGroupRow(
-                        turnID: turnID,
-                        row: row,
-                        thinkingDisplayMode: thinkingDisplayMode,
+            switch displayEntry {
+            case .foldedTurnWork(let slice):
+                let entryIsDeferred = deferCollapsedDetails && !hydratedGroupIDs.contains(slice.groupID)
+                let buildFolded: () -> TranscriptWebRow? = {
+                    buildFoldedTurnWorkRow(
+                        slice: slice,
                         subagents: subagents,
                         localeID: localeID,
                         subagentsFingerprint: subagentsFingerprint,
@@ -973,42 +1196,85 @@ enum TranscriptWebPayloadBuilder {
                         rowCache: rowCache,
                         deferCollapsedDetails: entryIsDeferred
                     )
-                case .assistantProse(let turnID, let item):
-                    return buildAssistantProseRow(turnID: turnID, item: item, bottomGap: gap)
-                case .notice(let turnID, let item):
-                    return buildNoticeRow(turnID: turnID, item: item, bottomGap: gap)
-                case .turnFooter(let turnID, let response, _, _):
-                    return buildTurnFooterRow(
-                        turnID: turnID,
-                        response: response,
-                        showTurnMetadata: showTurnMetadata,
-                        gitChangeIndex: showTurnMetadata ? resolveGitChangeIndex() : [:],
-                        projectPath: projectPath,
-                        bottomGap: gap
+                }
+                if let rowCache {
+                    builtRow = rowCache.foldedTurnRow(
+                        for: slice,
+                        bottomGap: gap,
+                        localeID: localeID,
+                        subagentsFingerprint: subagentsFingerprint,
+                        isDeferred: entryIsDeferred,
+                        build: buildFolded
                     )
+                } else {
+                    builtRow = buildFolded()
+                }
+
+            case .standard(let entry):
+                let entryIsDeferred: Bool
+                if deferCollapsedDetails, case .activityGroup(_, let row) = entry {
+                    entryIsDeferred = !row.isLiveTurn && !hydratedGroupIDs.contains(row.id)
+                } else {
+                    entryIsDeferred = false
+                }
+
+                let buildBlock: () -> TranscriptWebRow? = {
+                    switch entry {
+                    case .userPrompt(let turnID, let item):
+                        return buildUserPromptRow(turnID: turnID, item: item, bottomGap: gap)
+                    case .activityGroup(let turnID, let row):
+                        return buildActivityGroupRow(
+                            turnID: turnID,
+                            row: row,
+                            thinkingDisplayMode: thinkingDisplayMode,
+                            subagents: subagents,
+                            localeID: localeID,
+                            subagentsFingerprint: subagentsFingerprint,
+                            bottomGap: gap,
+                            rowCache: rowCache,
+                            deferCollapsedDetails: entryIsDeferred
+                        )
+                    case .assistantProse(let turnID, let item):
+                        return buildAssistantProseRow(turnID: turnID, item: item, bottomGap: gap)
+                    case .notice(let turnID, let item):
+                        return buildNoticeRow(turnID: turnID, item: item, bottomGap: gap)
+                    case .turnFooter(let turnID, let response, _, _):
+                        return buildTurnFooterRow(
+                            turnID: turnID,
+                            response: response,
+                            showTurnMetadata: showTurnMetadata,
+                            gitChangeIndex: showTurnMetadata ? resolveGitChangeIndex() : [:],
+                            projectPath: projectPath,
+                            bottomGap: gap
+                        )
+                    }
+                }
+                if let rowCache {
+                    builtRow = rowCache.row(
+                        for: entry,
+                        thinkingMode: thinkingDisplayMode,
+                        showTurnMetadata: showTurnMetadata,
+                        bottomGap: gap,
+                        localeID: localeID,
+                        subagentsFingerprint: subagentsFingerprint,
+                        gitChangesFingerprint: gitChangesFingerprint,
+                        isDeferred: entryIsDeferred,
+                        build: buildBlock
+                    )
+                } else {
+                    builtRow = buildBlock()
                 }
             }
-            if let rowCache {
-                builtRow = rowCache.row(
-                    for: entry,
-                    thinkingMode: thinkingDisplayMode,
-                    showTurnMetadata: showTurnMetadata,
-                    bottomGap: gap,
-                    localeID: localeID,
-                    subagentsFingerprint: subagentsFingerprint,
-                    gitChangesFingerprint: gitChangesFingerprint,
-                    isDeferred: entryIsDeferred,
-                    build: buildBlock
-                )
-            } else {
-                builtRow = buildBlock()
-            }
+
             if var builtRow {
-                if case .userPrompt(_, let item) = entry {
+                if case .standard(.userPrompt(_, let item)) = displayEntry {
                     builtRow.userPrompt?.checkpointId = controller.checkpointID(
                         forUserPromptItem: item,
                         turnIndex: currentUserTurnIndex
                     )
+                    if let entryId = item.forkEntryId {
+                        builtRow.userPrompt?.branchNav = controller.userBranchNavigationByEntryId[entryId]
+                    }
                 }
                 rows.append(builtRow)
             }
@@ -1142,11 +1408,32 @@ enum TranscriptWebPayloadBuilder {
         thinkingDisplayMode: PreferencesStore.ThinkingDisplayMode,
         rowCache: TranscriptWebRowCache? = nil
     ) -> WebActivityGroupPayload? {
+        let subagents = controller.subagentsByID
+        let localeID = AppLocalization.effectiveLocale.identifier
+        let subagentsFingerprint = TranscriptWebRowCache.fingerprint(subagents: subagents)
+
+        if groupID.hasPrefix("turn-work-") {
+            let isBusy = controller.runtime.isBusy
+            for turn in controller.turns {
+                guard let folded = extractFoldedTurnWork(
+                    from: turn,
+                    thinkingDisplayMode: thinkingDisplayMode,
+                    isBusy: isBusy
+                ), folded.slice.groupID == groupID else { continue }
+                return buildFoldedTurnWorkRow(
+                    slice: folded.slice,
+                    subagents: subagents,
+                    localeID: localeID,
+                    subagentsFingerprint: subagentsFingerprint,
+                    bottomGap: 0,
+                    rowCache: rowCache,
+                    deferCollapsedDetails: false
+                )?.activityGroup
+            }
+        }
+
         for entry in controller.renderEntries {
             guard case .activityGroup(let turnID, let row) = entry, row.id == groupID else { continue }
-            let subagents = controller.subagentsByID
-            let localeID = AppLocalization.effectiveLocale.identifier
-            let subagentsFingerprint = TranscriptWebRowCache.fingerprint(subagents: subagents)
             return buildActivityGroupRow(
                 turnID: turnID,
                 row: row,
@@ -1160,6 +1447,573 @@ enum TranscriptWebPayloadBuilder {
             )?.activityGroup
         }
         return nil
+    }
+
+    // MARK: - Completed-Turn CoT / Work Folding
+
+    private enum DisplayEntry {
+        case standard(TranscriptRenderEntry)
+        case foldedTurnWork(FoldedTurnWorkSlice)
+
+        var id: String {
+            switch self {
+            case .standard(let entry): return entry.id
+            case .foldedTurnWork(let slice): return slice.groupID
+            }
+        }
+    }
+
+    private static func appendVisibleSegment(
+        _ segment: TurnSegment,
+        turnID: String,
+        hidingThinking: Bool,
+        into output: inout [DisplayEntry]
+    ) {
+        if hidingThinking && segment.isThinkingOnly { return }
+        switch segment {
+        case .activityGroup(let row):
+            output.append(.standard(.activityGroup(turnID: turnID, row: row)))
+        case .assistantProse(let item):
+            output.append(.standard(.assistantProse(turnID: turnID, item: item)))
+        case .notice(let item):
+            output.append(.standard(.notice(turnID: turnID, item: item)))
+        }
+    }
+
+    /// Detects whether a finished turn's pre-final-reply CoT and intermediate work
+    /// (thinking blocks, tool/subagent runs, and transitional prose) should fold
+    /// into a single quiet Codex-style disclosure row (`Worked for 7m 2s >`) right
+    /// above the final assistant reply.
+    private static func extractFoldedTurnWork(
+        from turn: ConversationTurn,
+        thinkingDisplayMode: PreferencesStore.ThinkingDisplayMode,
+        isBusy: Bool
+    ) -> (range: Range<Int>, slice: FoldedTurnWorkSlice)? {
+        guard thinkingDisplayMode == .summary,
+              !turn.isLive,
+              !(turn.isLastTurn && isBusy) else {
+            return nil
+        }
+
+        // Never fold away turns that ended with an error notice.
+        for segment in turn.segments {
+            if case .notice(let item) = segment, item.kind == .error {
+                return nil
+            }
+        }
+
+        // Require a completed final assistant reply with visible content.
+        guard let lastAssistantIndex = turn.segments.lastIndex(where: { segment in
+            if case .assistantProse = segment { return true }
+            return false
+        }), lastAssistantIndex > 0 else {
+            return nil
+        }
+        guard case .assistantProse(let finalProse) = turn.segments[lastAssistantIndex],
+              !finalProse.isStreaming,
+              (!finalProse.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !finalProse.images.isEmpty) else {
+            return nil
+        }
+
+        // If another activity group ran after the last assistant prose, that prose wasn't the final reply.
+        for segment in turn.segments[(lastAssistantIndex + 1)...] {
+            if case .activityGroup = segment { return nil }
+        }
+
+        // Walk backward from the final reply to gather all foldable pre-answer work,
+        // stopping before barriers that must stay surfaced (errors, compactions, parent steer, visual media).
+        var foldStart = lastAssistantIndex
+        scan: while foldStart > 0 {
+            let candidate = turn.segments[foldStart - 1]
+            switch candidate {
+            case .activityGroup(let row):
+                if row.isLiveTurn || row.isLive { break scan }
+                foldStart -= 1
+            case .assistantProse(let item):
+                if item.isStreaming || proseHasVisualDeliverable(item) { break scan }
+                foldStart -= 1
+            case .notice(let item):
+                if item.kind == .error
+                    || item.kind == .compaction
+                    || (item.kind == .subagentEvent && item.subagentId == "parent") {
+                    break scan
+                }
+                foldStart -= 1
+            }
+        }
+
+        let range = foldStart..<lastAssistantIndex
+        guard !range.isEmpty else { return nil }
+        let sliceSegments = Array(turn.segments[range])
+
+        var hasActivityGroup = false
+        var hasThinking = false
+        for segment in sliceSegments {
+            if case .activityGroup(let row) = segment {
+                hasActivityGroup = true
+                if !row.thinkingItems.isEmpty {
+                    hasThinking = true
+                }
+            }
+        }
+        guard hasActivityGroup else { return nil }
+        // Keep single non-thinking tool groups as their compact 1-line tool row;
+        // fold turns with CoT or multi-round work (e.g. tools + commentary + tools).
+        guard hasThinking || sliceSegments.count >= 2 else { return nil }
+
+        let duration = resolvedFoldedTurnDuration(
+            for: turn,
+            sliceSegments: sliceSegments,
+            finalProse: finalProse
+        )
+        let slice = FoldedTurnWorkSlice(
+            turnID: turn.id,
+            groupID: "turn-work-\(turn.id)",
+            segments: sliceSegments,
+            duration: duration
+        )
+        return (range, slice)
+    }
+
+    private static func proseHasVisualDeliverable(_ item: TranscriptItem) -> Bool {
+        if !item.images.isEmpty { return true }
+        let text = item.text
+        guard text.contains("```") || text.contains("~~~") else { return false }
+        let visualLangs: Set<String> = [
+            "visual", "preview", "html-preview", "pie-visual", "widget", "html", "htm", "svg"
+        ]
+        for rawLine in text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            let fenceLen: Int
+            if trimmed.hasPrefix("```") {
+                fenceLen = trimmed.prefix(while: { $0 == "`" }).count
+            } else if trimmed.hasPrefix("~~~") {
+                fenceLen = trimmed.prefix(while: { $0 == "~" }).count
+            } else {
+                continue
+            }
+            let rest = trimmed.dropFirst(fenceLen).trimmingCharacters(in: .whitespaces)
+            if let token = rest.split(whereSeparator: \.isWhitespace).first,
+               visualLangs.contains(token.lowercased()) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func resolvedFoldedTurnDuration(
+        for turn: ConversationTurn,
+        sliceSegments: [TurnSegment],
+        finalProse: TranscriptItem
+    ) -> TimeInterval? {
+        if let summaryDuration = turn.summary?.duration, summaryDuration >= 0.8 {
+            return summaryDuration
+        }
+        var timestamps: [Date] = []
+        for segment in sliceSegments {
+            switch segment {
+            case .activityGroup(let row):
+                for item in row.items {
+                    if let d = item.toolStartedAt { timestamps.append(d) }
+                    if let d = item.toolEndedAt { timestamps.append(d) }
+                    if let d = item.timestamp { timestamps.append(d) }
+                }
+            case .assistantProse(let item), .notice(let item):
+                if let d = item.timestamp { timestamps.append(d) }
+            }
+        }
+        if let end = finalProse.timestamp {
+            timestamps.append(end)
+        }
+        if let minDate = timestamps.min(), let maxDate = timestamps.max(), maxDate > minDate {
+            let delta = maxDate.timeIntervalSince(minDate)
+            if delta >= 0.5 {
+                return delta
+            }
+        }
+        if let promptDate = turn.prompt?.timestamp,
+           let endDate = finalProse.timestamp ?? timestamps.max(),
+           endDate > promptDate {
+            let delta = endDate.timeIntervalSince(promptDate)
+            if delta >= 0.5 && delta < 86_400 {
+                return delta
+            }
+        }
+        if let summaryDuration = turn.summary?.duration, summaryDuration >= 0.5 {
+            return summaryDuration
+        }
+        return nil
+    }
+
+    private static func buildFoldedTurnWorkRow(
+        slice: FoldedTurnWorkSlice,
+        subagents: [String: SubagentSessionSummary],
+        localeID: String,
+        subagentsFingerprint: Int,
+        bottomGap: Double,
+        rowCache: TranscriptWebRowCache? = nil,
+        deferCollapsedDetails: Bool = false
+    ) -> TranscriptWebRow? {
+        var allProcessItems: [TranscriptItem] = []
+        var hasCommentary = false
+        var hasNonDurationNotice = false
+        var failedCount = 0
+        var allFileChanges: [FileChange] = []
+        var targets: [String] = [slice.groupID, slice.turnID]
+
+        for segment in slice.segments {
+            switch segment {
+            case .activityGroup(let row):
+                targets.append(row.id)
+                for item in row.items {
+                    targets.append(item.id)
+                }
+                let rowSteps = row.steps(includingThinking: true)
+                allProcessItems.append(contentsOf: rowSteps)
+                failedCount += row.failedStepCount
+                allFileChanges.append(contentsOf: row.visibleSteps.flatMap(\.fileChanges).filter { $0.kind != .read })
+            case .assistantProse(let item):
+                targets.append(item.id)
+                if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    hasCommentary = true
+                }
+            case .notice(let item):
+                targets.append(item.id)
+                if item.kind != .turnDuration,
+                   !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    hasNonDurationNotice = true
+                }
+            }
+        }
+
+        guard !allProcessItems.isEmpty || hasCommentary || hasNonDurationNotice else { return nil }
+
+        let isThinkingOnly = !allProcessItems.isEmpty
+            && allProcessItems.allSatisfy { $0.kind == .thinking }
+            && !hasCommentary
+            && !hasNonDurationNotice
+
+        var actionCount = 0
+        for item in allProcessItems where item.kind != .thinking {
+            if !item.nestedCalls.isEmpty {
+                actionCount += item.nestedCalls.count
+            } else {
+                actionCount += 1
+            }
+        }
+        if hasCommentary {
+            actionCount += slice.segments.reduce(0) { count, seg in
+                if case .assistantProse(let item) = seg,
+                   !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return count + 1
+                }
+                return count
+            }
+        }
+
+        let title = ProcessFocusNarrator.turnFoldSummaryTitle(
+            isThinkingOnly: isThinkingOnly,
+            duration: slice.duration,
+            actionCount: actionCount
+        )
+
+        let mergedChanges = TranscriptItem.deduplicatedFileChanges(allFileChanges)
+        let additions = mergedChanges.reduce(0) { $0 + ($1.additions ?? 0) }
+        let deletions = mergedChanges.reduce(0) { $0 + ($1.deletions ?? 0) }
+        let hasDiffStats = additions > 0 || deletions > 0
+
+        if deferCollapsedDetails {
+            let (diffAction, diffPaths) = resolveDeferredGroupDiff(steps: allProcessItems)
+            return TranscriptWebRow(
+                id: slice.groupID,
+                kind: "activityGroup",
+                scrollTargets: targets,
+                bottomGap: bottomGap,
+                activityGroup: WebActivityGroupPayload(
+                    groupId: slice.groupID,
+                    title: title,
+                    subtitle: nil,
+                    icon: isThinkingOnly ? "bulb" : "sparkles",
+                    isActive: false,
+                    isThinkingOnly: isThinkingOnly,
+                    liveStartMs: nil,
+                    settledDurationText: nil,
+                    liveThinkingPreviewBlocks: [],
+                    additions: hasDiffStats ? additions : nil,
+                    deletions: hasDiffStats ? deletions : nil,
+                    failedCount: failedCount,
+                    defaultExpanded: false,
+                    singleAction: nil,
+                    steps: [],
+                    stepsDeferred: true,
+                    hasExpandableBody: true,
+                    isDirectStyle: false,
+                    deferredDiffAction: diffAction,
+                    deferredDiffPaths: diffPaths.isEmpty ? nil : diffPaths,
+                    headerStyle: "turnSummary"
+                )
+            )
+        }
+
+        let usesSubGroups = slice.segments.count > 1
+        var serializedSteps: [WebActivityStep] = []
+        serializedSteps.reserveCapacity(usesSubGroups ? slice.segments.count : (allProcessItems.count + 4))
+        for segment in slice.segments {
+            switch segment {
+            case .activityGroup(let row):
+                if usesSubGroups {
+                    if let subGroup = serializeSubGroupStep(
+                        row,
+                        subagents: subagents,
+                        localeID: localeID,
+                        subagentsFingerprint: subagentsFingerprint,
+                        rowCache: rowCache
+                    ) {
+                        serializedSteps.append(subGroup)
+                    }
+                } else {
+                    for item in row.steps(includingThinking: true) {
+                        let step: WebActivityStep
+                        if let rowCache {
+                            step = rowCache.step(for: item, localeID: localeID, subagentsFingerprint: subagentsFingerprint) {
+                                serializeActivityStep(item, subagents: subagents)
+                            }
+                        } else {
+                            step = serializeActivityStep(item, subagents: subagents)
+                        }
+                        serializedSteps.append(step)
+                    }
+                }
+            case .assistantProse(let item):
+                if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let step: WebActivityStep
+                    if let rowCache {
+                        step = rowCache.step(for: item, localeID: localeID, subagentsFingerprint: subagentsFingerprint) {
+                            serializeCommentaryStep(item)
+                        }
+                    } else {
+                        step = serializeCommentaryStep(item)
+                    }
+                    serializedSteps.append(step)
+                }
+            case .notice(let item):
+                if let step = serializeFoldedNoticeStep(item) {
+                    serializedSteps.append(step)
+                }
+            }
+        }
+        guard !serializedSteps.isEmpty else { return nil }
+
+        return TranscriptWebRow(
+            id: slice.groupID,
+            kind: "activityGroup",
+            scrollTargets: targets,
+            bottomGap: bottomGap,
+            activityGroup: WebActivityGroupPayload(
+                groupId: slice.groupID,
+                title: title,
+                subtitle: nil,
+                icon: isThinkingOnly ? "bulb" : "sparkles",
+                isActive: false,
+                isThinkingOnly: isThinkingOnly,
+                liveStartMs: nil,
+                settledDurationText: nil,
+                liveThinkingPreviewBlocks: [],
+                additions: hasDiffStats ? additions : nil,
+                deletions: hasDiffStats ? deletions : nil,
+                failedCount: failedCount,
+                defaultExpanded: false,
+                singleAction: nil,
+                steps: serializedSteps,
+                headerStyle: "turnSummary"
+            )
+        )
+    }
+
+    private static func serializeSubGroupStep(
+        _ row: TranscriptRow,
+        subagents: [String: SubagentSessionSummary],
+        localeID: String,
+        subagentsFingerprint: Int,
+        rowCache: TranscriptWebRowCache?
+    ) -> WebActivityStep? {
+        let items = row.steps(includingThinking: true)
+        guard !items.isEmpty else { return nil }
+        let children: [WebActivityStep] = items.map { item in
+            if let rowCache {
+                return rowCache.step(for: item, localeID: localeID, subagentsFingerprint: subagentsFingerprint) {
+                    serializeActivityStep(item, subagents: subagents)
+                }
+            }
+            return serializeActivityStep(item, subagents: subagents)
+        }
+
+        let summary = ProcessFocusNarrator.compactSubGroupSummary(
+            for: row,
+            includingThinking: true,
+            subagentsByID: subagents
+        )
+        let directSubagentID: String?
+        if items.count == 1, let only = items.first, only.kind != .thinking {
+            directSubagentID = openableSubagentID(for: only, subagents: subagents)
+        } else {
+            directSubagentID = nil
+        }
+
+        let status: String = row.failedStepCount > 0 ? "failure" : "success"
+        return WebActivityStep(
+            id: row.id,
+            kind: "subGroup",
+            icon: summary.icon,
+            fileIcon: nil,
+            label: summary.title,
+            summary: nil,
+            directoryHint: nil,
+            metaBadge: nil,
+            isCommand: false,
+            status: status,
+            durationText: nil,
+            additions: nil,
+            deletions: nil,
+            isStreaming: false,
+            thinkingBlocks: [],
+            images: [],
+            subagentId: directSubagentID,
+            opensToolDiff: false,
+            diffPaths: [],
+            filePath: nil,
+            startLine: nil,
+            nestedCalls: [],
+            nestedOmitted: 0,
+            codemode: nil,
+            toolDetail: nil,
+            subSteps: directSubagentID == nil ? children : nil
+        )
+    }
+
+    private static func serializeCommentaryStep(_ item: TranscriptItem) -> WebActivityStep {
+        WebActivityStep(
+            id: item.id,
+            kind: "commentary",
+            icon: "message-01",
+            fileIcon: nil,
+            label: "",
+            summary: nil,
+            directoryHint: nil,
+            metaBadge: nil,
+            isCommand: false,
+            status: "success",
+            durationText: nil,
+            additions: nil,
+            deletions: nil,
+            isStreaming: false,
+            thinkingBlocks: makeMarkdownBlocks(item.text, isStreaming: false),
+            images: [],
+            subagentId: nil,
+            opensToolDiff: false,
+            diffPaths: [],
+            filePath: nil,
+            startLine: nil,
+            nestedCalls: [],
+            nestedOmitted: 0,
+            codemode: nil,
+            toolDetail: nil
+        )
+    }
+
+    private static func serializeFoldedNoticeStep(_ item: TranscriptItem) -> WebActivityStep? {
+        if item.kind == .turnDuration { return nil }
+        if let bg = parseBackgroundTaskNotice(from: item) {
+            let status: String
+            switch bg.status {
+            case "failed", "timed_out": status = "failure"
+            case "interrupted": status = "cancelled"
+            default: status = "success"
+            }
+            var detailSections: [String] = []
+            if !bg.command.isEmpty {
+                detailSections.append("\(bg.subjectLabel): \(bg.command)")
+            }
+            if let path = bg.outputPath, !path.isEmpty {
+                detailSections.append("\(L10n.string("Log file")): \(path)")
+            }
+            if !bg.remainingRunning.isEmpty {
+                detailSections.append("\(L10n.string("Still running")): \(bg.remainingRunning.joined(separator: ", "))")
+            }
+            let outputBody = bg.previewTail?.trimmingCharacters(in: .newlines)
+            let toolDetail: WebToolDetailPayload? = (!detailSections.isEmpty || (outputBody?.isEmpty == false))
+                ? WebToolDetailPayload(
+                    kind: "generic",
+                    command: nil,
+                    language: nil,
+                    code: nil,
+                    arguments: detailSections.isEmpty ? nil : detailSections.joined(separator: "\n"),
+                    output: outputBody,
+                    details: nil,
+                    isError: status == "failure",
+                    isTruncated: false,
+                    filePath: nil,
+                    startLine: nil,
+                    lineCountLabel: nil
+                )
+                : nil
+            return WebActivityStep(
+                id: item.id,
+                kind: "tool",
+                icon: bg.kind == "codemode" ? "code" : "terminal",
+                fileIcon: nil,
+                label: "\(bg.taskId) · \(bg.statusLabel)",
+                summary: bg.commandPreview.isEmpty ? nil : bg.commandPreview,
+                directoryHint: nil,
+                metaBadge: nil,
+                isCommand: bg.kind != "codemode",
+                status: status,
+                durationText: bg.elapsedText,
+                additions: nil,
+                deletions: nil,
+                isStreaming: false,
+                thinkingBlocks: [],
+                images: [],
+                subagentId: nil,
+                opensToolDiff: false,
+                diffPaths: [],
+                filePath: nil,
+                startLine: nil,
+                nestedCalls: [],
+                nestedOmitted: 0,
+                codemode: nil,
+                toolDetail: toolDetail
+            )
+        }
+        let trimmed = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return WebActivityStep(
+            id: item.id,
+            kind: "tool",
+            icon: item.kind == .retry ? "refresh" : "alert-01",
+            fileIcon: nil,
+            label: item.badge ?? (item.kind == .retry ? L10n.string("Retry") : L10n.string("System notice")),
+            summary: trimmed.oneLinePreview(limit: 110),
+            directoryHint: nil,
+            metaBadge: nil,
+            isCommand: false,
+            status: "success",
+            durationText: nil,
+            additions: nil,
+            deletions: nil,
+            isStreaming: false,
+            thinkingBlocks: [],
+            images: [],
+            subagentId: nil,
+            opensToolDiff: false,
+            diffPaths: [],
+            filePath: nil,
+            startLine: nil,
+            nestedCalls: [],
+            nestedOmitted: 0,
+            codemode: nil,
+            toolDetail: nil
+        )
     }
 
     private static func buildActivityGroupRow(
@@ -1188,7 +2042,7 @@ enum TranscriptWebPayloadBuilder {
         let singleAction: WebSingleStepAction?
         if !row.isThinkingOnly, steps.count == 1, let only = steps.first,
            only.kind != .thinking,
-           let subID = SubagentSessionParser.agentID(forToolItem: only) {
+           let subID = openableSubagentID(for: only, subagents: subagents) {
             singleAction = WebSingleStepAction(
                 itemId: only.id,
                 subagentId: subID,
@@ -1219,7 +2073,7 @@ enum TranscriptWebPayloadBuilder {
             && singleAction == nil
 
         if shouldDeferSteps {
-            let directStyle = isDirectSubtitleStyle(steps: steps)
+            let directStyle = isDirectSubtitleStyle(steps: steps, subagents: subagents)
             let expandable = hasDeferredExpandableBody(steps: steps)
             let (diffAction, diffPaths) = resolveDeferredGroupDiff(steps: steps)
             return TranscriptWebRow(
@@ -1306,9 +2160,23 @@ enum TranscriptWebPayloadBuilder {
         )
     }
 
-    private static func isDirectSubtitleStyle(steps: [TranscriptItem]) -> Bool {
+    private static func openableSubagentID(
+        for item: TranscriptItem,
+        subagents: [String: SubagentSessionSummary]
+    ) -> String? {
+        guard let subID = SubagentSessionParser.agentID(forToolItem: item) else { return nil }
+        if item.toolStatus == .failure && subagents[subID] == nil {
+            return nil
+        }
+        return subID
+    }
+
+    private static func isDirectSubtitleStyle(
+        steps: [TranscriptItem],
+        subagents: [String: SubagentSessionSummary]
+    ) -> Bool {
         guard steps.count == 1, let only = steps.first, only.kind != .thinking else { return false }
-        if SubagentSessionParser.agentID(forToolItem: only) != nil { return false }
+        if openableSubagentID(for: only, subagents: subagents) != nil { return false }
         if CodemodeNestedParser.isProgramTool(only.toolName) {
             let run = only.nestedRun
             return (run?.calls.isEmpty ?? true) && (run?.omitted ?? 0) == 0
@@ -1433,7 +2301,7 @@ enum TranscriptWebPayloadBuilder {
         }
 
         let family = QuietFamily.of(item)
-        let subID = SubagentSessionParser.agentID(forToolItem: item)
+        let subID = openableSubagentID(for: item, subagents: subagents)
         let lifecycle = SubagentSessionParser.settledLifecycle(for: item, subagentsByID: subagents)
 
         let statusString: String
@@ -2180,17 +3048,76 @@ enum TranscriptWebPayloadBuilder {
         return blocks
     }
 
-    private static func serializeImages(_ blocks: [PiContentBlock], ownerID: String) -> [WebImageItem] {
-        var items: [WebImageItem] = []
+    static func imageAssetKey(ownerID: String, index: Int, base64Data: String) -> String {
+        let hash = fnv1a64(base64Data.utf8)
+        return "\(ownerID)-\(index)-\(base64Data.utf8.count)-\(String(hash, radix: 16))"
+    }
+
+    static func imageAssetRefs(for item: TranscriptItem) -> [TranscriptCachedImageAssetRef] {
+        imageAssetRefs(for: item.images, ownerID: item.id)
+    }
+
+    static func imageAssetRefs(for entry: TranscriptRenderEntry) -> [TranscriptCachedImageAssetRef] {
+        switch entry {
+        case .userPrompt(_, let item), .assistantProse(_, let item):
+            return imageAssetRefs(for: item)
+        case .activityGroup(_, let row):
+            var refs: [TranscriptCachedImageAssetRef] = []
+            for item in row.items where !item.images.isEmpty {
+                refs.append(contentsOf: imageAssetRefs(for: item))
+            }
+            return refs
+        case .notice, .turnFooter:
+            return []
+        }
+    }
+
+    static func imageAssetRefs(for slice: FoldedTurnWorkSlice) -> [TranscriptCachedImageAssetRef] {
+        var refs: [TranscriptCachedImageAssetRef] = []
+        for segment in slice.segments {
+            switch segment {
+            case .activityGroup(let row):
+                for item in row.items where !item.images.isEmpty {
+                    refs.append(contentsOf: imageAssetRefs(for: item))
+                }
+            case .assistantProse(let item):
+                if !item.images.isEmpty {
+                    refs.append(contentsOf: imageAssetRefs(for: item))
+                }
+            case .notice:
+                break
+            }
+        }
+        return refs
+    }
+
+    private static func imageAssetRefs(
+        for blocks: [PiContentBlock],
+        ownerID: String
+    ) -> [TranscriptCachedImageAssetRef] {
+        guard !blocks.isEmpty else { return [] }
+        var refs: [TranscriptCachedImageAssetRef] = []
+        refs.reserveCapacity(blocks.count)
         for (idx, block) in blocks.enumerated() {
             guard let data = block.imageData, !data.isEmpty else { continue }
             let mime = block.imageMimeType ?? "image/png"
-            let hash = fnv1a64(data.utf8)
-            let key = "\(ownerID)-\(idx)-\(data.utf8.count)-\(String(hash, radix: 16))"
-            let url = TranscriptImageAssetStore.shared.register(id: key, mimeType: mime, base64Data: data)
-            items.append(WebImageItem(url: url))
+            let key = imageAssetKey(ownerID: ownerID, index: idx, base64Data: data)
+            refs.append(TranscriptCachedImageAssetRef(id: key, mimeType: mime, base64Data: data))
         }
-        return items
+        return refs
+    }
+
+    private static func serializeImages(_ blocks: [PiContentBlock], ownerID: String) -> [WebImageItem] {
+        let refs = imageAssetRefs(for: blocks, ownerID: ownerID)
+        guard !refs.isEmpty else { return [] }
+        return refs.map { ref in
+            let url = TranscriptImageAssetStore.shared.register(
+                id: ref.id,
+                mimeType: ref.mimeType,
+                base64Data: ref.base64Data
+            )
+            return WebImageItem(url: url)
+        }
     }
 
     private static func fnv1a64(_ bytes: String.UTF8View) -> UInt64 {

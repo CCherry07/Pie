@@ -649,6 +649,7 @@ html {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior-y: contain;
+  overflow-anchor: none;
 }
 
 #column {
@@ -1166,6 +1167,42 @@ html.reduce-motion .pie-fade-in {
   user-select: none;
   -webkit-user-select: none;
 }
+.user-branch-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 2px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-2);
+}
+.branch-nav-count {
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 0 2px;
+  color: var(--fg-2);
+}
+.branch-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg-2);
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+.branch-nav-btn:hover:not(:disabled) {
+  background: var(--hover-bg);
+  color: var(--fg);
+}
+.branch-nav-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
 .user-edit-box {
   width: 100%;
   background: var(--surface);
@@ -1272,9 +1309,15 @@ html.reduce-motion .pie-fade-in {
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
+  transition: color 0.14s ease;
 }
-.group-header:hover:not(:has(.diff-stat-btn:hover)) { color: var(--fg); }
-.group-header:hover:not(:has(.diff-stat-btn:hover)) .group-title:not(.shimmer-text) { color: var(--fg); }
+.group-header:hover:not(:has(.diff-stat-btn:hover)),
+.group-header:hover:not(:has(.diff-stat-btn:hover)) .group-title:not(.shimmer-text),
+.group-header:hover:not(:has(.diff-stat-btn:hover)) .group-subtitle,
+.group-header:hover:not(:has(.diff-stat-btn:hover)) .group-dur,
+.group-header:hover:not(:has(.diff-stat-btn:hover)) .group-chevron {
+  color: var(--fg);
+}
 .group-header:hover:not(:has(.diff-stat-btn:hover)) .tool-badge {
   background: color-mix(in srgb, var(--ti, var(--fg-2)) 19%, transparent);
   border-color: color-mix(in srgb, var(--ti, var(--fg-2)) 34%, transparent);
@@ -1361,6 +1404,7 @@ html.reduce-motion .tool-badge.active::after {
   text-overflow: ellipsis;
   min-width: 0;
   flex: 0 1 auto;
+  transition: color 0.14s ease;
 }
 .group-subtitle {
   color: var(--fg-3);
@@ -1370,6 +1414,7 @@ html.reduce-motion .tool-badge.active::after {
   text-overflow: ellipsis;
   min-width: 0;
   flex: 0 1 auto;
+  transition: color 0.14s ease;
 }
 .group-subtitle.code {
   font-family: var(--code-font);
@@ -1381,6 +1426,7 @@ html.reduce-motion .tool-badge.active::after {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex-shrink: 0;
+  transition: color 0.14s ease;
 }
 .group-chevron {
   display: inline-flex;
@@ -1444,6 +1490,103 @@ html.reduce-motion .tool-badge.active::after {
   margin: 6px 0 0 10px;
 }
 
+.group-header.is-turn-summary {
+  gap: 5px;
+  padding: 2px 0;
+  color: var(--fg-3);
+}
+.group-header.is-turn-summary .group-title {
+  color: var(--fg-3);
+  font-size: var(--notice-size);
+  font-variant-numeric: tabular-nums;
+  transition: color 0.14s ease;
+}
+.group-header.is-turn-summary:hover:not(:has(.diff-stat-btn:hover)),
+.group-header.is-turn-summary:hover:not(:has(.diff-stat-btn:hover)) .group-title:not(.shimmer-text),
+.group-header.is-turn-summary:hover:not(:has(.diff-stat-btn:hover)) .group-subtitle,
+.group-header.is-turn-summary:hover:not(:has(.diff-stat-btn:hover)) .group-dur,
+.group-header.is-turn-summary:hover:not(:has(.diff-stat-btn:hover)) .group-chevron {
+  color: var(--fg);
+}
+.group-wrap.is-turn-summary > .pie-collapse > .pie-collapse-inner > .group-steps {
+  margin: 0;
+  padding: 8px 0 2px 0;
+  border-left: none;
+}
+.group-wrap.is-turn-summary > .pie-collapse > .pie-collapse-inner > .group-steps.is-turn-narrative {
+  padding: 12px 0 4px 0;
+  gap: 14px;
+}
+.group-wrap.is-turn-summary > .pie-collapse > .pie-collapse-inner > .step-rail.is-direct {
+  margin: 6px 0 2px 3px;
+  padding-left: 13px;
+}
+.step-commentary {
+  padding: 0;
+  color: var(--fg);
+  font-size: var(--base-size);
+  line-height: 1.62;
+}
+.step-commentary .md-block > p:first-child { margin-top: 0; }
+.step-commentary .md-block > p:last-child { margin-bottom: 0; }
+.sub-group-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  background: none;
+  border: none;
+  padding: 2px 0;
+  color: var(--fg-3);
+  font: inherit;
+  font-size: var(--notice-size);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: color 0.14s ease;
+}
+.sub-group-btn:hover {
+  color: var(--fg);
+}
+.sub-group-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: currentColor;
+  opacity: 0.85;
+}
+.sub-group-icon svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.sub-group-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.sub-group-btn .group-chevron {
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), color 0.14s ease;
+}
+.sub-group-btn:hover .group-chevron {
+  color: var(--fg);
+  opacity: 1;
+}
+.sub-group-btn .group-chevron.open {
+  opacity: 0.85;
+}
+.sub-group-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 0;
+}
+
 .group-steps {
   display: flex;
   flex-direction: column;
@@ -1471,14 +1614,25 @@ html.reduce-motion .tool-badge.active::after {
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 .step-btn:hover:not(:has(.diff-stat-btn:hover)) {
   background: var(--hover-bg);
   color: var(--fg);
 }
+.step-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-label:not(.shimmer-text),
+.step-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-summary,
+.step-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-dir,
+.step-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-dur,
+.step-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-meta,
+.step-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-cost,
+.step-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .group-chevron {
+  color: var(--fg);
+}
 .step-label {
   white-space: nowrap;
   flex-shrink: 0;
+  transition: color 0.12s ease;
 }
 .step-summary {
   font-family: var(--code-font);
@@ -1489,6 +1643,7 @@ html.reduce-motion .tool-badge.active::after {
   text-overflow: ellipsis;
   min-width: 0;
   flex: 0 1 auto;
+  transition: color 0.12s ease;
 }
 .step-dur {
   font-size: 11.5px;
@@ -1496,6 +1651,7 @@ html.reduce-motion .tool-badge.active::after {
   color: var(--fg-3);
   white-space: nowrap;
   flex-shrink: 0;
+  transition: color 0.12s ease;
 }
 .step-btn.is-static,
 .nested-btn.is-static {
@@ -1504,7 +1660,11 @@ html.reduce-motion .tool-badge.active::after {
 .step-btn.is-static:hover,
 .nested-btn.is-static:hover {
   background: none;
-  color: var(--fg-2);
+  color: var(--fg);
+}
+.step-btn.is-error:hover,
+.nested-btn.is-error:hover {
+  color: var(--error-fg);
 }
 .step-btn.is-error,
 .nested-btn.is-error {
@@ -1539,6 +1699,7 @@ html.reduce-motion .tool-badge.active::after {
   text-overflow: ellipsis;
   min-width: 0;
   flex: 0 2 auto;
+  transition: color 0.12s ease;
 }
 .step-meta {
   font-family: var(--code-font);
@@ -1551,6 +1712,7 @@ html.reduce-motion .tool-badge.active::after {
   line-height: 1.5;
   white-space: nowrap;
   flex-shrink: 0;
+  transition: color 0.12s ease;
 }
 .step-cost {
   font-family: var(--code-font);
@@ -1559,6 +1721,7 @@ html.reduce-motion .tool-badge.active::after {
   color: var(--fg-3);
   white-space: nowrap;
   flex-shrink: 0;
+  transition: color 0.12s ease;
 }
 
 /* Unified Minimalist Vertical Thread Rail (Thinking / Tool Detail / Codemode) */
@@ -1770,6 +1933,15 @@ html.reduce-motion .tool-badge.active::after {
   background: var(--hover-bg);
   color: var(--fg);
 }
+.nested-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-label:not(.shimmer-text),
+.nested-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-summary,
+.nested-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-dir,
+.nested-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-dur,
+.nested-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-meta,
+.nested-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .step-cost,
+.nested-btn:not(.is-error):hover:not(:has(.diff-stat-btn:hover)) .group-chevron {
+  color: var(--fg);
+}
 .nested-error {
   margin: 2px 0 4px 22px;
   padding: 5px 8px;
@@ -1819,12 +1991,20 @@ html.reduce-motion .tool-badge.active::after {
   background: var(--hover-bg);
   color: var(--fg);
 }
-.cm-sub-btn.is-error {
+.cm-sub-btn:not(.is-error):hover .cm-sub-label,
+.cm-sub-btn:not(.is-error):hover .cm-sub-meta,
+.cm-sub-btn:not(.is-error):hover .cm-sub-preview,
+.cm-sub-btn:not(.is-error):hover .group-chevron {
+  color: var(--fg);
+}
+.cm-sub-btn.is-error,
+.cm-sub-btn.is-error:hover {
   color: var(--error-fg);
 }
 .cm-sub-label {
   white-space: nowrap;
   flex-shrink: 0;
+  transition: color 0.1s ease;
 }
 .cm-sub-meta {
   font-family: var(--code-font);
@@ -1832,6 +2012,7 @@ html.reduce-motion .tool-badge.active::after {
   color: var(--fg-3);
   white-space: nowrap;
   flex-shrink: 0;
+  transition: color 0.1s ease;
 }
 .cm-sub-preview {
   font-family: var(--code-font);
@@ -1842,6 +2023,7 @@ html.reduce-motion .tool-badge.active::after {
   text-overflow: ellipsis;
   min-width: 0;
   flex: 1 1 auto;
+  transition: color 0.1s ease;
 }
 .cm-more-btn {
   display: inline-flex;
@@ -2260,7 +2442,6 @@ html.reduce-motion .tool-badge.active::after {
     hasEarlierTranscript: false,
     scrollRaf: 0,
     followRaf: 0,
-    bottomAnchor: null,
     timerInterval: 0,
     timerRows: new Set(),
     activeSelection: null,
@@ -2307,6 +2488,7 @@ html.reduce-motion .tool-badge.active::after {
     'checkmark-circle-01': '<circle cx="12" cy="12" r="9"/><polyline points="8.5 12.5 11 15 15.8 9.5"/>',
     'message-multiple-01': '<path d="M21 11.5a7.5 7.5 0 0 1-7.5 7.5H7l-4 3v-5.5A7.5 7.5 0 1 1 21 11.5Z"/><line x1="9" y1="10" x2="15" y2="10"/><line x1="9" y1="13.5" x2="13" y2="13.5"/>',
     'git-branch': '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="6" cy="18" r="2.5"/><line x1="6" y1="8.5" x2="6" y2="15.5"/><path d="M18 10.5c0 4-3 5.5-12 5.5"/>',
+    'chevron-left': '<polyline points="15 18 9 12 15 6"/>',
     'chevron-right': '<polyline points="9 6 15 12 9 18"/>',
     'cancel-circle': '<circle cx="12" cy="12" r="9"/><line x1="9" y1="9" x2="15" y2="15"/><line x1="15" y1="9" x2="9" y2="15"/>',
     'slash': '<circle cx="12" cy="12" r="9"/><line x1="6.5" y1="6.5" x2="17.5" y2="17.5"/>',
@@ -2998,7 +3180,7 @@ html.reduce-motion .tool-badge.active::after {
     let out = '<div class="img-strip">';
     for (const img of images) {
       if (!img || !img.url) continue;
-      out += '<img class="img-thumb" src="' + escapeAttr(img.url) + '" loading="lazy" decoding="async" alt="">';
+      out += '<img class="img-thumb" src="' + escapeAttr(img.url) + '" decoding="async" alt="">';
     }
     out += '</div>';
     return out;
@@ -3322,13 +3504,28 @@ html.reduce-motion .tool-badge.active::after {
     html += '</div>';
 
     html += '<div class="user-actions">';
+    if (p.branchNav && p.branchNav.totalCount > 1) {
+      const bn = p.branchNav;
+      const prevId = bn.previousLeafId || '';
+      const nextId = bn.nextLeafId || '';
+      html += '<span class="user-branch-nav">' +
+        '<button type="button" class="branch-nav-btn' + (prevId ? ' has-tip' : '') + '"' +
+          (prevId ? ' data-action="switch-user-branch" data-leaf-id="' + escapeAttr(prevId) + '" data-tip="' + escapeAttr(str('previousBranch', 'Previous branch')) + '"' : ' disabled') + '>' +
+          iconHtml('chevron-left', 'ico-xs') + '</button>' +
+        '<span class="branch-nav-count">' + escapeHtml(String(bn.currentIndex) + '/' + String(bn.totalCount)) + '</span>' +
+        '<button type="button" class="branch-nav-btn' + (nextId ? ' has-tip' : '') + '"' +
+          (nextId ? ' data-action="switch-user-branch" data-leaf-id="' + escapeAttr(nextId) + '" data-tip="' + escapeAttr(str('nextBranch', 'Next branch')) + '"' : ' disabled') + '>' +
+          iconHtml('chevron-right', 'ico-xs') + '</button>' +
+      '</span>';
+    }
     if (p.timestampText) html += '<span>' + escapeHtml(p.timestampText) + '</span>';
     html += '<button class="icon-btn has-tip" data-action="copy-user" data-item-id="' + escapeAttr(p.itemId) + '" data-tip="' + escapeAttr(str('copyMessage', 'Copy this message')) + '">' + iconHtml('copy-01', 'ico-sm') + '</button>';
     if (p.checkpointId && !state.theme.isReadOnly) {
       html += '<button class="icon-btn has-tip" data-action="restore-checkpoint" data-checkpoint-id="' + escapeAttr(p.checkpointId) + '" data-tip="' + escapeAttr(str('restoreFiles', 'Restore files to before this turn')) + '">' + iconHtml('rewind', 'ico-sm') + '</button>';
     }
     if (p.forkEntryId && !state.theme.isReadOnly) {
-      html += '<button class="icon-btn has-tip" data-action="edit-user" data-item-id="' + escapeAttr(p.itemId) + '" data-entry-id="' + escapeAttr(p.forkEntryId) + '" data-tip="' + escapeAttr(str('editMessage', 'Edit and branch')) + '">' + iconHtml('pencil', 'ico-sm') + '</button>';
+      html += '<button class="icon-btn has-tip" data-action="resend-user" data-item-id="' + escapeAttr(p.itemId) + '" data-entry-id="' + escapeAttr(p.forkEntryId) + '" data-tip="' + escapeAttr(str('resendMessage', 'Resend this message')) + '">' + iconHtml('refresh', 'ico-sm') + '</button>';
+      html += '<button class="icon-btn has-tip" data-action="edit-user" data-item-id="' + escapeAttr(p.itemId) + '" data-entry-id="' + escapeAttr(p.forkEntryId) + '" data-tip="' + escapeAttr(str('editMessage', 'Edit and resend')) + '">' + iconHtml('pencil', 'ico-sm') + '</button>';
     }
     html += '</div></div>';
     wrapper.innerHTML = html;
@@ -3339,84 +3536,16 @@ html.reduce-motion .tool-badge.active::after {
     return ' style="--stagger-delay:' + (Math.min(index, 7) * 16) + 'ms"';
   }
 
-  function cancelBottomAnchor() {
-    const a = state.bottomAnchor;
-    if (!a) return;
-    if (a.raf) cancelAnimationFrame(a.raf);
-    state.bottomAnchor = null;
-  }
-
-  function applyBottomAnchorTick() {
-    const a = state.bottomAnchor;
-    if (!a) return;
-    const target = Math.max(0, docEl.scrollHeight - a.distFromBottom);
-    if (Math.abs(window.scrollY - target) > 0.5) {
-      window.scrollTo(0, target);
+  function syncPinnedAfterLayoutChange() {
+    const dist = distanceFromBottom();
+    if (state.isPinned && dist > 28) {
+      state.isPinned = false;
+      reportPinnedIfChanged();
+    } else if (!state.isPinned && dist <= 10) {
+      state.isPinned = true;
+      reportPinnedIfChanged();
     }
-  }
-
-  function startBottomAnchor(targetEl, instant) {
-    if (!targetEl) return null;
-    const rect = targetEl.getBoundingClientRect();
-    const inViewport = rect.bottom >= -4 && rect.top <= window.innerHeight + 4;
-    if (!inViewport && !state.isPinned) return null;
-
-    const now = performance.now();
-    if (state.bottomAnchor) {
-      state.bottomAnchor.activeCount++;
-      state.bottomAnchor.deadline = Math.max(state.bottomAnchor.deadline, now + 320);
-      return state.bottomAnchor;
-    }
-
-    const distFromBottom = docEl.scrollHeight - window.scrollY;
-    if (instant) {
-      return { instant: true, distFromBottom, activeCount: 1, deadline: now, raf: 0 };
-    }
-
-    const anchor = {
-      instant: false,
-      distFromBottom,
-      activeCount: 1,
-      deadline: now + 320,
-      raf: 0
-    };
-    state.bottomAnchor = anchor;
-
-    const step = () => {
-      if (state.bottomAnchor !== anchor) return;
-      applyBottomAnchorTick();
-      if (anchor.activeCount > 0 && performance.now() < anchor.deadline) {
-        anchor.raf = requestAnimationFrame(step);
-      } else {
-        anchor.raf = 0;
-        state.bottomAnchor = null;
-      }
-    };
-    anchor.raf = requestAnimationFrame(step);
-    return anchor;
-  }
-
-  function finishBottomAnchor(anchor) {
-    if (!anchor) return;
-    if (anchor.instant) {
-      const target = Math.max(0, docEl.scrollHeight - anchor.distFromBottom);
-      if (Math.abs(window.scrollY - target) > 0.5) {
-        window.scrollTo(0, target);
-      }
-      return;
-    }
-    if (state.bottomAnchor !== anchor) return;
-    applyBottomAnchorTick();
-    anchor.activeCount = Math.max(0, anchor.activeCount - 1);
-    if (anchor.activeCount === 0) {
-      if (anchor.raf) cancelAnimationFrame(anchor.raf);
-      anchor.raf = requestAnimationFrame(() => {
-        if (state.bottomAnchor !== anchor) return;
-        applyBottomAnchorTick();
-        anchor.raf = 0;
-        state.bottomAnchor = null;
-      });
-    }
+    scheduleDomWindowing();
   }
 
   function animateCollapseToggle(collapseEl, chevronEl, nextOpen, buildInnerHtml, opts) {
@@ -3424,19 +3553,9 @@ html.reduce-motion .tool-badge.active::after {
     const inner = collapseEl.querySelector(':scope > .pie-collapse-inner');
     if (!inner) return false;
 
-    if (collapseEl._pendingAnchor) {
-      const prev = collapseEl._pendingAnchor;
-      collapseEl._pendingAnchor = null;
-      if (state.bottomAnchor === prev) {
-        prev.activeCount = Math.max(0, prev.activeCount - 1);
-      }
-    }
-
     const token = (collapseEl._animToken || 0) + 1;
     collapseEl._animToken = token;
     const instant = !!(state.theme.reduceMotion || (opts && opts.instant));
-    const anchor = startBottomAnchor(collapseEl, instant);
-    collapseEl._pendingAnchor = anchor;
 
     if (chevronEl) chevronEl.classList.toggle('open', !!nextOpen);
     if (opts && opts.ariaToggleEl) {
@@ -3448,20 +3567,21 @@ html.reduce-motion .tool-badge.active::after {
       if (instant) {
         collapseEl.classList.remove('is-animating');
         collapseEl.classList.add('open');
-        collapseEl._pendingAnchor = null;
-        finishBottomAnchor(anchor);
+        syncPinnedAfterLayoutChange();
       } else {
         collapseEl.classList.add('is-animating');
         collapseEl.classList.remove('open');
         void collapseEl.offsetHeight;
         collapseEl.classList.add('open');
+        requestAnimationFrame(() => {
+          if (collapseEl._animToken === token) syncPinnedAfterLayoutChange();
+        });
         let settled = false;
         const finishOpen = () => {
           if (settled || collapseEl._animToken !== token) return;
           settled = true;
           collapseEl.classList.remove('is-animating');
-          if (collapseEl._pendingAnchor === anchor) collapseEl._pendingAnchor = null;
-          finishBottomAnchor(anchor);
+          syncPinnedAfterLayoutChange();
         };
         const onOpenEnd = (ev) => {
           if (ev.target !== collapseEl || ev.propertyName !== 'grid-template-rows') return;
@@ -3477,8 +3597,7 @@ html.reduce-motion .tool-badge.active::after {
         collapseEl.classList.remove('open');
         inner.textContent = '';
         if (opts && opts.onCollapsed) opts.onCollapsed();
-        collapseEl._pendingAnchor = null;
-        finishBottomAnchor(anchor);
+        syncPinnedAfterLayoutChange();
       } else {
         collapseEl.classList.add('is-animating');
         void collapseEl.offsetHeight;
@@ -3492,8 +3611,7 @@ html.reduce-motion .tool-badge.active::after {
             inner.textContent = '';
           }
           if (opts && opts.onCollapsed) opts.onCollapsed();
-          if (collapseEl._pendingAnchor === anchor) collapseEl._pendingAnchor = null;
-          finishBottomAnchor(anchor);
+          syncPinnedAfterLayoutChange();
         };
         const onEnd = (ev) => {
           if (ev.target !== collapseEl || ev.propertyName !== 'grid-template-rows') return;
@@ -3508,10 +3626,12 @@ html.reduce-motion .tool-badge.active::after {
   }
 
   function groupHasDirectToolDetail(g) {
+    if (g.headerStyle === 'turnSummary') return false;
     return !g.singleAction && g.steps && g.steps.length === 1 && g.steps[0].kind === 'tool' && !g.steps[0].subagentId;
   }
 
   function groupHasDirectCodemodeDetail(g) {
+    if (g.headerStyle === 'turnSummary') return false;
     return !g.singleAction && g.steps && g.steps.length === 1 && g.steps[0].kind === 'codemode';
   }
 
@@ -3533,9 +3653,23 @@ html.reduce-motion .tool-badge.active::after {
     return false;
   }
 
+  function findStepInGroup(group, sid) {
+    if (!group || !group.steps) return null;
+    for (const s of group.steps) {
+      if (s.id === sid) return s;
+      if (s.subSteps && s.subSteps.length) {
+        for (const child of s.subSteps) {
+          if (child.id === sid) return child;
+        }
+      }
+    }
+    return null;
+  }
+
   function stepHasInlineBody(step) {
     if (!step) return false;
-    if (step.kind === 'thinking') return !!(step.thinkingBlocks && step.thinkingBlocks.length);
+    if (step.kind === 'subGroup') return !!(step.subSteps && step.subSteps.length);
+    if (step.kind === 'thinking' || step.kind === 'commentary') return !!(step.thinkingBlocks && step.thinkingBlocks.length);
     if (step.kind === 'codemode') {
       const cm = step.codemode;
       return !!((cm && cm.code) || (step.nestedCalls && step.nestedCalls.length) || step.nestedOmitted > 0 || codemodeHasOutput(cm) || (step.images && step.images.length));
@@ -3552,28 +3686,35 @@ html.reduce-motion .tool-badge.active::after {
 
   function renderGroupHeaderInnerHtml(g, expanded, isSingleDirect) {
     const canExpand = groupHasExpandableBody(g, isSingleDirect);
-    const isDirect = isSingleDirect || (g.stepsDeferred ? !!g.isDirectStyle : (groupHasDirectToolDetail(g) || groupHasDirectCodemodeSubtitle(g)));
+    const isTurnSummary = g.headerStyle === 'turnSummary';
+    const isDirect = !isTurnSummary && (isSingleDirect || (g.stepsDeferred ? !!g.isDirectStyle : (groupHasDirectToolDetail(g) || groupHasDirectCodemodeSubtitle(g))));
     let html = '';
-    html += toolBadgeHtml(g.icon, g.isActive ? 'active' : (g.failedCount > 0 ? 'error' : ''));
+    if (!isTurnSummary) {
+      html += toolBadgeHtml(g.icon, g.isActive ? 'active' : (g.failedCount > 0 ? 'error' : ''));
+    }
     html += '<span class="group-title' + (g.isActive ? ' shimmer-text' : '') + '">' + escapeHtml(g.title) + '</span>';
     if (g.subtitle) {
       html += '<span class="group-subtitle' + (isDirect ? ' code' : '') + '">' + (isDirect ? '' : '· ') + escapeHtml(g.subtitle) + '</span>';
     }
-    if (g.isActive && g.liveStartMs) {
-      const elapsed = formatCompactDuration((Date.now() - g.liveStartMs) / 1000);
-      html += '<span class="group-dur live-timer" data-start-ms="' + g.liveStartMs + '">' + escapeHtml(elapsed) + '</span>';
-    } else if (g.settledDurationText) {
-      html += '<span class="group-dur">' + escapeHtml(g.settledDurationText) + '</span>';
+    if (!isTurnSummary) {
+      if (g.isActive && g.liveStartMs) {
+        const elapsed = formatCompactDuration((Date.now() - g.liveStartMs) / 1000);
+        html += '<span class="group-dur live-timer" data-start-ms="' + g.liveStartMs + '">' + escapeHtml(elapsed) + '</span>';
+      } else if (g.settledDurationText) {
+        html += '<span class="group-dur">' + escapeHtml(g.settledDurationText) + '</span>';
+      }
     }
     if (canExpand) {
       html += '<span class="group-chevron' + (expanded ? ' open' : '') + '">' + iconHtml('chevron-right', 'ico-xs') + '</span>';
     }
-    if (g.failedCount > 0) {
+    if (!isTurnSummary && g.failedCount > 0) {
       const failText = str('failedCountFormat', '%d failed').replace('%d', String(g.failedCount));
       html += '<span class="fail-pill">' + iconHtml('cancel-circle', 'ico-xs') + '<span>' + escapeHtml(failText) + '</span></span>';
     }
     html += '<span class="group-spacer"></span>';
-    html += renderDiffStatHtml(g.additions, g.deletions, resolveGroupDiffAction(g));
+    if (!isTurnSummary) {
+      html += renderDiffStatHtml(g.additions, g.deletions, resolveGroupDiffAction(g));
+    }
     return html;
   }
 
@@ -3598,7 +3739,9 @@ html.reduce-motion .tool-badge.active::after {
     if (groupHasDirectThinkingDetail(g)) {
       return renderThinkingBodyInnerHtml(g.steps[0], true);
     }
-    let html = '<div class="group-steps' + (stagger ? ' pie-stagger' : '') + '">';
+    const isTurnNarrative = g.headerStyle === 'turnSummary'
+      && g.steps.some(s => s.kind === 'commentary' || s.kind === 'subGroup');
+    let html = '<div class="group-steps' + (isTurnNarrative ? ' is-turn-narrative' : '') + (stagger ? ' pie-stagger' : '') + '">';
     for (let i = 0; i < g.steps.length; i++) {
       html += renderActivityStepHtml(g.steps[i], stagger, i);
     }
@@ -3606,19 +3749,36 @@ html.reduce-motion .tool-badge.active::after {
     return html;
   }
 
+  function renderSubGroupBodyInnerHtml(step, stagger) {
+    if (!step.subSteps || !step.subSteps.length) return '';
+    if (step.subSteps.length === 1 && step.subSteps[0].kind === 'thinking') {
+      return renderThinkingBodyInnerHtml(step.subSteps[0], false);
+    }
+    let h = '<div class="step-rail"><div class="sub-group-steps' + (stagger ? ' pie-stagger' : '') + '">';
+    for (let i = 0; i < step.subSteps.length; i++) {
+      h += renderActivityStepHtml(step.subSteps[i], stagger, i);
+    }
+    h += '</div></div>';
+    return h;
+  }
+
   function renderActivityGroup(wrapper, g) {
     const prevGroupId = wrapper.dataset.messageId;
     const prevExpanded = wrapper.dataset.expanded;
     const prevSingleDirect = wrapper.dataset.singleDirect;
+    const prevHeaderStyle = wrapper.dataset.headerStyle;
 
     const expanded = state.expandedGroups.has(g.groupId) ? state.expandedGroups.get(g.groupId) : g.defaultExpanded;
     const isSingleDirect = !!g.singleAction;
+    const isTurnSummary = g.headerStyle === 'turnSummary';
+    const headerStyleKey = isTurnSummary ? 'turnSummary' : 'default';
     const canExpand = groupHasExpandableBody(g, isSingleDirect);
 
     // Preserve live collapse/expand transitions when streaming patches update the same group!
     if (
       prevGroupId === g.groupId &&
       prevSingleDirect === (isSingleDirect ? '1' : '0') &&
+      prevHeaderStyle === headerStyleKey &&
       canExpand
     ) {
       const headerEl = wrapper.querySelector(':scope > .group-wrap > .group-header');
@@ -3734,13 +3894,14 @@ html.reduce-motion .tool-badge.active::after {
     wrapper.dataset.role = 'tool';
     wrapper.dataset.expanded = expanded ? '1' : '0';
     wrapper.dataset.singleDirect = isSingleDirect ? '1' : '0';
+    wrapper.dataset.headerStyle = headerStyleKey;
 
     const showLivePreview = !expanded && g.liveThinkingPreviewBlocks && g.liveThinkingPreviewBlocks.length > 0;
     const showSteps = expanded && canExpand;
 
-    let html = '<div class="group-wrap">';
+    let html = '<div class="group-wrap' + (isTurnSummary ? ' is-turn-summary' : '') + '">';
     const headAction = isSingleDirect ? 'open-single-step' : (canExpand ? 'toggle-group' : '');
-    html += '<button type="button" class="group-header"' +
+    html += '<button type="button" class="group-header' + (isTurnSummary ? ' is-turn-summary' : '') + '"' +
       (headAction ? ' data-action="' + headAction + '"' : ' style="cursor:default"') +
       ' data-group-id="' + escapeAttr(g.groupId) + '"' +
       (canExpand ? ' aria-expanded="' + (expanded ? 'true' : 'false') + '"' : '') + '>';
@@ -4110,6 +4271,40 @@ html.reduce-motion .tool-badge.active::after {
 
   function renderActivityStepHtml(step, stagger, index) {
     const sAttr = staggerAttr(stagger, index || 0);
+    if (step.kind === 'commentary') {
+      if (!step.thinkingBlocks || !step.thinkingBlocks.length) return '';
+      let h = '<div class="step-commentary" data-step-row="' + escapeAttr(step.id) + '"' + sAttr + '>';
+      for (const b of step.thinkingBlocks) {
+        h += '<div class="md-block">' + renderMarkdown(b.markdown) + '</div>';
+      }
+      h += '</div>';
+      return h;
+    }
+    if (step.kind === 'subGroup') {
+      const isDirectSubagent = !!step.subagentId;
+      const hasBody = !isDirectSubagent && !!(step.subSteps && step.subSteps.length);
+      const open = hasBody && (state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : false);
+      const action = isDirectSubagent ? 'open-subagent' : (hasBody ? 'toggle-step' : '');
+      let h = '<div class="step-row sub-group-row" data-step-row="' + escapeAttr(step.id) + '"' + sAttr + '>';
+      h += '<button type="button" class="sub-group-btn"' +
+        (action ? ' data-action="' + action + '"' : '') +
+        ' data-step-id="' + escapeAttr(step.id) + '" data-item-id="' + escapeAttr(step.id) + '"' +
+        (isDirectSubagent ? ' data-subagent-id="' + escapeAttr(step.subagentId) + '"' : '') +
+        (hasBody ? ' aria-expanded="' + (open ? 'true' : 'false') + '"' : '') + '>';
+      h += '<span class="sub-group-icon">' + toolSvgHtml(step.icon || 'wrench-01') + '</span>';
+      h += '<span class="sub-group-label">' + escapeHtml(step.label) + '</span>';
+      if (hasBody) {
+        h += '<span class="group-chevron' + (open ? ' open' : '') + '">' + iconHtml('chevron-right', 'ico-xs') + '</span>';
+      }
+      h += '</button>';
+      if (hasBody) {
+        h += '<div class="pie-collapse' + (open ? ' open' : '') + '" data-collapse-kind="step-body"><div class="pie-collapse-inner">';
+        if (open) h += renderSubGroupBodyInnerHtml(step, false);
+        h += '</div></div>';
+      }
+      h += '</div>';
+      return h;
+    }
     if (step.kind === 'thinking') {
       const open = state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : isStepOpenByDefault(step);
       const hasBlocks = !!(step.thinkingBlocks && step.thinkingBlocks.length);
@@ -4457,7 +4652,6 @@ html.reduce-motion .tool-badge.active::after {
 
   // Instant upward-wheel unpinning so auto-scroll NEVER fights user scrolling!
   window.addEventListener('wheel', (e) => {
-    cancelBottomAnchor();
     if (state.isProgrammaticScroll) {
       state.isProgrammaticScroll = false;
       if (state.programmaticScrollTimer) {
@@ -4486,6 +4680,9 @@ html.reduce-motion .tool-badge.active::after {
         return Math.max(54, Math.min(260, 44 + Math.ceil(text.length / 56) * 22 + ctxExtra));
       }
       case 'activityGroup':
+        if (row.activityGroup && row.activityGroup.headerStyle === 'turnSummary' && !row.activityGroup.defaultExpanded) {
+          return 28;
+        }
         return (row.activityGroup && row.activityGroup.defaultExpanded) ? 140 : 38;
       case 'assistantProse': {
         const blocks = (row.assistantProse && row.assistantProse.blocks) || [];
@@ -4689,9 +4886,7 @@ html.reduce-motion .tool-badge.active::after {
       const innerH = window.innerHeight;
       const sy = window.scrollY;
       const dist = Math.max(0, scrollHeight - sy - innerH);
-      if (state.bottomAnchor) {
-        // Preserve pin state while bottom-anchored collapse/expand tracks height deltas.
-      } else if (state.isProgrammaticScroll) {
+      if (state.isProgrammaticScroll) {
         if (dist <= 10) {
           state.isProgrammaticScroll = false;
           if (state.programmaticScrollTimer) {
@@ -4931,7 +5126,7 @@ html.reduce-motion .tool-badge.active::after {
       const rid = rowEl?.dataset.rowId;
       const found = findRowBy(r => r.id === rid);
       if (!found || !found.row.activityGroup) return;
-      const step = found.row.activityGroup.steps.find(s => s.id === sid);
+      const step = findStepInGroup(found.row.activityGroup, sid);
       if (!step) return;
       const defaultOpen = isStepOpenByDefault(step);
       const cur = state.expandedSteps.has(sid) ? state.expandedSteps.get(sid) : defaultOpen;
@@ -4940,7 +5135,7 @@ html.reduce-motion .tool-badge.active::after {
 
       const stepRowEl = actionEl.closest('.step-row');
       const bodyCollapse = stepRowEl ? stepRowEl.querySelector(':scope > .pie-collapse[data-collapse-kind="step-body"]') : null;
-      const stepBtn = stepRowEl ? stepRowEl.querySelector(':scope > .step-btn') : null;
+      const stepBtn = stepRowEl ? stepRowEl.querySelector(':scope > .step-btn, :scope > .sub-group-btn') : null;
       const chevronEl = stepBtn ? stepBtn.querySelector('.group-chevron') : null;
 
       if (bodyCollapse) {
@@ -4959,9 +5154,11 @@ html.reduce-motion .tool-badge.active::after {
           bodyCollapse,
           chevronEl,
           next,
-          (stagger) => step.kind === 'codemode'
-            ? renderCodemodeBodyInnerHtml(step, stagger)
-            : (step.kind === 'thinking' ? renderThinkingBodyInnerHtml(step) : renderToolBodyInnerHtml(step, false)),
+          (stagger) => step.kind === 'subGroup'
+            ? renderSubGroupBodyInnerHtml(step, stagger)
+            : (step.kind === 'codemode'
+              ? renderCodemodeBodyInnerHtml(step, stagger)
+              : (step.kind === 'thinking' ? renderThinkingBodyInnerHtml(step) : renderToolBodyInnerHtml(step, false))),
           { ariaToggleEl: stepBtn }
         );
       } else {
@@ -4975,7 +5172,7 @@ html.reduce-motion .tool-badge.active::after {
       const sid = actionEl.dataset.stepId;
       const rowEl = actionEl.closest('.pie-row');
       const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
-      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      const step = findStepInGroup(found?.row.activityGroup, sid);
       if (!step || !step.codemode?.code) return;
 
       const next = !isCodemodeScriptOpen(step);
@@ -4996,7 +5193,7 @@ html.reduce-motion .tool-badge.active::after {
       const sid = actionEl.dataset.stepId;
       const rowEl = actionEl.closest('.pie-row');
       const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
-      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      const step = findStepInGroup(found?.row.activityGroup, sid);
       if (!step || !codemodeHasOutput(step.codemode)) return;
 
       const next = !isCodemodeOutputOpen(step);
@@ -5019,7 +5216,7 @@ html.reduce-motion .tool-badge.active::after {
       const sid = actionEl.dataset.stepId;
       const rowEl = actionEl.closest('.pie-row');
       const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
-      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      const step = findStepInGroup(found?.row.activityGroup, sid);
       const d = step?.toolDetail;
       if (!d) return;
       const parts = [];
@@ -5038,7 +5235,7 @@ html.reduce-motion .tool-badge.active::after {
       const sid = actionEl.dataset.stepId;
       const rowEl = actionEl.closest('.pie-row');
       const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
-      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      const step = findStepInGroup(found?.row.activityGroup, sid);
       if (!step?.codemode?.code) return;
       post('copyText', { text: step.codemode.code });
       flashCopyButton(actionEl);
@@ -5050,7 +5247,7 @@ html.reduce-motion .tool-badge.active::after {
       const sid = actionEl.dataset.stepId;
       const rowEl = actionEl.closest('.pie-row');
       const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
-      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      const step = findStepInGroup(found?.row.activityGroup, sid);
       const cm = step?.codemode;
       if (!cm) return;
       const parts = [cm.scriptError, cm.output, cm.consoleOutput].filter(Boolean);
@@ -5064,7 +5261,7 @@ html.reduce-motion .tool-badge.active::after {
       const sid = actionEl.dataset.stepId;
       const rowEl = actionEl.closest('.pie-row');
       const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
-      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      const step = findStepInGroup(found?.row.activityGroup, sid);
       if (!step) return;
       const next = !state.expandedCodemodeCalls.has(sid);
       if (next) state.expandedCodemodeCalls.add(sid);
@@ -5084,7 +5281,7 @@ html.reduce-motion .tool-badge.active::after {
       const nid = actionEl.dataset.nestedId;
       const rowEl = actionEl.closest('.pie-row');
       const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
-      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      const step = findStepInGroup(found?.row.activityGroup, sid);
       const call = step?.nestedCalls?.find(c => c.id === nid);
       if (!step || !call) return;
       const key = sid + '::' + nid;
@@ -5110,7 +5307,7 @@ html.reduce-motion .tool-badge.active::after {
       const nid = actionEl.dataset.nestedId;
       const rowEl = actionEl.closest('.pie-row');
       const found = findRowBy(r => r.id === rowEl?.dataset.rowId);
-      const step = found?.row.activityGroup?.steps.find(s => s.id === sid);
+      const step = findStepInGroup(found?.row.activityGroup, sid);
       const call = step?.nestedCalls?.find(c => c.id === nid);
       const text = call?.diffPreview || call?.outputPreview || '';
       if (!text) return;
@@ -5265,6 +5462,18 @@ html.reduce-motion .tool-badge.active::after {
       return;
     }
 
+    if (action === 'resend-user') {
+      const entryId = actionEl.dataset.entryId;
+      if (entryId) post('resendUserMessage', { entryId });
+      return;
+    }
+
+    if (action === 'switch-user-branch') {
+      const leafId = actionEl.dataset.leafId;
+      if (leafId) post('switchUserBranch', { leafId });
+      return;
+    }
+
     if (action === 'edit-user') {
       const id = actionEl.dataset.itemId;
       const entryId = actionEl.dataset.entryId;
@@ -5413,6 +5622,11 @@ html.reduce-motion .tool-badge.active::after {
   }
 
   lightbox.addEventListener('click', () => lightbox.classList.remove('visible'));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && lightbox.classList.contains('visible')) {
+      lightbox.classList.remove('visible');
+    }
+  });
 
   // MARK: - Floating Selection Annotation Bar
 
@@ -5582,7 +5796,6 @@ html.reduce-motion .tool-badge.active::after {
       }
 
       if (patch.op === 'full') {
-        cancelBottomAnchor();
         cancelDeferredHydration();
         disposeAllVisualSlots();
         state.timerRows.clear();
@@ -5719,7 +5932,6 @@ html.reduce-motion .tool-badge.active::after {
     },
 
     jumpToLatest(animated) {
-      cancelBottomAnchor();
       state.isPinned = true;
       reportPinnedIfChanged();
       const useSmooth = !!(animated && !state.theme.reduceMotion);
@@ -5736,7 +5948,6 @@ html.reduce-motion .tool-badge.active::after {
 
     scrollToMessage(targetId) {
       if (!targetId) return;
-      cancelBottomAnchor();
       let matchIdx = -1;
       for (let i = 0; i < state.rowEls.length; i++) {
         const el = state.rowEls[i];
