@@ -13,6 +13,7 @@
 import AppKit
 import Foundation
 import Observation
+import PieCore
 import UniformTypeIdentifiers
 
 /// Intercepted open request for a legacy v3 session that `pi-rs` cannot resume.
@@ -64,6 +65,8 @@ final class AppState {
     }
     /// Bundle-guarded macOS system notification delivery service.
     let systemNotifications = SystemNotificationService()
+    /// Persistent registry of paired remote `pi-daemon` hosts and live supervisors.
+    let remoteHosts: RemoteHostStore
     /// Single-channel scene router for main, standalone Settings, and popped-out Sidecar windows.
     let sceneRouter: AppSceneRouter
     /// Persisted per-main-session Sidecar bindings (`mainKey -> SidecarBinding`).
@@ -695,13 +698,20 @@ final class AppState {
         drafts: DraftStore = DraftStore(),
         catalog: SessionCatalogDatabase = SessionCatalogDatabase(),
         sceneRouter: AppSceneRouter = AppSceneRouter(),
-        sidecarStore: SidecarSessionStore = SidecarSessionStore()
+        sidecarStore: SidecarSessionStore = SidecarSessionStore(),
+        remoteHosts: RemoteHostStore? = nil
     ) {
         self.preferences = preferences
         self.drafts = drafts
         self.catalog = catalog
         self.sceneRouter = sceneRouter
         self.sidecarStore = sidecarStore
+        let defaultRemoteHostsURL = FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("PiCode", isDirectory: true)
+            .appendingPathComponent("remote-hosts.json")
+        self.remoteHosts = remoteHosts ?? RemoteHostStore(storageURL: defaultRemoteHostsURL)
         self.sidecar = SidecarCoordinator(
             store: sidecarStore,
             defaultMainPresentation: preferences.sidecarMainDefaultPresentation.presentation
@@ -720,8 +730,69 @@ final class AppState {
             Task { @MainActor in
                 self?.clearCompletionBadge()
                 self?.checkExternalChangesForOpenDocuments()
+                self?.remoteHosts.notifyApplicationDidBecomeActive()
             }
         }
+    }
+
+    // MARK: - Remote Sessions
+
+    /// Opens or focuses a remote `pi-daemon` session using `RemotePiRPCClient`.
+    func openRemoteSession(host: HostDescriptor, sessionID: String, cwd: String) async {
+        guard let supervisor = remoteHosts.supervisor(for: host.id) else { return }
+        await supervisor.start()
+        let key = "remote:\(host.id):\(sessionID)"
+        recordNavigation(to: key)
+        if let existing = controllers[key] {
+            selectedSessionKey = key
+            selectedProjectPath = cwd
+            lastAccess[key] = Date()
+            if !existing.connection.isConnected {
+                await existing.start()
+            }
+            sceneRouter.showMainWindow()
+            return
+        }
+
+        let placeholderInstall = installation ?? PiInstallation(
+            executableURL: URL(fileURLWithPath: "/usr/bin/env"),
+            version: host.serverVersion,
+            shellPath: nil,
+            origin: "remote:\(host.id)"
+        )
+        let target = RemoteSessionTarget(
+            hostID: host.id,
+            hostDisplayName: host.displayName,
+            sessionID: sessionID,
+            supervisor: supervisor
+        )
+        let controller = PiSessionController(
+            projectPath: cwd,
+            sessionFile: nil,
+            remoteTarget: target,
+            installation: placeholderInstall,
+            preferences: preferences,
+            drafts: drafts,
+            sharedDocuments: sharedDocuments,
+            harness: .descriptor(for: .pi)
+        )
+        controllers[key] = controller
+        selectedSessionKey = key
+        selectedProjectPath = cwd
+        lastAccess[key] = Date()
+        sceneRouter.showMainWindow()
+        await controller.start()
+    }
+
+    /// Creates a new interactive session on a remote `pi-daemon` host and opens it immediately.
+    func createAndOpenRemoteSession(host: HostDescriptor, cwd: String) async throws {
+        guard let supervisor = remoteHosts.supervisor(for: host.id) else {
+            throw RemoteSupervisorError.notConnected
+        }
+        await supervisor.start()
+        let client = try await supervisor.makeRestClient()
+        let created = try await client.createSession(CreateRemoteSessionRequest(cwd: cwd))
+        await openRemoteSession(host: host, sessionID: created.sessionId, cwd: cwd)
     }
 
     #if DEBUG

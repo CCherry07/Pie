@@ -12,6 +12,7 @@
 //
 
 import Foundation
+import PieCore
 
 enum PiRPCError: LocalizedError, Equatable {
     case notRunning
@@ -76,10 +77,16 @@ final class PiRPCClient: AgentRuntime, @unchecked Sendable {
         set { lock.withLock { _onStderr = newValue } }
     }
 
-    private var _onExit: ((Int32, Process.TerminationReason) -> Void)?
-    var onExit: ((Int32, Process.TerminationReason) -> Void)? {
-        get { lock.withLock { _onExit } }
-        set { lock.withLock { _onExit = newValue } }
+    private var _onDisconnect: ((RuntimeDisconnectReason) -> Void)?
+    var onDisconnect: ((RuntimeDisconnectReason) -> Void)? {
+        get { lock.withLock { _onDisconnect } }
+        set { lock.withLock { _onDisconnect = newValue } }
+    }
+
+    private var _onConnectionStateChanged: ((RuntimeConnectionState) -> Void)?
+    var onConnectionStateChanged: ((RuntimeConnectionState) -> Void)? {
+        get { lock.withLock { _onConnectionStateChanged } }
+        set { lock.withLock { _onConnectionStateChanged = newValue } }
     }
 
     private var _onProtocolError: ((String) -> Void)?
@@ -217,7 +224,10 @@ final class PiRPCClient: AgentRuntime, @unchecked Sendable {
             isStopped = true
             lock.unlock()
             failAllPending(error: .processExited(code: code))
-            onExit?(code, reason)
+            let mapped: RuntimeDisconnectReason = reason == .uncaughtSignal
+                ? .uncaughtSignal(code)
+                : .normalExit(code)
+            onDisconnect?(mapped)
         case .writeFailed(let message):
             onProtocolError?("Failed to write to Pi: \(message)")
         case .protocolOverflow:

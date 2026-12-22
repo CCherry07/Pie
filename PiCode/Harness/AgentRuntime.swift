@@ -16,6 +16,7 @@
 //
 
 import Foundation
+import PieCore
 
 /// One running harness. Not actor-isolated: adapters serialize their own I/O and
 /// the controller hops to the main actor before touching UI state.
@@ -24,8 +25,10 @@ protocol AgentRuntime: AnyObject, Sendable {
 
     /// Unsolicited events, delivered on a background queue.
     var onEvent: ((PiEvent, JSONValue) -> Void)? { get set }
-    /// Process exit.
-    var onExit: ((Int32, Process.TerminationReason) -> Void)? { get set }
+    /// Platform-independent runtime disconnect or process exit notification.
+    var onDisconnect: ((RuntimeDisconnectReason) -> Void)? { get set }
+    /// Live transport state transitions (used by remote WebSocket runtimes).
+    var onConnectionStateChanged: ((RuntimeConnectionState) -> Void)? { get set }
     /// Diagnostics on stderr. Never protocol data.
     var onStderr: ((String) -> Void)? { get set }
     /// A framing/decoding problem worth surfacing.
@@ -178,7 +181,8 @@ final class UnsupportedRuntime: AgentRuntime, @unchecked Sendable {
     private let installation: HarnessInstallation
 
     var onEvent: ((PiEvent, JSONValue) -> Void)?
-    var onExit: ((Int32, Process.TerminationReason) -> Void)?
+    var onDisconnect: ((RuntimeDisconnectReason) -> Void)?
+    var onConnectionStateChanged: ((RuntimeConnectionState) -> Void)?
     var onStderr: ((String) -> Void)?
     var onProtocolError: ((String) -> Void)?
     var onResponseWithoutID: ((RPCResponse) -> Void)?

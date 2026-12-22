@@ -73,6 +73,7 @@ struct SettingsView: View {
         case .skills: SkillsSettingsView(state: state)
         case .plugins: PluginsSettingsView(state: state)
         case .pi: PiSettingsTab(state: state)
+        case .remoteHosts: RemoteHostsSettingsView(state: state)
         case .providers: ProvidersSettingsView(state: state)
         case .usageBudget: UsageBudgetSettingsView(state: state)
         case .git: GitSettingsView(state: state)
@@ -93,6 +94,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case skills
     case plugins
     case pi
+    case remoteHosts
     case providers
     case usageBudget
     case git
@@ -120,7 +122,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general, .appearance, .composer, .shortcuts: return .personal
         case .mcp, .skills, .plugins: return .extensions
-        case .pi, .providers, .usageBudget: return .integrations
+        case .pi, .remoteHosts, .providers, .usageBudget: return .integrations
         case .git, .permissions, .sessions: return .coding
         }
     }
@@ -135,6 +137,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .skills: return L10n.string("Skills")
         case .plugins: return L10n.string("Plugins")
         case .pi: return L10n.string("Pi")
+        case .remoteHosts: return L10n.string("Remote Hosts")
         case .providers: return L10n.string("Providers")
         case .usageBudget: return L10n.string("Usage & Budget")
         case .git: return L10n.string("Git")
@@ -153,6 +156,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .skills: return "bulb"
         case .plugins: return "puzzle"
         case .pi: return "package"
+        case .remoteHosts: return "globe"
         case .providers: return "key-01"
         case .usageBudget: return "chart-01"
         case .git: return "git-branch"

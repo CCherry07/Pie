@@ -12,6 +12,8 @@
 		04C126223057E40000CFC5C2 /* CodeEditLanguages in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126213057E40000CFC5C2 /* CodeEditLanguages */; };
 		04C126323057E40000CFC5C2 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126313057E40000CFC5C2 /* SwiftTerm */; };
 		04C126423057E40000CFC5C2 /* KeyboardShortcuts in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126413057E40000CFC5C2 /* KeyboardShortcuts */; };
+		04C126623057E60000CFC5C2 /* PieCore in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126613057E60000CFC5C2 /* PieCore */; };
+		04C126643057E60000CFC5C2 /* PieCore in Frameworks */ = {isa = PBXBuildFile; productRef = 04C126633057E60000CFC5C2 /* PieCore */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -65,6 +67,7 @@
 				04C126223057E40000CFC5C2 /* CodeEditLanguages in Frameworks */,
 				04C126323057E40000CFC5C2 /* SwiftTerm in Frameworks */,
 				04C126423057E40000CFC5C2 /* KeyboardShortcuts in Frameworks */,
+				04C126623057E60000CFC5C2 /* PieCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -72,6 +75,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				04C126643057E60000CFC5C2 /* PieCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -121,6 +125,7 @@
 				04C126213057E40000CFC5C2 /* CodeEditLanguages */,
 				04C126313057E40000CFC5C2 /* SwiftTerm */,
 				04C126413057E40000CFC5C2 /* KeyboardShortcuts */,
+				04C126613057E60000CFC5C2 /* PieCore */,
 			);
 			productName = PiCode;
 			productReference = 04C124633057E23700CFC5C2 /* Pie.app */;
@@ -144,6 +149,7 @@
 			);
 			name = PiCodeTests;
 			packageProductDependencies = (
+				04C126633057E60000CFC5C2 /* PieCore */,
 			);
 			productName = PiCodeTests;
 			productReference = 04C125033057E30000CFC5C2 /* PiCodeTests.xctest */;
@@ -184,6 +190,7 @@
 				04C126203057E40000CFC5C2 /* XCRemoteSwiftPackageReference "CodeEditLanguages" */,
 				04C126303057E40000CFC5C2 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 				04C126403057E40000CFC5C2 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */,
+				04C126603057E60000CFC5C2 /* XCLocalSwiftPackageReference "Packages/PieCore" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 04C124643057E23700CFC5C2 /* Products */;
@@ -497,6 +504,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		04C126603057E60000CFC5C2 /* XCLocalSwiftPackageReference "Packages/PieCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/PieCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		04C124803057E23900CFC5C2 /* XCRemoteSwiftPackageReference "STTextView" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -565,6 +579,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 04C126403057E40000CFC5C2 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */;
 			productName = KeyboardShortcuts;
+		};
+		04C126613057E60000CFC5C2 /* PieCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 04C126603057E60000CFC5C2 /* XCLocalSwiftPackageReference "Packages/PieCore" */;
+			productName = PieCore;
+		};
+		04C126633057E60000CFC5C2 /* PieCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 04C126603057E60000CFC5C2 /* XCLocalSwiftPackageReference "Packages/PieCore" */;
+			productName = PieCore;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

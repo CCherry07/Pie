@@ -17,6 +17,7 @@
 
 import Foundation
 import Observation
+import PieCore
 
 @Observable
 @MainActor
@@ -50,6 +51,11 @@ final class PiSessionController {
     let isReadOnlySubagent: Bool
     /// Associated subagent ID when `isReadOnlySubagent == true`.
     let readOnlySubagentID: String?
+    /// Non-nil when this controller connects to a remote `pi-daemon` session over `WSS /v1/ws`.
+    let remoteTarget: RemoteSessionTarget?
+    var isRemoteSession: Bool { remoteTarget != nil }
+    /// Live transport state reported by `RemotePiRPCClient` (reconnecting, snapshot sync, live seq).
+    private(set) var remoteConnectionState: RuntimeConnectionState?
     /// The harness this session runs on. Pi and Oh My Pi share the Pi-family RPC
     /// transport; the descriptor carries the argv differences.
     let harness: HarnessDescriptor
@@ -521,6 +527,7 @@ final class PiSessionController {
          sidecarThreadID: UUID? = nil,
          isReadOnlySubagent: Bool = false,
          readOnlySubagentID: String? = nil,
+         remoteTarget: RemoteSessionTarget? = nil,
          installation: PiInstallation,
          preferences: PreferencesStore,
          drafts: DraftStore,
@@ -529,14 +536,15 @@ final class PiSessionController {
          modelOverride: String? = nil,
          initialTrustState: ProjectTrustState = .unknown,
          harness: HarnessDescriptor = HarnessDescriptor.descriptor(for: .pi)) {
-        self.projectPath = CanonicalPath.of(projectPath)
-        self.worktreeIdentity = GitWorktreeLocator.identity(for: self.projectPath)
+        self.projectPath = remoteTarget == nil ? CanonicalPath.of(projectPath) : projectPath
+        self.worktreeIdentity = remoteTarget == nil ? GitWorktreeLocator.identity(for: self.projectPath) : nil
         self.sessionFile = sessionFile
         self.sessionDirectory = sessionDirectory
         self.isSidecar = isSidecar
         self.sidecarThreadID = sidecarThreadID
         self.isReadOnlySubagent = isReadOnlySubagent
         self.readOnlySubagentID = readOnlySubagentID
+        self.remoteTarget = remoteTarget
         self.harness = harness
         self.installation = installation
         self.preferences = preferences
@@ -545,15 +553,15 @@ final class PiSessionController {
         self.systemPrompt = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.modelOverride = modelOverride
         self.piVersion = installation.version
-        self.sessionId = sessionFile.flatMap { Self.sessionID(fromFile: $0) }
+        self.sessionId = remoteTarget?.sessionID ?? sessionFile.flatMap { Self.sessionID(fromFile: $0) }
         self.trustState = initialTrustState
-        if !isSidecar && !isReadOnlySubagent {
+        if !isSidecar && !isReadOnlySubagent && remoteTarget == nil {
             self.checkpoints = checkpointCatalog.load(sessionKey: self.checkpointSessionKey)
             recomputeSessionTurnSnapshots()
         }
         // The session file is on disk and Pi's process is not: reading it here
         // puts the transcript on screen immediately, while Pi is still booting.
-        if sessionFile != nil, !isReadOnlySubagent {
+        if sessionFile != nil, !isReadOnlySubagent, remoteTarget == nil {
             beginLocalHistoryLoad()
         }
     }
@@ -769,6 +777,11 @@ final class PiSessionController {
         stderrBuffer = ""
         stderrDiagnostic = nil
 
+        if let remoteTarget {
+            await startRemoteSession(target: remoteTarget, generation: generation)
+            return
+        }
+
         let trustServiceSnapshot = trustService
         let cwdSnapshot = projectPath
         let mainProjectSnapshot = mainProjectPath
@@ -898,10 +911,16 @@ final class PiSessionController {
                 self.handle(event: event, raw: raw)
             }
         }
-        client.onExit = { [weak self] code, reason in
+        client.onDisconnect = { [weak self] reason in
             Self.deliver {
                 guard let self, self.clientGeneration == generation else { return }
-                self.handleExit(code: code, reason: reason)
+                self.handleDisconnect(reason)
+            }
+        }
+        client.onConnectionStateChanged = { [weak self] state in
+            Self.deliver {
+                guard let self, self.clientGeneration == generation else { return }
+                self.remoteConnectionState = state
             }
         }
         client.onStderr = { [weak self] line in
@@ -985,9 +1004,101 @@ final class PiSessionController {
         if isNewSession { await applyDefaultThinkingLevel() }
     }
 
+    private func startRemoteSession(target: RemoteSessionTarget, generation: UInt64) async {
+        if let existing = self.client {
+            detachCallbacks(from: existing)
+            existing.stop()
+            self.client = nil
+        }
+
+        let remoteClient = RemotePiRPCClient(
+            sessionID: target.sessionID,
+            supervisor: target.supervisor,
+            descriptor: harness
+        )
+        remoteClient.recordsPayloads = preferences.recordRPCPayloads
+        remoteClient.onEvent = { [weak self] event, raw in
+            Self.deliver {
+                guard let self, self.clientGeneration == generation else { return }
+                self.handle(event: event, raw: raw)
+            }
+        }
+        remoteClient.onDisconnect = { [weak self] reason in
+            Self.deliver {
+                guard let self, self.clientGeneration == generation else { return }
+                self.handleDisconnect(reason)
+            }
+        }
+        remoteClient.onConnectionStateChanged = { [weak self] state in
+            Self.deliver {
+                guard let self, self.clientGeneration == generation else { return }
+                self.remoteConnectionState = state
+                switch state {
+                case .live:
+                    self.connection = .connected
+                case .connecting, .syncingSnapshot:
+                    if !self.connection.isConnected { self.connection = .starting }
+                case .reconnecting(_, let reason):
+                    self.record(kind: .connection, title: L10n.string("Reconnecting to \(target.hostDisplayName)"), detail: reason)
+                case .disconnected:
+                    break
+                }
+            }
+        }
+        remoteClient.onInteractionResolved = { [weak self] interactionID, _ in
+            Self.deliver {
+                guard let self, self.clientGeneration == generation else { return }
+                self.pendingPermissionRequests.removeAll { $0.id == interactionID }
+                self.dialogs.removeAll { $0.id == interactionID }
+            }
+        }
+        remoteClient.onSnapshotSynced = { [weak self] _ in
+            Self.deliver {
+                guard let self, self.clientGeneration == generation else { return }
+                Task { [weak self] in
+                    await self?.refreshAll()
+                }
+            }
+        }
+        remoteClient.onProtocolError = { [weak self] message in
+            Self.deliver {
+                guard let self, self.clientGeneration == generation else { return }
+                self.handleProtocolError(message)
+            }
+        }
+        remoteClient.onPayloadRecord = { message in
+            PiDiagnosticsLog.shared.append(message)
+        }
+
+        self.client = remoteClient
+        await remoteClient.prepare()
+        guard self.client === remoteClient, self.clientGeneration == generation, !Task.isCancelled else {
+            detachCallbacks(from: remoteClient)
+            remoteClient.stop()
+            return
+        }
+
+        do {
+            try remoteClient.start()
+        } catch {
+            detachCallbacks(from: remoteClient)
+            if self.client === remoteClient { self.client = nil }
+            connection = .failed(message: error.localizedDescription)
+            runtime = .disconnected
+            lastError = error.localizedDescription
+            return
+        }
+
+        connection = .connected
+        runtime = .idle
+        record(kind: .connection, title: L10n.string("Connected to remote host \(target.hostDisplayName)"))
+        await refreshAll()
+    }
+
     private func detachCallbacks(from client: any AgentRuntime) {
         client.onEvent = nil
-        client.onExit = nil
+        client.onDisconnect = nil
+        client.onConnectionStateChanged = nil
         client.onStderr = nil
         client.onProtocolError = nil
         client.onResponseWithoutID = nil
@@ -2831,8 +2942,21 @@ final class PiSessionController {
 
     // MARK: - Process-level failures
 
-    private func handleExit(code: Int32, reason: Process.TerminationReason) {
-        let reasonText = exitReason ?? (reason == .uncaughtSignal ? L10n.string("signal") : L10n.string("exit code \(code)"))
+    private func handleDisconnect(_ reason: RuntimeDisconnectReason) {
+        let (reasonText, isError): (String, Bool) = switch reason {
+        case .normalExit(let code):
+            (exitReason ?? L10n.string("exit code \(code)"), code != 0)
+        case .uncaughtSignal(let code):
+            (exitReason ?? L10n.string("signal"), code != 0)
+        case .hostStopped:
+            (L10n.string("remote daemon stopped"), false)
+        case .leaseReleased:
+            (L10n.string("session lease released"), false)
+        case .authRevoked:
+            (L10n.string("device credentials revoked"), true)
+        case .networkLost(let detail):
+            (detail.isEmpty ? L10n.string("connection lost") : detail, true)
+        }
         connection = .disconnected(reason: reasonText)
         runtime = .disconnected
         isStreaming = false
@@ -2843,8 +2967,8 @@ final class PiSessionController {
         stopBrowserMCPBridge()
         recomposeItems()
         record(kind: .connection, title: L10n.string("\(harness.displayName) stopped (\(reasonText))"),
-               detail: stderrDiagnostic ?? exitReason, isError: code != 0)
-        if code != 0 {
+               detail: stderrDiagnostic ?? exitReason, isError: isError)
+        if isError {
             onAgentFailed?(stderrDiagnostic ?? reasonText)
         }
     }

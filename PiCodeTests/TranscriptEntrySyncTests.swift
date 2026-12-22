@@ -10,6 +10,7 @@
 //
 
 import Foundation
+import PieCore
 import XCTest
 @testable import Pie
 
@@ -21,7 +22,8 @@ final class TranscriptEntrySyncTests: XCTestCase {
     private final class MockAgentRuntime: AgentRuntime, @unchecked Sendable {
         let descriptor: HarnessDescriptor = .descriptor(for: .pi)
         var onEvent: ((PiEvent, JSONValue) -> Void)?
-        var onExit: ((Int32, Process.TerminationReason) -> Void)?
+        var onDisconnect: ((RuntimeDisconnectReason) -> Void)?
+        var onConnectionStateChanged: ((RuntimeConnectionState) -> Void)?
         var onStderr: ((String) -> Void)?
         var onProtocolError: ((String) -> Void)?
         var onResponseWithoutID: ((RPCResponse) -> Void)?

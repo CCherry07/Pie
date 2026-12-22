@@ -1,0 +1,405 @@
+//
+//  RemoteProtocolModels.swift
+//  PieCore
+//
+//  Wire DTOs matching `pi-rs/domains/daemon/src/remote/protocol.rs` v1 byte-for-byte.
+//
+
+import Foundation
+
+public struct RemoteAPIErrorBody: Codable, Equatable, Sendable {
+    public struct Detail: Codable, Equatable, Sendable {
+        public var code: String
+        public var message: String
+    }
+    public var error: Detail
+}
+
+public struct RemoteHostInfo: Codable, Equatable, Sendable {
+    public var hostId: String
+    public var hostname: String
+    public var os: String
+    public var arch: String
+    public var serverVersion: String
+    public var protocolVersion: Int
+    public var capabilities: [String]
+    public var certSpkiFingerprint: String?
+    public var routes: [String]
+}
+
+public struct RemoteDeviceRecord: Identifiable, Codable, Equatable, Sendable {
+    public var deviceId: String
+    public var deviceName: String
+    public var platform: RemoteDevicePlatform
+    public var role: RemoteDeviceRole
+    public var scopes: [RemoteScope]
+    public var createdAtMs: Int64
+    public var lastUsedAtMs: Int64
+    public var expiresAtMs: Int64
+    public var revokedAtMs: Int64?
+
+    public var id: String { deviceId }
+}
+
+public struct RedeemPairRequest: Codable, Sendable {
+    public var code: String
+    public var deviceName: String
+    public var platform: RemoteDevicePlatform
+
+    public init(code: String, deviceName: String, platform: RemoteDevicePlatform) {
+        self.code = code
+        self.deviceName = deviceName
+        self.platform = platform
+    }
+}
+
+public struct RedeemPairResponse: Codable, Equatable, Sendable {
+    public var hostId: String
+    public var device: RemoteDeviceRecord
+    public var deviceToken: String
+    public var hostInfo: RemoteHostInfo
+}
+
+public struct WsTicketResponse: Codable, Equatable, Sendable {
+    public var ticket: String
+    public var expiresAtMs: Int64
+    public var deviceId: String
+    public var scopes: [RemoteScope]
+}
+
+public struct RemoteDevicesListResponse: Codable, Equatable, Sendable {
+    public var devices: [RemoteDeviceRecord]
+}
+
+public struct RemoteProjectSummary: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var rootPath: String
+    public var isWorkspacePreset: Bool
+    public var roots: [String]
+    public var sessionCount: Int
+    public var updatedAtMs: Int64
+}
+
+public struct RemoteProjectsResponse: Codable, Equatable, Sendable {
+    public var projects: [RemoteProjectSummary]
+}
+
+public enum RemoteSessionProfile: String, Codable, Equatable, Hashable, Sendable {
+    case interactive
+    case background
+}
+
+public struct RemoteUnifiedSessionSummary: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public var sessionId: String
+    public var profile: RemoteSessionProfile
+    public var cwd: String
+    public var workspacePreset: String?
+    public var branch: String?
+    public var jsonlPath: String?
+    public var isRunning: Bool
+    public var inMemory: Bool
+    public var activeSubscribers: Int
+    public var pendingApprovals: Int
+    public var updatedAtMs: Int64
+
+    public var id: String { sessionId }
+}
+
+public struct RemoteSessionsResponse: Codable, Equatable, Sendable {
+    public var sessions: [RemoteUnifiedSessionSummary]
+}
+
+public struct CreateRemoteSessionRequest: Codable, Sendable {
+    public var cwd: String
+    public var workspacePreset: String?
+    public var additionalDirectories: [String]
+    public var permissionMode: String?
+    public var model: String?
+
+    public init(
+        cwd: String,
+        workspacePreset: String? = nil,
+        additionalDirectories: [String] = [],
+        permissionMode: String? = nil,
+        model: String? = nil
+    ) {
+        self.cwd = cwd
+        self.workspacePreset = workspacePreset
+        self.additionalDirectories = additionalDirectories
+        self.permissionMode = permissionMode
+        self.model = model
+    }
+}
+
+public struct RemoteInteractiveSnapshot: Codable, Equatable, Sendable {
+    public var sessionId: String
+    public var profile: RemoteSessionProfile
+    public var cwd: String
+    public var workspacePreset: String?
+    public var jsonlPath: String?
+    public var state: RemoteJSONValue
+    public var messages: RemoteJSONValue
+    public var pendingPermissions: [RemoteJSONValue]
+    public var pendingExtensionUi: [RemoteJSONValue]
+}
+
+public struct OpenRemoteSessionResponse: Codable, Equatable, Sendable {
+    public var sessionId: String
+    public var epoch: UInt64
+    public var seq: UInt64
+    public var snapshot: RemoteInteractiveSnapshot
+}
+
+public struct DeleteRemoteSessionResponse: Codable, Equatable, Sendable {
+    public var sessionId: String
+    public var deleted: Bool
+}
+
+public struct RemoteGitFileStatus: Codable, Equatable, Hashable, Sendable {
+    public var path: String
+    public var indexStatus: String
+    public var worktreeStatus: String
+    public var originalPath: String?
+}
+
+public struct RemoteGitStatusResponse: Codable, Equatable, Sendable {
+    public var workspaceId: String
+    public var isGitRepo: Bool
+    public var branch: String?
+    public var files: [RemoteGitFileStatus]
+}
+
+public struct RemoteGitDiffResponse: Codable, Equatable, Sendable {
+    public var workspaceId: String
+    public var scope: String
+    public var diff: String
+    public var truncated: Bool
+    public var totalBytes: Int
+}
+
+public struct RemoteGitCommitResponse: Codable, Equatable, Sendable {
+    public var committed: Bool
+    public var summary: String
+}
+
+public struct RemoteGitWorktreeItem: Codable, Equatable, Sendable {
+    public var path: String
+    public var branch: String?
+    public var head: String?
+    public var isBare: Bool
+}
+
+public struct RemoteGitWorktreesResponse: Codable, Equatable, Sendable {
+    public var worktrees: [RemoteGitWorktreeItem]
+}
+
+public struct RemoteFileEntry: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public var path: String
+    public var name: String
+    public var isDir: Bool
+    public var sizeBytes: UInt64?
+
+    public var id: String { path }
+}
+
+public struct RemoteFileTreeResponse: Codable, Equatable, Sendable {
+    public var workspaceId: String
+    public var basePath: String
+    public var entries: [RemoteFileEntry]
+    public var truncated: Bool
+}
+
+public struct RemoteFileContentResponse: Codable, Equatable, Sendable {
+    public var workspaceId: String
+    public var path: String
+    public var content: String
+    public var totalLines: Int
+    public var startLine: Int
+    public var endLine: Int
+    public var truncated: Bool
+}
+
+public struct RemoteFileSearchResponse: Codable, Equatable, Sendable {
+    public var workspaceId: String
+    public var query: String
+    public var matches: [String]
+}
+
+public struct RemoteBlobUploadResponse: Codable, Equatable, Sendable {
+    public var blobId: String
+    public var mimeType: String
+    public var sizeBytes: Int
+    public var sha256: String
+}
+
+public struct RemoteUnifiedApprovalItem: Identifiable, Codable, Equatable, Sendable {
+    public var id: String
+    public var sessionId: String
+    public var profile: RemoteSessionProfile
+    public var kind: String
+    public var payload: RemoteJSONValue
+}
+
+public struct RemoteApprovalsListResponse: Codable, Equatable, Sendable {
+    public var approvals: [RemoteUnifiedApprovalItem]
+}
+
+public struct RemoteModelsResponse: Codable, Equatable, Sendable {
+    public var models: RemoteJSONValue
+}
+
+// MARK: - WebSocket Envelopes (`/v1/ws`)
+
+public enum WsClientEnvelope: Sendable {
+    case auth(ticket: String)
+    case subscribe(reqId: String?, sessionId: String, epoch: UInt64?, fromSeqExclusive: UInt64?)
+    case unsubscribe(reqId: String?, sessionId: String)
+    case rpcCommand(reqId: String, sessionId: String, command: RemoteJSONValue)
+    case rpcRaw(sessionId: String, payload: RemoteJSONValue)
+    case daemonApproval(reqId: String?, approvalId: String, action: String, note: String?)
+    case ping(ts: Int64?)
+
+    public func encodedJSONString() throws -> String {
+        var obj: [String: RemoteJSONValue] = [:]
+        switch self {
+        case .auth(let ticket):
+            obj["type"] = .string("auth")
+            obj["ticket"] = .string(ticket)
+        case .subscribe(let reqId, let sessionId, let epoch, let fromSeq):
+            obj["type"] = .string("subscribe")
+            if let reqId { obj["reqId"] = .string(reqId) }
+            obj["sessionId"] = .string(sessionId)
+            if let epoch { obj["epoch"] = .number(Double(epoch)) }
+            if let fromSeq { obj["fromSeqExclusive"] = .number(Double(fromSeq)) }
+        case .unsubscribe(let reqId, let sessionId):
+            obj["type"] = .string("unsubscribe")
+            if let reqId { obj["reqId"] = .string(reqId) }
+            obj["sessionId"] = .string(sessionId)
+        case .rpcCommand(let reqId, let sessionId, let command):
+            obj["type"] = .string("rpc_command")
+            obj["reqId"] = .string(reqId)
+            obj["sessionId"] = .string(sessionId)
+            obj["command"] = command
+        case .rpcRaw(let sessionId, let payload):
+            obj["type"] = .string("rpc_raw")
+            obj["sessionId"] = .string(sessionId)
+            obj["payload"] = payload
+        case .daemonApproval(let reqId, let approvalId, let action, let note):
+            obj["type"] = .string("daemon_approval")
+            if let reqId { obj["reqId"] = .string(reqId) }
+            obj["approvalId"] = .string(approvalId)
+            obj["action"] = .string(action)
+            if let note { obj["note"] = .string(note) }
+        case .ping(let ts):
+            obj["type"] = .string("ping")
+            if let ts { obj["ts"] = .number(Double(ts)) }
+        }
+        let data = try RemoteJSONValue.object(obj).encodedData()
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+public enum WsServerEnvelope: Equatable, Sendable {
+    case authOk(hostId: String, deviceId: String, serverVersion: String, grantedScopes: [RemoteScope])
+    case subscribedReplay(reqId: String?, sessionId: String, epoch: UInt64, replayedCount: Int, currentSeq: UInt64)
+    case subscribedSnapshot(reqId: String?, sessionId: String, profile: RemoteSessionProfile, epoch: UInt64, seq: UInt64, snapshot: RemoteJSONValue)
+    case unsubscribed(reqId: String?, sessionId: String)
+    case rpcEvent(sessionId: String, epoch: UInt64, seq: UInt64, payload: RemoteJSONValue)
+    case rpcResponse(reqId: String, sessionId: String, response: RemoteJSONValue)
+    case daemonEvent(sessionId: String, event: RemoteJSONValue)
+    case daemonApprovalResolved(reqId: String?, approvalId: String, status: String)
+    case interactionResolved(sessionId: String, interactionId: String, resolvedByDevice: String)
+    case sessionClosed(sessionId: String, reason: String)
+    case pong(ts: Int64?, serverTs: Int64)
+    case error(reqId: String?, code: String, message: String)
+    case unknown(type: String, raw: RemoteJSONValue)
+
+    public static func decode(from text: String) throws -> WsServerEnvelope {
+        let raw = try RemoteJSONValue.decode(from: Data(text.utf8))
+        let kind = raw.string("type") ?? "unknown"
+        switch kind {
+        case "auth_ok":
+            let scopes = raw.array("grantedScopes")?
+                .compactMap(\.stringValue)
+                .compactMap(RemoteScope.init(rawValue:)) ?? []
+            return .authOk(
+                hostId: raw.string("hostId") ?? "",
+                deviceId: raw.string("deviceId") ?? "",
+                serverVersion: raw.string("serverVersion") ?? "",
+                grantedScopes: scopes
+            )
+        case "subscribed_replay":
+            return .subscribedReplay(
+                reqId: raw.string("reqId"),
+                sessionId: raw.string("sessionId") ?? "",
+                epoch: UInt64(max(0, raw.int("epoch") ?? 0)),
+                replayedCount: raw.int("replayedCount") ?? 0,
+                currentSeq: UInt64(max(0, raw.int("currentSeq") ?? 0))
+            )
+        case "subscribed_snapshot":
+            let profile = raw.string("profile").flatMap(RemoteSessionProfile.init(rawValue:)) ?? .interactive
+            return .subscribedSnapshot(
+                reqId: raw.string("reqId"),
+                sessionId: raw.string("sessionId") ?? "",
+                profile: profile,
+                epoch: UInt64(max(0, raw.int("epoch") ?? 0)),
+                seq: UInt64(max(0, raw.int("seq") ?? 0)),
+                snapshot: raw["snapshot"] ?? .null
+            )
+        case "unsubscribed":
+            return .unsubscribed(
+                reqId: raw.string("reqId"),
+                sessionId: raw.string("sessionId") ?? ""
+            )
+        case "rpc_event":
+            return .rpcEvent(
+                sessionId: raw.string("sessionId") ?? "",
+                epoch: UInt64(max(0, raw.int("epoch") ?? 0)),
+                seq: UInt64(max(0, raw.int("seq") ?? 0)),
+                payload: raw["payload"] ?? .null
+            )
+        case "rpc_response":
+            return .rpcResponse(
+                reqId: raw.string("reqId") ?? "",
+                sessionId: raw.string("sessionId") ?? "",
+                response: raw["response"] ?? .null
+            )
+        case "daemon_event":
+            return .daemonEvent(
+                sessionId: raw.string("sessionId") ?? "",
+                event: raw["event"] ?? .null
+            )
+        case "daemon_approval_resolved":
+            return .daemonApprovalResolved(
+                reqId: raw.string("reqId"),
+                approvalId: raw.string("approvalId") ?? "",
+                status: raw.string("status") ?? ""
+            )
+        case "interaction_resolved":
+            return .interactionResolved(
+                sessionId: raw.string("sessionId") ?? "",
+                interactionId: raw.string("interactionId") ?? "",
+                resolvedByDevice: raw.string("resolvedByDevice") ?? ""
+            )
+        case "session_closed":
+            return .sessionClosed(
+                sessionId: raw.string("sessionId") ?? "",
+                reason: raw.string("reason") ?? ""
+            )
+        case "pong":
+            return .pong(
+                ts: raw.int("ts").map(Int64.init),
+                serverTs: Int64(raw.int("serverTs") ?? 0)
+            )
+        case "error":
+            return .error(
+                reqId: raw.string("reqId"),
+                code: raw.string("code") ?? "unknown_error",
+                message: raw.string("message") ?? ""
+            )
+        default:
+            return .unknown(type: kind, raw: raw)
+        }
+    }
+}
