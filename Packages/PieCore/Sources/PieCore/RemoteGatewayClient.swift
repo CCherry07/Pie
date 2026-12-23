@@ -42,11 +42,12 @@ public final class RemoteGatewayClient: Sendable {
         baseURL: URL,
         bearerToken: String? = nil,
         certSPKIFingerprint: String? = nil,
-        timeoutInterval: TimeInterval = 20
+        timeoutInterval: TimeInterval = 20,
+        sessionConfiguration: URLSessionConfiguration? = nil
     ) {
         self.baseURL = baseURL
         self.bearerToken = bearerToken
-        let config = URLSessionConfiguration.ephemeral
+        let config = sessionConfiguration ?? URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeoutInterval
         config.timeoutIntervalForResource = max(timeoutInterval, 60)
         if let pin = certSPKIFingerprint, !pin.isEmpty {
@@ -138,12 +139,37 @@ public final class RemoteGatewayClient: Sendable {
         return try decode(OpenRemoteSessionResponse.self, from: data)
     }
 
+    public func promoteSession(_ sessionID: String) async throws -> RemotePromoteSessionResponse {
+        let encoded = Self.encodePathSegment(sessionID)
+        let data = try await request(method: "POST", path: "/v1/sessions/\(encoded)/promote")
+        return try decode(RemotePromoteSessionResponse.self, from: data)
+    }
+
     // MARK: - Workspace Git & Files
 
     public func gitStatus(workspaceID: String) async throws -> RemoteGitStatusResponse {
         let ws = Self.encodePathSegment(workspaceID)
         let data = try await request(method: "GET", path: "/v1/workspaces/\(ws)/git/status")
         return try decode(RemoteGitStatusResponse.self, from: data)
+    }
+
+    public func gitBranches(workspaceID: String) async throws -> RemoteGitBranchesResponse {
+        let ws = Self.encodePathSegment(workspaceID)
+        let data = try await request(method: "GET", path: "/v1/workspaces/\(ws)/git/branches")
+        return try decode(RemoteGitBranchesResponse.self, from: data)
+    }
+
+    public func gitBranchChanges(
+        workspaceID: String,
+        base: String? = nil
+    ) async throws -> RemoteGitBranchChangesResponse {
+        let ws = Self.encodePathSegment(workspaceID)
+        var query: [URLQueryItem] = []
+        if let base, !base.isEmpty {
+            query.append(URLQueryItem(name: "base", value: base))
+        }
+        let data = try await request(method: "GET", path: "/v1/workspaces/\(ws)/git/branch-changes", queryItems: query)
+        return try decode(RemoteGitBranchChangesResponse.self, from: data)
     }
 
     public func gitDiff(

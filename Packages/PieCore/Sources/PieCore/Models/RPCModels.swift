@@ -347,6 +347,7 @@ public enum RPCCommand: Sendable {
     case getAvailableThinkingLevels
     case getCommands
     case getSessionStats
+    case getSessionInspect
     case getEntries(since: String?)
     case getRuns(since: String?)
     /// The session as a tree of entries. PiCode does not call this: it builds the
@@ -366,9 +367,9 @@ public enum RPCCommand: Sendable {
     case setAutoCompaction(enabled: Bool)
     case setAutoRetry(enabled: Bool)
     case setSessionName(name: String)
-    case prompt(message: String, images: [PiImagePayload], behavior: StreamingBehavior?)
-    case steer(message: String, images: [PiImagePayload])
-    case followUp(message: String, images: [PiImagePayload])
+    case prompt(message: String, images: [PiImagePayload], blobIds: [String] = [], behavior: StreamingBehavior?)
+    case steer(message: String, images: [PiImagePayload], blobIds: [String] = [])
+    case followUp(message: String, images: [PiImagePayload], blobIds: [String] = [])
     case abort
     case suspend(reason: String?)
     case continueSuspended
@@ -405,6 +406,7 @@ public enum RPCCommand: Sendable {
         case .getAvailableThinkingLevels: return "get_available_thinking_levels"
         case .getCommands: return "get_commands"
         case .getSessionStats: return "get_session_stats"
+        case .getSessionInspect: return "get_session_inspect"
         case .getEntries: return "get_entries"
         case .getRuns: return "get_runs"
         case .getTree: return "get_tree"
@@ -450,13 +452,15 @@ public enum RPCCommand: Sendable {
     public func json(id: String) -> JSONValue {
         var object: [String: JSONValue] = ["id": .string(id), "type": .string(name)]
         switch self {
-        case .prompt(let message, let images, let behavior):
+        case .prompt(let message, let images, let blobIds, let behavior):
             object["message"] = .string(message)
             if !images.isEmpty { object["images"] = .array(images.map(\.json)) }
+            if !blobIds.isEmpty { object["blobIds"] = .array(blobIds.map(JSONValue.string)) }
             if let behavior { object["streamingBehavior"] = .string(behavior.rawValue) }
-        case .steer(let message, let images), .followUp(let message, let images):
+        case .steer(let message, let images, let blobIds), .followUp(let message, let images, let blobIds):
             object["message"] = .string(message)
             if !images.isEmpty { object["images"] = .array(images.map(\.json)) }
+            if !blobIds.isEmpty { object["blobIds"] = .array(blobIds.map(JSONValue.string)) }
         case .suspend(let reason):
             if let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
                 object["reason"] = .string(reason)
@@ -769,6 +773,7 @@ public struct PiSessionState: Equatable, Sendable {
     public var supportsWorkspace = false
     public var supportsRuns = false
     public var supportsSuspend = false
+    public var supportsSessionInspect = false
     public var workspace: SessionWorkspaceSnapshot? = nil
 
     public init(json: JSONValue?) {
@@ -799,6 +804,7 @@ public struct PiSessionState: Equatable, Sendable {
         supportsWorkspace = json?.object("capabilities")?.bool("workspace") ?? false
         supportsRuns = json?.object("capabilities")?.bool("runs") ?? false
         supportsSuspend = json?.object("capabilities")?.bool("suspend") ?? false
+        supportsSessionInspect = json?.object("capabilities")?.bool("sessionInspect") ?? false
         if let wsJSON = json?.object("workspace") {
             workspace = SessionWorkspaceSnapshot.decode(workspaceJSON: wsJSON)
         }

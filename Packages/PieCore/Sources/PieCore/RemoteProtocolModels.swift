@@ -137,6 +137,11 @@ public enum RemoteSessionProfile: String, Codable, Equatable, Hashable, Sendable
     case background
 }
 
+public enum RemoteSessionKind: String, Codable, Equatable, Hashable, Sendable {
+    case main
+    case sidecar
+}
+
 public struct RemoteUnifiedSessionSummary: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var sessionId: String
     public var profile: RemoteSessionProfile
@@ -215,25 +220,33 @@ public struct CreateRemoteSessionRequest: Codable, Sendable {
     public var additionalDirectories: [String]
     public var permissionMode: String?
     public var model: String?
+    public var sessionKind: RemoteSessionKind?
+    public var parentSessionId: String?
 
     public init(
         cwd: String,
         workspacePreset: String? = nil,
         additionalDirectories: [String] = [],
         permissionMode: String? = nil,
-        model: String? = nil
+        model: String? = nil,
+        sessionKind: RemoteSessionKind? = nil,
+        parentSessionId: String? = nil
     ) {
         self.cwd = cwd
         self.workspacePreset = workspacePreset
         self.additionalDirectories = additionalDirectories
         self.permissionMode = permissionMode
         self.model = model
+        self.sessionKind = sessionKind
+        self.parentSessionId = parentSessionId
     }
 }
 
 public struct RemoteInteractiveSnapshot: Codable, Equatable, Sendable {
     public var sessionId: String
     public var profile: RemoteSessionProfile
+    public var sessionKind: RemoteSessionKind
+    public var parentSessionId: String?
     public var cwd: String
     public var workspacePreset: String?
     public var jsonlPath: String?
@@ -241,6 +254,59 @@ public struct RemoteInteractiveSnapshot: Codable, Equatable, Sendable {
     public var messages: RemoteJSONValue
     public var pendingPermissions: [RemoteJSONValue]
     public var pendingExtensionUi: [RemoteJSONValue]
+
+    public init(
+        sessionId: String,
+        profile: RemoteSessionProfile,
+        sessionKind: RemoteSessionKind = .main,
+        parentSessionId: String? = nil,
+        cwd: String,
+        workspacePreset: String? = nil,
+        jsonlPath: String? = nil,
+        state: RemoteJSONValue = .object([:]),
+        messages: RemoteJSONValue = .array([]),
+        pendingPermissions: [RemoteJSONValue] = [],
+        pendingExtensionUi: [RemoteJSONValue] = []
+    ) {
+        self.sessionId = sessionId
+        self.profile = profile
+        self.sessionKind = sessionKind
+        self.parentSessionId = parentSessionId
+        self.cwd = cwd
+        self.workspacePreset = workspacePreset
+        self.jsonlPath = jsonlPath
+        self.state = state
+        self.messages = messages
+        self.pendingPermissions = pendingPermissions
+        self.pendingExtensionUi = pendingExtensionUi
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try container.decode(String.self, forKey: .sessionId)
+        self.profile = try container.decode(RemoteSessionProfile.self, forKey: .profile)
+        self.sessionKind = try container.decodeIfPresent(RemoteSessionKind.self, forKey: .sessionKind) ?? .main
+        self.parentSessionId = try container.decodeIfPresent(String.self, forKey: .parentSessionId)
+        self.cwd = try container.decode(String.self, forKey: .cwd)
+        self.workspacePreset = try container.decodeIfPresent(String.self, forKey: .workspacePreset)
+        self.jsonlPath = try container.decodeIfPresent(String.self, forKey: .jsonlPath)
+        self.state = try container.decode(RemoteJSONValue.self, forKey: .state)
+        self.messages = try container.decode(RemoteJSONValue.self, forKey: .messages)
+        self.pendingPermissions = try container.decodeIfPresent([RemoteJSONValue].self, forKey: .pendingPermissions) ?? []
+        self.pendingExtensionUi = try container.decodeIfPresent([RemoteJSONValue].self, forKey: .pendingExtensionUi) ?? []
+    }
+}
+
+public struct RemotePromoteSessionResponse: Codable, Equatable, Sendable {
+    public var sessionId: String
+    public var sessionKind: RemoteSessionKind
+    public var jsonlPath: String?
+
+    public init(sessionId: String, sessionKind: RemoteSessionKind, jsonlPath: String? = nil) {
+        self.sessionId = sessionId
+        self.sessionKind = sessionKind
+        self.jsonlPath = jsonlPath
+    }
 }
 
 public struct OpenRemoteSessionResponse: Codable, Equatable, Sendable {
@@ -267,6 +333,66 @@ public struct RemoteGitStatusResponse: Codable, Equatable, Sendable {
     public var isGitRepo: Bool
     public var branch: String?
     public var files: [RemoteGitFileStatus]
+}
+
+public struct RemoteGitBranchesResponse: Codable, Equatable, Sendable {
+    public var workspaceId: String
+    public var currentBranch: String?
+    public var defaultBaseRef: String?
+    public var branches: [String]
+
+    public init(
+        workspaceId: String,
+        currentBranch: String? = nil,
+        defaultBaseRef: String? = nil,
+        branches: [String] = []
+    ) {
+        self.workspaceId = workspaceId
+        self.currentBranch = currentBranch
+        self.defaultBaseRef = defaultBaseRef
+        self.branches = branches
+    }
+}
+
+public struct RemoteGitBranchFileChange: Codable, Equatable, Hashable, Sendable {
+    public var path: String
+    public var status: String
+    public var staged: Bool
+    public var unstaged: Bool
+    public var additions: Int?
+    public var deletions: Int?
+
+    public init(
+        path: String,
+        status: String,
+        staged: Bool = false,
+        unstaged: Bool = true,
+        additions: Int? = nil,
+        deletions: Int? = nil
+    ) {
+        self.path = path
+        self.status = status
+        self.staged = staged
+        self.unstaged = unstaged
+        self.additions = additions
+        self.deletions = deletions
+    }
+}
+
+public struct RemoteGitBranchChangesResponse: Codable, Equatable, Sendable {
+    public var workspaceId: String
+    public var baseRef: String
+    public var files: [RemoteGitBranchFileChange]
+
+    public init(
+        workspaceId: String,
+        baseRef: String,
+        files: [RemoteGitBranchFileChange] = []
+    ) {
+        self.workspaceId = workspaceId
+        self.baseRef = baseRef
+        self.files = files
+    }
 }
 
 public struct RemoteGitDiffResponse: Codable, Equatable, Sendable {

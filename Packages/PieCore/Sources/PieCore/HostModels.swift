@@ -64,6 +64,8 @@ public struct HostCapabilities: OptionSet, Codable, Hashable, Sendable {
     public static let filesRead            = HostCapabilities(rawValue: 1 << 9)
     public static let blobs                = HostCapabilities(rawValue: 1 << 10)
     public static let daemonBackgroundSync = HostCapabilities(rawValue: 1 << 11)
+    public static let gitBranchReview      = HostCapabilities(rawValue: 1 << 12)
+    public static let isolatedSidecar      = HostCapabilities(rawValue: 1 << 13)
 
     public static let localMacOS: HostCapabilities = [
         .localFilesystem, .embeddedPTY, .developerBrowser,
@@ -83,6 +85,8 @@ public struct HostCapabilities: OptionSet, Codable, Hashable, Sendable {
             case "files_read": result.insert(.filesRead)
             case "blobs": result.insert(.blobs)
             case "daemon_background_sync": result.insert(.daemonBackgroundSync)
+            case "git_branch_review": result.insert(.gitBranchReview)
+            case "isolated_sidecar": result.insert(.isolatedSidecar)
             default: break
             }
         }

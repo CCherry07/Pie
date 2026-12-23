@@ -196,6 +196,16 @@
         }
       }
     },
+    "Amending commits is not supported on remote workspaces.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远端工作区不支持修改上一次提交。"
+          }
+        }
+      }
+    },
     "Ask": {
       "extractionState": "manual",
       "localizations": {
@@ -368,6 +378,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "提交"
+          }
+        }
+      }
+    },
+    "Commit message cannot be empty.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提交说明不能为空。"
           }
         }
       }
@@ -969,6 +989,26 @@
         }
       }
     },
+    "Remote commit failed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远端提交失败。"
+          }
+        }
+      }
+    },
+    "Remote workspace could not be resolved for this session.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法为此会话解析远端工作区。"
+          }
+        }
+      }
+    },
     "Renamed": {
       "localizations": {
         "zh-Hans": {
@@ -1136,6 +1176,16 @@
         }
       }
     },
+    "Switching branches is not supported on this workspace.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此工作区不支持切换分支。"
+          }
+        }
+      }
+    },
     "System": {
       "localizations": {
         "zh-Hans": {
@@ -1172,6 +1222,96 @@
           "stringUnit": {
             "state": "translated",
             "value": "PiCode 围绕其构建的核心智能体运行时。"
+          }
+        }
+      }
+    },
+    "This device does not have permission to browse files on the remote host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备无权浏览远端主机上的文件。"
+          }
+        }
+      }
+    },
+    "This device does not have permission to commit changes on the remote host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备无权在远端主机上提交变更。"
+          }
+        }
+      }
+    },
+    "This device does not have permission to delete remote sessions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备无权删除远端会话。"
+          }
+        }
+      }
+    },
+    "This device does not have permission to modify Git changes on the remote host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备无权修改远端主机的 Git 变更。"
+          }
+        }
+      }
+    },
+    "This device does not have permission to promote a remote Sidecar session.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备无权提升远端 Sidecar 会话。"
+          }
+        }
+      }
+    },
+    "This device does not have permission to read files on the remote host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备无权读取远端主机上的文件。"
+          }
+        }
+      }
+    },
+    "This device does not have permission to take over remote sessions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备无权接管远端会话。"
+          }
+        }
+      }
+    },
+    "This device is read-only and cannot start a remote Sidecar session.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备为只读权限，无法启动远端 Sidecar 会话。"
+          }
+        }
+      }
+    },
+    "This device is read-only and cannot upload attachments to the remote host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备为只读权限，无法向远端主机上传附件。"
           }
         }
       }
@@ -1228,6 +1368,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "类型已变更"
+          }
+        }
+      }
+    },
+    "Unsupported remote hunk operation.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持的远端代码块操作。"
           }
         }
       }
