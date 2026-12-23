@@ -137,6 +137,7 @@ enum AppLocalization {
                 state.cachedSystemLocale = nil
             }
         }
+        PieCoreL10n.setLanguageIdentifier(language.rawValue)
     }
 
     static func apply(_ language: AppLanguage, to defaults: UserDefaults) {

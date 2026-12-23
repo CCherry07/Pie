@@ -14,7 +14,7 @@ import XCTest
 
 @MainActor
 final class RemoteModeTests: XCTestCase {
-    func testJSONValueRoundTripsWithRemoteJSONValue() {
+    func testJSONValueRoundTripsWithRemoteJSONValue() throws {
         let original: JSONValue = .object([
             "type": .string("permission_request"),
             "id": .string("perm-42"),
@@ -22,8 +22,9 @@ final class RemoteModeTests: XCTestCase {
             "count": .number(3),
             "nested": .array([.null, .string("ok")]),
         ])
-        let remote = original.toRemoteJSONValue()
-        let restored = JSONValue(remote: remote)
+        let remote: RemoteJSONValue = original
+        let encoded = try remote.encodedData()
+        let restored = try JSONValue.decode(from: encoded)
         XCTAssertEqual(restored, original)
     }
 

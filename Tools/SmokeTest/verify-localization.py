@@ -92,10 +92,20 @@ def main() -> int:
         action="store_true",
         help="Allow validating xcstrings structure/specifiers without compiler .stringsdata files",
     )
+    parser.add_argument(
+        "--piecore",
+        action="store_true",
+        help="Validate Packages/PieCore/Sources/PieCore/Resources/Localizable.xcstrings without compiler stringsdata",
+    )
     parser.add_argument("--dump-keys", default=None, help="Optional JSON output of extracted keys")
     args = parser.parse_args()
 
-    stringsdata_dir = args.stringsdata_dir or find_default_stringsdata_dir()
+    if args.piecore:
+        args.xcstrings = "Packages/PieCore/Sources/PieCore/Resources/Localizable.xcstrings"
+        args.allow_no_stringsdata = True
+        stringsdata_dir = None
+    else:
+        stringsdata_dir = args.stringsdata_dir or find_default_stringsdata_dir()
     extracted: dict[str, list[str]] = {}
     if args.stringsdata_dir and not os.path.isdir(args.stringsdata_dir):
         print(f"FAIL: --stringsdata-dir does not exist: {args.stringsdata_dir}", file=sys.stderr)

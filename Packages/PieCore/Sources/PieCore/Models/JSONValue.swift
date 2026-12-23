@@ -1,25 +1,21 @@
 //
 //  JSONValue.swift
-//  PiCode
+//  PieCore
 //
-//  A permissive, lossless JSON representation used for the Pi RPC boundary.
+//  A permissive, lossless JSON representation shared across Pi RPC, Remote
+//  Gateway REST/WS envelopes, and session JSONL parsing on macOS and iOS.
 //
-//  Pi's RPC payloads evolve over time and contain fields PiCode does not know
-//  about yet. Decoding into `JSONValue` instead of strict `Codable` structs keeps
-//  unknown fields from breaking the client while still allowing typed access to
-//  the fields PiCode does understand.
+//  `Codable` conformance exists for small, shallow stores. For RPC, session,
+//  and remote gateway payloads, prefer `JSONCoding.decode` / `JSONValue.decode`
+//  and `JSONScanner.serialize`, which use an explicit heap stack and never
+//  overflow the call stack on deep session trees.
 //
 
 import Foundation
 
-/// Any JSON value. Unknown/extra fields in RPC payloads survive round trips.
-///
-/// `Codable` conformance exists for small, shallow stores. **Do not** use
-/// `JSONDecoder`/`JSONEncoder` with `JSONValue` for RPC or session payloads:
-/// Pi's payloads nest deeply (a session tree nests once per entry) and the
-/// recursive `Decodable` path overflows the stack. Use `JSONCoding.decode` and
-/// `JSONScanner.serialize`, which keep an explicit stack.
-enum JSONValue: Codable, Hashable, Sendable {
+public typealias RemoteJSONValue = JSONValue
+
+public enum JSONValue: Codable, Hashable, Sendable {
     case null
     case bool(Bool)
     case number(Double)
@@ -27,12 +23,14 @@ enum JSONValue: Codable, Hashable, Sendable {
     case array([JSONValue])
     case object([String: JSONValue])
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         if container.decodeNil() {
             self = .null
         } else if let value = try? container.decode(Bool.self) {
             self = .bool(value)
+        } else if let value = try? container.decode(Int64.self) {
+            self = .number(Double(value))
         } else if let value = try? container.decode(Double.self) {
             self = .number(value)
         } else if let value = try? container.decode(String.self) {
@@ -49,28 +47,32 @@ enum JSONValue: Codable, Hashable, Sendable {
         }
     }
 
-    func encode(to encoder: Encoder) throws {
+    public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
         switch self {
-        case .null: try container.encodeNil()
-        case .bool(let value): try container.encode(value)
+        case .null:
+            try container.encodeNil()
+        case .bool(let value):
+            try container.encode(value)
         case .number(let value):
-            // Keep integral values integral so request payloads stay clean.
             if value.rounded() == value, abs(value) < 9_007_199_254_740_992 {
-                try container.encode(Int(value))
+                try container.encode(Int64(value))
             } else {
                 try container.encode(value)
             }
-        case .string(let value): try container.encode(value)
-        case .array(let value): try container.encode(value)
-        case .object(let value): try container.encode(value)
+        case .string(let value):
+            try container.encode(value)
+        case .array(let value):
+            try container.encode(value)
+        case .object(let value):
+            try container.encode(value)
         }
     }
 }
 
 // MARK: - Typed access
 
-extension JSONValue {
+public extension JSONValue {
     var isNull: Bool {
         if case .null = self { return true }
         return false
@@ -112,8 +114,7 @@ extension JSONValue {
         return nil
     }
 
-    /// `nil` when the key is absent or explicitly null, which is the common
-    /// pattern for optional RPC fields.
+    /// `nil` when the key is absent or explicitly null.
     subscript(key: String) -> JSONValue? {
         guard case .object(let dictionary) = self else { return nil }
         guard let value = dictionary[key], !value.isNull else { return nil }
@@ -125,14 +126,11 @@ extension JSONValue {
     func double(_ key: String) -> Double? { self[key]?.doubleValue }
     func bool(_ key: String) -> Bool? { self[key]?.boolValue }
     func array(_ key: String) -> [JSONValue]? { self[key]?.arrayValue }
-    func object(_ key: String) -> JSONValue? { self[key] }
+    func object(_ key: String) -> JSONValue? {
+        guard case .object = self[key] else { return nil }
+        return self[key]
+    }
 
-    /// Compact single-line rendering, used for tool input summaries.
-    ///
-    /// Recursive, but depth-limited: `prettyDescription` (iterative) is the safe
-    /// way to render arbitrary payloads, and this guard keeps a hostile or
-    /// unexpectedly deep value from overflowing the stack while it is being
-    /// summarised inside a view.
     var compactDescription: String {
         compactDescription(depth: 0)
     }
@@ -143,7 +141,9 @@ extension JSONValue {
         case .null: return "null"
         case .bool(let value): return value ? "true" : "false"
         case .number(let value):
-            if value.rounded() == value { return String(Int(value)) }
+            if value.rounded() == value, abs(value) < 9_007_199_254_740_992 {
+                return String(Int64(value))
+            }
             return String(value)
         case .string(let value): return value
         case .array(let value):
@@ -155,27 +155,29 @@ extension JSONValue {
         }
     }
 
-    /// Multi-line indented rendering, used for raw tool payloads.
     var prettyDescription: String {
         JSONScanner.serialize(self, pretty: true)
+    }
+
+    /// Encodes using the iterative `JSONScanner` writer (stack-safe for deep payloads).
+    func encodedData(prettyPrinted: Bool = false) throws -> Data {
+        Data(JSONScanner.serialize(self, pretty: prettyPrinted).utf8)
+    }
+
+    /// Decodes using the iterative `JSONScanner` parser (stack-safe for deep payloads).
+    static func decode(from data: Data) throws -> JSONValue {
+        try JSONCoding.decode(data)
     }
 }
 
 // MARK: - Encoding helpers
 
-enum JSONCoding {
-    /// Parses one RPC message or JSONL record.
-    ///
-    /// Uses the iterative scanner rather than `JSONDecoder`: Pi's payloads can be
-    /// deeply nested (a session tree nests once per entry) and the recursive
-    /// decoder overflows the stack on those.
-    static func decode(_ data: Data) throws -> JSONValue {
+public enum JSONCoding {
+    public static func decode(_ data: Data) throws -> JSONValue {
         try JSONScanner.parse(data)
     }
 
-    /// Encodes one JSONL record. Records are always terminated by a single LF
-    /// and never contain raw newlines inside strings.
-    static func line(_ value: JSONValue) throws -> Data {
+    public static func line(_ value: JSONValue) throws -> Data {
         var data = Data(JSONScanner.serialize(value).utf8)
         data.append(0x0A)
         return data

@@ -152,6 +152,7 @@ enum IOSLocalization {
                 state.cachedSystemLocale = nil
             }
         }
+        PieCoreL10n.setLanguageIdentifier(language.rawValue)
     }
 
     static func loadLanguage(from defaults: UserDefaults = .standard) -> IOSAppLanguage {

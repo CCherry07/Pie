@@ -17,24 +17,29 @@
 
 import Foundation
 
-enum JSONScanner {
-    struct ParseError: LocalizedError, Equatable {
-        var message: String
-        var offset: Int
+public enum JSONScanner {
+    public struct ParseError: LocalizedError, Equatable, Sendable {
+        public var message: String
+        public var offset: Int
 
-        var errorDescription: String? { L10n.string("\(message) at byte \(offset)") }
+        public var errorDescription: String? { PieCoreL10n.string("\(message) at byte \(offset)") }
+
+        public init(message: String, offset: Int) {
+            self.message = message
+            self.offset = offset
+        }
     }
 
     // MARK: - Reading
 
-    static func parse(_ data: Data) throws -> JSONValue {
+    public static func parse(_ data: Data) throws -> JSONValue {
         try data.withUnsafeBytes { raw in
             var reader = Reader(bytes: raw.bindMemory(to: UInt8.self))
             return try reader.parseDocument()
         }
     }
 
-    static func parse(_ string: String) throws -> JSONValue {
+    public static func parse(_ string: String) throws -> JSONValue {
         var copy = string
         return try copy.withUTF8 { buffer in
             var reader = Reader(bytes: buffer)
@@ -407,7 +412,7 @@ enum JSONScanner {
 
     /// Deterministic serialization. Keys are sorted so outgoing RPC payloads and
     /// diagnostics are stable; Pi does not depend on key order.
-    static func serialize(_ value: JSONValue, pretty: Bool = false) -> String {
+    public static func serialize(_ value: JSONValue, pretty: Bool = false) -> String {
         enum Step {
             case value(JSONValue, Int)
             case raw(String)

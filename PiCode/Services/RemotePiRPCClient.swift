@@ -20,31 +20,7 @@ struct RemoteSessionTarget: Sendable {
     let supervisor: RemoteConnectionSupervisor
 }
 
-// MARK: - Lossless JSONValue <-> RemoteJSONValue Bridging
-
-extension JSONValue {
-    func toRemoteJSONValue() -> RemoteJSONValue {
-        switch self {
-        case .null: return .null
-        case .bool(let v): return .bool(v)
-        case .number(let v): return .number(v)
-        case .string(let v): return .string(v)
-        case .array(let items): return .array(items.map { $0.toRemoteJSONValue() })
-        case .object(let dict): return .object(dict.mapValues { $0.toRemoteJSONValue() })
-        }
-    }
-
-    init(remote: RemoteJSONValue) {
-        switch remote {
-        case .null: self = .null
-        case .bool(let v): self = .bool(v)
-        case .number(let v): self = .number(v)
-        case .string(let v): self = .string(v)
-        case .array(let items): self = .array(items.map(JSONValue.init(remote:)))
-        case .object(let dict): self = .object(dict.mapValues(JSONValue.init(remote:)))
-        }
-    }
-}
+// MARK: - RemotePiRPCClient
 
 /// `AgentRuntime` implementation multiplexing over `RemoteConnectionSupervisor`.
 final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
@@ -134,25 +110,22 @@ final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
                 // Re-inject any live unanswered permission or extension UI prompts carried in snapshot.
                 if let pendingPerms = snapshot.array("pendingPermissions") {
                     for perm in pendingPerms {
-                        let localJSON = JSONValue(remote: perm)
-                        self.onEvent?(PiEvent(json: localJSON), localJSON)
+                        self.onEvent?(PiEvent(json: perm), perm)
                     }
                 }
                 if let pendingDialogs = snapshot.array("pendingExtensionUi") {
                     for dialog in pendingDialogs {
-                        let localJSON = JSONValue(remote: dialog)
-                        self.onEvent?(PiEvent(json: localJSON), localJSON)
+                        self.onEvent?(PiEvent(json: dialog), dialog)
                     }
                 }
                 self.onSnapshotSynced?(snapshot)
             },
             onRPCEvent: { [weak self] _, _, payload in
                 guard let self else { return }
-                let localJSON = JSONValue(remote: payload)
                 if self.recordsPayloads {
-                    self.onPayloadRecord?("← \(localJSON.prettyDescription)")
+                    self.onPayloadRecord?("← \(payload.prettyDescription)")
                 }
-                self.onEvent?(PiEvent(json: localJSON), localJSON)
+                self.onEvent?(PiEvent(json: payload), payload)
             },
             onInteractionResolved: { [weak self] interactionID, device in
                 self?.onInteractionResolved?(interactionID, device)
@@ -206,14 +179,13 @@ final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
         }
         let remoteResponse = try await supervisor.sendRPCCommand(
             sessionID: sessionID,
-            command: wireJSON.toRemoteJSONValue(),
+            command: wireJSON,
             timeout: timeout
         )
-        let localJSON = JSONValue(remote: remoteResponse)
         if recordsPayloads {
-            onPayloadRecord?("← \(localJSON.prettyDescription)")
+            onPayloadRecord?("← \(remoteResponse.prettyDescription)")
         }
-        let response = RPCResponse(json: localJSON)
+        let response = RPCResponse(json: remoteResponse)
         if !response.success {
             throw PiRPCError.commandFailed(
                 command: response.command,
@@ -227,11 +199,10 @@ final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
         if recordsPayloads {
             onPayloadRecord?("→ \(payload.prettyDescription)")
         }
-        let remotePayload = payload.toRemoteJSONValue()
         let sid = sessionID
         let sup = supervisor
         Task {
-            try? await sup.sendRPCRaw(sessionID: sid, payload: remotePayload)
+            try? await sup.sendRPCRaw(sessionID: sid, payload: payload)
         }
     }
 }

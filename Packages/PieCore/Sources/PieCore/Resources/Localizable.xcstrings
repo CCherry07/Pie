@@ -1,0 +1,26 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "%@ at byte %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@（位于第 %2$lld 字节）"
+          }
+        }
+      }
+    },
+    "Connected to remote host %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接到远程主机 %@"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

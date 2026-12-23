@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "PieCore",
+    defaultLocalization: "en",
     platforms: [
         .macOS(.v15),
         .iOS(.v18),
@@ -16,7 +17,10 @@ let package = Package(
     targets: [
         .target(
             name: "PieCore",
-            path: "Sources/PieCore"
+            path: "Sources/PieCore",
+            resources: [
+                .process("Resources"),
+            ]
         ),
         .testTarget(
             name: "PieCoreTests",
