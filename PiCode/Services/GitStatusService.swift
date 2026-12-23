@@ -27,16 +27,6 @@ struct GitRepositoryIdentity: Equatable, Sendable {
     var localUserEmail: String?
 }
 
-/// Summary of one local Git commit surfaced in the Commits diff picker.
-struct GitCommitSummary: Identifiable, Equatable, Hashable, Sendable {
-    var id: String { sha }
-    let sha: String
-    let shortSHA: String
-    let subject: String
-    let authorName: String
-    let relativeDate: String
-}
-
 struct GitStatusService {
     var executable: URL = URL(fileURLWithPath: "/usr/bin/git")
     /// Diff output is truncated for display; the full text stays available

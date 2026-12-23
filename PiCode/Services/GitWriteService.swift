@@ -9,13 +9,6 @@
 
 import Foundation
 
-struct GitWriteResult: Equatable, Sendable {
-    let success: Bool
-    let output: String
-    let errorMessage: String?
-    let commitSHA: String?
-}
-
 struct GitAheadBehind: Equatable, Sendable {
     let ahead: Int
     let behind: Int

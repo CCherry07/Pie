@@ -161,4 +161,97 @@ final class RemoteModeTests: XCTestCase {
         XCTAssertEqual(appState.settingsTab, .remoteHosts)
         XCTAssertEqual(appState.settingsRemoteSection, .remoteHosts)
     }
+
+    func testLocalManagedDaemonSessionComposesRemoteRuntimeWithLocalWorkspaceBackend() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("picode-topology-test-\(UUID().uuidString)", isDirectory: true)
+        let storeURL = tempDir.appendingPathComponent("hosts.json")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = RemoteHostStore(storageURL: storeURL, tokenStore: InMemoryTokenStore())
+        let localHost = HostDescriptor(
+            id: "host-local",
+            displayName: "This Mac (Managed Daemon)",
+            hostname: "my-mac",
+            os: "macos",
+            arch: "arm64",
+            serverVersion: "1.0.5",
+            routes: [HostRoute(kind: .lanDirect, baseURL: URL(string: "https://127.0.0.1:7432")!, priority: 10)],
+            capabilities: [.remoteTransport, .interactiveRPC, .gitRead, .gitWrite, .filesRead, .blobs],
+            deviceId: "dev_local",
+            deviceName: "My Mac (Local Pie)",
+            role: .owner,
+            scopes: [.hostRead, .sessionRead, .sessionWrite, .approvalDecide, .gitRead, .gitWrite, .filesRead, .permissionMode]
+        )
+        let externalHost = HostDescriptor(
+            id: "host-linux",
+            displayName: "Build Server",
+            hostname: "build-01",
+            os: "linux",
+            arch: "x86_64",
+            serverVersion: "1.0.5",
+            routes: [HostRoute(kind: .tailscale, baseURL: URL(string: "https://100.64.0.9:7432")!, priority: 20)],
+            capabilities: [.remoteTransport, .interactiveRPC, .gitRead, .gitWrite, .filesRead, .blobs],
+            deviceId: "dev_remote",
+            deviceName: "My Mac",
+            role: .owner,
+            scopes: [.hostRead, .sessionRead, .sessionWrite, .approvalDecide, .gitRead, .gitWrite, .filesRead, .permissionMode]
+        )
+        store.upsertHost(localHost)
+        store.upsertHost(externalHost)
+
+        let suiteName = "RemoteModeTests-Topology-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let appState = AppState(
+            preferences: PreferencesStore(defaults: defaults),
+            remoteHosts: store
+        )
+
+        // 1. Pure local session: LocalMacRuntimeFactory + LocalMacWorkspaceBackend
+        let pureLocal = appState.resolveSessionBackends(
+            for: nil,
+            cwd: tempDir.path,
+            sessionID: nil,
+            initialProfile: .interactive
+        )
+        XCTAssertTrue(pureLocal.runtimeFactory is LocalMacRuntimeFactory)
+        XCTAssertTrue(pureLocal.workspaceBackend is LocalMacWorkspaceBackend)
+        XCTAssertNil(pureLocal.runtimeFactory.remoteTarget)
+        XCTAssertTrue(pureLocal.workspaceBackend.capabilities.contains(.localFilesystem))
+        XCTAssertTrue(pureLocal.workspaceBackend.capabilities.contains(.turnCheckpoints))
+        XCTAssertTrue(pureLocal.workspaceBackend.capabilities.contains(.gitBranchSwitchAndCommits))
+
+        // 2. Local Managed Daemon sync session: RemoteRuntimeFactory (isLocalManagedDaemon == true) + LocalMacWorkspaceBackend
+        let localDaemon = appState.resolveSessionBackends(
+            for: localHost,
+            cwd: tempDir.path,
+            sessionID: "sess_local_sync",
+            initialProfile: .interactive
+        )
+        XCTAssertTrue(localDaemon.runtimeFactory is RemoteRuntimeFactory)
+        XCTAssertEqual(localDaemon.runtimeFactory.remoteTarget?.isLocalManagedDaemon, true)
+        XCTAssertTrue(localDaemon.workspaceBackend is LocalMacWorkspaceBackend)
+        XCTAssertTrue(localDaemon.workspaceBackend.capabilities.contains(.localFilesystem))
+        XCTAssertTrue(localDaemon.workspaceBackend.capabilities.contains(.turnCheckpoints))
+        XCTAssertTrue(localDaemon.workspaceBackend.capabilities.contains(.gitBranchSwitchAndCommits))
+
+        // 3. External remote host session: RemoteRuntimeFactory (isLocalManagedDaemon == false) + RemoteWorkspaceBackend
+        let externalRemote = appState.resolveSessionBackends(
+            for: externalHost,
+            cwd: "/srv/workspace/app",
+            sessionID: "sess_ext_1",
+            initialProfile: .interactive
+        )
+        XCTAssertTrue(externalRemote.runtimeFactory is RemoteRuntimeFactory)
+        XCTAssertEqual(externalRemote.runtimeFactory.remoteTarget?.isLocalManagedDaemon, false)
+        XCTAssertTrue(externalRemote.workspaceBackend is RemoteWorkspaceBackend)
+        XCTAssertFalse(externalRemote.workspaceBackend.capabilities.contains(.localFilesystem))
+        XCTAssertFalse(externalRemote.workspaceBackend.capabilities.contains(.turnCheckpoints))
+        XCTAssertFalse(externalRemote.workspaceBackend.capabilities.contains(.gitBranchSwitchAndCommits))
+        XCTAssertTrue(externalRemote.workspaceBackend.capabilities.contains(.gitStatusAndDiff))
+        XCTAssertTrue(externalRemote.workspaceBackend.capabilities.contains(.gitBranchReview))
+        XCTAssertTrue(externalRemote.workspaceBackend.capabilities.contains(.isolatedSidecar))
+    }
 }

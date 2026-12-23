@@ -67,7 +67,7 @@ public final class RemoteWorkspaceBackend: WorkspaceBackend, @unchecked Sendable
         }
         let client = try await clientProvider()
         let projects = try await client.listProjects()
-        if let matched = Self.longestPrefixProjectID(for: target.cwd, in: projects) {
+        if let matched = Self.resolveWorkspaceID(for: target.cwd, in: projects) {
             workspaceIDState.withLock { $0 = matched }
             return matched
         }
@@ -76,7 +76,7 @@ public final class RemoteWorkspaceBackend: WorkspaceBackend, @unchecked Sendable
         )
     }
 
-    private static func longestPrefixProjectID(
+    public static func resolveWorkspaceID(
         for cwd: String,
         in projects: [RemoteProjectSummary]
     ) -> String? {
@@ -193,9 +193,10 @@ public final class RemoteWorkspaceBackend: WorkspaceBackend, @unchecked Sendable
         directory: String,
         path: String,
         source: DiffSource,
-        forceFull: Bool
-    ) async -> (diff: String, truncated: Bool) {
-        guard target.canReadGit else { return ("", false) }
+        status: GitFileChange.Status,
+        ignoreWhitespace: Bool
+    ) async -> String {
+        guard target.canReadGit else { return "" }
         do {
             let wsID = try await resolveWorkspaceID()
             let client = try await clientProvider()
@@ -208,17 +209,16 @@ public final class RemoteWorkspaceBackend: WorkspaceBackend, @unchecked Sendable
             case .workingTree, .sessionWrite, .commitDiff:
                 scope = "uncommitted"
             }
-            let maxBytes = forceFull ? (8 * 1024 * 1024) : nil
             let response = try await client.gitDiff(
                 workspaceID: wsID,
                 scope: scope,
                 file: path,
                 base: nil,
-                maxBytes: maxBytes
+                maxBytes: nil
             )
-            return (response.diff, response.truncated)
+            return response.diff
         } catch {
-            return ("", false)
+            return ""
         }
     }
 
@@ -266,24 +266,23 @@ public final class RemoteWorkspaceBackend: WorkspaceBackend, @unchecked Sendable
         directory: String,
         path: String,
         baseRef: String,
-        forceFull: Bool
-    ) async -> (diff: String, truncated: Bool) {
-        guard target.canReadGit else { return ("", false) }
+        ignoreWhitespace: Bool
+    ) async -> String {
+        guard target.canReadGit else { return "" }
         do {
             let wsID = try await resolveWorkspaceID()
             let client = try await clientProvider()
             let base = baseRef.trimmingCharacters(in: .whitespacesAndNewlines)
-            let maxBytes = forceFull ? (8 * 1024 * 1024) : nil
             let response = try await client.gitDiff(
                 workspaceID: wsID,
                 scope: "branch",
                 file: path,
                 base: base.isEmpty ? nil : base,
-                maxBytes: maxBytes
+                maxBytes: nil
             )
-            return (response.diff, response.truncated)
+            return response.diff
         } catch {
-            return ("", false)
+            return ""
         }
     }
 

@@ -12,14 +12,6 @@
 import Foundation
 import PieCore
 
-/// Descriptor binding one `PiSessionController` to a remote `pi-daemon` session.
-struct RemoteSessionTarget: Sendable {
-    let hostID: String
-    let hostDisplayName: String
-    let sessionID: String
-    let supervisor: RemoteConnectionSupervisor
-}
-
 // MARK: - RemotePiRPCClient
 
 /// `AgentRuntime` implementation multiplexing over `RemoteConnectionSupervisor`.

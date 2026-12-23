@@ -426,6 +426,13 @@ public struct RemoteFileEntry: Identifiable, Codable, Equatable, Hashable, Senda
     public var sizeBytes: UInt64?
 
     public var id: String { path }
+
+    public init(path: String, name: String, isDir: Bool, sizeBytes: UInt64? = nil) {
+        self.path = path
+        self.name = name
+        self.isDir = isDir
+        self.sizeBytes = sizeBytes
+    }
 }
 
 public struct RemoteFileTreeResponse: Codable, Equatable, Sendable {
@@ -433,6 +440,13 @@ public struct RemoteFileTreeResponse: Codable, Equatable, Sendable {
     public var basePath: String
     public var entries: [RemoteFileEntry]
     public var truncated: Bool
+
+    public init(workspaceId: String, basePath: String, entries: [RemoteFileEntry], truncated: Bool) {
+        self.workspaceId = workspaceId
+        self.basePath = basePath
+        self.entries = entries
+        self.truncated = truncated
+    }
 }
 
 public struct RemoteFileContentResponse: Codable, Equatable, Sendable {
@@ -443,6 +457,24 @@ public struct RemoteFileContentResponse: Codable, Equatable, Sendable {
     public var startLine: Int
     public var endLine: Int
     public var truncated: Bool
+
+    public init(
+        workspaceId: String,
+        path: String,
+        content: String,
+        totalLines: Int,
+        startLine: Int,
+        endLine: Int,
+        truncated: Bool
+    ) {
+        self.workspaceId = workspaceId
+        self.path = path
+        self.content = content
+        self.totalLines = totalLines
+        self.startLine = startLine
+        self.endLine = endLine
+        self.truncated = truncated
+    }
 }
 
 public struct RemoteFileSearchResponse: Codable, Equatable, Sendable {

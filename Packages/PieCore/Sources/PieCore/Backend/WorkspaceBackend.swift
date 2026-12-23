@@ -256,7 +256,31 @@ public struct SessionRuntimeLaunchContext: Sendable {
 public protocol SessionRuntimeFactory: Sendable {
     var remoteTarget: RemoteSessionTarget? { get }
     @MainActor
+    func prepareLaunchEnvironment(
+        base: [String: String],
+        descriptor: HarnessDescriptor,
+        isReadOnlySubagent: Bool,
+        browserAutomationEnabled: Bool
+    ) async -> (environment: [String: String], warning: String?)
+    @MainActor
     func makeRuntime(context: SessionRuntimeLaunchContext) throws -> any AgentRuntime
+    @MainActor
+    func teardownRuntimeResources()
+}
+
+public extension SessionRuntimeFactory {
+    @MainActor
+    func prepareLaunchEnvironment(
+        base: [String: String],
+        descriptor: HarnessDescriptor,
+        isReadOnlySubagent: Bool,
+        browserAutomationEnabled: Bool
+    ) async -> (environment: [String: String], warning: String?) {
+        (base, nil)
+    }
+
+    @MainActor
+    func teardownRuntimeResources() {}
 }
 
 // MARK: - Workspace I/O Backend Protocol
@@ -277,32 +301,33 @@ public protocol WorkspaceBackend: AnyObject, Sendable {
         directory: String,
         path: String,
         source: DiffSource,
-        forceFull: Bool
-    ) async -> (diff: String, truncated: Bool)
+        status: GitFileChange.Status,
+        ignoreWhitespace: Bool
+    ) async -> String
     func fullDiff(directory: String) async -> String
     func branchChanges(directory: String, baseRef: String) async -> [GitFileChange]
     func branchDiff(
         directory: String,
         path: String,
         baseRef: String,
-        forceFull: Bool
-    ) async -> (diff: String, truncated: Bool)
+        ignoreWhitespace: Bool
+    ) async -> String
     func recentCommits(directory: String, limit: Int) async -> [GitCommitSummary]
     func commitChanges(directory: String, sha: String) async -> [GitFileChange]
     func commitDiff(
         directory: String,
         path: String,
         sha: String,
-        forceFull: Bool
-    ) async -> (diff: String, truncated: Bool)
+        ignoreWhitespace: Bool
+    ) async -> String
     func refRangeChanges(directory: String, fromRef: String, toRef: String) async -> [GitFileChange]?
     func refRangeDiff(
         directory: String,
         path: String,
         fromRef: String,
         toRef: String,
-        forceFull: Bool
-    ) async -> (diff: String, truncated: Bool)
+        ignoreWhitespace: Bool
+    ) async -> String
     func fileLines(directory: String, path: String, atRef ref: String) async -> [String]?
     func fileLines(directory: String, path: String, source: DiffSource) async -> [String]?
 
@@ -332,26 +357,38 @@ public protocol WorkspaceBackend: AnyObject, Sendable {
     func captureCheckpointSnapshot(
         directory: String,
         sessionKey: String,
-        turnIndex: Int,
-        phase: String
+        label: String
     ) async throws -> CheckpointSnapshot
     func captureCheckpointSnapshots(
         directories: [String],
         sessionKey: String,
-        turnIndex: Int,
-        phase: String
+        label: String
     ) async -> [String: CheckpointSnapshot]
     func previewCheckpointRestore(
         checkpoint: TurnCheckpointRecord,
-        concurrentActiveSessionCount: Int
+        concurrentActiveSessionCount: Int,
+        repoDisplayNames: [String: String]
     ) async throws -> CheckpointRestorePreview
-    func restoreCheckpoint(_ checkpoint: TurnCheckpointRecord) async throws -> CheckpointRestoreResult
-    func restoreCheckpointSnapshots(
-        _ snapshots: [String: CheckpointSnapshot],
-        fallbackDirectory: String
+    func restoreCheckpoint(
+        _ checkpoint: TurnCheckpointRecord,
+        sessionKey: String,
+        captureUndoSnapshot: Bool,
+        repoDisplayNames: [String: String]
     ) async throws -> CheckpointRestoreResult
-    func restoreCheckpointToTree(directory: String, treeSHA: String) async throws -> CheckpointRestoreResult
+    func restoreCheckpointSnapshots(
+        _ snapshotsByDirectory: [String: CheckpointSnapshot],
+        sessionKey: String,
+        deleteSourceRefs: Bool,
+        repoDisplayNames: [String: String]
+    ) async throws -> CheckpointRestoreResult
+    func restoreCheckpointToTree(
+        directory: String,
+        sessionKey: String,
+        targetTreeSHA: String,
+        captureUndoSnapshot: Bool
+    ) async throws -> CheckpointRestoreResult
     func deleteCheckpointRef(directory: String, refName: String) async
+    func deleteCheckpointSessionRefs(directories: [String], sessionKey: String) async
 
     // MARK: Local Trust & External Buffer Sync
     func trustState(for cwd: String) -> ProjectTrustState
@@ -377,9 +414,9 @@ public protocol WorkspaceBackend: AnyObject, Sendable {
 public extension WorkspaceBackend {
     func recentCommits(directory: String, limit: Int) async -> [GitCommitSummary] { [] }
     func commitChanges(directory: String, sha: String) async -> [GitFileChange] { [] }
-    func commitDiff(directory: String, path: String, sha: String, forceFull: Bool) async -> (diff: String, truncated: Bool) { ("", false) }
+    func commitDiff(directory: String, path: String, sha: String, ignoreWhitespace: Bool) async -> String { "" }
     func refRangeChanges(directory: String, fromRef: String, toRef: String) async -> [GitFileChange]? { nil }
-    func refRangeDiff(directory: String, path: String, fromRef: String, toRef: String, forceFull: Bool) async -> (diff: String, truncated: Bool) { ("", false) }
+    func refRangeDiff(directory: String, path: String, fromRef: String, toRef: String, ignoreWhitespace: Bool) async -> String { "" }
     func fileLines(directory: String, path: String, atRef ref: String) async -> [String]? { nil }
     func fileLines(directory: String, path: String, source: DiffSource) async -> [String]? { nil }
     func switchBranch(directory: String, to branch: String, create: Bool) async -> String? {
@@ -393,36 +430,48 @@ public extension WorkspaceBackend {
     func captureCheckpointSnapshot(
         directory: String,
         sessionKey: String,
-        turnIndex: Int,
-        phase: String
+        label: String
     ) async throws -> CheckpointSnapshot {
         throw WorkspaceBackendError.unsupported("Checkpoints are only available for local workspaces.")
     }
     func captureCheckpointSnapshots(
         directories: [String],
         sessionKey: String,
-        turnIndex: Int,
-        phase: String
+        label: String
     ) async -> [String: CheckpointSnapshot] { [:] }
     func previewCheckpointRestore(
         checkpoint: TurnCheckpointRecord,
-        concurrentActiveSessionCount: Int
+        concurrentActiveSessionCount: Int,
+        repoDisplayNames: [String: String]
     ) async throws -> CheckpointRestorePreview {
         throw WorkspaceBackendError.unsupported("Checkpoints are only available for local workspaces.")
     }
-    func restoreCheckpoint(_ checkpoint: TurnCheckpointRecord) async throws -> CheckpointRestoreResult {
-        throw WorkspaceBackendError.unsupported("Checkpoints are only available for local workspaces.")
-    }
-    func restoreCheckpointSnapshots(
-        _ snapshots: [String: CheckpointSnapshot],
-        fallbackDirectory: String
+    func restoreCheckpoint(
+        _ checkpoint: TurnCheckpointRecord,
+        sessionKey: String,
+        captureUndoSnapshot: Bool,
+        repoDisplayNames: [String: String]
     ) async throws -> CheckpointRestoreResult {
         throw WorkspaceBackendError.unsupported("Checkpoints are only available for local workspaces.")
     }
-    func restoreCheckpointToTree(directory: String, treeSHA: String) async throws -> CheckpointRestoreResult {
+    func restoreCheckpointSnapshots(
+        _ snapshotsByDirectory: [String: CheckpointSnapshot],
+        sessionKey: String,
+        deleteSourceRefs: Bool,
+        repoDisplayNames: [String: String]
+    ) async throws -> CheckpointRestoreResult {
+        throw WorkspaceBackendError.unsupported("Checkpoints are only available for local workspaces.")
+    }
+    func restoreCheckpointToTree(
+        directory: String,
+        sessionKey: String,
+        targetTreeSHA: String,
+        captureUndoSnapshot: Bool
+    ) async throws -> CheckpointRestoreResult {
         throw WorkspaceBackendError.unsupported("Checkpoints are only available for local workspaces.")
     }
     func deleteCheckpointRef(directory: String, refName: String) async {}
+    func deleteCheckpointSessionRefs(directories: [String], sessionKey: String) async {}
 
     func trustState(for cwd: String) -> ProjectTrustState { .notRequired }
     func trustLaunchArguments(cwd: String) -> [String] { [] }

@@ -977,10 +977,76 @@ final class AppState {
         }
     }
 
+    // MARK: - Orthogonal Runtime + Workspace Backend Composition
+
+    /// Resolves the orthogonal `(SessionRuntimeFactory, WorkspaceBackend)` pair for any
+    /// session topology:
+    /// 1. Pure local (`host == nil`): `LocalMacRuntimeFactory` + `LocalMacWorkspaceBackend`.
+    /// 2. Local Managed Daemon (`isLocalManagedHost(host)`): `RemoteRuntimeFactory` + `LocalMacWorkspaceBackend`
+    ///    so Mac IDE capabilities (editing, Checkpoints, multi-repo Git, PR, local Sidecar) never downgrade.
+    /// 3. External remote host: `RemoteRuntimeFactory` + `RemoteWorkspaceBackend` (zero local disk touch).
+    func resolveSessionBackends(
+        for host: HostDescriptor?,
+        cwd: String,
+        sessionID: String?,
+        initialProfile: RemoteSessionProfile = .interactive,
+        workspaceRoots: [WorkspaceRootDescriptor] = [],
+        browserMCPToolExecutor: (any BrowserMCPToolExecutor)? = nil
+    ) -> (runtimeFactory: any SessionRuntimeFactory, workspaceBackend: any WorkspaceBackend) {
+        guard let host, let sessionID, let supervisor = remoteHosts.supervisor(for: host.id) else {
+            let runtimeFactory = LocalMacRuntimeFactory(browserMCPToolExecutor: browserMCPToolExecutor)
+            let workspaceBackend = LocalMacWorkspaceBackend(
+                projectPath: cwd,
+                workspaceRoots: workspaceRoots,
+                preferences: preferences,
+                sharedDocuments: sharedDocuments,
+                remoteTarget: nil
+            )
+            return (runtimeFactory, workspaceBackend)
+        }
+
+        let isLocalManaged = isLocalManagedHost(host)
+        let matchedWorkspaceID = RemoteWorkspaceBackend.resolveWorkspaceID(
+            for: cwd,
+            in: remoteCatalog.projects(for: host.id)
+        )
+        let target = RemoteSessionTarget(
+            hostID: host.id,
+            hostDisplayName: host.displayName,
+            sessionID: sessionID,
+            workspaceID: matchedWorkspaceID,
+            cwd: cwd,
+            initialProfile: initialProfile,
+            isLocalManagedDaemon: isLocalManaged,
+            grantedScopes: Set(host.scopes),
+            hostCapabilities: host.capabilities,
+            supervisor: supervisor
+        )
+        let runtimeFactory = RemoteRuntimeFactory(target: target)
+        if isLocalManaged {
+            let workspaceBackend = LocalMacWorkspaceBackend(
+                projectPath: cwd,
+                workspaceRoots: workspaceRoots,
+                preferences: preferences,
+                sharedDocuments: sharedDocuments,
+                remoteTarget: target
+            )
+            return (runtimeFactory, workspaceBackend)
+        } else {
+            let workspaceBackend = RemoteWorkspaceBackend(target: target)
+            return (runtimeFactory, workspaceBackend)
+        }
+    }
+
     // MARK: - Remote Sessions
 
     /// Opens or focuses a remote `pi-daemon` session using `RemotePiRPCClient`.
-    func openRemoteSession(host: HostDescriptor, sessionID: String, cwd: String) async {
+    func openRemoteSession(
+        host: HostDescriptor,
+        sessionID: String,
+        cwd: String,
+        initialProfile: RemoteSessionProfile? = nil
+    ) async {
         guard let supervisor = remoteHosts.supervisor(for: host.id) else { return }
         await supervisor.start()
         let key = "remote:\(host.id):\(sessionID)"
@@ -996,26 +1062,30 @@ final class AppState {
             return
         }
 
+        let resolvedProfile = initialProfile
+            ?? remoteCatalog.sessions(for: host.id).first(where: { $0.sessionId == sessionID })?.profile
+            ?? .interactive
+        let backends = resolveSessionBackends(
+            for: host,
+            cwd: cwd,
+            sessionID: sessionID,
+            initialProfile: resolvedProfile
+        )
+
         let placeholderInstall = installation ?? PiInstallation(
             executableURL: URL(fileURLWithPath: "/usr/bin/env"),
             version: host.serverVersion,
             shellPath: nil,
             origin: "remote:\(host.id)"
         )
-        let target = RemoteSessionTarget(
-            hostID: host.id,
-            hostDisplayName: host.displayName,
-            sessionID: sessionID,
-            supervisor: supervisor
-        )
         let controller = PiSessionController(
             projectPath: cwd,
             sessionFile: nil,
-            remoteTarget: target,
+            remoteTarget: backends.runtimeFactory.remoteTarget,
             installation: placeholderInstall,
             preferences: preferences,
             drafts: drafts,
-            sharedDocuments: sharedDocuments,
+            sharedDocuments: backends.workspaceBackend.capabilities.contains(.localFilesystem) ? sharedDocuments : nil,
             harness: .descriptor(for: .pi)
         )
         controllers[key] = controller

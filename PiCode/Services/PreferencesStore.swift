@@ -13,7 +13,7 @@ import Observation
 
 @Observable
 @MainActor
-final class PreferencesStore {
+final class PreferencesStore: SessionPreferencesPort {
     enum Appearance: String, CaseIterable, Identifiable {
         case system
         case light
