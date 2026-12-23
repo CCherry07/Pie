@@ -18,32 +18,37 @@ import Foundation
 
 /// UTF-16 range inside a diff line's `text` representing a changed word/token
 /// or a search match.
-struct DiffUTF16Range: Equatable, Hashable, Sendable {
-    var location: Int
-    var length: Int
+public struct DiffUTF16Range: Equatable, Hashable, Sendable {
+    public var location: Int
+    public var length: Int
 
-    var end: Int { location + length }
-    var nsRange: NSRange { NSRange(location: location, length: length) }
+    public init(location: Int, length: Int) {
+        self.location = location
+        self.length = length
+    }
+
+    public var end: Int { location + length }
+    public var nsRange: NSRange { NSRange(location: location, length: length) }
 }
 
-enum DiffWordHighlighter {
+public enum DiffWordHighlighter {
     private struct Token: Equatable {
-        var text: String
-        var location: Int // UTF-16 offset
-        var length: Int   // UTF-16 length
+        public var text: String
+        public var location: Int // UTF-16 offset
+        public var length: Int   // UTF-16 length
     }
 
     /// Maximum line length (in UTF-16 units) for computing intra-line diffs.
     private static let maxLineLength = 2_000
     /// Maximum paired deletion/addition lines to word-diff per file so huge
     /// refactored files or lockfiles stay bounded in latency.
-    static let maxPairsPerFile = 500
+    public static let maxPairsPerFile = 500
     /// Maximum tokens per line before skipping Myers diff on minified lines.
-    static let maxTokensPerLine = 256
+    public static let maxTokensPerLine = 256
 
     /// Computes UTF-16 highlight ranges keyed by `GitDiffLine.id` for paired
     /// contiguous deletion/addition blocks.
-    static func highlights(for lines: [GitDiffLine]) -> [Int: [DiffUTF16Range]] {
+    public static func highlights(for lines: [GitDiffLine]) -> [Int: [DiffUTF16Range]] {
         var result: [Int: [DiffUTF16Range]] = [:]
         var index = 0
         var processedPairs = 0
@@ -87,7 +92,7 @@ enum DiffWordHighlighter {
 
     /// Computes changed UTF-16 ranges between two single lines using Swift's
     /// standard library Myers `CollectionDifference` over semantic tokens.
-    static func diffPair(old: String, new: String) -> (oldRanges: [DiffUTF16Range], newRanges: [DiffUTF16Range]) {
+    public static func diffPair(old: String, new: String) -> (oldRanges: [DiffUTF16Range], newRanges: [DiffUTF16Range]) {
         guard old != new, !old.isEmpty, !new.isEmpty else { return ([], []) }
         let oldUTF16Count = old.utf16.count
         let newUTF16Count = new.utf16.count
@@ -220,24 +225,38 @@ enum DiffWordHighlighter {
 
 // MARK: - Hunk Parsing & Single-Hunk Patch Synthesis
 
-struct DiffHunkHeader: Equatable, Hashable, Sendable {
-    var oldStart: Int
-    var oldCount: Int
-    var newStart: Int
-    var newCount: Int
-    var sectionHeading: String?
+public struct DiffHunkHeader: Equatable, Hashable, Sendable {
+    public var oldStart: Int
+    public var oldCount: Int
+    public var newStart: Int
+    public var newCount: Int
+    public var sectionHeading: String?
 
-    var oldEnd: Int {
+    public init(
+        oldStart: Int,
+        oldCount: Int,
+        newStart: Int,
+        newCount: Int,
+        sectionHeading: String? = nil
+    ) {
+        self.oldStart = oldStart
+        self.oldCount = oldCount
+        self.newStart = newStart
+        self.newCount = newCount
+        self.sectionHeading = sectionHeading
+    }
+
+    public var oldEnd: Int {
         oldCount == 0 ? oldStart : (oldStart + oldCount - 1)
     }
 
-    var newEnd: Int {
+    public var newEnd: Int {
         newCount == 0 ? newStart : (newStart + newCount - 1)
     }
 
     /// Parses a unified diff hunk header such as:
     /// `@@ -42,7 +45,9 @@ func loadDiff() async`
-    static func parse(_ rawLine: String) -> DiffHunkHeader? {
+    public static func parse(_ rawLine: String) -> DiffHunkHeader? {
         guard rawLine.hasPrefix("@@") else { return nil }
         let afterOpen = rawLine.dropFirst(2)
         guard let closeRange = afterOpen.range(of: "@@") else { return nil }
@@ -273,24 +292,40 @@ struct DiffHunkHeader: Equatable, Hashable, Sendable {
     }
 }
 
-struct DiffHunk: Identifiable, Equatable, Sendable {
+public struct DiffHunk: Identifiable, Equatable, Sendable {
     /// Matches `GitDiffLine.id` of the `.hunk` line in the parsed diff.
-    var id: Int
-    var index: Int
-    var header: DiffHunkHeader
-    var additions: Int
-    var deletions: Int
+    public var id: Int
+    public var index: Int
+    public var header: DiffHunkHeader
+    public var additions: Int
+    public var deletions: Int
     /// Standalone unified patch for this single hunk, ready to feed into
     /// `git apply --cached` / `git apply -R` when `canApply` is true.
-    var patchText: String?
+    public var patchText: String?
 
-    var canApply: Bool { patchText != nil }
+    public init(
+        id: Int,
+        index: Int,
+        header: DiffHunkHeader,
+        additions: Int,
+        deletions: Int,
+        patchText: String? = nil
+    ) {
+        self.id = id
+        self.index = index
+        self.header = header
+        self.additions = additions
+        self.deletions = deletions
+        self.patchText = patchText
+    }
+
+    public var canApply: Bool { patchText != nil }
 }
 
-enum DiffHunkExtractor {
+public enum DiffHunkExtractor {
     /// Extracts hunk descriptors and standalone single-hunk patches from raw
     /// `git diff` output. Line indices align 1-to-1 with `parseDiff(diff)`.
-    static func extractHunks(from rawDiff: String) -> [DiffHunk] {
+    public static func extractHunks(from rawDiff: String) -> [DiffHunk] {
         guard !rawDiff.isEmpty else { return [] }
         let rawLines = rawDiff.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
 
@@ -380,7 +415,7 @@ enum DiffHunkExtractor {
 
     /// Returns true for redundant git diff header boilerplate that is already
     /// surfaced in the DiffReviewView header bar (file icon, path, diff stats).
-    static func isBoilerplateMetadata(_ line: GitDiffLine) -> Bool {
+    public static func isBoilerplateMetadata(_ line: GitDiffLine) -> Bool {
         guard line.kind == .metadata else { return false }
         let text = line.text
         return text.hasPrefix("diff --git ")
@@ -399,8 +434,8 @@ enum DiffHunkExtractor {
 
 /// Represents a hidden range of unchanged lines between two hunks (or at file
 /// boundaries) that can be expanded on demand using the full file content.
-struct DiffContextGap: Identifiable, Equatable, Sendable {
-    enum Position: Equatable, Hashable, Sendable {
+public struct DiffContextGap: Identifiable, Equatable, Sendable {
+    public enum Position: Equatable, Hashable, Sendable {
         /// Before the first hunk (starts at line 1).
         case leading(beforeHunkID: Int)
         /// Between two hunks.
@@ -409,7 +444,7 @@ struct DiffContextGap: Identifiable, Equatable, Sendable {
         case trailing(afterHunkID: Int)
     }
 
-    var id: String {
+    public var id: String {
         switch position {
         case .leading(let id): return "gap-leading-\(id)"
         case .between(let a, let b): return "gap-between-\(a)-\(b)"
@@ -417,24 +452,40 @@ struct DiffContextGap: Identifiable, Equatable, Sendable {
         }
     }
 
-    var position: Position
+    public var position: Position
     /// 1-based inclusive range in the new file.
-    var newStartLine: Int
-    var newEndLine: Int
+    public var newStartLine: Int
+    public var newEndLine: Int
     /// Offset `oldLine = newLine + oldLineDelta` for lines inside this gap.
-    var oldLineDelta: Int
+    public var oldLineDelta: Int
 
-    var hiddenCount: Int {
+    public init(
+        position: Position,
+        newStartLine: Int,
+        newEndLine: Int,
+        oldLineDelta: Int
+    ) {
+        self.position = position
+        self.newStartLine = newStartLine
+        self.newEndLine = newEndLine
+        self.oldLineDelta = oldLineDelta
+    }
+
+    public var hiddenCount: Int {
         max(0, newEndLine - newStartLine + 1)
     }
 }
 
-struct DiffExpandedRanges: Equatable, Sendable {
+public struct DiffExpandedRanges: Equatable, Sendable {
     /// Keyed by `DiffContextGap.id`: how many lines have been expanded from the
     /// top (`fromTop`) and bottom (`fromBottom`) of that gap.
-    var expansions: [String: (fromTop: Int, fromBottom: Int)] = [:]
+    public var expansions: [String: (fromTop: Int, fromBottom: Int)] = [:]
 
-    static func == (lhs: DiffExpandedRanges, rhs: DiffExpandedRanges) -> Bool {
+    public init(expansions: [String: (fromTop: Int, fromBottom: Int)] = [:]) {
+        self.expansions = expansions
+    }
+
+    public static func == (lhs: DiffExpandedRanges, rhs: DiffExpandedRanges) -> Bool {
         guard lhs.expansions.count == rhs.expansions.count else { return false }
         for (key, value) in lhs.expansions {
             guard let other = rhs.expansions[key],
@@ -446,30 +497,30 @@ struct DiffExpandedRanges: Equatable, Sendable {
         return true
     }
 
-    mutating func expandDown(gapID: String, by count: Int) {
+    public mutating func expandDown(gapID: String, by count: Int) {
         var entry = expansions[gapID] ?? (0, 0)
         entry.fromTop += count
         expansions[gapID] = entry
     }
 
-    mutating func expandUp(gapID: String, by count: Int) {
+    public mutating func expandUp(gapID: String, by count: Int) {
         var entry = expansions[gapID] ?? (0, 0)
         entry.fromBottom += count
         expansions[gapID] = entry
     }
 
-    mutating func expandAll(gap: DiffContextGap) {
+    public mutating func expandAll(gap: DiffContextGap) {
         expansions[gap.id] = (gap.hiddenCount, 0)
     }
 }
 
 /// Unified render item after filtering boilerplate and injecting expandable
 /// context gaps and user-expanded unchanged lines.
-enum DiffDisplayItem: Identifiable, Equatable, Sendable {
+public enum DiffDisplayItem: Identifiable, Equatable, Sendable {
     case line(GitDiffLine)
     case expandGap(DiffContextGap)
 
-    var id: String {
+    public var id: String {
         switch self {
         case .line(let line): return "line-\(line.id)"
         case .expandGap(let gap): return gap.id
@@ -477,10 +528,10 @@ enum DiffDisplayItem: Identifiable, Equatable, Sendable {
     }
 }
 
-enum DiffContextExpander {
+public enum DiffContextExpander {
     /// Builds display items combining parsed diff lines (minus noisy headers)
     /// with expandable context gaps and any lines already expanded by the user.
-    static func buildDisplayItems(
+    public static func buildDisplayItems(
         lines: [GitDiffLine],
         hunks: [DiffHunk],
         fileLines: [String]?,
@@ -609,18 +660,23 @@ enum DiffContextExpander {
 
 // MARK: - Split Rows with Expandable Gaps
 
-struct EnhancedSplitDiffRow: Identifiable, Equatable, Sendable {
-    enum Kind: Equatable, Sendable {
+public struct EnhancedSplitDiffRow: Identifiable, Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
         case metadata(GitDiffLine)
         case hunk(GitDiffLine)
         case expandGap(DiffContextGap)
         case pair(old: GitDiffLine?, new: GitDiffLine?)
     }
 
-    var id: String
-    var kind: Kind
+    public var id: String
+    public var kind: Kind
 
-    static func build(from items: [DiffDisplayItem]) -> [EnhancedSplitDiffRow] {
+    public init(id: String, kind: Kind) {
+        self.id = id
+        self.kind = kind
+    }
+
+    public static func build(from items: [DiffDisplayItem]) -> [EnhancedSplitDiffRow] {
         var rows: [EnhancedSplitDiffRow] = []
         rows.reserveCapacity(items.count)
         var index = 0
@@ -679,13 +735,18 @@ struct EnhancedSplitDiffRow: Identifiable, Equatable, Sendable {
 
 // MARK: - In-Diff Search
 
-struct DiffSearchMatch: Equatable, Hashable, Sendable {
-    var lineID: Int
-    var range: DiffUTF16Range
+public struct DiffSearchMatch: Equatable, Hashable, Sendable {
+    public var lineID: Int
+    public var range: DiffUTF16Range
+
+    public init(lineID: Int, range: DiffUTF16Range) {
+        self.lineID = lineID
+        self.range = range
+    }
 }
 
-enum DiffSearchMatcher {
-    static func matches(query: String, in items: [DiffDisplayItem]) -> [DiffSearchMatch] {
+public enum DiffSearchMatcher {
+    public static func matches(query: String, in items: [DiffDisplayItem]) -> [DiffSearchMatch] {
         let needle = query.trimmingCharacters(in: .newlines)
         guard !needle.isEmpty else { return [] }
 

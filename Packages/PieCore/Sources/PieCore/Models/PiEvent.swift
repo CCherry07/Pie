@@ -11,7 +11,7 @@
 
 import Foundation
 
-enum PiEvent: Equatable {
+public enum PiEvent: Equatable, Sendable {
     case agentStart(runId: String? = nil)
     case agentEnd(messages: [PiMessage], willRetry: Bool, runId: String? = nil)
     case agentSettled(aborted: Bool = false, runId: String? = nil)
@@ -41,7 +41,7 @@ enum PiEvent: Equatable {
     case entryAppended(PiSessionEntry)
     case unknown(type: String)
 
-    init(json: JSONValue) {
+    public init(json: JSONValue) {
         let type = json.string("type") ?? "unknown"
         let runId = json.string("runId")
         switch type {
@@ -188,7 +188,7 @@ enum PiEvent: Equatable {
         }
     }
 
-    var typeName: String {
+    public var typeName: String {
         switch self {
         case .agentStart: return "agent_start"
         case .agentEnd: return "agent_end"
@@ -226,7 +226,7 @@ enum PiEvent: Equatable {
 ///
 /// Clients must assemble live partial content from `message_start` plus these
 /// deltas; `message_end.message` is authoritative.
-enum AssistantDelta: Equatable {
+public enum AssistantDelta: Equatable, Sendable {
     case textStart(contentIndex: Int)
     case textDelta(contentIndex: Int, delta: String)
     case textEnd(contentIndex: Int, content: String)
@@ -238,7 +238,7 @@ enum AssistantDelta: Equatable {
     case toolCallEnd(contentIndex: Int, toolCall: PiContentBlock)
     case other(String)
 
-    init(json: JSONValue) {
+    public init(json: JSONValue) {
         let type = json.string("type") ?? "other"
         let index = json.int("contentIndex") ?? 0
         switch type {

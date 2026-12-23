@@ -15,7 +15,7 @@
 
 import Foundation
 
-enum PiSessionJSONLDecoder {
+public enum PiSessionJSONLDecoder {
     private static let newline: UInt8 = 0x0A
     private static let formatProbeChunkBytes = 4 * 1024
     private static let maxFormatProbeBytes = 1024 * 1024
@@ -25,7 +25,7 @@ enum PiSessionJSONLDecoder {
 
     /// Synchronously inspects the first non-empty JSONL line of `fileURL` without
     /// reading the full file.
-    static func detectFormat(fileURL: URL) -> SessionFormatVersion {
+    public static func detectFormat(fileURL: URL) -> SessionFormatVersion {
         guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return .unknown }
         defer { try? handle.close() }
 
@@ -43,7 +43,7 @@ enum PiSessionJSONLDecoder {
         return detectFormat(firstLine: line)
     }
 
-    static func detectFormat(firstLine data: Data) -> SessionFormatVersion {
+    public static func detectFormat(firstLine data: Data) -> SessionFormatVersion {
         guard let value = try? JSONCoding.decode(data) else { return .unknown }
         return formatVersion(for: value)
     }
@@ -86,7 +86,7 @@ enum PiSessionJSONLDecoder {
 
     /// Extracts sidebar metadata from the head and tail of a session file without
     /// loading the entire transcript.
-    static func parseMetadata(
+    public static func parseMetadata(
         fileURL: URL,
         headBytes: Int = 512 * 1024,
         tailBytes: Int = 128 * 1024,
@@ -270,7 +270,7 @@ enum PiSessionJSONLDecoder {
 
         if cwd == nil {
             let directoryName = fileURL.deletingLastPathComponent().lastPathComponent
-            cwd = SessionIndex.decodeDirectoryName(directoryName)
+            cwd = PiSessionPathCodec.decodeDirectoryName(directoryName)
         }
         guard let cwd else { return nil }
 
@@ -296,13 +296,13 @@ enum PiSessionJSONLDecoder {
     // MARK: - Full history projection
 
     /// Reads Pi's append-only session file off the main actor without modifying it.
-    static func readEntries(at path: String) async -> [JSONValue] {
+    public static func readEntries(at path: String) async -> [JSONValue] {
         await readEntriesAndRuns(at: path).entries
     }
 
     /// Reads both persisted entries and durable v4 `kind: "record"` run summaries
     /// from Pi's append-only session file in a single pass off the main actor.
-    static func readEntriesAndRuns(at path: String) async -> (entries: [JSONValue], runs: [PiSessionRun]) {
+    public static func readEntriesAndRuns(at path: String) async -> (entries: [JSONValue], runs: [PiSessionRun]) {
         await Task.detached(priority: .userInitiated) {
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else {
                 return (entries: [JSONValue](), runs: [PiSessionRun]())
@@ -312,17 +312,31 @@ enum PiSessionJSONLDecoder {
         }.value
     }
 
-    struct IncrementalReadResult: Sendable {
-        var format: SessionFormatVersion
-        var entries: [JSONValue]
-        var runs: [PiSessionRun] = []
-        var nextOffset: UInt64
-        var didReset: Bool
+    public struct IncrementalReadResult: Sendable {
+        public var format: SessionFormatVersion
+        public var entries: [JSONValue]
+        public var runs: [PiSessionRun] = []
+        public var nextOffset: UInt64
+        public var didReset: Bool
+
+        public init(
+            format: SessionFormatVersion,
+            entries: [JSONValue],
+            runs: [PiSessionRun] = [],
+            nextOffset: UInt64,
+            didReset: Bool
+        ) {
+            self.format = format
+            self.entries = entries
+            self.runs = runs
+            self.nextOffset = nextOffset
+            self.didReset = didReset
+        }
     }
 
     /// Reads only newly appended complete JSONL lines past `fromOffset` (falling back
     /// to a full read if the file was truncated/replaced or `fromOffset == 0`).
-    static func readEntriesIncremental(
+    public static func readEntriesIncremental(
         at path: String,
         fromOffset: UInt64,
         existingFormat: SessionFormatVersion
@@ -400,7 +414,7 @@ enum PiSessionJSONLDecoder {
     }
 
     /// Decodes a session JSONL buffer into entries compatible with `PiSessionEntry.init(json:)`.
-    static func decodeEntries(
+    public static func decodeEntries(
         from data: Data,
         knownFormat: SessionFormatVersion? = nil
     ) -> (format: SessionFormatVersion, entries: [JSONValue]) {
@@ -411,7 +425,7 @@ enum PiSessionJSONLDecoder {
     /// Decodes a session JSONL buffer into both `PiSessionEntry`-compatible JSON values
     /// and durable `PiSessionRun` summaries reconstructed from v4 `kind: "record"` lines
     /// (`operation_started`, `step_attempt`, `tool_started`, `operation_finished`, etc.).
-    static func decodeEntriesAndRuns(
+    public static func decodeEntriesAndRuns(
         from data: Data,
         knownFormat: SessionFormatVersion? = nil
     ) -> (format: SessionFormatVersion, entries: [JSONValue], runs: [PiSessionRun]) {

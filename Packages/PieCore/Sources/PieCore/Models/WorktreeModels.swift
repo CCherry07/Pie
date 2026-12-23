@@ -11,101 +11,194 @@ import CryptoKit
 import Foundation
 
 /// Default workspace isolation strategy when creating a new chat inside a Git repository.
-enum NewSessionWorkspaceMode: String, CaseIterable, Identifiable, Codable, Sendable {
+public enum NewSessionWorkspaceMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case local
     case worktree
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
-        case .local: return L10n.string("Local Checkout")
-        case .worktree: return L10n.string("Isolated Worktree")
+        case .local: return PieCoreL10n.string("Local Checkout")
+        case .worktree: return PieCoreL10n.string("Isolated Worktree")
         }
     }
 }
 
 /// Resolved identity of a linked Git worktree derived purely from its `.git` gitfile.
-struct WorktreeIdentity: Equatable, Hashable, Sendable {
+public struct WorktreeIdentity: Equatable, Hashable, Sendable {
     /// Canonical path of the linked worktree directory.
-    let worktreePath: String
+    public let worktreePath: String
     /// Canonical path of the main Git repository root.
-    let mainRepositoryRoot: String
+    public let mainRepositoryRoot: String
     /// Entry directory name under `<mainRepo>/.git/worktrees/<name>`.
-    let worktreeName: String
+    public let worktreeName: String
     /// Branch checked out in this worktree (read from `<gitdir>/HEAD`), or `nil` when detached.
-    let branch: String?
+    public let branch: String?
+
+    public init(
+        worktreePath: String,
+        mainRepositoryRoot: String,
+        worktreeName: String,
+        branch: String?
+    ) {
+        self.worktreePath = worktreePath
+        self.mainRepositoryRoot = mainRepositoryRoot
+        self.worktreeName = worktreeName
+        self.branch = branch
+    }
 }
 
 /// One worktree reported by `git worktree list --porcelain`.
-struct GitWorktreeEntry: Identifiable, Equatable, Hashable, Sendable {
-    var id: String { path }
-    let path: String
-    let headSHA: String?
-    let branch: String?
-    let isBare: Bool
-    let isDetached: Bool
-    let isLocked: Bool
-    let isPrunable: Bool
-    let isMain: Bool
+public struct GitWorktreeEntry: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { path }
+    public let path: String
+    public let headSHA: String?
+    public let branch: String?
+    public let isBare: Bool
+    public let isDetached: Bool
+    public let isLocked: Bool
+    public let isPrunable: Bool
+    public let isMain: Bool
+
+    public init(
+        path: String,
+        headSHA: String?,
+        branch: String?,
+        isBare: Bool,
+        isDetached: Bool,
+        isLocked: Bool,
+        isPrunable: Bool,
+        isMain: Bool
+    ) {
+        self.path = path
+        self.headSHA = headSHA
+        self.branch = branch
+        self.isBare = isBare
+        self.isDetached = isDetached
+        self.isLocked = isLocked
+        self.isPrunable = isPrunable
+        self.isMain = isMain
+    }
 }
 
 /// Pre-removal safety audit for a linked worktree.
-struct GitWorktreeRemovalSafety: Equatable, Sendable {
-    let worktreePath: String
-    let mainRepositoryRoot: String?
-    let branch: String?
-    let uncommittedFileCount: Int
-    let unpushedCommitCount: Int
-    let existsOnDisk: Bool
+public struct GitWorktreeRemovalSafety: Equatable, Sendable {
+    public let worktreePath: String
+    public let mainRepositoryRoot: String?
+    public let branch: String?
+    public let uncommittedFileCount: Int
+    public let unpushedCommitCount: Int
+    public let existsOnDisk: Bool
 
-    var isClean: Bool {
+    public init(
+        worktreePath: String,
+        mainRepositoryRoot: String?,
+        branch: String?,
+        uncommittedFileCount: Int,
+        unpushedCommitCount: Int,
+        existsOnDisk: Bool
+    ) {
+        self.worktreePath = worktreePath
+        self.mainRepositoryRoot = mainRepositoryRoot
+        self.branch = branch
+        self.uncommittedFileCount = uncommittedFileCount
+        self.unpushedCommitCount = unpushedCommitCount
+        self.existsOnDisk = existsOnDisk
+    }
+
+    public var isClean: Bool {
         uncommittedFileCount == 0 && unpushedCommitCount == 0
     }
 }
 
 /// Output returned after creating a linked worktree for a session.
-struct GitWorktreeCreationResult: Equatable, Sendable {
-    let worktreePath: String
-    let mainRepositoryRoot: String
-    let branch: String
-    let baseRef: String
-    let identity: WorktreeIdentity
+public struct GitWorktreeCreationResult: Equatable, Sendable {
+    public let worktreePath: String
+    public let mainRepositoryRoot: String
+    public let branch: String
+    public let baseRef: String
+    public let identity: WorktreeIdentity
+
+    public init(
+        worktreePath: String,
+        mainRepositoryRoot: String,
+        branch: String,
+        baseRef: String,
+        identity: WorktreeIdentity
+    ) {
+        self.worktreePath = worktreePath
+        self.mainRepositoryRoot = mainRepositoryRoot
+        self.branch = branch
+        self.baseRef = baseRef
+        self.identity = identity
+    }
 }
 
 /// One repository member inside a multi-repo worktree session group.
-struct WorktreeGroupMember: Identifiable, Codable, Equatable, Hashable, Sendable {
-    var id: String { worktreePath }
-    let repoDisplayName: String
-    let mainRepositoryRoot: String
-    let worktreePath: String
-    let branch: String
-    let baseRef: String
+public struct WorktreeGroupMember: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public var id: String { worktreePath }
+    public let repoDisplayName: String
+    public let mainRepositoryRoot: String
+    public let worktreePath: String
+    public let branch: String
+    public let baseRef: String
+
+    public init(
+        repoDisplayName: String,
+        mainRepositoryRoot: String,
+        worktreePath: String,
+        branch: String,
+        baseRef: String
+    ) {
+        self.repoDisplayName = repoDisplayName
+        self.mainRepositoryRoot = mainRepositoryRoot
+        self.worktreePath = worktreePath
+        self.branch = branch
+        self.baseRef = baseRef
+    }
 }
 
 /// Persisted manifest binding a multi-repo worktree session (`session.cwd == primaryWorktreePath`)
 /// to all linked worktrees created for that session so cleanup audits and removes every member.
-struct WorktreeGroupRecord: Identifiable, Codable, Equatable, Sendable {
-    var id: String { primaryWorktreePath }
-    let primaryWorktreePath: String
-    let workspacePresetName: String?
-    let members: [WorktreeGroupMember]
-    let createdAt: Date
+public struct WorktreeGroupRecord: Identifiable, Codable, Equatable, Sendable {
+    public var id: String { primaryWorktreePath }
+    public let primaryWorktreePath: String
+    public let workspacePresetName: String?
+    public let members: [WorktreeGroupMember]
+    public let createdAt: Date
+
+    public init(
+        primaryWorktreePath: String,
+        workspacePresetName: String?,
+        members: [WorktreeGroupMember],
+        createdAt: Date
+    ) {
+        self.primaryWorktreePath = primaryWorktreePath
+        self.workspacePresetName = workspacePresetName
+        self.members = members
+        self.createdAt = createdAt
+    }
 }
 
 /// Per-member safety audit for removing a multi-repo worktree group.
-struct WorktreeGroupMemberSafety: Identifiable, Equatable, Sendable {
-    var id: String { member.worktreePath }
-    let member: WorktreeGroupMember
-    let safety: GitWorktreeRemovalSafety
+public struct WorktreeGroupMemberSafety: Identifiable, Equatable, Sendable {
+    public var id: String { member.worktreePath }
+    public let member: WorktreeGroupMember
+    public let safety: GitWorktreeRemovalSafety
+
+    public init(member: WorktreeGroupMember, safety: GitWorktreeRemovalSafety) {
+        self.member = member
+        self.safety = safety
+    }
 }
 
 /// Lightweight JSON catalog persisting multi-repo worktree groups under
 /// `<AppSupport>/PiCode/worktree-groups/<sha256-prefix>.json`.
-struct WorktreeGroupCatalogStore: Sendable {
-    let storageDirectory: URL
+public struct WorktreeGroupCatalogStore: Sendable {
+    public let storageDirectory: URL
 
-    init(storageDirectory: URL? = nil) {
+    public init(storageDirectory: URL? = nil) {
         if let storageDirectory {
             self.storageDirectory = storageDirectory
         } else {
@@ -115,7 +208,7 @@ struct WorktreeGroupCatalogStore: Sendable {
         }
     }
 
-    func load(primaryWorktreePath: String) -> WorktreeGroupRecord? {
+    public func load(primaryWorktreePath: String) -> WorktreeGroupRecord? {
         let url = fileURL(for: primaryWorktreePath)
         guard let data = try? Data(contentsOf: url),
               let record = try? JSONDecoder.piCode.decode(WorktreeGroupRecord.self, from: data) else {
@@ -124,7 +217,7 @@ struct WorktreeGroupCatalogStore: Sendable {
         return record
     }
 
-    func save(_ record: WorktreeGroupRecord) {
+    public func save(_ record: WorktreeGroupRecord) {
         let url = fileURL(for: record.primaryWorktreePath)
         try? FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
         if let data = try? JSONEncoder.piCode.encode(record) {
@@ -132,7 +225,7 @@ struct WorktreeGroupCatalogStore: Sendable {
         }
     }
 
-    func remove(primaryWorktreePath: String) {
+    public func remove(primaryWorktreePath: String) {
         try? FileManager.default.removeItem(at: fileURL(for: primaryWorktreePath))
     }
 
@@ -145,11 +238,11 @@ struct WorktreeGroupCatalogStore: Sendable {
 }
 
 /// Zero-subprocess, O(1) Git linked-worktree resolver.
-enum GitWorktreeLocator {
+public enum GitWorktreeLocator {
     /// Resolves linked-worktree metadata by reading `<directory>/.git` when it is a
     /// regular file (`gitdir: ...`). Returns `nil` for non-git folders or main checkouts
     /// where `.git` is a directory.
-    static func identity(for directory: String) -> WorktreeIdentity? {
+    public static func identity(for directory: String) -> WorktreeIdentity? {
         let canonicalDir = CanonicalPath.of(directory)
         let dotGitURL = URL(fileURLWithPath: canonicalDir).appendingPathComponent(".git")
 
@@ -220,12 +313,12 @@ enum GitWorktreeLocator {
     }
 
     /// Returns the main repository root if `directory` is a linked Git worktree, else `nil`.
-    static func resolveMainRepositoryRoot(for directory: String) -> String? {
+    public static func resolveMainRepositoryRoot(for directory: String) -> String? {
         identity(for: directory)?.mainRepositoryRoot
     }
 
     /// True if `path` resides inside Pie's or pi-daemon's managed worktrees directory.
-    static func isManagedWorktreePath(
+    public static func isManagedWorktreePath(
         _ path: String,
         agentDirectory: URL = PiPaths.agentDirectory
     ) -> Bool {
@@ -240,7 +333,7 @@ enum GitWorktreeLocator {
     /// 1. Live linked worktree `.git` gitfile → exact main repository root.
     /// 2. Deleted worktree whose `.jsonl` sits in a known main-project bucket → that main project.
     /// 3. Fallback → canonical `ref.cwd`.
-    static func resolveGroupingProjectPath(
+    public static func resolveGroupingProjectPath(
         cwd: String,
         sessionFilePath: String?,
         liveIdentity: WorktreeIdentity?,
@@ -263,7 +356,7 @@ enum GitWorktreeLocator {
     }
 
     /// Parses a `gitdir: <path>` line from a `.git` file.
-    static func parseGitDirLine(_ text: String) -> String? {
+    public static func parseGitDirLine(_ text: String) -> String? {
         for rawLine in text.split(whereSeparator: \.isNewline) {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             guard trimmed.lowercased().hasPrefix("gitdir:") else { continue }
@@ -274,7 +367,7 @@ enum GitWorktreeLocator {
     }
 
     /// Reads the checked-out branch name from `<gitDir>/HEAD`, returning `nil` for detached HEAD.
-    static func readHeadBranch(inGitDir gitDirURL: URL) -> String? {
+    public static func readHeadBranch(inGitDir gitDirURL: URL) -> String? {
         let headURL = gitDirURL.appendingPathComponent("HEAD")
         guard let raw = try? String(contentsOf: headURL, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines),
@@ -289,7 +382,7 @@ enum GitWorktreeLocator {
     }
 
     /// Produces a safe filesystem / branch slug from arbitrary text.
-    static func sanitizeSlug(_ raw: String, maxLength: Int = 40) -> String {
+    public static func sanitizeSlug(_ raw: String, maxLength: Int = 40) -> String {
         let lowered = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var scalars: [Character] = []
         var lastWasDash = false

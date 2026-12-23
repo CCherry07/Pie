@@ -11,19 +11,43 @@ import Foundation
 
 // MARK: - Model catalog
 
-struct PiModel: Identifiable, Equatable, Hashable {
-    var id: String
-    var name: String
-    var provider: String
-    var api: String?
-    var baseURL: String?
-    var reasoning: Bool
-    var thinkingEfforts: [String]
-    var input: [String]
-    var contextWindow: Int?
-    var maxTokens: Int?
+public struct PiModel: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var provider: String
+    public var api: String?
+    public var baseURL: String?
+    public var reasoning: Bool
+    public var thinkingEfforts: [String]
+    public var input: [String]
+    public var contextWindow: Int?
+    public var maxTokens: Int?
 
-    init?(json: JSONValue) {
+    public init(
+        id: String,
+        name: String,
+        provider: String,
+        api: String? = nil,
+        baseURL: String? = nil,
+        reasoning: Bool,
+        thinkingEfforts: [String],
+        input: [String],
+        contextWindow: Int? = nil,
+        maxTokens: Int? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.provider = provider
+        self.api = api
+        self.baseURL = baseURL
+        self.reasoning = reasoning
+        self.thinkingEfforts = thinkingEfforts
+        self.input = input
+        self.contextWindow = contextWindow
+        self.maxTokens = maxTokens
+    }
+
+    public init?(json: JSONValue) {
         guard let id = json.string("id"), let provider = json.string("provider") else { return nil }
         self.id = id
         self.provider = provider
@@ -37,26 +61,26 @@ struct PiModel: Identifiable, Equatable, Hashable {
         self.maxTokens = json.int("maxTokens")
     }
 
-    var qualifiedID: String { "\(provider)/\(id)" }
+    public var qualifiedID: String { "\(provider)/\(id)" }
 
-    var supportsImages: Bool { input.contains("image") }
+    public var supportsImages: Bool { input.contains("image") }
 
-    var displayName: String {
+    public var displayName: String {
         name.isEmpty ? id : name
     }
 }
 
 // MARK: - Usage
 
-struct PiUsage: Equatable {
-    var input: Int = 0
-    var output: Int = 0
-    var cacheRead: Int = 0
-    var cacheWrite: Int = 0
-    var totalTokens: Int = 0
-    var cost: Double = 0
+public struct PiUsage: Equatable, Sendable {
+    public var input: Int = 0
+    public var output: Int = 0
+    public var cacheRead: Int = 0
+    public var cacheWrite: Int = 0
+    public var totalTokens: Int = 0
+    public var cost: Double = 0
 
-    init(json: JSONValue?) {
+    public init(json: JSONValue?) {
         input = json?.int("input") ?? 0
         output = json?.int("output") ?? 0
         cacheRead = json?.int("cacheRead") ?? 0
@@ -65,9 +89,9 @@ struct PiUsage: Equatable {
         cost = json?.object("cost")?.double("total") ?? json?.double("cost") ?? 0
     }
 
-    static let zero = PiUsage(json: nil)
+    public static let zero = PiUsage(json: nil)
 
-    var isEmpty: Bool { totalTokens == 0 && cost == 0 }
+    public var isEmpty: Bool { totalTokens == 0 && cost == 0 }
 }
 
 // MARK: - Content
@@ -75,11 +99,11 @@ struct PiUsage: Equatable {
 /// Optional semantic phase attached to OpenAI Responses API text blocks via
 /// `textSignature` (`{"v":1,"id":"...","phase":"commentary"|"final_answer"}`)
 /// or a direct `phase` field.
-enum AssistantMessagePhase: String, Equatable, Hashable, Sendable {
+public enum AssistantMessagePhase: String, Equatable, Hashable, Sendable {
     case commentary
     case finalAnswer = "final_answer"
 
-    init?(rawPhase: String?) {
+    public init?(rawPhase: String?) {
         guard let normalized = rawPhase?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased(),
@@ -96,7 +120,7 @@ enum AssistantMessagePhase: String, Equatable, Hashable, Sendable {
         }
     }
 
-    static func parse(fromContentBlock json: JSONValue) -> AssistantMessagePhase? {
+    public static func parse(fromContentBlock json: JSONValue) -> AssistantMessagePhase? {
         if let direct = AssistantMessagePhase(rawPhase: json.string("phase")) {
             return direct
         }
@@ -116,8 +140,8 @@ enum AssistantMessagePhase: String, Equatable, Hashable, Sendable {
     }
 }
 
-struct PiContentBlock: Equatable {
-    enum Kind: Equatable {
+public struct PiContentBlock: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
         case text
         case thinking
         case image
@@ -125,20 +149,20 @@ struct PiContentBlock: Equatable {
         case unknown(String)
     }
 
-    var kind: Kind
-    var text: String = ""
+    public var kind: Kind
+    public var text: String = ""
     /// Optional Responses API semantic phase (`commentary` vs `final_answer`).
-    var messagePhase: AssistantMessagePhase?
+    public var messagePhase: AssistantMessagePhase?
     /// Thinking/reasoning text, when the provider exposes it.
-    var thinking: String = ""
-    var imageMimeType: String?
-    var imageData: String?
-    var toolCallId: String?
-    var toolName: String?
-    var toolArguments: JSONValue?
-    var raw: JSONValue = .null
+    public var thinking: String = ""
+    public var imageMimeType: String?
+    public var imageData: String?
+    public var toolCallId: String?
+    public var toolName: String?
+    public var toolArguments: JSONValue?
+    public var raw: JSONValue = .null
 
-    init(json: JSONValue) {
+    public init(json: JSONValue) {
         switch json.string("type") {
         case "text":
             kind = .text
@@ -163,9 +187,9 @@ struct PiContentBlock: Equatable {
         }
     }
 
-    var isText: Bool { kind == .text }
-    var isThinking: Bool { kind == .thinking }
-    var isToolCall: Bool { kind == .toolCall }
+    public var isText: Bool { kind == .text }
+    public var isThinking: Bool { kind == .thinking }
+    public var isToolCall: Bool { kind == .toolCall }
 }
 
 // MARK: - Messages
@@ -173,40 +197,40 @@ struct PiContentBlock: Equatable {
 /// A single `AgentMessage` as delivered by `get_messages`, events, or session
 /// entries. Pi's message union is open ended, so this type keeps the raw payload
 /// while exposing typed accessors for the roles PiCode renders.
-struct PiMessage: Equatable {
-    var role: String
-    var raw: JSONValue
+public struct PiMessage: Equatable, Sendable {
+    public var role: String
+    public var raw: JSONValue
 
-    var content: [PiContentBlock] = []
-    var text: String = ""
-    var timestamp: Date?
-    var provider: String?
-    var model: String?
-    var stopReason: String?
-    var errorMessage: String?
-    var usage: PiUsage?
-    var toolCallId: String?
-    var toolName: String?
-    var isError: Bool = false
+    public var content: [PiContentBlock] = []
+    public var text: String = ""
+    public var timestamp: Date?
+    public var provider: String?
+    public var model: String?
+    public var stopReason: String?
+    public var errorMessage: String?
+    public var usage: PiUsage?
+    public var toolCallId: String?
+    public var toolName: String?
+    public var isError: Bool = false
     /// `bashExecution` messages and RPC bash results.
-    var command: String?
-    var output: String?
-    var exitCode: Int?
-    var cancelled: Bool = false
-    var truncated: Bool = false
-    var fullOutputPath: String?
+    public var command: String?
+    public var output: String?
+    public var exitCode: Int?
+    public var cancelled: Bool = false
+    public var truncated: Bool = false
+    public var fullOutputPath: String?
     /// `custom` / `custom_message` extension payloads.
-    var customType: String?
-    var display: Bool = true
-    var details: JSONValue?
+    public var customType: String?
+    public var display: Bool = true
+    public var details: JSONValue?
     /// `compactionSummary` / `branchSummary`.
-    var summary: String = ""
-    var tokensBefore: Int?
-    var fromId: String?
+    public var summary: String = ""
+    public var tokensBefore: Int?
+    public var fromId: String?
     /// Optional durable `pi-rs` run id stamped from live RPC events (`message_end` / `agent_end`).
-    var runId: String?
+    public var runId: String?
 
-    init(raw: JSONValue) {
+    public init(raw: JSONValue) {
         self.raw = raw
         role = raw.string("role") ?? "unknown"
 
@@ -254,34 +278,34 @@ struct PiMessage: Equatable {
         }
     }
 
-    var isUser: Bool { role == "user" }
-    var isAssistant: Bool { role == "assistant" }
-    var isToolResult: Bool { role == "toolResult" || role == "tool_result" }
+    public var isUser: Bool { role == "user" }
+    public var isAssistant: Bool { role == "assistant" }
+    public var isToolResult: Bool { role == "toolResult" || role == "tool_result" }
 
-    var textContent: String {
+    public var textContent: String {
         if role == "bashExecution" || role == "branchSummary" || role == "compactionSummary" {
             return summary.isEmpty ? text : summary
         }
         return text
     }
 
-    var images: [PiContentBlock] { content.filter { $0.kind == .image } }
+    public var images: [PiContentBlock] { content.filter { $0.kind == .image } }
 }
 
 // MARK: - Tool results
 
-struct PiToolResult: Equatable {
-    var content: [PiContentBlock] = []
-    var details: JSONValue?
-    var isError: Bool = false
+public struct PiToolResult: Equatable, Sendable {
+    public var content: [PiContentBlock] = []
+    public var details: JSONValue?
+    public var isError: Bool = false
 
-    init(json: JSONValue?) {
+    public init(json: JSONValue?) {
         content = json?.array("content")?.map(PiContentBlock.init(json:)) ?? []
         details = json?["details"]
         isError = json?.bool("isError") ?? false
     }
 
-    var text: String {
+    public var text: String {
         content.map { block -> String in
             switch block.kind {
             case .text: return block.text
@@ -291,7 +315,7 @@ struct PiToolResult: Equatable {
         }.joined()
     }
 
-    var truncation: (truncated: Bool, fullOutputPath: String?)? {
+    public var truncation: (truncated: Bool, fullOutputPath: String?)? {
         guard let truncation = details?["truncation"], !truncation.isNull else { return nil }
         return (truncation.bool("truncated") ?? false, truncation.string("fullOutputPath"))
     }
@@ -299,14 +323,14 @@ struct PiToolResult: Equatable {
 
 // MARK: - Commands and responses
 
-struct RPCResponse: Equatable {
-    var id: String?
-    var command: String
-    var success: Bool
-    var error: String?
-    var data: JSONValue?
+public struct RPCResponse: Equatable, Sendable {
+    public var id: String?
+    public var command: String
+    public var success: Bool
+    public var error: String?
+    public var data: JSONValue?
 
-    init(json: JSONValue) {
+    public init(json: JSONValue) {
         id = json.string("id")
         command = json.string("command") ?? "unknown"
         success = json.bool("success") ?? false
@@ -316,7 +340,7 @@ struct RPCResponse: Equatable {
 }
 
 /// Outgoing RPC commands. Every case maps to one documented command.
-enum RPCCommand {
+public enum RPCCommand: Sendable {
     case getState
     case getMessages
     case getAvailableModels
@@ -368,12 +392,12 @@ enum RPCCommand {
     case addPermissionRule(bucket: PiPermissionRuleBucket, rule: String, persist: Bool)
     case removePermissionRule(bucket: PiPermissionRuleBucket, rule: String, persist: Bool)
 
-    enum StreamingBehavior: String {
+    public enum StreamingBehavior: String, Sendable {
         case steer
         case followUp
     }
 
-    var name: String {
+    public var name: String {
         switch self {
         case .getState: return "get_state"
         case .getMessages: return "get_messages"
@@ -423,7 +447,7 @@ enum RPCCommand {
         }
     }
 
-    func json(id: String) -> JSONValue {
+    public func json(id: String) -> JSONValue {
         var object: [String: JSONValue] = ["id": .string(id), "type": .string(name)]
         switch self {
         case .prompt(let message, let images, let behavior):
@@ -486,19 +510,24 @@ enum RPCCommand {
     }
 }
 
-struct PiImagePayload: Equatable {
-    var data: String
-    var mimeType: String
+public struct PiImagePayload: Equatable, Sendable {
+    public var data: String
+    public var mimeType: String
 
-    var json: JSONValue {
+    public init(data: String, mimeType: String) {
+        self.data = data
+        self.mimeType = mimeType
+    }
+
+    public var json: JSONValue {
         .object(["type": .string("image"), "data": .string(data), "mimeType": .string(mimeType)])
     }
 }
 
 // MARK: - Commands, skills, and prompt templates from `get_commands`
 
-struct PiCommand: Identifiable, Equatable, Hashable {
-    enum Source: String {
+public struct PiCommand: Identifiable, Equatable, Hashable, Sendable {
+    public enum Source: String, Sendable {
         case session
         case `extension`
         case prompt
@@ -506,14 +535,14 @@ struct PiCommand: Identifiable, Equatable, Hashable {
         case unknown
     }
 
-    var id: String { "\(source.rawValue):\(name)" }
-    var name: String
-    var description: String
-    var source: Source
-    var location: String?
-    var path: String?
+    public var id: String { "\(source.rawValue):\(name)" }
+    public var name: String
+    public var description: String
+    public var source: Source
+    public var location: String?
+    public var path: String?
 
-    init(json: JSONValue) {
+    public init(json: JSONValue) {
         name = json.string("name") ?? ""
         description = json.string("description") ?? ""
         source = Source(rawValue: json.string("source") ?? "") ?? .unknown
@@ -522,11 +551,11 @@ struct PiCommand: Identifiable, Equatable, Hashable {
         path = json.string("path") ?? sourceInfo?.string("path")
     }
 
-    var invocation: String {
+    public var invocation: String {
         name.hasPrefix("/") ? name : "/" + name
     }
 
-    var sourceLabel: String {
+    public var sourceLabel: String {
         switch source {
         case .session: return "Session"
         case .`extension`: return "Extension"
@@ -536,7 +565,7 @@ struct PiCommand: Identifiable, Equatable, Hashable {
         }
     }
 
-    var scopeLabel: String? {
+    public var scopeLabel: String? {
         switch location {
         case "user": return "user"
         case "project": return "project"
@@ -548,7 +577,7 @@ struct PiCommand: Identifiable, Equatable, Hashable {
 
 // MARK: - Session Runs (`get_runs` & v4 JSONL `kind: "record"`)
 
-enum PiRunOutcome: String, Equatable, Hashable, Sendable {
+public enum PiRunOutcome: String, Equatable, Hashable, Sendable {
     case running
     case completed
     case suspended
@@ -556,7 +585,7 @@ enum PiRunOutcome: String, Equatable, Hashable, Sendable {
     case failed
     case declined
 
-    init(raw: String?) {
+    public init(raw: String?) {
         switch (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "completed": self = .completed
         case "suspended": self = .suspended
@@ -567,7 +596,7 @@ enum PiRunOutcome: String, Equatable, Hashable, Sendable {
         }
     }
 
-    var isTerminal: Bool {
+    public var isTerminal: Bool {
         self != .running
     }
 }
@@ -575,24 +604,24 @@ enum PiRunOutcome: String, Equatable, Hashable, Sendable {
 /// Durable execution run reconstructed from `pi-rs` v4 `kind: "record"` lines
 /// (`operation_started` / `step_attempt` / `tool_started` / `operation_finished`)
 /// or fetched via the `get_runs` RPC command.
-struct PiSessionRun: Identifiable, Equatable, Sendable {
-    var id: String { runId }
-    var runId: String
-    var lane: String = "main"
-    var kind: String = "run"
-    var sourceLeafId: String?
-    var startedAt: Date?
-    var finishedAt: Date?
-    var outcome: PiRunOutcome = .running
-    var entryIds: [String] = []
-    var toolStartTimes: [String: Date] = [:]
+public struct PiSessionRun: Identifiable, Equatable, Sendable {
+    public var id: String { runId }
+    public var runId: String
+    public var lane: String = "main"
+    public var kind: String = "run"
+    public var sourceLeafId: String?
+    public var startedAt: Date?
+    public var finishedAt: Date?
+    public var outcome: PiRunOutcome = .running
+    public var entryIds: [String] = []
+    public var toolStartTimes: [String: Date] = [:]
 
-    var duration: TimeInterval? {
+    public var duration: TimeInterval? {
         guard let startedAt, let finishedAt, finishedAt >= startedAt else { return nil }
         return finishedAt.timeIntervalSince(startedAt)
     }
 
-    init(
+    public init(
         runId: String,
         lane: String = "main",
         kind: String = "run",
@@ -614,7 +643,7 @@ struct PiSessionRun: Identifiable, Equatable, Sendable {
         self.toolStartTimes = toolStartTimes
     }
 
-    init?(json: JSONValue) {
+    public init?(json: JSONValue) {
         guard let runId = json.string("runId"), !runId.isEmpty else { return nil }
         self.runId = runId
         self.lane = json.string("lane") ?? "main"
@@ -649,18 +678,18 @@ struct PiSessionRun: Identifiable, Equatable, Sendable {
 
 // MARK: - Session state, stats, and tree
 
-struct PiSuspendReason: Equatable, Hashable, Sendable {
-    var kind: String
-    var summary: String
-    var suspendId: String?
+public struct PiSuspendReason: Equatable, Hashable, Sendable {
+    public var kind: String
+    public var summary: String
+    public var suspendId: String?
 
-    init(kind: String = "user_paused", summary: String = "Paused", suspendId: String? = nil) {
+    public init(kind: String = "user_paused", summary: String = "Paused", suspendId: String? = nil) {
         self.kind = kind
         self.summary = summary
         self.suspendId = suspendId
     }
 
-    init?(json: JSONValue?) {
+    public init?(json: JSONValue?) {
         guard let json else { return nil }
         let kind = json.string("kind")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let summary = json.string("summary")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -671,20 +700,20 @@ struct PiSuspendReason: Equatable, Hashable, Sendable {
     }
 }
 
-struct PiPendingRecovery: Equatable, Hashable, Sendable {
-    var runId: String
-    var phaseType: String
-    var unresolvedToolNames: [String]
-    var consecutiveRestarts: Int
+public struct PiPendingRecovery: Equatable, Hashable, Sendable {
+    public var runId: String
+    public var phaseType: String
+    public var unresolvedToolNames: [String]
+    public var consecutiveRestarts: Int
 
-    init(runId: String, phaseType: String, unresolvedToolNames: [String] = [], consecutiveRestarts: Int = 0) {
+    public init(runId: String, phaseType: String, unresolvedToolNames: [String] = [], consecutiveRestarts: Int = 0) {
         self.runId = runId
         self.phaseType = phaseType
         self.unresolvedToolNames = unresolvedToolNames
         self.consecutiveRestarts = consecutiveRestarts
     }
 
-    init?(json: JSONValue?) {
+    public init?(json: JSONValue?) {
         guard let json, let runId = json.string("runId"), !runId.isEmpty else { return nil }
         self.runId = runId
         self.phaseType = json.object("phase")?.string("type") ?? "model_step"
@@ -695,54 +724,54 @@ struct PiPendingRecovery: Equatable, Hashable, Sendable {
         self.consecutiveRestarts = json.int("consecutiveRestarts") ?? 0
     }
 
-    var summaryText: String {
+    public var summaryText: String {
         switch phaseType {
         case "tool_batch":
             if unresolvedToolNames.isEmpty {
-                return L10n.string("Interrupted tool batch")
+                return PieCoreL10n.string("Interrupted tool batch")
             }
-            return L10n.string("Interrupted tools: \(unresolvedToolNames.joined(separator: ", "))")
+            return PieCoreL10n.string("Interrupted tools: \(unresolvedToolNames.joined(separator: ", "))")
         case "deferred_poll":
-            return L10n.string("Interrupted deferred response")
+            return PieCoreL10n.string("Interrupted deferred response")
         case "compaction":
-            return L10n.string("Interrupted compaction")
+            return PieCoreL10n.string("Interrupted compaction")
         case "navigation":
-            return L10n.string("Interrupted branch summary")
+            return PieCoreL10n.string("Interrupted branch summary")
         default:
-            return L10n.string("Interrupted model response")
+            return PieCoreL10n.string("Interrupted model response")
         }
     }
 }
 
-struct PiSessionState: Equatable {
-    var model: PiModel?
-    var thinkingLevel: String?
-    var isStreaming = false
-    var isCompacting = false
-    var isSuspending = false
-    var isSuspended = false
-    var suspendReason: PiSuspendReason?
-    var canContinueStopped = false
-    var pendingRecovery: PiPendingRecovery?
-    var steeringMode: String = "one-at-a-time"
-    var followUpMode: String = "one-at-a-time"
-    var sessionFile: String?
-    var sessionId: String?
-    var sessionName: String?
-    var autoCompactionEnabled = true
-    var autoRetryEnabled = true
-    var messageCount = 0
-    var pendingMessageCount = 0
-    var permissionMode: PiPermissionMode?
-    var permissionRules: PiPermissionRuleSet?
-    var supportsPermissions = false
-    var supportsEphemeralMCP = false
-    var supportsWorkspace = false
-    var supportsRuns = false
-    var supportsSuspend = false
-    var workspace: SessionWorkspaceSnapshot? = nil
+public struct PiSessionState: Equatable, Sendable {
+    public var model: PiModel?
+    public var thinkingLevel: String?
+    public var isStreaming = false
+    public var isCompacting = false
+    public var isSuspending = false
+    public var isSuspended = false
+    public var suspendReason: PiSuspendReason?
+    public var canContinueStopped = false
+    public var pendingRecovery: PiPendingRecovery?
+    public var steeringMode: String = "one-at-a-time"
+    public var followUpMode: String = "one-at-a-time"
+    public var sessionFile: String?
+    public var sessionId: String?
+    public var sessionName: String?
+    public var autoCompactionEnabled = true
+    public var autoRetryEnabled = true
+    public var messageCount = 0
+    public var pendingMessageCount = 0
+    public var permissionMode: PiPermissionMode?
+    public var permissionRules: PiPermissionRuleSet?
+    public var supportsPermissions = false
+    public var supportsEphemeralMCP = false
+    public var supportsWorkspace = false
+    public var supportsRuns = false
+    public var supportsSuspend = false
+    public var workspace: SessionWorkspaceSnapshot? = nil
 
-    init(json: JSONValue?) {
+    public init(json: JSONValue?) {
         model = json?.object("model").flatMap(PiModel.init(json:))
         thinkingLevel = json?.string("thinkingLevel")
         isStreaming = json?.bool("isStreaming") ?? false
@@ -776,25 +805,25 @@ struct PiSessionState: Equatable {
     }
 }
 
-struct PiContextUsage: Equatable, Sendable {
-    var tokens: Int?
-    var contextWindow: Int?
-    var percent: Double?
+public struct PiContextUsage: Equatable, Sendable {
+    public var tokens: Int?
+    public var contextWindow: Int?
+    public var percent: Double?
 
-    init(tokens: Int? = nil, contextWindow: Int? = nil, percent: Double? = nil) {
+    public init(tokens: Int? = nil, contextWindow: Int? = nil, percent: Double? = nil) {
         self.tokens = tokens
         self.contextWindow = contextWindow
         self.percent = percent
     }
 
-    init(json: JSONValue?) {
+    public init(json: JSONValue?) {
         tokens = json?.int("tokens")
         contextWindow = json?.int("contextWindow")
         percent = json?.double("percent")
     }
 }
 
-enum PiContextCategory: String, Equatable, Hashable, Sendable {
+public enum PiContextCategory: String, Equatable, Hashable, Sendable {
     case systemPrompt
     case systemTools
     case mcpTools
@@ -803,33 +832,33 @@ enum PiContextCategory: String, Equatable, Hashable, Sendable {
     case messages
 }
 
-struct PiContextUsageItem: Equatable, Sendable {
-    var name: String
-    var tokens: Int
+public struct PiContextUsageItem: Equatable, Sendable {
+    public var name: String
+    public var tokens: Int
 
-    init(name: String, tokens: Int) {
+    public init(name: String, tokens: Int) {
         self.name = name
         self.tokens = tokens
     }
 
-    init(json: JSONValue) {
+    public init(json: JSONValue) {
         name = json.string("name") ?? ""
         tokens = max(0, json.int("tokens") ?? 0)
     }
 }
 
-struct PiContextCategoryUsage: Equatable, Sendable {
-    var category: PiContextCategory
-    var tokens: Int
-    var items: [PiContextUsageItem]
+public struct PiContextCategoryUsage: Equatable, Sendable {
+    public var category: PiContextCategory
+    public var tokens: Int
+    public var items: [PiContextUsageItem]
 
-    init(category: PiContextCategory, tokens: Int, items: [PiContextUsageItem] = []) {
+    public init(category: PiContextCategory, tokens: Int, items: [PiContextUsageItem] = []) {
         self.category = category
         self.tokens = tokens
         self.items = items
     }
 
-    init?(json: JSONValue) {
+    public init?(json: JSONValue) {
         guard let rawCategory = json.string("category"),
               let category = PiContextCategory(rawValue: rawCategory) else {
             return nil
@@ -840,13 +869,13 @@ struct PiContextCategoryUsage: Equatable, Sendable {
     }
 }
 
-struct PiContextRequestUsage: Equatable, Sendable {
-    var model: String
-    var estimatedTokens: Int
-    var categories: [PiContextCategoryUsage]
-    var undeclaredMcpTools: [String]
+public struct PiContextRequestUsage: Equatable, Sendable {
+    public var model: String
+    public var estimatedTokens: Int
+    public var categories: [PiContextCategoryUsage]
+    public var undeclaredMcpTools: [String]
 
-    init(
+    public init(
         model: String = "",
         estimatedTokens: Int = 0,
         categories: [PiContextCategoryUsage] = [],
@@ -858,7 +887,7 @@ struct PiContextRequestUsage: Equatable, Sendable {
         self.undeclaredMcpTools = undeclaredMcpTools
     }
 
-    init(json: JSONValue?) {
+    public init(json: JSONValue?) {
         model = json?.string("model") ?? ""
         estimatedTokens = max(0, json?.int("estimatedTokens") ?? 0)
         categories = json?.array("categories")?.compactMap(PiContextCategoryUsage.init(json:)) ?? []
@@ -866,13 +895,13 @@ struct PiContextRequestUsage: Equatable, Sendable {
     }
 }
 
-struct PiContextBudget: Equatable, Sendable {
-    var request: PiContextRequestUsage
-    var contextWindow: Int?
-    var reserveTokens: Int
-    var freeTokens: Int?
+public struct PiContextBudget: Equatable, Sendable {
+    public var request: PiContextRequestUsage
+    public var contextWindow: Int?
+    public var reserveTokens: Int
+    public var freeTokens: Int?
 
-    init(
+    public init(
         request: PiContextRequestUsage,
         contextWindow: Int? = nil,
         reserveTokens: Int = 0,
@@ -884,7 +913,7 @@ struct PiContextBudget: Equatable, Sendable {
         self.freeTokens = freeTokens
     }
 
-    init?(json: JSONValue?) {
+    public init?(json: JSONValue?) {
         guard let json, case .object = json else { return nil }
         guard let requestJSON = json["request"], case .object = requestJSON else { return nil }
         request = PiContextRequestUsage(json: requestJSON)
@@ -894,20 +923,20 @@ struct PiContextBudget: Equatable, Sendable {
     }
 }
 
-struct PiSessionStats: Equatable {
-    var sessionFile: String?
-    var sessionId: String?
-    var userMessages = 0
-    var assistantMessages = 0
-    var toolCalls = 0
-    var toolResults = 0
-    var totalMessages = 0
-    var tokens = PiUsage.zero
-    var cost: Double = 0
-    var contextUsage: PiContextUsage?
-    var contextBudget: PiContextBudget?
+public struct PiSessionStats: Equatable, Sendable {
+    public var sessionFile: String?
+    public var sessionId: String?
+    public var userMessages = 0
+    public var assistantMessages = 0
+    public var toolCalls = 0
+    public var toolResults = 0
+    public var totalMessages = 0
+    public var tokens = PiUsage.zero
+    public var cost: Double = 0
+    public var contextUsage: PiContextUsage?
+    public var contextBudget: PiContextBudget?
 
-    init(json: JSONValue?) {
+    public init(json: JSONValue?) {
         sessionFile = json?.string("sessionFile")
         sessionId = json?.string("sessionId")
         userMessages = json?.int("userMessages") ?? 0
@@ -922,25 +951,25 @@ struct PiSessionStats: Equatable {
     }
 }
 
-struct PiSessionEntry: Identifiable, Equatable {
-    var id: String
-    var parentId: String?
-    var type: String
-    var timestamp: Date?
-    var message: PiMessage?
-    var summary: String?
-    var label: String?
-    var targetId: String?
-    var customType: String?
-    var provider: String?
-    var modelId: String?
-    var thinkingLevel: String?
-    var name: String?
+public struct PiSessionEntry: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var parentId: String?
+    public var type: String
+    public var timestamp: Date?
+    public var message: PiMessage?
+    public var summary: String?
+    public var label: String?
+    public var targetId: String?
+    public var customType: String?
+    public var provider: String?
+    public var modelId: String?
+    public var thinkingLevel: String?
+    public var name: String?
     /// Tokens in the branch before a compaction entry, when present.
-    var tokensBefore: Int?
-    var raw: JSONValue = .null
+    public var tokensBefore: Int?
+    public var raw: JSONValue = .null
 
-    init(json: JSONValue) {
+    public init(json: JSONValue) {
         id = json.string("id") ?? UUID().uuidString
         parentId = json.string("parentId")
         type = json.string("type") ?? "unknown"
@@ -964,7 +993,7 @@ struct PiSessionEntry: Identifiable, Equatable {
         tokensBefore = json.int("tokensBefore")
     }
 
-    var systemImage: String {
+    public var systemImage: String {
         switch type {
         case "message":
             switch message?.role {
@@ -985,26 +1014,26 @@ struct PiSessionEntry: Identifiable, Equatable {
     }
 }
 
-struct PiForkPoint: Identifiable, Equatable {
-    var entryId: String
-    var text: String
+public struct PiForkPoint: Identifiable, Equatable, Sendable {
+    public var entryId: String
+    public var text: String
 
-    var id: String { entryId }
+    public var id: String { entryId }
 
-    init(json: JSONValue) {
+    public init(json: JSONValue) {
         entryId = json.string("entryId") ?? ""
         text = json.string("text") ?? ""
     }
 }
 
-struct PiCompactionResult: Equatable {
-    var summary: String
-    var firstKeptEntryId: String?
-    var tokensBefore: Int?
-    var estimatedTokensAfter: Int?
-    var usage: PiUsage?
+public struct PiCompactionResult: Equatable, Sendable {
+    public var summary: String
+    public var firstKeptEntryId: String?
+    public var tokensBefore: Int?
+    public var estimatedTokensAfter: Int?
+    public var usage: PiUsage?
 
-    init(json: JSONValue?) {
+    public init(json: JSONValue?) {
         summary = json?.string("summary") ?? ""
         firstKeptEntryId = json?.string("firstKeptEntryId")
         tokensBefore = json?.int("tokensBefore")
@@ -1015,8 +1044,8 @@ struct PiCompactionResult: Equatable {
 
 // MARK: - Extension UI
 
-struct ExtensionUIRequest: Identifiable, Equatable {
-    enum Method: Equatable {
+public struct ExtensionUIRequest: Identifiable, Equatable, Sendable {
+    public enum Method: Equatable, Sendable {
         case select
         case confirm
         case input
@@ -1029,24 +1058,24 @@ struct ExtensionUIRequest: Identifiable, Equatable {
         case unsupported(String)
     }
 
-    var id: String
-    var method: Method
-    var title: String?
-    var message: String?
-    var options: [String]
-    var placeholder: String?
-    var prefill: String?
-    var timeout: Double?
-    var notifyType: String?
-    var statusKey: String?
-    var statusText: String?
-    var widgetKey: String?
-    var widgetLines: [String]?
-    var widgetPlacement: String?
-    var text: String?
-    var raw: JSONValue
+    public var id: String
+    public var method: Method
+    public var title: String?
+    public var message: String?
+    public var options: [String]
+    public var placeholder: String?
+    public var prefill: String?
+    public var timeout: Double?
+    public var notifyType: String?
+    public var statusKey: String?
+    public var statusText: String?
+    public var widgetKey: String?
+    public var widgetLines: [String]?
+    public var widgetPlacement: String?
+    public var text: String?
+    public var raw: JSONValue
 
-    var isDialog: Bool {
+    public var isDialog: Bool {
         switch method {
         case .select, .confirm, .input, .editor: return true
         default: return false
@@ -1055,12 +1084,12 @@ struct ExtensionUIRequest: Identifiable, Equatable {
 
     /// Pi sends this in **milliseconds** (`docs/rpc.md`); everything in PiCode
     /// measures time in seconds, so convert once here rather than at each use.
-    var timeoutSeconds: TimeInterval? {
+    public var timeoutSeconds: TimeInterval? {
         guard let timeout else { return nil }
         return timeout / 1000
     }
 
-    init(json: JSONValue) {
+    public init(json: JSONValue) {
         id = json.string("id") ?? UUID().uuidString
         raw = json
         let rawMethod = json.string("method") ?? "unknown"
@@ -1093,47 +1122,57 @@ struct ExtensionUIRequest: Identifiable, Equatable {
     }
 
     /// Raw method name, kept for diagnostics and compatibility cards.
-    var methodName: String = "unknown"
+    public var methodName: String = "unknown"
 
-    func valueResponse(_ value: String) -> JSONValue {
+    public func valueResponse(_ value: String) -> JSONValue {
         .object(["type": .string("extension_ui_response"), "id": .string(id), "value": .string(value)])
     }
 
-    func confirmResponse(_ confirmed: Bool) -> JSONValue {
+    public func confirmResponse(_ confirmed: Bool) -> JSONValue {
         .object(["type": .string("extension_ui_response"), "id": .string(id), "confirmed": .bool(confirmed)])
     }
 
-    func cancelResponse() -> JSONValue {
+    public func cancelResponse() -> JSONValue {
         .object(["type": .string("extension_ui_response"), "id": .string(id), "cancelled": .bool(true)])
     }
 }
 
 /// TUI-only extension surfaces that RPC cannot render. Surfaced as explicit
 /// compatibility cards rather than silently ignored.
-struct ExtensionCompatibilityNotice: Identifiable, Equatable {
-    var id = UUID()
-    var surface: String
-    var detail: String
+public struct ExtensionCompatibilityNotice: Identifiable, Equatable, Sendable {
+    public var id = UUID()
+    public var surface: String
+    public var detail: String
+
+    public init(
+        id: UUID = UUID(),
+        surface: String,
+        detail: String
+    ) {
+        self.id = id
+        self.surface = surface
+        self.detail = detail
+    }
 }
 
 // MARK: - Date helpers
 
-enum PiCodeISO8601 {
+public enum PiCodeISO8601 {
     private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     private static let wholeSeconds = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
 
-    static func date(from string: String) -> Date? {
+    public static func date(from string: String) -> Date? {
         (try? fractional.parse(string)) ?? (try? wholeSeconds.parse(string))
     }
 
-    static func string(from date: Date) -> String {
+    public static func string(from date: Date) -> String {
         fractional.format(date)
     }
 }
 
 extension String {
     /// Collapses newlines for compact list rows.
-    func oneLinePreview(limit: Int = 120) -> String {
+    public func oneLinePreview(limit: Int = 120) -> String {
         // Reads only as far as the preview needs. The sidebar asks for a chat's
         // title on every redraw, and a first prompt can be a pasted file: the
         // whole string used to be split and rejoined each time.

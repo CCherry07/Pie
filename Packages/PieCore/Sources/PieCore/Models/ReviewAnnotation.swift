@@ -11,7 +11,7 @@ import CoreGraphics
 import Foundation
 
 /// Presentation mode of the full-capability Sidecar companion chat.
-enum SidecarPresentation: String, Equatable, Hashable, Sendable {
+public enum SidecarPresentation: String, Equatable, Hashable, Sendable {
     case hidden
     case minimizedPill
     case dockedFloating
@@ -20,26 +20,26 @@ enum SidecarPresentation: String, Equatable, Hashable, Sendable {
 
     /// True whenever the full interactive Sidecar chat UI is open (floating, docked in
     /// the right inspector tab, or popped out in a standalone window).
-    var isExpanded: Bool {
+    public var isExpanded: Bool {
         self == .dockedFloating || self == .inspectorTab || self == .poppedOutWindow
     }
 
     /// True whenever any Sidecar surface (expanded panel, inspector tab, popped-out
     /// window, or minimized capsule) is visible.
-    var isVisible: Bool {
+    public var isVisible: Bool {
         self != .hidden
     }
 
     /// True when Sidecar renders inside the main window overlay (`dockedFloating` or `minimizedPill`).
-    var isInMainWindowOverlay: Bool {
+    public var isInMainWindowOverlay: Bool {
         self == .dockedFloating || self == .minimizedPill
     }
 }
 
 /// Captures the most recent Sidecar presentation transition so floating overlays
 /// and right-Inspector tabs can pick spatially coherent animations.
-struct SidecarPresentationTransition: Equatable, Sendable {
-    enum MotionKind: Equatable, Sendable {
+public struct SidecarPresentationTransition: Equatable, Sendable {
+    public enum MotionKind: Equatable, Sendable {
         /// Liquid Glass morph between expanded floating panel and compact capsule.
         case overlayMorph
         /// Popping out to or returning from the standalone Sidecar window.
@@ -50,16 +50,28 @@ struct SidecarPresentationTransition: Equatable, Sendable {
         case appearDismiss
     }
 
-    var from: SidecarPresentation
-    var to: SidecarPresentation
-    var revision: Int
+    public var from: SidecarPresentation
+    public var to: SidecarPresentation
+    public var revision: Int
     /// True when the transition originated from an in-tab overlay floating inside
     /// a right-Inspector tab rather than from the main conversation pane.
-    var fromInspectorTabOverlay: Bool = false
+    public var fromInspectorTabOverlay: Bool = false
 
-    static let initial = SidecarPresentationTransition(from: .hidden, to: .hidden, revision: 0)
+    public init(
+        from: SidecarPresentation,
+        to: SidecarPresentation,
+        revision: Int,
+        fromInspectorTabOverlay: Bool = false
+    ) {
+        self.from = from
+        self.to = to
+        self.revision = revision
+        self.fromInspectorTabOverlay = fromInspectorTabOverlay
+    }
 
-    var motionKind: MotionKind {
+    public static let initial = SidecarPresentationTransition(from: .hidden, to: .hidden, revision: 0)
+
+    public var motionKind: MotionKind {
         if from.isInMainWindowOverlay && to.isInMainWindowOverlay {
             return .overlayMorph
         }
@@ -72,17 +84,17 @@ struct SidecarPresentationTransition: Equatable, Sendable {
         return .appearDismiss
     }
 
-    var isExpandingOverlayMorph: Bool {
+    public var isExpandingOverlayMorph: Bool {
         from == .minimizedPill && to == .dockedFloating
     }
 
-    var isCollapsingOverlayMorph: Bool {
+    public var isCollapsingOverlayMorph: Bool {
         from == .dockedFloating && to == .minimizedPill
     }
 
     /// True when the transition is a plain Inspector tab open/switch/close without
     /// handing off to/from a floating overlay or standalone window.
-    var isInspectorTabOnly: Bool {
+    public var isInspectorTabOnly: Bool {
         !fromInspectorTabOverlay
             && ((from == .hidden && to == .inspectorTab)
                 || (from == .inspectorTab && to == .hidden)
@@ -96,14 +108,14 @@ struct SidecarPresentationTransition: Equatable, Sendable {
 ///   capsule without obscuring right Inspector tabs.
 /// - `floatingWindow`: Standalone popped-out Sidecar window supporting Always-on-Top
 ///   and multi-display placement.
-enum SidecarDefaultPresentation: String, CaseIterable, Identifiable, Codable, Equatable, Hashable, Sendable {
+public enum SidecarDefaultPresentation: String, CaseIterable, Identifiable, Codable, Equatable, Hashable, Sendable {
     case inspectorTab
     case capsule
     case floatingWindow
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var presentation: SidecarPresentation {
+    public var presentation: SidecarPresentation {
         switch self {
         case .inspectorTab: return .inspectorTab
         case .capsule: return .dockedFloating
@@ -111,18 +123,18 @@ enum SidecarDefaultPresentation: String, CaseIterable, Identifiable, Codable, Eq
         }
     }
 
-    var label: String {
+    public var label: String {
         switch self {
-        case .inspectorTab: return L10n.string("Fixed Tab")
-        case .capsule: return L10n.string("Capsule")
-        case .floatingWindow: return L10n.string("Floating Window")
+        case .inspectorTab: return PieCoreL10n.string("Fixed Tab")
+        case .capsule: return PieCoreL10n.string("Capsule")
+        case .floatingWindow: return PieCoreL10n.string("Floating Window")
         }
     }
 }
 
 /// Workspace region where a Sidecar trigger originated, used to resolve the
 /// user's configured default presentation (`mainSession` vs `inspectorTab`).
-enum SidecarTriggerOrigin: String, Equatable, Hashable, Sendable {
+public enum SidecarTriggerOrigin: String, Equatable, Hashable, Sendable {
     /// Initiated from the main conversation, toolbar, shortcuts, main pending annotations tray,
     /// or the bottom terminal panel.
     case mainSession
@@ -136,16 +148,16 @@ enum SidecarTriggerOrigin: String, Equatable, Hashable, Sendable {
 /// - `inspectorTab(tabID:)`: Overlaid directly on top of the originating right-Inspector tab
 ///   (or popped-out Browser tab window), following that tab's visibility instead of appearing
 ///   in the main session panel.
-enum SidecarOverlayHost: Equatable, Hashable, Sendable {
+public enum SidecarOverlayHost: Equatable, Hashable, Sendable {
     case mainPane
     case inspectorTab(tabID: String)
 
-    var inspectorTabID: String? {
+    public var inspectorTabID: String? {
         guard case .inspectorTab(let tabID) = self else { return nil }
         return tabID
     }
 
-    var key: String {
+    public var key: String {
         switch self {
         case .mainPane: return "mainPane"
         case .inspectorTab(let tabID): return "inspectorTab:\(tabID)"
@@ -154,27 +166,32 @@ enum SidecarOverlayHost: Equatable, Hashable, Sendable {
 }
 
 /// Live overlay presentation state anchored to a specific right-Inspector tab.
-struct TabSidecarOverlayState: Equatable, Sendable {
-    var presentation: SidecarPresentation
-    var activeThreadID: UUID
+public struct TabSidecarOverlayState: Equatable, Sendable {
+    public var presentation: SidecarPresentation
+    public var activeThreadID: UUID
+
+    public init(presentation: SidecarPresentation, activeThreadID: UUID) {
+        self.presentation = presentation
+        self.activeThreadID = activeThreadID
+    }
 }
 
 /// Metadata for a single live Sidecar thread belonging to a main session.
 /// Multiple Sidecar threads can run in parallel per main session (each with its
 /// own `PiSessionController`, isolated draft key, and optional right-inspector tab
 /// or anchored tab overlay).
-struct SidecarThread: Identifiable, Equatable, Sendable {
-    let id: UUID
-    var title: String
-    var createdAt: Date
-    var includeMainContextSummary: Bool
-    var sessionFile: String?
+public struct SidecarThread: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public var title: String
+    public var createdAt: Date
+    public var includeMainContextSummary: Bool
+    public var sessionFile: String?
     /// When initiated as an in-tab overlay from a specific right-Inspector tab (e.g.
     /// Diff, Code Editor, Browser, Tool Output, Inspector Terminal), tracks that tab's
     /// `InspectorTab.id` so the floating panel/capsule renders on that tab.
-    var anchoredInspectorTabID: String?
+    public var anchoredInspectorTabID: String?
 
-    init(
+    public init(
         id: UUID = UUID(),
         title: String,
         createdAt: Date = Date(),
@@ -192,7 +209,7 @@ struct SidecarThread: Identifiable, Equatable, Sendable {
 
     /// Generates a concise, recognizable tab/header label from a selection snapshot
     /// (e.g. `AppState.swift:42`, `bash`, `Terminal`) or a numbered fallback.
-    static func makeTitle(for snapshot: TextSelectionSnapshot?, fallbackIndex: Int) -> String {
+    public static func makeTitle(for snapshot: TextSelectionSnapshot?, fallbackIndex: Int) -> String {
         if let snapshot {
             switch snapshot.source {
             case .diff(let filePath, _, _, let startLine, _):
@@ -205,15 +222,15 @@ struct SidecarThread: Identifiable, Equatable, Sendable {
                 let trimmed = toolName.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty { return trimmed }
             case .terminal:
-                return L10n.string("Terminal")
+                return PieCoreL10n.string("Terminal")
             case .browser(_, let urlString, let title, _):
                 if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     return title.oneLinePreview(limit: 24)
                 }
                 if let url = URL(string: urlString), let host = url.host, !host.isEmpty {
-                    return LocalDevURLDetector.compactLabel(for: url)
+                    return url.port.map { "\(host):\($0)" } ?? host
                 }
-                return L10n.string("Browser")
+                return PieCoreL10n.string("Browser")
             case .transcript, .selection:
                 if let snippet = SidecarPillSnapshot.sanitizePreview(snapshot.selectedText, maxLength: 18) {
                     return snippet
@@ -223,23 +240,23 @@ struct SidecarThread: Identifiable, Equatable, Sendable {
         return fallbackTitle(index: fallbackIndex)
     }
 
-    static func fallbackTitle(index: Int) -> String {
+    public static func fallbackTitle(index: Int) -> String {
         if index <= 1 {
-            return L10n.string("Sidecar")
+            return PieCoreL10n.string("Sidecar")
         }
-        return "\(L10n.string("Sidecar")) \(index)"
+        return "\(PieCoreL10n.string("Sidecar")) \(index)"
     }
 }
 
 /// Live visual state shown inside the minimized Sidecar Liquid Glass capsule.
-enum SidecarPillStatus: Equatable, Sendable {
+public enum SidecarPillStatus: Equatable, Sendable {
     case idle
     case thinking
     case replyReady
     case needsInput
     case failed
 
-    static func resolve(
+    public static func resolve(
         isBusy: Bool,
         isFailed: Bool,
         needsInput: Bool,
@@ -254,7 +271,7 @@ enum SidecarPillStatus: Equatable, Sendable {
 }
 
 /// Live runtime activity inside the Sidecar session surfaced on the minimized capsule.
-enum SidecarPillActivity: Equatable, Sendable {
+public enum SidecarPillActivity: Equatable, Sendable {
     case none
     case tool(name: String, detail: String?)
     case compacting
@@ -265,21 +282,43 @@ enum SidecarPillActivity: Equatable, Sendable {
 
 /// Complete, view-ready snapshot linking the minimized Liquid Glass capsule to the
 /// live Sidecar session's running tools, streaming text, latest reply, and actions.
-struct SidecarPillSnapshot: Equatable, Sendable {
-    var status: SidecarPillStatus
-    var activity: SidecarPillActivity
-    var replyPreview: String?
-    var dialogTitle: String?
-    var errorPreview: String?
-    var canStop: Bool
-    var canSendConclusionToMain: Bool
-    var pendingAnnotationCount: Int
-    var isLinked: Bool
+public struct SidecarPillSnapshot: Equatable, Sendable {
+    public var status: SidecarPillStatus
+    public var activity: SidecarPillActivity
+    public var replyPreview: String?
+    public var dialogTitle: String?
+    public var errorPreview: String?
+    public var canStop: Bool
+    public var canSendConclusionToMain: Bool
+    public var pendingAnnotationCount: Int
+    public var isLinked: Bool
+
+    public init(
+        status: SidecarPillStatus,
+        activity: SidecarPillActivity,
+        replyPreview: String? = nil,
+        dialogTitle: String? = nil,
+        errorPreview: String? = nil,
+        canStop: Bool,
+        canSendConclusionToMain: Bool,
+        pendingAnnotationCount: Int,
+        isLinked: Bool
+    ) {
+        self.status = status
+        self.activity = activity
+        self.replyPreview = replyPreview
+        self.dialogTitle = dialogTitle
+        self.errorPreview = errorPreview
+        self.canStop = canStop
+        self.canSendConclusionToMain = canSendConclusionToMain
+        self.pendingAnnotationCount = pendingAnnotationCount
+        self.isLinked = isLinked
+    }
 
     /// Produces a clean, single-line preview snippet from Markdown or plain text,
     /// skipping fenced code blocks when prose is available and stripping lightweight
     /// markdown markers so capsule text stays legible.
-    static func sanitizePreview(_ raw: String?, maxLength: Int = 44) -> String? {
+    public static func sanitizePreview(_ raw: String?, maxLength: Int = 44) -> String? {
         guard let raw else { return nil }
         let limit = max(8, maxLength)
 
@@ -332,7 +371,7 @@ struct SidecarPillSnapshot: Equatable, Sendable {
     }
 
     /// Formats a concise detail label for an active tool call (file basename, command, or query).
-    static func formatToolDetail(name: String, path: String?, command: String?, query: String?) -> String? {
+    public static func formatToolDetail(name: String, path: String?, command: String?, query: String?) -> String? {
         if let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
             let base = (path as NSString).lastPathComponent
             if !base.isEmpty { return sanitizePreview(base, maxLength: 26) }
@@ -348,18 +387,18 @@ struct SidecarPillSnapshot: Equatable, Sendable {
 }
 
 /// Destination chat channel when routing an annotation or selection quote.
-enum AnnotationRouteTarget: String, Equatable, Hashable, Sendable {
+public enum AnnotationRouteTarget: String, Equatable, Hashable, Sendable {
     case main
     case sidecar
 }
 
 /// Role metadata for annotations anchored inside the conversation transcript.
-enum AnnotationTranscriptRole: String, Codable, Equatable, Hashable, Sendable {
+public enum AnnotationTranscriptRole: String, Codable, Equatable, Hashable, Sendable {
     case user
     case assistant
     case system
 
-    var promptLabel: String {
+    public var promptLabel: String {
         switch self {
         case .user: return "User message"
         case .assistant: return "Assistant reply"
@@ -369,7 +408,7 @@ enum AnnotationTranscriptRole: String, Codable, Equatable, Hashable, Sendable {
 }
 
 /// Semantic origin of a user selection or review annotation across all Pie text surfaces.
-enum AnnotationSource: Codable, Equatable, Hashable, Sendable {
+public enum AnnotationSource: Codable, Equatable, Hashable, Sendable {
     case diff(
         filePath: String,
         diffSource: DiffSource,
@@ -384,7 +423,7 @@ enum AnnotationSource: Codable, Equatable, Hashable, Sendable {
     case browser(tabID: UUID, url: String, title: String?, selector: String?)
     case selection(surfaceLabel: String)
 
-    var filePath: String? {
+    public var filePath: String? {
         switch self {
         case .diff(let filePath, _, _, _, _), .file(let filePath, _, _):
             return filePath
@@ -393,14 +432,14 @@ enum AnnotationSource: Codable, Equatable, Hashable, Sendable {
         }
     }
 
-    var isDiff: Bool {
+    public var isDiff: Bool {
         if case .diff = self { return true }
         return false
     }
 
     /// Natural workspace origin of this annotation source when no explicit container
     /// override (such as an Inspector Terminal tab or Subagent tab) is provided.
-    var defaultSidecarTriggerOrigin: SidecarTriggerOrigin {
+    public var defaultSidecarTriggerOrigin: SidecarTriggerOrigin {
         switch self {
         case .diff, .file, .toolOutput, .browser:
             return .inspectorTab
@@ -409,7 +448,7 @@ enum AnnotationSource: Codable, Equatable, Hashable, Sendable {
         }
     }
 
-    var compactBadgeText: String {
+    public var compactBadgeText: String {
         switch self {
         case .diff(_, _, let side, let start, let end):
             let symbol = side == .old ? "−" : (side == .new ? "+" : "•")
@@ -419,25 +458,25 @@ enum AnnotationSource: Codable, Equatable, Hashable, Sendable {
             return end > start ? "L\(start)–\(end)" : "L\(start)"
         case .transcript(_, let role, _):
             switch role {
-            case .assistant: return L10n.string("Assistant")
-            case .user: return L10n.string("You")
-            case .system: return L10n.string("System")
+            case .assistant: return PieCoreL10n.string("Assistant")
+            case .user: return PieCoreL10n.string("You")
+            case .system: return PieCoreL10n.string("System")
             }
         case .toolOutput(_, let toolName):
             return toolName
         case .terminal:
-            return L10n.string("Terminal")
+            return PieCoreL10n.string("Terminal")
         case .browser(_, let urlString, _, _):
             if let url = URL(string: urlString), let host = url.host, !host.isEmpty {
-                return LocalDevURLDetector.compactLabel(for: url)
+                return url.port.map { "\(host):\($0)" } ?? host
             }
-            return L10n.string("Browser")
+            return PieCoreL10n.string("Browser")
         case .selection(let label):
             return label
         }
     }
 
-    var displayTitle: String {
+    public var displayTitle: String {
         switch self {
         case .diff(let filePath, _, _, _, _), .file(let filePath, _, _):
             return (filePath as NSString).lastPathComponent
@@ -450,15 +489,15 @@ enum AnnotationSource: Codable, Equatable, Hashable, Sendable {
             if let dir = workingDirectory, !dir.isEmpty {
                 return (dir as NSString).lastPathComponent
             }
-            return L10n.string("Terminal")
+            return PieCoreL10n.string("Terminal")
         case .browser(_, let urlString, let title, _):
             if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return title
             }
             if let url = URL(string: urlString), let host = url.host, !host.isEmpty {
-                return LocalDevURLDetector.compactLabel(for: url)
+                return url.port.map { "\(host):\($0)" } ?? host
             }
-            return L10n.string("Browser")
+            return PieCoreL10n.string("Browser")
         case .selection(let surfaceLabel):
             return surfaceLabel
         }
@@ -467,18 +506,18 @@ enum AnnotationSource: Codable, Equatable, Hashable, Sendable {
 
 /// A live text selection captured from any Pie text surface, ready for
 /// floating pill display, quick annotation, or direct routing to Main/Sidecar.
-struct TextSelectionSnapshot: Equatable, Sendable {
-    let source: AnnotationSource
-    let selectedText: String
+public struct TextSelectionSnapshot: Equatable, Sendable {
+    public let source: AnnotationSource
+    public let selectedText: String
     /// Screen-space anchor rect (AppKit global screen coordinates) near the selection.
-    let screenRect: CGRect
+    public let screenRect: CGRect
     /// Window number owning this selection.
-    let windowNumber: Int
+    public let windowNumber: Int
     /// Workspace region owning this selection (defaults from `source` unless overridden
     /// by an explicit container such as an Inspector Terminal tab or Subagent tab).
-    let origin: SidecarTriggerOrigin
+    public let origin: SidecarTriggerOrigin
 
-    init(
+    public init(
         source: AnnotationSource,
         selectedText: String,
         screenRect: CGRect,
@@ -492,25 +531,25 @@ struct TextSelectionSnapshot: Equatable, Sendable {
         self.origin = origin ?? source.defaultSidecarTriggerOrigin
     }
 
-    var trimmedText: String {
+    public var trimmedText: String {
         selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    var isEmpty: Bool {
+    public var isEmpty: Bool {
         trimmedText.isEmpty
     }
 }
 
 /// Unified review annotation attached to any supported text surface.
-struct ReviewAnnotation: Identifiable, Equatable, Sendable {
-    let id: UUID
-    let source: AnnotationSource
-    let linePreview: String
-    let quote: String?
-    var body: String
-    let createdAt: Date
+public struct ReviewAnnotation: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let source: AnnotationSource
+    public let linePreview: String
+    public let quote: String?
+    public var body: String
+    public let createdAt: Date
 
-    init(
+    public init(
         id: UUID = UUID(),
         source: AnnotationSource,
         linePreview: String = "",
@@ -532,7 +571,7 @@ struct ReviewAnnotation: Identifiable, Equatable, Sendable {
         self.createdAt = createdAt
     }
 
-    init(diffComment: DiffReviewComment, createdAt: Date = Date()) {
+    public init(diffComment: DiffReviewComment, createdAt: Date = Date()) {
         self.id = diffComment.id
         self.source = .diff(
             filePath: diffComment.filePath,
@@ -547,7 +586,7 @@ struct ReviewAnnotation: Identifiable, Equatable, Sendable {
         self.createdAt = createdAt
     }
 
-    var asDiffComment: DiffReviewComment? {
+    public var asDiffComment: DiffReviewComment? {
         guard case .diff(let filePath, let diffSource, let side, let startLine, let endLine) = source else {
             return nil
         }
@@ -564,7 +603,7 @@ struct ReviewAnnotation: Identifiable, Equatable, Sendable {
         )
     }
 
-    static func normalizeQuote(_ raw: String?) -> String? {
+    public static func normalizeQuote(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .newlines)
         guard !trimmed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
@@ -584,10 +623,10 @@ struct ReviewAnnotation: Identifiable, Equatable, Sendable {
 
 // MARK: - Formatting for Main & Sidecar Composers
 
-enum ReviewAnnotationFormatter {
+public enum ReviewAnnotationFormatter {
     /// Formats a heterogeneous batch of review annotations into structured Markdown.
     /// When every annotation is a `.diff`, preserves the exact DiffCommentFormatter format.
-    static func format(_ annotations: [ReviewAnnotation]) -> String {
+    public static func format(_ annotations: [ReviewAnnotation]) -> String {
         guard !annotations.isEmpty else { return "" }
 
         let diffComments = annotations.compactMap(\.asDiffComment)
@@ -615,7 +654,7 @@ enum ReviewAnnotationFormatter {
 
     /// Formats a single selection (with optional user note) for direct insertion
     /// into Main Chat or Sidecar Chat.
-    static func formatDirectQuote(
+    public static func formatDirectQuote(
         _ snapshot: TextSelectionSnapshot,
         note: String? = nil
     ) -> String {
@@ -654,7 +693,7 @@ enum ReviewAnnotationFormatter {
     }
 
     /// Formats a Sidecar assistant response cleanly for insertion back into Main Chat.
-    static func formatSidecarConclusion(_ response: String) -> String {
+    public static func formatSidecarConclusion(_ response: String) -> String {
         let trimmed = response.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         return "From Sidecar:\n\n\(trimmed)"
@@ -770,26 +809,43 @@ enum ReviewAnnotationFormatter {
 
 // MARK: - Linked Main Context Summary Builder for Sidecar
 
-struct SidecarTurnDigest: Equatable, Sendable {
-    var role: AnnotationTranscriptRole
-    var text: String
+public struct SidecarTurnDigest: Equatable, Sendable {
+    public var role: AnnotationTranscriptRole
+    public var text: String
+
+    public init(role: AnnotationTranscriptRole, text: String) {
+        self.role = role
+        self.text = text
+    }
 }
 
-struct SidecarContextSummaryInput: Equatable, Sendable {
-    var projectName: String
-    var gitBranch: String?
-    var activeFilePath: String?
-    var recentTurns: [SidecarTurnDigest]
+public struct SidecarContextSummaryInput: Equatable, Sendable {
+    public var projectName: String
+    public var gitBranch: String?
+    public var activeFilePath: String?
+    public var recentTurns: [SidecarTurnDigest]
+
+    public init(
+        projectName: String,
+        gitBranch: String? = nil,
+        activeFilePath: String? = nil,
+        recentTurns: [SidecarTurnDigest]
+    ) {
+        self.projectName = projectName
+        self.gitBranch = gitBranch
+        self.activeFilePath = activeFilePath
+        self.recentTurns = recentTurns
+    }
 }
 
-enum SidecarContextBuilder {
-    static let maxTotalCharacters = 2_000
-    static let maxTurnSnippetCharacters = 320
-    static let maxTurns = 6
+public enum SidecarContextBuilder {
+    public static let maxTotalCharacters = 2_000
+    public static let maxTurnSnippetCharacters = 320
+    public static let maxTurns = 6
 
     /// Builds a concise, bounded snapshot of the parent Main Chat context
     /// to prepend on a fresh Linked Sidecar turn without mutating Main state.
-    static func buildContextPrefix(from input: SidecarContextSummaryInput) -> String? {
+    public static func buildContextPrefix(from input: SidecarContextSummaryInput) -> String? {
         var headerLines: [String] = []
         var workspaceMeta = "Project: \(input.projectName)"
         if let branch = input.gitBranch?.trimmingCharacters(in: .whitespacesAndNewlines), !branch.isEmpty {
@@ -833,7 +889,7 @@ enum SidecarContextBuilder {
     }
 
     /// Combines an optional linked context prefix with the user's outgoing prompt.
-    static func decoratePrompt(_ prompt: String, contextPrefix: String?) -> String {
+    public static func decoratePrompt(_ prompt: String, contextPrefix: String?) -> String {
         guard let contextPrefix, !contextPrefix.isEmpty else { return prompt }
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPrompt.isEmpty else { return prompt }

@@ -54,6 +54,18 @@ public enum PieCoreL10n {
         setLanguage(PieCoreLanguage(rawValue: rawValue) ?? .system)
     }
 
+    public static func dynamicString(
+        _ key: String,
+        locale: Locale = effectiveLocale
+    ) -> String {
+        let resource = LocalizedStringResource(
+            String.LocalizationValue(key),
+            locale: locale,
+            bundle: .atURL(Bundle.module.bundleURL)
+        )
+        return String(localized: resource)
+    }
+
     public static func string(
         _ keyAndValue: String.LocalizationValue,
         locale: Locale = effectiveLocale

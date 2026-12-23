@@ -11,8 +11,8 @@ import Foundation
 /// One way to install a harness. Commands run through the user's login shell so
 /// `npm`, `bun`, `pnpm`, `pip`, or `brew` resolve exactly as they do in a
 /// terminal, instead of whatever minimal PATH a GUI app inherits.
-struct HarnessInstallMethod: Identifiable, Hashable, Sendable {
-    enum Kind: String, Sendable {
+public struct HarnessInstallMethod: Identifiable, Hashable, Sendable {
+    public enum Kind: String, Sendable {
         case npm
         case bun
         case pnpm
@@ -21,16 +21,16 @@ struct HarnessInstallMethod: Identifiable, Hashable, Sendable {
         case script
     }
 
-    var id: String { "\(kind.rawValue):\(command)" }
-    var kind: Kind
+    public var id: String { "\(kind.rawValue):\(command)" }
+    public var kind: Kind
     /// Short label shown next to the install button, e.g. "npm".
-    var label: String
+    public var label: String
     /// Human-readable command, shown and copied to the pasteboard.
-    var command: String
+    public var command: String
     /// The script handed to the login shell. Usually equal to `command`.
-    var shellScript: String
+    public var shellScript: String
 
-    init(kind: Kind, label: String, command: String, shellScript: String? = nil) {
+    public init(kind: Kind, label: String, command: String, shellScript: String? = nil) {
         self.kind = kind
         self.label = label
         self.command = command
@@ -39,27 +39,53 @@ struct HarnessInstallMethod: Identifiable, Hashable, Sendable {
 }
 
 /// Everything PiCode knows about one harness without launching it.
-struct HarnessDescriptor: Identifiable, Sendable, Hashable {
-    var id: HarnessID
-    var displayName: String
-    var tagline: String
+public struct HarnessDescriptor: Identifiable, Sendable, Hashable {
+    public var id: HarnessID
+    public var displayName: String
+    public var tagline: String
     /// Binary looked up on the login-shell PATH.
-    var binaryName: String
+    public var binaryName: String
     /// Arguments that print a version, if the harness supports one.
-    var versionArguments: [String]
-    var installMethods: [HarnessInstallMethod]
-    var capabilities: HarnessCapabilities
-    var documentationURL: URL?
+    public var versionArguments: [String]
+    public var installMethods: [HarnessInstallMethod]
+    public var capabilities: HarnessCapabilities
+    public var documentationURL: URL?
     /// Extra candidate paths tried when the login shell cannot answer.
-    var fallbackBinaries: [String]
+    public var fallbackBinaries: [String]
     /// Whether a session can be started with this harness today.
-    var hasAdapter: Bool
+    public var hasAdapter: Bool
     /// Honest note shown in Settings when support is partial or planned.
-    var supportNote: String? = nil
+    public var supportNote: String? = nil
 
-    var isBuiltIn: Bool { id == .pi }
+    public init(
+        id: HarnessID,
+        displayName: String,
+        tagline: String,
+        binaryName: String,
+        versionArguments: [String],
+        installMethods: [HarnessInstallMethod],
+        capabilities: HarnessCapabilities,
+        documentationURL: URL? = nil,
+        fallbackBinaries: [String],
+        hasAdapter: Bool,
+        supportNote: String? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.tagline = tagline
+        self.binaryName = binaryName
+        self.versionArguments = versionArguments
+        self.installMethods = installMethods
+        self.capabilities = capabilities
+        self.documentationURL = documentationURL
+        self.fallbackBinaries = fallbackBinaries
+        self.hasAdapter = hasAdapter
+        self.supportNote = supportNote
+    }
 
-    static let all: [HarnessDescriptor] = [
+    public var isBuiltIn: Bool { id == .pi }
+
+    public static let all: [HarnessDescriptor] = [
         HarnessDescriptor(
             id: .pi,
             displayName: HarnessID.pi.displayName,
@@ -92,21 +118,21 @@ struct HarnessDescriptor: Identifiable, Sendable, Hashable {
         )
     ]
 
-    static func descriptor(for id: HarnessID) -> HarnessDescriptor {
+    public static func descriptor(for id: HarnessID) -> HarnessDescriptor {
         all.first { $0.id == id } ?? all[0]
     }
 
-    var localizedTagline: String {
+    public var localizedTagline: String {
         if id == .pi {
-            return L10n.string("The agent runtime PiCode was built around.")
+            return PieCoreL10n.string("The agent runtime PiCode was built around.")
         }
-        return L10n.string(LocalizedStringResource(stringLiteral: tagline))
+        return PieCoreL10n.dynamicString(tagline)
     }
 
-    var localizedSupportNote: String? {
+    public var localizedSupportNote: String? {
         if id == .pi {
             return nil
         }
-        return supportNote.map { L10n.string(LocalizedStringResource(stringLiteral: $0)) }
+        return supportNote.map { PieCoreL10n.dynamicString($0) }
     }
 }

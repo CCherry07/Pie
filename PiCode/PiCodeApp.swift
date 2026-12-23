@@ -133,6 +133,7 @@ struct PiCodeApp: App {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     init() {
+        LocalMacRuntimeBootstrap.ensureRegistered()
         if Self.isRunningUnitTests {
             _state = State(initialValue: nil)
             return

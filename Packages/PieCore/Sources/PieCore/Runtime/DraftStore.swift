@@ -8,24 +8,25 @@
 //
 
 import Foundation
+import Observation
 
 @Observable
 @MainActor
-final class DraftStore {
-    struct Draft: Codable, Equatable {
-        var text: String
-        var updatedAt: Date
+public final class DraftStore {
+    public struct Draft: Codable, Equatable, Sendable {
+        public var text: String
+        public var updatedAt: Date
         /// Attachment descriptors. Image bytes are intentionally not persisted;
         /// images are re-attached by the user after a relaunch.
-        var attachmentNames: [String] = []
+        public var attachmentNames: [String] = []
         /// Carried prompt contexts (selection quotes, annotations, conclusions) attached to the composer.
-        var contexts: [PromptContext] = []
+        public var contexts: [PromptContext] = []
 
-        enum CodingKeys: String, CodingKey {
+        public enum CodingKeys: String, CodingKey {
             case text, updatedAt, attachmentNames, contexts
         }
 
-        init(
+        public init(
             text: String,
             updatedAt: Date,
             attachmentNames: [String] = [],
@@ -37,7 +38,7 @@ final class DraftStore {
             self.contexts = contexts
         }
 
-        init(from decoder: Decoder) throws {
+        public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             self.text = try container.decode(String.self, forKey: .text)
             self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
@@ -50,12 +51,12 @@ final class DraftStore {
     private let fileURL: URL
     private var saveTask: Task<Void, Never>?
 
-    init(fileURL: URL? = nil) {
+    public init(fileURL: URL? = nil) {
         self.fileURL = fileURL ?? DraftStore.defaultURL()
         load()
     }
 
-    static func defaultURL() -> URL {
+    public static func defaultURL() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         return base
@@ -63,19 +64,19 @@ final class DraftStore {
             .appendingPathComponent("drafts.json")
     }
 
-    func draft(for key: String) -> Draft? {
+    public func draft(for key: String) -> Draft? {
         drafts[key]
     }
 
-    func text(for key: String) -> String {
+    public func text(for key: String) -> String {
         drafts[key]?.text ?? ""
     }
 
-    func contexts(for key: String) -> [PromptContext] {
+    public func contexts(for key: String) -> [PromptContext] {
         drafts[key]?.contexts ?? []
     }
 
-    func setText(
+    public func setText(
         _ text: String,
         for key: String,
         attachments: [Attachment] = [],
@@ -95,7 +96,7 @@ final class DraftStore {
         scheduleSave()
     }
 
-    func setTextPreservingAttachments(_ text: String, for key: String) {
+    public func setTextPreservingAttachments(_ text: String, for key: String) {
         let existingAttachments = drafts[key]?.attachmentNames ?? []
         let existingContexts = drafts[key]?.contexts ?? []
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -113,7 +114,7 @@ final class DraftStore {
         scheduleSave()
     }
 
-    func setContexts(_ contexts: [PromptContext], for key: String) {
+    public func setContexts(_ contexts: [PromptContext], for key: String) {
         let existingText = drafts[key]?.text ?? ""
         let existingAttachments = drafts[key]?.attachmentNames ?? []
         if existingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -131,12 +132,12 @@ final class DraftStore {
         scheduleSave()
     }
 
-    func clear(for key: String) {
+    public func clear(for key: String) {
         guard drafts.removeValue(forKey: key) != nil else { return }
         scheduleSave()
     }
 
-    func removeAll() {
+    public func removeAll() {
         drafts.removeAll()
         scheduleSave()
     }
@@ -154,7 +155,7 @@ final class DraftStore {
 
     private static let persistenceQueue = DispatchQueue(label: "dev.picode.draft-store", qos: .utility)
 
-    func saveNow() {
+    public func saveNow() {
         let snapshot = drafts
         let url = fileURL
         Self.persistenceQueue.async {
@@ -163,7 +164,7 @@ final class DraftStore {
     }
 
     /// Synchronously flushes any debounced or queued draft writes (used on app termination).
-    func flush() {
+    public func flush() {
         let hadPending = saveTask != nil
         saveTask?.cancel()
         saveTask = nil

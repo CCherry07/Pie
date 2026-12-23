@@ -17,19 +17,20 @@
 //
 
 import Foundation
+import Synchronization
 
-enum VisualReplyDisplayMode: String, Codable, Equatable, Sendable {
+public enum VisualReplyDisplayMode: String, Codable, Equatable, Sendable {
     case preview
     case code
 }
 
-struct VisualReplyArtifact: Identifiable, Equatable, Sendable {
-    var id: String
-    var language: String
-    var code: String
-    var title: String
+public struct VisualReplyArtifact: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var language: String
+    public var code: String
+    public var title: String
 
-    init(id: String, language: String, code: String, title: String? = nil) {
+    public init(id: String, language: String, code: String, title: String? = nil) {
         self.id = id
         self.language = language
         self.code = code
@@ -39,83 +40,108 @@ struct VisualReplyArtifact: Identifiable, Equatable, Sendable {
             : cleaned
     }
 
-    var normalizedLanguage: String {
+    public var normalizedLanguage: String {
         VisualReplyClassifier.normalizedLanguage(language)
     }
 
-    var badgeLabel: String {
+    public var badgeLabel: String {
         VisualReplyClassifier.badgeLabel(for: language)
     }
 
-    var suggestedFileExtension: String {
+    public var suggestedFileExtension: String {
         normalizedLanguage == "svg" ? "svg" : "html"
     }
 
-    var suggestedFilename: String {
+    public var suggestedFilename: String {
         VisualReplyClassifier.suggestedFilename(title: title, language: language)
     }
 }
 
-struct VisualReplyPalette: Equatable, Sendable {
-    var isDark: Bool
-    var background: String
-    var surface: String
-    var foreground: String
-    var secondaryForeground: String
-    var border: String
-    var accent: String
+public struct VisualReplyPalette: Equatable, Sendable {
+    public var isDark: Bool
+    public var background: String
+    public var surface: String
+    public var foreground: String
+    public var secondaryForeground: String
+    public var border: String
+    public var accent: String
 
-    static func from(_ resolved: ResolvedThemePalette) -> VisualReplyPalette {
-        VisualReplyPalette(
-            isDark: resolved.isDark,
-            background: resolved.background.hexString,
-            surface: resolved.elevated.hexString,
-            foreground: resolved.isDark
-                ? resolved.foreground.cssRGBA(alpha: 0.92)
-                : resolved.foreground.hexString,
-            secondaryForeground: resolved.secondaryForegroundCSS,
-            border: resolved.borderCSS,
-            accent: resolved.accent.hexString
-        )
+    public init(
+        isDark: Bool,
+        background: String,
+        surface: String,
+        foreground: String,
+        secondaryForeground: String,
+        border: String,
+        accent: String
+    ) {
+        self.isDark = isDark
+        self.background = background
+        self.surface = surface
+        self.foreground = foreground
+        self.secondaryForeground = secondaryForeground
+        self.border = border
+        self.accent = accent
     }
 
-    static func current(isDark: Bool) -> VisualReplyPalette {
-        from(AppTheme.resolved(isDark: isDark))
+    public static let defaultLight = VisualReplyPalette(
+        isDark: false,
+        background: "#ffffff",
+        surface: "#f7f7f8",
+        foreground: "#171717",
+        secondaryForeground: "rgba(23, 23, 23, 0.64)",
+        border: "rgba(23, 23, 23, 0.12)",
+        accent: "#2563eb"
+    )
+
+    public static let defaultDark = VisualReplyPalette(
+        isDark: true,
+        background: "#18181b",
+        surface: "#202024",
+        foreground: "rgba(244, 244, 245, 0.92)",
+        secondaryForeground: "rgba(244, 244, 245, 0.62)",
+        border: "rgba(255, 255, 255, 0.12)",
+        accent: "#60a5fa"
+    )
+
+    private static let themeProvider = Mutex<(@Sendable (Bool) -> VisualReplyPalette)?>(nil)
+
+    public static func registerThemeProvider(_ provider: @escaping @Sendable (Bool) -> VisualReplyPalette) {
+        themeProvider.withLock { $0 = provider }
     }
 
-    static var light: VisualReplyPalette {
-        from(ResolvedThemePalette.resolve(configuration: .init(), isDark: false))
-    }
-
-    static var dark: VisualReplyPalette {
-        from(ResolvedThemePalette.resolve(configuration: .init(), isDark: true))
+    public static func current(isDark: Bool) -> VisualReplyPalette {
+        if let provider = themeProvider.withLock({ $0 }) {
+            return provider(isDark)
+        }
+        return isDark ? .defaultDark : .defaultLight
     }
 }
 
-enum VisualReplyClassifier {
+public enum VisualReplyClassifier {
     /// Outer CSP for `TranscriptWebTemplate.html`. Allows Blob iframes only;
     /// keeps `default-src 'none'` so no remote frame/fetch/script is permitted.
-    static let transcriptContentSecurityPolicy =
+    public static let transcriptContentSecurityPolicy =
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src pie-asset: data: blob:; frame-src blob:;"
 
     /// Inner CSP injected into every visual reply Blob document.
-    static let sandboxInnerContentSecurityPolicy =
+    public static let sandboxInnerContentSecurityPolicy =
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none';"
 
     /// Mandatory `<iframe>` sandbox attribute (strictly opaque origin).
-    static let iframeSandboxAttribute = "allow-scripts"
+    public static let iframeSandboxAttribute = "allow-scripts"
 
     /// Explicit visual languages that always default to interactive Preview mode.
-    static let explicitPreviewLanguages: Set<String> = [
+    public static let explicitPreviewLanguages: Set<String> = [
         "visual", "preview", "html-preview", "pie-visual", "widget"
     ]
 
     /// All fenced code languages eligible for a Visual Reply card with Preview/Code toggle.
-    static let supportedLanguages: Set<String> = explicitPreviewLanguages.union([
+    public static let supportedLanguages: Set<String> = explicitPreviewLanguages.union([
         "html", "htm", "svg"
     ])
 
-    static func normalizedLanguage(_ rawInfoString: String) -> String {
+    public static func normalizedLanguage(_ rawInfoString: String) -> String {
         let token = rawInfoString
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .split(whereSeparator: { $0.isWhitespace })
@@ -124,11 +150,11 @@ enum VisualReplyClassifier {
         return token.lowercased()
     }
 
-    static func isSupportedVisualLanguage(_ rawInfoString: String) -> Bool {
+    public static func isSupportedVisualLanguage(_ rawInfoString: String) -> Bool {
         supportedLanguages.contains(normalizedLanguage(rawInfoString))
     }
 
-    static func badgeLabel(for rawInfoString: String) -> String {
+    public static func badgeLabel(for rawInfoString: String) -> String {
         let lang = normalizedLanguage(rawInfoString)
         switch lang {
         case "svg":
@@ -147,7 +173,7 @@ enum VisualReplyClassifier {
     /// plain `html`/`htm` opens in Preview when it looks like a real visual widget
     /// (document, styles, script, canvas/svg, or >= 2 structural elements), while
     /// tiny one-line HTML snippets stay in Code mode with a 1-click Preview toggle.
-    static func defaultDisplayMode(language rawInfoString: String, code: String) -> VisualReplyDisplayMode {
+    public static func defaultDisplayMode(language rawInfoString: String, code: String) -> VisualReplyDisplayMode {
         let lang = normalizedLanguage(rawInfoString)
         guard supportedLanguages.contains(lang) else { return .code }
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -174,7 +200,7 @@ enum VisualReplyClassifier {
 
     /// Stable FNV-1a 32-bit hex digest matching the JS slot hash so identical
     /// payloads keep their mounted `<iframe>` instance across DOM patches.
-    static func stableHash(_ text: String) -> String {
+    public static func stableHash(_ text: String) -> String {
         var hash: UInt32 = 2_166_136_261
         for byte in text.utf8 {
             hash ^= UInt32(byte)
@@ -185,7 +211,7 @@ enum VisualReplyClassifier {
 
     /// Wraps raw HTML or SVG source into a self-contained sandboxed document with
     /// Pie theme tokens, inner CSP, and a strictly scoped `ResizeObserver` bridge.
-    static func buildSandboxedDocument(
+    public static func buildSandboxedDocument(
         code: String,
         language rawInfoString: String,
         slotID: String,
@@ -321,13 +347,13 @@ enum VisualReplyClassifier {
 
     /// Optional system prompt hint appended to new sessions when the user opts
     /// in so the assistant knows it can reply directly with interactive demos.
-    static let assistantPromptHint = """
+    public static let assistantPromptHint = """
     When the user asks for a UI prototype, interactive demo, layout comparison, diagram, or visual verification that does not require modifying project files, you may reply directly with a self-contained single-file HTML/CSS/JS snippet inside a ```visual fenced code block (or ```svg for vector diagrams). Pie renders ```visual and ```svg blocks live inside an offline sandboxed preview (no external CDN requests). Prefer CSS variables var(--pie-bg), var(--pie-surface), var(--pie-fg), var(--pie-fg-2), var(--pie-border), and var(--pie-accent) so the preview adapts automatically to light and dark mode.
     """
 
     /// Composes a session's effective `--append-system-prompt`, appending
     /// `assistantPromptHint` only when opted in and not already present.
-    static func composeSystemPrompt(base: String?, includeVisualHint: Bool) -> String? {
+    public static func composeSystemPrompt(base: String?, includeVisualHint: Bool) -> String? {
         let trimmedBase = base?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard includeVisualHint else {
             return trimmedBase.isEmpty ? nil : trimmedBase
@@ -343,7 +369,7 @@ enum VisualReplyClassifier {
 
     /// Infers a clean human-readable title from `<title>` or the first `<h1>`
     /// inside an HTML/SVG snippet, falling back to a concise default label.
-    static func inferredTitle(from code: String, language rawInfoString: String) -> String {
+    public static func inferredTitle(from code: String, language rawInfoString: String) -> String {
         if let extracted = extractTagText(tag: "title", from: code)
             ?? extractTagText(tag: "h1", from: code),
            !extracted.isEmpty {
@@ -356,7 +382,7 @@ enum VisualReplyClassifier {
         return "Visual Demo"
     }
 
-    static func suggestedFilename(title: String, language rawInfoString: String) -> String {
+    public static func suggestedFilename(title: String, language rawInfoString: String) -> String {
         let ext = normalizedLanguage(rawInfoString) == "svg" ? "svg" : "html"
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ "))
@@ -385,7 +411,7 @@ enum VisualReplyClassifier {
 
     /// Produces a standalone UTF-8 `.svg` or `.html` document suitable for saving
     /// to disk and opening in an external browser or design tool.
-    static func exportableDocument(code: String, language rawInfoString: String) -> String {
+    public static func exportableDocument(code: String, language rawInfoString: String) -> String {
         let lang = normalizedLanguage(rawInfoString)
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
         if lang == "svg" {
@@ -471,7 +497,7 @@ enum VisualReplyClassifier {
     /// Builds the full-viewport outer host HTML for `VisualPreviewInspectorView`,
     /// preserving the exact same `frame-src blob:` outer CSP, `sandbox="allow-scripts"`
     /// opaque iframe, and inner `connect-src 'none'` CSP used in inline replies.
-    static func buildInspectorHostHTML(
+    public static func buildInspectorHostHTML(
         code: String,
         language rawInfoString: String,
         slotID: String,

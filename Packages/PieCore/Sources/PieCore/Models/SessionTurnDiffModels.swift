@@ -14,34 +14,58 @@
 import Foundation
 
 /// Summary of one conversation turn for per-turn / multi-turn diff selection.
-struct SessionTurnDiffSnapshot: Identifiable, Equatable, Sendable {
-    var id: String
+public struct SessionTurnDiffSnapshot: Identifiable, Equatable, Sendable {
+    public var id: String
     /// 1-based chronological turn number across the session (`#1`, `#2`, ...).
-    var turnNumber: Int
+    public var turnNumber: Int
     /// 0-based turn index aligned with `TurnCheckpointRecord.turnIndex`.
-    var turnIndex: Int
-    var forkEntryId: String?
-    var promptPreview: String
-    var timestamp: Date?
+    public var turnIndex: Int
+    public var forkEntryId: String?
+    public var promptPreview: String
+    public var timestamp: Date?
     /// Deduplicated non-read file writes/edits recorded in this turn, sorted by path.
-    var fileChanges: [GitFileChange]
-    var additions: Int
-    var deletions: Int
+    public var fileChanges: [GitFileChange]
+    public var additions: Int
+    public var deletions: Int
     /// Matched hidden Git-ref checkpoint for this turn, if available.
-    var checkpoint: TurnCheckpointRecord?
+    public var checkpoint: TurnCheckpointRecord?
 
-    var hasCheckpointDiff: Bool {
+    public init(
+        id: String,
+        turnNumber: Int,
+        turnIndex: Int,
+        forkEntryId: String? = nil,
+        promptPreview: String,
+        timestamp: Date? = nil,
+        fileChanges: [GitFileChange],
+        additions: Int,
+        deletions: Int,
+        checkpoint: TurnCheckpointRecord? = nil
+    ) {
+        self.id = id
+        self.turnNumber = turnNumber
+        self.turnIndex = turnIndex
+        self.forkEntryId = forkEntryId
+        self.promptPreview = promptPreview
+        self.timestamp = timestamp
+        self.fileChanges = fileChanges
+        self.additions = additions
+        self.deletions = deletions
+        self.checkpoint = checkpoint
+    }
+
+    public var hasCheckpointDiff: Bool {
         guard let checkpoint else { return false }
         return checkpoint.afterRef != nil && checkpoint.hasWorkspaceDiff
     }
 
-    var hasWorkspaceChanges: Bool {
+    public var hasWorkspaceChanges: Bool {
         !fileChanges.isEmpty || hasCheckpointDiff
     }
 }
 
 /// Active turn filter inside Review's `Session` tab.
-enum SessionTurnSelection: Equatable, Hashable, Sendable {
+public enum SessionTurnSelection: Equatable, Hashable, Sendable {
     /// Show every turn in the session (default).
     case all
     /// Dynamically follow the latest N turns that modified workspace files.
@@ -51,25 +75,40 @@ enum SessionTurnSelection: Equatable, Hashable, Sendable {
 }
 
 /// Resolved turn scope ready for Review diff rendering.
-struct ResolvedSessionTurnScope: Equatable, Sendable {
-    struct RefRange: Equatable, Hashable, Sendable {
-        var fromRef: String
-        var toRef: String
+public struct ResolvedSessionTurnScope: Equatable, Sendable {
+    public struct RefRange: Equatable, Hashable, Sendable {
+        public var fromRef: String
+        public var toRef: String
+
+        public init(fromRef: String, toRef: String) {
+            self.fromRef = fromRef
+            self.toRef = toRef
+        }
     }
 
     /// Chronologically ordered selected turns.
-    var selectedTurns: [SessionTurnDiffSnapshot]
+    public var selectedTurns: [SessionTurnDiffSnapshot]
     /// Selected turn IDs for O(1) membership checks.
-    var selectedTurnIDs: Set<String>
+    public var selectedTurnIDs: Set<String>
     /// Non-nil when selected turns form a contiguous change range whose endpoints
     /// have valid Git checkpoint refs (`beforeRef` -> `afterRef`).
-    var checkpointRefRange: RefRange?
+    public var checkpointRefRange: RefRange?
+
+    public init(
+        selectedTurns: [SessionTurnDiffSnapshot],
+        selectedTurnIDs: Set<String>,
+        checkpointRefRange: RefRange? = nil
+    ) {
+        self.selectedTurns = selectedTurns
+        self.selectedTurnIDs = selectedTurnIDs
+        self.checkpointRefRange = checkpointRefRange
+    }
 }
 
-nonisolated enum SessionTurnDiffBuilder {
+public nonisolated enum SessionTurnDiffBuilder {
     /// Partitions durable transcript items into per-turn snapshots and item slices
     /// using the exact same turn boundary rule as `ConversationTurnBuilder`.
-    static func buildSnapshots(
+    public static func buildSnapshots(
         from allItems: [TranscriptItem],
         checkpoints: [TurnCheckpointRecord],
         gitChanges: [GitFileChange]
@@ -197,7 +236,7 @@ nonisolated enum SessionTurnDiffBuilder {
 
     /// Resolves `selection` against `allTurns` and determines whether a contiguous
     /// Git checkpoint range (`beforeRef` -> `afterRef`) can be used for net diffing.
-    static func resolveScope(
+    public static func resolveScope(
         selection: SessionTurnSelection,
         allTurns: [SessionTurnDiffSnapshot],
         isGitRepository: Bool
@@ -262,7 +301,7 @@ nonisolated enum SessionTurnDiffBuilder {
 
     /// Merges tool-recorded file changes across the selected turns, preserving the
     /// latest status per path and summing line counts across turns.
-    static func mergedFileChanges(
+    public static func mergedFileChanges(
         for turns: [SessionTurnDiffSnapshot]
     ) -> [GitFileChange] {
         var byPath: [String: GitFileChange] = [:]
@@ -289,7 +328,7 @@ nonisolated enum SessionTurnDiffBuilder {
 
     /// Filters turn snapshots by multi-token query across turn number (`#3`),
     /// prompt text, and modified file paths.
-    static func filterTurns(
+    public static func filterTurns(
         _ turns: [SessionTurnDiffSnapshot],
         query: String,
         includeUnchanged: Bool
@@ -315,7 +354,7 @@ nonisolated enum SessionTurnDiffBuilder {
     }
 
     /// Concise toolbar label summarizing the active turn selection.
-    static func selectionSummaryLabel(
+    public static func selectionSummaryLabel(
         selection: SessionTurnSelection,
         resolved: ResolvedSessionTurnScope,
         allTurns: [SessionTurnDiffSnapshot]
@@ -325,26 +364,26 @@ nonisolated enum SessionTurnDiffBuilder {
         switch selection {
         case .all:
             return displayTotal > 0
-                ? L10n.string("All turns (\(displayTotal))")
-                : L10n.string("All turns")
+                ? PieCoreL10n.string("All turns (\(displayTotal))")
+                : PieCoreL10n.string("All turns")
         case .last(let n):
             return n == 1
-                ? L10n.string("Last turn")
-                : L10n.string("Last \(n) turns")
+                ? PieCoreL10n.string("Last turn")
+                : PieCoreL10n.string("Last \(n) turns")
         case .custom:
             let effective = resolved.selectedTurns.filter(\.hasWorkspaceChanges)
             let shown = effective.isEmpty ? resolved.selectedTurns : effective
             guard let first = shown.first, let last = shown.last else {
-                return L10n.string("All turns")
+                return PieCoreL10n.string("All turns")
             }
             if shown.count == 1 {
-                return L10n.string("Turn #\(first.turnNumber)")
+                return PieCoreL10n.string("Turn #\(first.turnNumber)")
             }
             let isNumberContiguous = shown.count == (last.turnNumber - first.turnNumber + 1)
             if isNumberContiguous || resolved.checkpointRefRange != nil {
-                return L10n.string("Turns #\(first.turnNumber)–#\(last.turnNumber)")
+                return PieCoreL10n.string("Turns #\(first.turnNumber)–#\(last.turnNumber)")
             }
-            return L10n.string("\(shown.count) turns")
+            return PieCoreL10n.string("\(shown.count) turns")
         }
     }
 }

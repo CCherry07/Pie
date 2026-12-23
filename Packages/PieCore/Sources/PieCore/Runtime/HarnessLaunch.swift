@@ -9,14 +9,14 @@
 
 import Foundation
 
-enum HarnessLaunch {
+public enum HarnessLaunch {
     /// Arguments that put a harness into its structured, headless session mode.
-    static func sessionModeArguments(for id: HarnessID) -> [String] {
+    public static func sessionModeArguments(for id: HarnessID) -> [String] {
         id == .pi ? ["--mode", "rpc"] : []
     }
 
     /// Full argv for a Pi-family runtime process.
-    static func piFamilyArguments(for descriptor: HarnessDescriptor,
+    public static func piFamilyArguments(for descriptor: HarnessDescriptor,
                                   sessionFile: String?,
                                   sessionDirectory: String? = nil,
                                   workspacePreset: String? = nil,

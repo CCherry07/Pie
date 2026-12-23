@@ -10,8 +10,8 @@
 import Foundation
 
 /// One discovered Git checkout belonging to a project or multi-root workspace.
-struct GitRepositoryEntry: Identifiable, Equatable, Sendable {
-    enum Origin: String, Equatable, Hashable, Sendable {
+public struct GitRepositoryEntry: Identifiable, Equatable, Sendable {
+    public enum Origin: String, Equatable, Hashable, Sendable {
         /// Discovered directly from one or more configured workspace roots.
         case workspaceRoot
         /// Auto-discovered inside a non-Git parent directory (bounded shallow scan).
@@ -20,45 +20,75 @@ struct GitRepositoryEntry: Identifiable, Equatable, Sendable {
         case worktree
     }
 
-    var id: String { rootPath }
+    public var id: String { rootPath }
     /// Canonical checkout root path (`git rev-parse --show-toplevel`).
-    var rootPath: String
+    public var rootPath: String
     /// Human-readable label (directory basename, disambiguated with parent when colliding).
-    var displayName: String
+    public var displayName: String
     /// IDs of `WorkspaceRootDescriptor`s covered by this checkout.
-    var associatedRootIDs: [String] = []
-    var origin: Origin = .workspaceRoot
-    var isWorktree: Bool = false
-    var mainRepositoryRoot: String? = nil
-    var state: GitRepositoryState
+    public var associatedRootIDs: [String] = []
+    public var origin: Origin = .workspaceRoot
+    public var isWorktree: Bool = false
+    public var mainRepositoryRoot: String? = nil
+    public var state: GitRepositoryState
 
-    var branch: String? { state.branch }
-    var changes: [GitFileChange] { state.changes }
-    var hasChanges: Bool { state.hasChanges }
-    var changedFileCount: Int { state.changes.count }
-    var totalAdditions: Int { state.totalAdditions }
-    var totalDeletions: Int { state.totalDeletions }
-    var displayPath: String { rootPath.abbreviatingHomeDirectory }
+    public init(
+        rootPath: String,
+        displayName: String,
+        associatedRootIDs: [String] = [],
+        origin: Origin = .workspaceRoot,
+        isWorktree: Bool = false,
+        mainRepositoryRoot: String? = nil,
+        state: GitRepositoryState
+    ) {
+        self.rootPath = rootPath
+        self.displayName = displayName
+        self.associatedRootIDs = associatedRootIDs
+        self.origin = origin
+        self.isWorktree = isWorktree
+        self.mainRepositoryRoot = mainRepositoryRoot
+        self.state = state
+    }
+
+    public var branch: String? { state.branch }
+    public var changes: [GitFileChange] { state.changes }
+    public var hasChanges: Bool { state.hasChanges }
+    public var changedFileCount: Int { state.changes.count }
+    public var totalAdditions: Int { state.totalAdditions }
+    public var totalDeletions: Int { state.totalDeletions }
+    public var displayPath: String { rootPath.abbreviatingHomeDirectory }
 }
 
 /// Aggregated Git state across all repositories discovered for a session.
-struct GitWorkspaceState: Equatable, Sendable {
-    var repositories: [GitRepositoryEntry] = []
+public struct GitWorkspaceState: Equatable, Sendable {
+    public var repositories: [GitRepositoryEntry] = []
     /// View-level focused repository root (`nil` falls back to first dirty or primary/first).
-    var selectedRepositoryRoot: String? = nil
+    public var selectedRepositoryRoot: String? = nil
     /// True when shallow sub-repository scanning hit its safety limit.
-    var discoveryTruncated: Bool = false
-    var lastUpdated: Date? = nil
+    public var discoveryTruncated: Bool = false
+    public var lastUpdated: Date? = nil
 
-    var hasAnyRepository: Bool { !repositories.isEmpty }
-    var isMultiRepository: Bool { repositories.count > 1 }
-    var dirtyRepositoryCount: Int { repositories.filter(\.hasChanges).count }
-    var totalChangedFiles: Int { repositories.reduce(0) { $0 + $1.changedFileCount } }
-    var totalAdditions: Int { repositories.reduce(0) { $0 + $1.totalAdditions } }
-    var totalDeletions: Int { repositories.reduce(0) { $0 + $1.totalDeletions } }
+    public init(
+        repositories: [GitRepositoryEntry] = [],
+        selectedRepositoryRoot: String? = nil,
+        discoveryTruncated: Bool = false,
+        lastUpdated: Date? = nil
+    ) {
+        self.repositories = repositories
+        self.selectedRepositoryRoot = selectedRepositoryRoot
+        self.discoveryTruncated = discoveryTruncated
+        self.lastUpdated = lastUpdated
+    }
+
+    public var hasAnyRepository: Bool { !repositories.isEmpty }
+    public var isMultiRepository: Bool { repositories.count > 1 }
+    public var dirtyRepositoryCount: Int { repositories.filter(\.hasChanges).count }
+    public var totalChangedFiles: Int { repositories.reduce(0) { $0 + $1.changedFileCount } }
+    public var totalAdditions: Int { repositories.reduce(0) { $0 + $1.totalAdditions } }
+    public var totalDeletions: Int { repositories.reduce(0) { $0 + $1.totalDeletions } }
 
     /// Currently focused repository (explicit selection → first dirty → first repo).
-    var activeRepository: GitRepositoryEntry? {
+    public var activeRepository: GitRepositoryEntry? {
         if let selected = selectedRepositoryRoot,
            let match = repositories.first(where: { $0.rootPath == selected }) {
             return match
@@ -68,23 +98,23 @@ struct GitWorkspaceState: Equatable, Sendable {
 
     /// True when every repository was auto-discovered under a non-Git parent folder
     /// (useful for offering one-click promotion into `~/.pi/agent/workspaces.json`).
-    var isPureDiscoveredSubrepos: Bool {
+    public var isPureDiscoveredSubrepos: Bool {
         repositories.count > 1 && repositories.allSatisfy { $0.origin == .discoveredSubrepo }
     }
 
     /// Flat list of all uncommitted changes across all repositories, each stamped with
     /// its owning `repositoryRoot`.
-    var allChanges: [GitFileChange] {
+    public var allChanges: [GitFileChange] {
         repositories.flatMap(\.changes)
     }
 
-    func repository(forRoot rootPath: String) -> GitRepositoryEntry? {
+    public func repository(forRoot rootPath: String) -> GitRepositoryEntry? {
         let canonical = CanonicalPath.of(rootPath)
         return repositories.first { $0.rootPath == canonical }
     }
 
     /// Resolves the deepest (longest-prefix) discovered repository containing `filePath`.
-    func repository(containingPath filePath: String, baseDirectory: String? = nil) -> GitRepositoryEntry? {
+    public func repository(containingPath filePath: String, baseDirectory: String? = nil) -> GitRepositoryEntry? {
         guard !filePath.isEmpty, !repositories.isEmpty else { return nil }
         let expanded = filePath.expandedTildePath
         let candidate: String
@@ -112,7 +142,7 @@ struct GitWorkspaceState: Equatable, Sendable {
     }
 
     /// Wraps a single `GitRepositoryState` (used by tests and single-repo sync paths).
-    static func single(_ state: GitRepositoryState, fallbackRoot: String) -> GitWorkspaceState {
+    public static func single(_ state: GitRepositoryState, fallbackRoot: String) -> GitWorkspaceState {
         guard state.isRepository else {
             return GitWorkspaceState(
                 repositories: [],
@@ -150,7 +180,7 @@ struct GitWorkspaceState: Equatable, Sendable {
 
     /// Assigns disambiguated `displayName`s whenever two repositories share a basename
     /// (e.g. `frontend/app` vs `mobile/app`).
-    static func disambiguateDisplayNames(_ entries: [GitRepositoryEntry]) -> [GitRepositoryEntry] {
+    public static func disambiguateDisplayNames(_ entries: [GitRepositoryEntry]) -> [GitRepositoryEntry] {
         var counts: [String: Int] = [:]
         for entry in entries {
             let base = URL(fileURLWithPath: entry.rootPath).lastPathComponent

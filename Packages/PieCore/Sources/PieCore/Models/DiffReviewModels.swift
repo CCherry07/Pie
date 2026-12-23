@@ -10,8 +10,8 @@
 import Foundation
 
 /// One parsed line of a unified diff with original and updated line numbers.
-struct GitDiffLine: Identifiable, Equatable, Hashable, Sendable {
-    enum Kind: String, Equatable, Hashable, Sendable {
+public struct GitDiffLine: Identifiable, Equatable, Hashable, Sendable {
+    public enum Kind: String, Equatable, Hashable, Sendable {
         case metadata
         case hunk
         case context
@@ -19,13 +19,27 @@ struct GitDiffLine: Identifiable, Equatable, Hashable, Sendable {
         case deletion
     }
 
-    let id: Int
-    let kind: Kind
-    let text: String
-    let oldLine: Int?
-    let newLine: Int?
+    public let id: Int
+    public let kind: Kind
+    public let text: String
+    public let oldLine: Int?
+    public let newLine: Int?
 
-    var marker: String {
+    public init(
+        id: Int,
+        kind: Kind,
+        text: String,
+        oldLine: Int?,
+        newLine: Int?
+    ) {
+        self.id = id
+        self.kind = kind
+        self.text = text
+        self.oldLine = oldLine
+        self.newLine = newLine
+    }
+
+    public var marker: String {
         switch kind {
         case .addition: return "+"
         case .deletion: return "−"
@@ -35,24 +49,24 @@ struct GitDiffLine: Identifiable, Equatable, Hashable, Sendable {
 }
 
 /// Origin of a diff displayed in the inspector.
-enum DiffSource: String, Codable, Hashable, Sendable {
+public enum DiffSource: String, Codable, Hashable, Sendable {
     case workingTree
     case staged
     case sessionWrite
     case branchDiff
     case commitDiff
 
-    var label: String {
+    public var label: String {
         switch self {
-        case .workingTree: return L10n.string("Working Tree")
-        case .staged: return L10n.string("Staged")
-        case .sessionWrite: return L10n.string("Session Write")
-        case .branchDiff: return L10n.string("Branch")
-        case .commitDiff: return L10n.string("Commit")
+        case .workingTree: return PieCoreL10n.string("Working Tree")
+        case .staged: return PieCoreL10n.string("Staged")
+        case .sessionWrite: return PieCoreL10n.string("Session Write")
+        case .branchDiff: return PieCoreL10n.string("Branch")
+        case .commitDiff: return PieCoreL10n.string("Commit")
         }
     }
 
-    var promptLabel: String {
+    public var promptLabel: String {
         switch self {
         case .workingTree: return "Working Tree"
         case .staged: return "Staged"
@@ -64,40 +78,40 @@ enum DiffSource: String, Codable, Hashable, Sendable {
 }
 
 /// Display layout for the diff review viewer.
-enum DiffLayoutMode: String, CaseIterable, Identifiable, Sendable {
+public enum DiffLayoutMode: String, CaseIterable, Identifiable, Sendable {
     case unified
     case split
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 }
 
 /// Draft line- or range-level review comment attached to a specific file, diff source, side, and line(s).
-struct DiffReviewComment: Identifiable, Equatable, Sendable {
-    enum Side: String, Codable, Hashable, Sendable {
+public struct DiffReviewComment: Identifiable, Equatable, Sendable {
+    public enum Side: String, Codable, Hashable, Sendable {
         case old
         case new
         case context
     }
 
-    let id: UUID
-    let filePath: String
-    let source: DiffSource
-    let side: Side
-    let lineNumber: Int
-    let endLineNumber: Int
-    let linePreview: String
-    let codeSnippet: String?
-    var body: String
+    public let id: UUID
+    public let filePath: String
+    public let source: DiffSource
+    public let side: Side
+    public let lineNumber: Int
+    public let endLineNumber: Int
+    public let linePreview: String
+    public let codeSnippet: String?
+    public var body: String
 
-    var isMultiLine: Bool {
+    public var isMultiLine: Bool {
         endLineNumber > lineNumber || snippetLineCount > 1
     }
 
-    var lineRange: ClosedRange<Int> {
+    public var lineRange: ClosedRange<Int> {
         lineNumber...endLineNumber
     }
 
-    var selectedLineCount: Int {
+    public var selectedLineCount: Int {
         max(1, max(endLineNumber - lineNumber + 1, snippetLineCount))
     }
 
@@ -106,7 +120,7 @@ struct DiffReviewComment: Identifiable, Equatable, Sendable {
         return codeSnippet.split(separator: "\n", omittingEmptySubsequences: false).count
     }
 
-    init(
+    public init(
         id: UUID = UUID(),
         filePath: String,
         source: DiffSource,
@@ -153,26 +167,26 @@ struct DiffReviewComment: Identifiable, Equatable, Sendable {
 }
 
 /// Resolved single-line or multi-line anchor produced from a user selection in a diff.
-struct DiffSelectionRangeAnchor: Equatable, Hashable, Sendable {
-    let side: DiffReviewComment.Side
-    let startLine: Int
-    let endLine: Int
-    let linePreview: String
-    let codeSnippet: String?
-    let selectedLineIDs: Set<Int>
+public struct DiffSelectionRangeAnchor: Equatable, Hashable, Sendable {
+    public let side: DiffReviewComment.Side
+    public let startLine: Int
+    public let endLine: Int
+    public let linePreview: String
+    public let codeSnippet: String?
+    public let selectedLineIDs: Set<Int>
 
-    let startUTF16Offset: Int?
-    let endUTF16Offset: Int?
+    public let startUTF16Offset: Int?
+    public let endUTF16Offset: Int?
 
-    var isMultiLine: Bool {
+    public var isMultiLine: Bool {
         endLine > startLine || selectedLineIDs.count > 1
     }
 
-    var lineCount: Int {
+    public var lineCount: Int {
         max(selectedLineIDs.count, endLine - startLine + 1)
     }
 
-    init(
+    public init(
         side: DiffReviewComment.Side,
         startLine: Int,
         endLine: Int,
@@ -195,8 +209,8 @@ struct DiffSelectionRangeAnchor: Equatable, Hashable, Sendable {
 
 /// Builds a `DiffSelectionRangeAnchor` from one or more selected `GitDiffLine`s,
 /// optionally sliced to exact UTF-16 character bounds on the first and last line.
-enum DiffCommentRangeBuilder {
-    static func build(
+public enum DiffCommentRangeBuilder {
+    public static func build(
         from selectedLines: [GitDiffLine],
         forcedSide: DiffReviewComment.Side? = nil,
         startUTF16Offset: Int? = nil,
@@ -363,11 +377,11 @@ enum DiffCommentRangeBuilder {
     }
 }
 
-enum DiffCommentFormatter {
+public enum DiffCommentFormatter {
     /// Partitions comments belonging strictly to `(filePath, source)` into those
     /// whose `(side, lineNumber)` still exists in `diffLines` and those whose line
     /// disappeared. Comments for other files or diff sources are excluded from both.
-    static func partition(
+    public static func partition(
         comments: [DiffReviewComment],
         diffLines: [GitDiffLine],
         filePath: String,
@@ -387,12 +401,12 @@ enum DiffCommentFormatter {
     }
 
     /// Formats review comments as structured Markdown suitable for inserting into the composer.
-    static func format(_ comments: [DiffReviewComment]) -> String {
+    public static func format(_ comments: [DiffReviewComment]) -> String {
         guard !comments.isEmpty else { return "" }
 
         struct GroupKey: Hashable {
-            let filePath: String
-            let source: DiffSource
+            public let filePath: String
+            public let source: DiffSource
         }
 
         var orderedKeys: [GroupKey] = []
@@ -502,26 +516,26 @@ enum DiffCommentFormatter {
 /// Isolated diff metadata and unified patch produced by a single file-mutating
 /// tool call (either a standalone `edit`/`write`/etc. call or one nested call
 /// inside a `codemode` / `fabric_exec` script).
-struct ToolScopedDiff: Equatable, Sendable {
-    enum ActionKind: String, Equatable, Hashable, Sendable {
+public struct ToolScopedDiff: Equatable, Sendable {
+    public enum ActionKind: String, Equatable, Hashable, Sendable {
         case created
         case edited
 
-        var badgeLabel: String {
+        public var badgeLabel: String {
             switch self {
-            case .created: return L10n.string("Created file")
-            case .edited: return L10n.string("Edited file")
+            case .created: return PieCoreL10n.string("Created file")
+            case .edited: return PieCoreL10n.string("Edited file")
             }
         }
 
-        var tabTag: String {
+        public var tabTag: String {
             switch self {
-            case .created: return L10n.string("Create")
-            case .edited: return L10n.string("Edit")
+            case .created: return PieCoreL10n.string("Create")
+            case .edited: return PieCoreL10n.string("Edit")
             }
         }
 
-        var systemImage: String {
+        public var systemImage: String {
             switch self {
             case .created: return "file-01"
             case .edited: return "edit-02"
@@ -529,40 +543,68 @@ struct ToolScopedDiff: Equatable, Sendable {
         }
     }
 
-    var itemId: String
-    var nestedCallId: String?
-    var toolName: String
-    var isCodemodeNested: Bool
-    var filePath: String?
-    var actionKind: ActionKind
-    var diffText: String?
-    var isRunning: Bool
-    var isFailure: Bool
-    var isCancelled: Bool
-    var errorMessage: String?
-    var durationMs: Double?
+    public var itemId: String
+    public var nestedCallId: String?
+    public var toolName: String
+    public var isCodemodeNested: Bool
+    public var filePath: String?
+    public var actionKind: ActionKind
+    public var diffText: String?
+    public var isRunning: Bool
+    public var isFailure: Bool
+    public var isCancelled: Bool
+    public var errorMessage: String?
+    public var durationMs: Double?
+
+    public init(
+        itemId: String,
+        nestedCallId: String? = nil,
+        toolName: String,
+        isCodemodeNested: Bool,
+        filePath: String? = nil,
+        actionKind: ActionKind,
+        diffText: String? = nil,
+        isRunning: Bool,
+        isFailure: Bool,
+        isCancelled: Bool,
+        errorMessage: String? = nil,
+        durationMs: Double? = nil
+    ) {
+        self.itemId = itemId
+        self.nestedCallId = nestedCallId
+        self.toolName = toolName
+        self.isCodemodeNested = isCodemodeNested
+        self.filePath = filePath
+        self.actionKind = actionKind
+        self.diffText = diffText
+        self.isRunning = isRunning
+        self.isFailure = isFailure
+        self.isCancelled = isCancelled
+        self.errorMessage = errorMessage
+        self.durationMs = durationMs
+    }
 
     /// Display label identifying the exact tool origin, e.g. `edit`, `write`, or `codemode · edit`.
-    var toolOriginLabel: String {
+    public var toolOriginLabel: String {
         isCodemodeNested ? "codemode · \(toolName)" : toolName
     }
 }
 
 /// Concatenates chronological `edit`/`write` patches for one file from transcript items,
 /// and extracts isolated single-tool patches for tool-scoped diff review tabs.
-enum SessionWriteDiffBuilder {
-    static let writeToolNames: Set<String> = [
+public enum SessionWriteDiffBuilder {
+    public static let writeToolNames: Set<String> = [
         "write", "edit", "hashline_edit", "multiedit", "patch", "apply_patch"
     ]
 
-    static func isFileWriteTool(_ toolName: String?) -> Bool {
+    public static func isFileWriteTool(_ toolName: String?) -> Bool {
         guard let toolName else { return false }
         return writeToolNames.contains(toolName.lowercased())
     }
 
     /// Extracts ONLY the diff produced by a single tool invocation (`item`, or a
     /// specific `nestedCallId` inside a `codemode` / `fabric_exec` script).
-    static func toolDiff(for item: TranscriptItem, nestedCallId: String? = nil) -> ToolScopedDiff? {
+    public static func toolDiff(for item: TranscriptItem, nestedCallId: String? = nil) -> ToolScopedDiff? {
         guard item.kind == .toolCall else { return nil }
 
         if let nestedCallId {
@@ -634,7 +676,7 @@ enum SessionWriteDiffBuilder {
         )
     }
 
-    static func combinedDiff(for path: String, in items: [TranscriptItem]) -> String {
+    public static func combinedDiff(for path: String, in items: [TranscriptItem]) -> String {
         let target = normalizePath(path)
         var sections: [String] = []
         var changeIndex = 0

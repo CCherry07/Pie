@@ -16,11 +16,10 @@
 //
 
 import Foundation
-import PieCore
 
 /// One running harness. Not actor-isolated: adapters serialize their own I/O and
 /// the controller hops to the main actor before touching UI state.
-protocol AgentRuntime: AnyObject, Sendable {
+public protocol AgentRuntime: AnyObject, Sendable {
     var descriptor: HarnessDescriptor { get }
 
     /// Unsolicited events, delivered on a background queue.
@@ -49,20 +48,20 @@ protocol AgentRuntime: AnyObject, Sendable {
 }
 
 extension AgentRuntime {
-    func prepare() async {}
+    public func prepare() async {}
 }
 
-enum AgentRuntimeError: LocalizedError, Equatable {
+public enum AgentRuntimeError: LocalizedError, Equatable, Sendable {
     case notRunning
     case unsupported(command: String, harness: String)
     case failed(String)
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .notRunning:
-            return L10n.string("The agent process is not running.")
+            return PieCoreL10n.string("The agent process is not running.")
         case .unsupported(let command, let harness):
-            return L10n.string("\(harness) does not support `\(command)`.")
+            return PieCoreL10n.string("\(harness) does not support `\(command)`.")
         case .failed(let message):
             return message
         }
@@ -70,65 +69,72 @@ enum AgentRuntimeError: LocalizedError, Equatable {
 }
 
 /// Inputs passed to a registered `AgentRuntimeFactory` builder.
-struct AgentRuntimeLaunchContext: Sendable {
-    var descriptor: HarnessDescriptor
-    var installation: HarnessInstallation
-    var projectPath: String
-    var sessionFile: String?
-    var sessionDirectory: String? = nil
-    var workspacePreset: String? = nil
-    var additionalDirectories: [String] = []
-    var workingDirectoryOverride: String? = nil
-    var systemPrompt: String?
-    var model: String?
-    var trustArguments: [String]
-    var extraArguments: [String]
-    var environment: [String: String]
+public struct AgentRuntimeLaunchContext: Sendable {
+    public var descriptor: HarnessDescriptor
+    public var installation: HarnessInstallation
+    public var projectPath: String
+    public var sessionFile: String?
+    public var sessionDirectory: String? = nil
+    public var workspacePreset: String? = nil
+    public var additionalDirectories: [String] = []
+    public var workingDirectoryOverride: String? = nil
+    public var systemPrompt: String?
+    public var model: String?
+    public var trustArguments: [String]
+    public var extraArguments: [String]
+    public var environment: [String: String]
+
+    public init(
+        descriptor: HarnessDescriptor,
+        installation: HarnessInstallation,
+        projectPath: String,
+        sessionFile: String? = nil,
+        sessionDirectory: String? = nil,
+        workspacePreset: String? = nil,
+        additionalDirectories: [String] = [],
+        workingDirectoryOverride: String? = nil,
+        systemPrompt: String? = nil,
+        model: String? = nil,
+        trustArguments: [String],
+        extraArguments: [String],
+        environment: [String: String]
+    ) {
+        self.descriptor = descriptor
+        self.installation = installation
+        self.projectPath = projectPath
+        self.sessionFile = sessionFile
+        self.sessionDirectory = sessionDirectory
+        self.workspacePreset = workspacePreset
+        self.additionalDirectories = additionalDirectories
+        self.workingDirectoryOverride = workingDirectoryOverride
+        self.systemPrompt = systemPrompt
+        self.model = model
+        self.trustArguments = trustArguments
+        self.extraArguments = extraArguments
+        self.environment = environment
+    }
 }
 
 /// Builds the right runtime for a harness. Built-in support includes `.pi`;
 /// additional harnesses register their builders here without changing session UI.
-enum AgentRuntimeFactory {
-    typealias Builder = @Sendable (AgentRuntimeLaunchContext) -> any AgentRuntime
+public enum AgentRuntimeFactory {
+    public typealias Builder = @Sendable (AgentRuntimeLaunchContext) -> any AgentRuntime
 
     private final class BuilderRegistry: @unchecked Sendable {
         private let lock = NSLock()
         private var builders: [HarnessID: Builder]
 
-        init() {
-            builders = [
-                .pi: { context in
-                    let arguments = HarnessLaunch.piFamilyArguments(
-                        for: context.descriptor,
-                        sessionFile: context.sessionFile,
-                        sessionDirectory: context.sessionDirectory,
-                        workspacePreset: context.workspacePreset,
-                        additionalDirectories: context.additionalDirectories,
-                        workingDirectoryOverride: context.workingDirectoryOverride,
-                        systemPrompt: context.systemPrompt,
-                        model: context.model,
-                        trustArguments: context.trustArguments,
-                        extra: context.extraArguments
-                    )
-                    let client = PiRPCClient(
-                        executableURL: context.installation.executableURL,
-                        workingDirectory: URL(fileURLWithPath: context.projectPath),
-                        arguments: arguments,
-                        environment: context.environment
-                    )
-                    client.descriptor = context.descriptor
-                    return client
-                }
-            ]
+        public init() {
+            builders = [:]
         }
 
-        func register(_ id: HarnessID, builder: @escaping Builder) {
+        public func register(_ id: HarnessID, builder: @escaping Builder) {
             lock.lock()
             builders[id] = builder
             lock.unlock()
         }
 
-        func builder(for id: HarnessID) -> Builder? {
+        public func builder(for id: HarnessID) -> Builder? {
             lock.lock()
             defer { lock.unlock() }
             return builders[id]
@@ -137,15 +143,15 @@ enum AgentRuntimeFactory {
 
     private static let registry = BuilderRegistry()
 
-    static func register(_ id: HarnessID, builder: @escaping Builder) {
+    public static func register(_ id: HarnessID, builder: @escaping Builder) {
         registry.register(id, builder: builder)
     }
 
-    static func hasAdapter(for id: HarnessID) -> Bool {
+    public static func hasAdapter(for id: HarnessID) -> Bool {
         registry.builder(for: id) != nil
     }
 
-    static func make(context: AgentRuntimeLaunchContext) -> any AgentRuntime {
+    public static func make(context: AgentRuntimeLaunchContext) -> any AgentRuntime {
         guard let builder = registry.builder(for: context.descriptor.id) else {
             return UnsupportedRuntime(
                 descriptor: context.descriptor,
@@ -155,7 +161,7 @@ enum AgentRuntimeFactory {
         return builder(context)
     }
 
-    static func make(descriptor: HarnessDescriptor,
+    public static func make(descriptor: HarnessDescriptor,
                      installation: HarnessInstallation,
                      projectPath: String,
                      sessionFile: String?,
@@ -188,33 +194,33 @@ enum AgentRuntimeFactory {
 
 /// Placeholder runtime for harnesses whose adapter is not implemented. It starts
 /// nothing and fails every command with a clear reason instead of pretending.
-final class UnsupportedRuntime: AgentRuntime, @unchecked Sendable {
-    let descriptor: HarnessDescriptor
+public final class UnsupportedRuntime: AgentRuntime, @unchecked Sendable {
+    public let descriptor: HarnessDescriptor
     private let installation: HarnessInstallation
 
-    var onEvent: ((PiEvent, JSONValue) -> Void)?
-    var onDisconnect: ((RuntimeDisconnectReason) -> Void)?
-    var onConnectionStateChanged: ((RuntimeConnectionState) -> Void)?
-    var onStderr: ((String) -> Void)?
-    var onProtocolError: ((String) -> Void)?
-    var onResponseWithoutID: ((RPCResponse) -> Void)?
-    var onPayloadRecord: ((String) -> Void)?
-    var recordsPayloads = false
+    public var onEvent: ((PiEvent, JSONValue) -> Void)?
+    public var onDisconnect: ((RuntimeDisconnectReason) -> Void)?
+    public var onConnectionStateChanged: ((RuntimeConnectionState) -> Void)?
+    public var onStderr: ((String) -> Void)?
+    public var onProtocolError: ((String) -> Void)?
+    public var onResponseWithoutID: ((RPCResponse) -> Void)?
+    public var onPayloadRecord: ((String) -> Void)?
+    public var recordsPayloads = false
 
-    init(descriptor: HarnessDescriptor, installation: HarnessInstallation) {
+    public init(descriptor: HarnessDescriptor, installation: HarnessInstallation) {
         self.descriptor = descriptor
         self.installation = installation
     }
 
-    func start() throws {
+    public func start() throws {
         throw AgentRuntimeError.unsupported(command: "start", harness: descriptor.displayName)
     }
 
-    func stop() {}
+    public func stop() {}
 
-    func send(_ command: RPCCommand, timeout: TimeInterval) async throws -> RPCResponse {
+    public func send(_ command: RPCCommand, timeout: TimeInterval) async throws -> RPCResponse {
         throw AgentRuntimeError.unsupported(command: command.name, harness: descriptor.displayName)
     }
 
-    func sendRaw(_ payload: JSONValue) {}
+    public func sendRaw(_ payload: JSONValue) {}
 }

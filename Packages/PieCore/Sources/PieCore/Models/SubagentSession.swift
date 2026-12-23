@@ -11,7 +11,7 @@
 import Foundation
 
 /// Lifecycle state of a background subagent spawned by the parent session.
-enum SubagentLifecycleState: String, Equatable, Hashable, Sendable {
+public enum SubagentLifecycleState: String, Equatable, Hashable, Sendable {
     case starting
     case queued
     case running
@@ -22,7 +22,7 @@ enum SubagentLifecycleState: String, Equatable, Hashable, Sendable {
     case interrupted
     case timedOut
 
-    init(rawState: String?, outcome: String? = nil) {
+    public init(rawState: String?, outcome: String? = nil) {
         if let outcome = outcome?.lowercased() {
             switch outcome {
             case "succeeded", "completed":
@@ -68,82 +68,124 @@ enum SubagentLifecycleState: String, Equatable, Hashable, Sendable {
         }
     }
 
-    var isLive: Bool {
+    public var isLive: Bool {
         self == .starting || self == .queued || self == .running || self == .suspending
     }
 
-    var isPaused: Bool {
+    public var isPaused: Bool {
         self == .suspended
     }
 
-    var canPause: Bool {
+    public var canPause: Bool {
         self == .starting || self == .queued || self == .running
     }
 
-    var isFailure: Bool {
+    public var isFailure: Bool {
         self == .failed || self == .interrupted || self == .timedOut
     }
 
-    var label: String {
+    public var label: String {
         switch self {
-        case .starting: return L10n.string("Starting")
-        case .queued: return L10n.string("Queued")
-        case .running: return L10n.string("Running")
-        case .suspending: return L10n.string("Pausing")
-        case .suspended: return L10n.string("Paused")
-        case .completed: return L10n.string("Completed")
-        case .failed: return L10n.string("Failed")
-        case .interrupted: return L10n.string("Interrupted")
-        case .timedOut: return L10n.string("Timed out")
+        case .starting: return PieCoreL10n.string("Starting")
+        case .queued: return PieCoreL10n.string("Queued")
+        case .running: return PieCoreL10n.string("Running")
+        case .suspending: return PieCoreL10n.string("Pausing")
+        case .suspended: return PieCoreL10n.string("Paused")
+        case .completed: return PieCoreL10n.string("Completed")
+        case .failed: return PieCoreL10n.string("Failed")
+        case .interrupted: return PieCoreL10n.string("Interrupted")
+        case .timedOut: return PieCoreL10n.string("Timed out")
         }
     }
 }
 
 /// Kind of subagent custom message emitted into the parent transcript.
-enum SubagentEventKind: String, Equatable, Hashable, Sendable {
+public enum SubagentEventKind: String, Equatable, Hashable, Sendable {
     case message
     case settled
 }
 
 /// Metadata summary for one subagent owned by a parent session.
-struct SubagentSessionSummary: Identifiable, Equatable, Hashable, Sendable {
-    let id: String
-    var profileName: String
-    var task: String?
-    var childSessionId: String?
-    var childPath: String?
-    var state: SubagentLifecycleState
-    var outcome: String?
-    var lastReportSummary: String?
-    var totalTokens: Int?
-    var cost: Double?
-    var createdAt: Date?
-    var updatedAt: Date?
+public struct SubagentSessionSummary: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public var profileName: String
+    public var task: String?
+    public var childSessionId: String?
+    public var childPath: String?
+    public var state: SubagentLifecycleState
+    public var outcome: String?
+    public var lastReportSummary: String?
+    public var totalTokens: Int?
+    public var cost: Double?
+    public var createdAt: Date?
+    public var updatedAt: Date?
 
-    var displayTitle: String {
-        let trimmed = profileName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? L10n.string("Subagent") : trimmed
+    public init(
+        id: String,
+        profileName: String,
+        task: String? = nil,
+        childSessionId: String? = nil,
+        childPath: String? = nil,
+        state: SubagentLifecycleState,
+        outcome: String? = nil,
+        lastReportSummary: String? = nil,
+        totalTokens: Int? = nil,
+        cost: Double? = nil,
+        createdAt: Date? = nil,
+        updatedAt: Date? = nil
+    ) {
+        self.id = id
+        self.profileName = profileName
+        self.task = task
+        self.childSessionId = childSessionId
+        self.childPath = childPath
+        self.state = state
+        self.outcome = outcome
+        self.lastReportSummary = lastReportSummary
+        self.totalTokens = totalTokens
+        self.cost = cost
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
     }
 
-    var isLive: Bool { state.isLive }
+    public var displayTitle: String {
+        let trimmed = profileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? PieCoreL10n.string("Subagent") : trimmed
+    }
+
+    public var isLive: Bool { state.isLive }
 }
 
 /// Parsed structure of an `agent_message` or `agent_settled` custom transcript entry.
-struct SubagentCustomMessagePayload: Equatable, Sendable {
-    let eventKind: SubagentEventKind
-    let agentId: String?
-    let profileName: String?
-    let outcome: String?
-    let body: String
+public struct SubagentCustomMessagePayload: Equatable, Sendable {
+    public let eventKind: SubagentEventKind
+    public let agentId: String?
+    public let profileName: String?
+    public let outcome: String?
+    public let body: String
+
+    public init(
+        eventKind: SubagentEventKind,
+        agentId: String?,
+        profileName: String?,
+        outcome: String?,
+        body: String
+    ) {
+        self.eventKind = eventKind
+        self.agentId = agentId
+        self.profileName = profileName
+        self.outcome = outcome
+        self.body = body
+    }
 }
 
 /// Pure parsers extracting subagent metadata, custom-message payloads, and child
 /// JSONL paths from Pi session entries and transcript items.
-enum SubagentSessionParser {
-    static let checkpointCustomType = "pi.subagents.agent"
+public enum SubagentSessionParser {
+    public static let checkpointCustomType = "pi.subagents.agent"
 
     /// Tool names belonging to `pi-rs` subagent orchestration.
-    static let subagentToolNames: Set<String> = [
+    public static let subagentToolNames: Set<String> = [
         "spawn_agent",
         "wait_agent",
         "send_message",
@@ -154,14 +196,14 @@ enum SubagentSessionParser {
         "list_agents"
     ]
 
-    static func isSubagentToolName(_ name: String?) -> Bool {
+    public static func isSubagentToolName(_ name: String?) -> Bool {
         guard let name else { return false }
         return subagentToolNames.contains(name.lowercased())
     }
 
     /// Recognizes `agent_message` and `agent_settled` custom entries and strips the
     /// raw UUID/outcome preamble so the UI renders clean headers and Markdown bodies.
-    static func parseCustomMessage(
+    public static func parseCustomMessage(
         customType: String?,
         text: String,
         details: JSONValue?
@@ -224,7 +266,7 @@ enum SubagentSessionParser {
     }
 
     /// Extracts ordered target IDs from `wait_agent` arguments (`targets`, or legacy `ids`).
-    static func waitTargetIDs(for item: TranscriptItem) -> [String] {
+    public static func waitTargetIDs(for item: TranscriptItem) -> [String] {
         let rawList = item.toolArguments?.array("targets")
             ?? item.toolArguments?.array("ids")
             ?? []
@@ -238,7 +280,7 @@ enum SubagentSessionParser {
     /// Extracts an associated child subagent ID from a subagent orchestration tool call
     /// (`spawn_agent`, `wait_agent`, `send_message`, `followup_task`, `pause_agent`,
     /// `resume_agent`, `interrupt_agent`) or a non-parent `.subagentEvent` callback row.
-    static func agentID(forToolItem item: TranscriptItem) -> String? {
+    public static func agentID(forToolItem item: TranscriptItem) -> String? {
         if item.kind == .subagentEvent {
             return normalizedChildAgentID(item.subagentId)
         }
@@ -277,7 +319,7 @@ enum SubagentSessionParser {
 
     /// Returns the terminal lifecycle state for a `.settled` subagent event row,
     /// or `nil` for message events and tool calls.
-    static func settledLifecycle(
+    public static func settledLifecycle(
         for item: TranscriptItem,
         subagentsByID: [String: SubagentSessionSummary] = [:]
     ) -> SubagentLifecycleState? {
@@ -311,7 +353,7 @@ enum SubagentSessionParser {
         detailProfilesByID: [String: String] = [:]
     ) -> String {
         if rawID == "parent" {
-            return L10n.string("Main session")
+            return PieCoreL10n.string("Main session")
         }
         if let profile = resolvedProfileName(
             forAgentID: rawID,
@@ -325,7 +367,7 @@ enum SubagentSessionParser {
 
     /// Compact single-line summary for a folded subagent step (either an
     /// orchestration tool call or a `.subagentEvent` callback).
-    static func foldedStepSummary(
+    public static func foldedStepSummary(
         for item: TranscriptItem,
         subagentsByID: [String: SubagentSessionSummary] = [:]
     ) -> String {
@@ -338,7 +380,7 @@ enum SubagentSessionParser {
             if let lifecycle = settledLifecycle(for: item, subagentsByID: subagentsByID) {
                 status = lifecycle.label
             } else {
-                status = L10n.string("Message")
+                status = PieCoreL10n.string("Message")
             }
             let preview = SidecarPillSnapshot.sanitizePreview(item.text, maxLength: 90)
             let parts = [profile, status, preview]
@@ -460,7 +502,7 @@ enum SubagentSessionParser {
                 return ""
             }
             if agents.count > 3 {
-                return L10n.string("\(agents.count) subagents")
+                return PieCoreL10n.string("\(agents.count) subagents")
             }
             let names = agents.compactMap { entry -> String? in
                 if let name = entry.string("agent")?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
@@ -480,13 +522,13 @@ enum SubagentSessionParser {
             return parts.joined(separator: " · ")
         }
         let fallback = item.toolInputSummary
-        return fallback.isEmpty ? (item.toolName ?? L10n.string("Subagent")) : fallback
+        return fallback.isEmpty ? (item.toolName ?? PieCoreL10n.string("Subagent")) : fallback
     }
 
     /// Builds the authoritative per-agent summary table from parent session `entries`
     /// (`pi.subagents.agent` init/update checkpoints) plus fallback enrichment from
     /// tool calls and subagent custom events already in memory.
-    static func extractSessions(
+    public static func extractSessions(
         from entries: [PiSessionEntry],
         parentSessionFile: String?,
         fallbackItems: [TranscriptItem] = []
@@ -705,7 +747,7 @@ enum SubagentSessionParser {
         return result
     }
 
-    static func resolvedChildPath(
+    public static func resolvedChildPath(
         explicit: String?,
         childSessionId: String?,
         parentSessionFile: String?

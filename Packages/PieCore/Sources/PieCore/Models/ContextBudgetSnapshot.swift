@@ -8,7 +8,7 @@
 
 import Foundation
 
-enum ContextBudgetSegmentKind: String, CaseIterable, Equatable, Hashable, Sendable {
+public enum ContextBudgetSegmentKind: String, CaseIterable, Equatable, Hashable, Sendable {
     case systemPrompt
     case tools
     case mcpTools
@@ -19,19 +19,19 @@ enum ContextBudgetSegmentKind: String, CaseIterable, Equatable, Hashable, Sendab
     case reserve
     case freeSpace
 
-    var isOccupied: Bool {
+    public var isOccupied: Bool {
         self != .freeSpace
     }
 }
 
-struct ContextBudgetSegment: Identifiable, Equatable, Sendable {
-    var id: String { kind.rawValue }
-    var kind: ContextBudgetSegmentKind
-    var tokens: Int
-    var percent: Double
-    var itemCount: Int
+public struct ContextBudgetSegment: Identifiable, Equatable, Sendable {
+    public var id: String { kind.rawValue }
+    public var kind: ContextBudgetSegmentKind
+    public var tokens: Int
+    public var percent: Double
+    public var itemCount: Int
 
-    init(kind: ContextBudgetSegmentKind, tokens: Int, percent: Double, itemCount: Int = 0) {
+    public init(kind: ContextBudgetSegmentKind, tokens: Int, percent: Double, itemCount: Int = 0) {
         self.kind = kind
         self.tokens = max(0, tokens)
         self.percent = percent.isFinite ? min(max(percent, 0), 100) : 0
@@ -39,17 +39,17 @@ struct ContextBudgetSegment: Identifiable, Equatable, Sendable {
     }
 }
 
-struct ContextBudgetSessionSummary: Equatable, Sendable {
-    var inputTokens: Int
-    var outputTokens: Int
-    var cost: Double
-    var cacheHitPercent: Int?
+public struct ContextBudgetSessionSummary: Equatable, Sendable {
+    public var inputTokens: Int
+    public var outputTokens: Int
+    public var cost: Double
+    public var cacheHitPercent: Int?
 
-    var hasActivity: Bool {
+    public var hasActivity: Bool {
         inputTokens > 0 || outputTokens > 0 || cost > 0
     }
 
-    init(tokens: PiUsage, cost: Double) {
+    public init(tokens: PiUsage, cost: Double) {
         let uncachedInput = max(0, tokens.input)
         let cacheRead = max(0, tokens.cacheRead)
         let cacheWrite = max(0, tokens.cacheWrite)
@@ -68,33 +68,53 @@ struct ContextBudgetSessionSummary: Equatable, Sendable {
     }
 }
 
-struct ContextBudgetSnapshot: Equatable, Sendable {
-    static let gridColumns = 10
-    static let gridRows = 8
-    static let gridCellCount = gridColumns * gridRows
+public struct ContextBudgetSnapshot: Equatable, Sendable {
+    public static let gridColumns = 10
+    public static let gridRows = 8
+    public static let gridCellCount = gridColumns * gridRows
 
-    var usedTokens: Int
-    var contextWindow: Int
-    var percent: Double
-    var hasCategoryBreakdown: Bool
-    var undeclaredMcpToolCount: Int
-    var segments: [ContextBudgetSegment]
-    var gridCells: [ContextBudgetSegmentKind]
-    var sessionSummary: ContextBudgetSessionSummary?
+    public var usedTokens: Int
+    public var contextWindow: Int
+    public var percent: Double
+    public var hasCategoryBreakdown: Bool
+    public var undeclaredMcpToolCount: Int
+    public var segments: [ContextBudgetSegment]
+    public var gridCells: [ContextBudgetSegmentKind]
+    public var sessionSummary: ContextBudgetSessionSummary?
 
-    var roundedPercent: Int {
+    public init(
+        usedTokens: Int,
+        contextWindow: Int,
+        percent: Double,
+        hasCategoryBreakdown: Bool,
+        undeclaredMcpToolCount: Int,
+        segments: [ContextBudgetSegment],
+        gridCells: [ContextBudgetSegmentKind],
+        sessionSummary: ContextBudgetSessionSummary? = nil
+    ) {
+        self.usedTokens = usedTokens
+        self.contextWindow = contextWindow
+        self.percent = percent
+        self.hasCategoryBreakdown = hasCategoryBreakdown
+        self.undeclaredMcpToolCount = undeclaredMcpToolCount
+        self.segments = segments
+        self.gridCells = gridCells
+        self.sessionSummary = sessionSummary
+    }
+
+    public var roundedPercent: Int {
         Int(percent.rounded())
     }
 
-    var isWarning: Bool {
+    public var isWarning: Bool {
         percent >= 80
     }
 
-    var isCritical: Bool {
+    public var isCritical: Bool {
         percent >= 92
     }
 
-    static func resolve(
+    public static func resolve(
         stats: PiSessionStats?,
         modelContextWindow: Int?
     ) -> ContextBudgetSnapshot? {
@@ -163,7 +183,7 @@ struct ContextBudgetSnapshot: Equatable, Sendable {
     /// Every non-zero occupied segment gets at least 1 cell so small categories
     /// such as System prompt (0.1%) stay visible in the 10×8 waffle grid, while
     /// remaining cells reflect proportional window usage and free space.
-    static func allocateGridCells(
+    public static func allocateGridCells(
         segments: [ContextBudgetSegment],
         contextWindow: Int,
         totalCells: Int = gridCellCount
@@ -246,7 +266,7 @@ struct ContextBudgetSnapshot: Equatable, Sendable {
 
     /// Compact token display matching the context budget table:
     /// `420`, `1.1k`, `3.9k`, `12k`, `54k`, `994k`, `1.0M`.
-    static func formatCompactTokens(_ count: Int) -> String {
+    public static func formatCompactTokens(_ count: Int) -> String {
         let clamped = max(0, count)
         if clamped < 1_000 {
             return "\(clamped)"
@@ -262,7 +282,7 @@ struct ContextBudgetSnapshot: Equatable, Sendable {
     }
 
     /// Single-decimal percentage with aligned tabular digits: `0.1%`, `3.6%`, `94.8%`, `100%`.
-    static func formatPercent(_ value: Double) -> String {
+    public static func formatPercent(_ value: Double) -> String {
         guard value.isFinite else { return "0.0%" }
         let clamped = min(max(value, 0), 100)
         if clamped >= 99.95 {

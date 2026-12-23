@@ -9,43 +9,67 @@
 
 import Foundation
 
-enum CodemodeNestedStatus: String, Equatable, Hashable, Sendable {
+public enum CodemodeNestedStatus: String, Equatable, Hashable, Sendable {
     case running
     case ok
     case error
     case cancelled
 
-    var isFailure: Bool { self == .error || self == .cancelled }
+    public var isFailure: Bool { self == .error || self == .cancelled }
 }
 
-struct CodemodeNestedCall: Identifiable, Equatable, Hashable {
-    var id: String
-    var name: String
-    var status: CodemodeNestedStatus
-    var args: JSONValue?
-    var rawArgs: String?
-    var durationMs: Double?
-    var cost: Double? = nil
-    var error: String?
-    var output: String?
-    var diff: String?
+public struct CodemodeNestedCall: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var status: CodemodeNestedStatus
+    public var args: JSONValue?
+    public var rawArgs: String?
+    public var durationMs: Double?
+    public var cost: Double? = nil
+    public var error: String?
+    public var output: String?
+    public var diff: String?
+
+    public init(
+        id: String,
+        name: String,
+        status: CodemodeNestedStatus,
+        args: JSONValue? = nil,
+        rawArgs: String? = nil,
+        durationMs: Double? = nil,
+        cost: Double? = nil,
+        error: String? = nil,
+        output: String? = nil,
+        diff: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.status = status
+        self.args = args
+        self.rawArgs = rawArgs
+        self.durationMs = durationMs
+        self.cost = cost
+        self.error = error
+        self.output = output
+        self.diff = diff
+    }
 
     /// Primary file path argument, when this nested call targeted a file.
-    var filePath: String? {
+    public var filePath: String? {
         for key in ["file_path", "path", "filePath"] {
             if let path = args?.string(key), !path.isEmpty { return path }
         }
         return nil
     }
 
-    var fileDisplayName: String? {
+    public var fileDisplayName: String? {
         guard let path = filePath else { return nil }
         return (path as NSString).lastPathComponent
     }
 
     /// Compact parent directory hint for `filePath` (e.g. `"src/App.tsx"` -> `"src/"`,
     /// `"Pie/PiCode/Features/Conversation/File.swift"` -> `"…/Features/Conversation/"`).
-    var directoryHint: String? {
+    public var directoryHint: String? {
         guard let rawPath = filePath, !rawPath.isEmpty else { return nil }
         var normalized = rawPath
         while normalized.hasPrefix("./") { normalized.removeFirst(2) }
@@ -60,7 +84,7 @@ struct CodemodeNestedCall: Identifiable, Equatable, Hashable {
     }
 
     /// 1-based starting line requested by a `read` or line-addressed call.
-    var startLine: Int? {
+    public var startLine: Int? {
         for key in ["offset", "start_line", "line"] {
             if let value = args?.int(key), value > 0 {
                 return value
@@ -71,7 +95,7 @@ struct CodemodeNestedCall: Identifiable, Equatable, Hashable {
 
     /// Compact line range badge (e.g. `"L1–120"`, `"L178–289"`, `"L45+"`) for
     /// paginated file reads so multiple reads of the same file stay distinct.
-    var lineRangeBadge: String? {
+    public var lineRangeBadge: String? {
         let lower = name.lowercased()
         guard lower == "read" || lower == "view" else { return nil }
         let offset = args?.int("offset").flatMap { $0 > 0 ? $0 : nil }
@@ -94,7 +118,7 @@ struct CodemodeNestedCall: Identifiable, Equatable, Hashable {
     }
 
     /// Number of edit hunks when an `edit`/`hashline_edit` call batched multiple edits.
-    var editBlockCount: Int? {
+    public var editBlockCount: Int? {
         let lower = name.lowercased()
         guard ["edit", "hashline_edit", "multiedit", "patch", "apply_patch"].contains(lower) else {
             return nil
@@ -103,22 +127,22 @@ struct CodemodeNestedCall: Identifiable, Equatable, Hashable {
         return count
     }
 
-    var isCommandTool: Bool {
+    public var isCommandTool: Bool {
         ["bash", "powershell", "shell", "terminal"].contains(name.lowercased())
     }
 
-    var isFileReadTool: Bool {
+    public var isFileReadTool: Bool {
         ["read", "view"].contains(name.lowercased())
     }
 
-    var commandText: String? {
+    public var commandText: String? {
         guard let command = args?.string("command"), !command.isEmpty else { return nil }
         return command
     }
 
     /// Primary display target without trailing directory/scope annotations, paired
     /// with `secondaryPathHint` and `lineRangeBadge` for rich multi-column rows.
-    var primaryTarget: String {
+    public var primaryTarget: String {
         let lower = name.lowercased()
         if let command = commandText {
             return command.oneLinePreview(limit: 120)
@@ -143,7 +167,7 @@ struct CodemodeNestedCall: Identifiable, Equatable, Hashable {
 
     /// Secondary path/scope hint displayed beside `primaryTarget` (parent directory
     /// for file reads/edits, or search scope directory for grep/find).
-    var secondaryPathHint: String? {
+    public var secondaryPathHint: String? {
         let lower = name.lowercased()
         if lower == "grep" || lower == "search" || lower == "ripgrep" || lower == "find" || lower == "glob" {
             guard let raw = filePath, !raw.isEmpty, raw != "." else { return nil }
@@ -161,7 +185,7 @@ struct CodemodeNestedCall: Identifiable, Equatable, Hashable {
     }
 
     /// Compact non-localized metadata badge (line range for `read`, glob filter for `grep`).
-    var technicalMetaBadge: String? {
+    public var technicalMetaBadge: String? {
         if let range = lineRangeBadge { return range }
         let lower = name.lowercased()
         if lower == "grep" || lower == "search" || lower == "ripgrep" {
@@ -174,7 +198,7 @@ struct CodemodeNestedCall: Identifiable, Equatable, Hashable {
 
     /// Compact one-line summary of the nested call's target (filename, command,
     /// search pattern, URL, subagent, etc.).
-    var targetSummary: String {
+    public var targetSummary: String {
         let lower = name.lowercased()
         if let command = commandText {
             return command.oneLinePreview(limit: 100)
@@ -232,7 +256,7 @@ struct CodemodeNestedCall: Identifiable, Equatable, Hashable {
     }
 
     /// File change implied by this nested call, when it created, edited, or read a file.
-    var fileChange: FileChange? {
+    public var fileChange: FileChange? {
         FileChange.fromToolCall(
             toolName: name,
             path: filePath,
@@ -243,16 +267,21 @@ struct CodemodeNestedCall: Identifiable, Equatable, Hashable {
     }
 }
 
-struct CodemodeNestedRun: Equatable {
-    var calls: [CodemodeNestedCall]
-    var omitted: Int
+public struct CodemodeNestedRun: Equatable, Sendable {
+    public var calls: [CodemodeNestedCall]
+    public var omitted: Int
 
-    var isEmpty: Bool { calls.isEmpty && omitted == 0 }
-    var totalCount: Int { calls.count + omitted }
+    public init(calls: [CodemodeNestedCall], omitted: Int) {
+        self.calls = calls
+        self.omitted = omitted
+    }
+
+    public var isEmpty: Bool { calls.isEmpty && omitted == 0 }
+    public var totalCount: Int { calls.count + omitted }
 }
 
-enum CodemodeNestedParser {
-    static func isProgramTool(_ toolName: String?) -> Bool {
+public enum CodemodeNestedParser {
+    public static func isProgramTool(_ toolName: String?) -> Bool {
         switch (toolName ?? "").lowercased() {
         case "codemode", "fabric_exec", "eval", "run_js":
             return true
@@ -263,7 +292,7 @@ enum CodemodeNestedParser {
 
     /// Extracts nested calls from `details.calls` or `details.audits` (matching
     /// `pi-rs`'s `pi-plugin-tidy` nested call schema).
-    static func parse(details: JSONValue?) -> CodemodeNestedRun? {
+    public static func parse(details: JSONValue?) -> CodemodeNestedRun? {
         guard case .object(let object) = details else { return nil }
         if case .array(let audits) = object["audits"] {
             let calls = fromAudits(audits)
@@ -393,7 +422,7 @@ enum CodemodeNestedParser {
 
     /// Recovers key fields from clipped JSON argument strings that `pi-rs`
     /// emits inside `codemode` `details.calls` (e.g. `{"path":"src/App.css","offset":...`).
-    static func recoverClippedJSONArgs(_ raw: String) -> JSONValue? {
+    public static func recoverClippedJSONArgs(_ raw: String) -> JSONValue? {
         if let data = raw.data(using: .utf8),
            let decoded = try? JSONCoding.decode(data),
            case .object = decoded {
@@ -523,7 +552,7 @@ enum CodemodeNestedParser {
 
     /// Counts `+` additions and `-` deletions in a unified diff string,
     /// ignoring `+++` / `---` file header lines.
-    static func diffLineCounts(_ diff: String) -> (additions: Int, deletions: Int)? {
+    public static func diffLineCounts(_ diff: String) -> (additions: Int, deletions: Int)? {
         var additions = 0
         var deletions = 0
         for line in diff.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -540,7 +569,7 @@ enum CodemodeNestedParser {
 
     /// Formats an MCP tool name (`mcp__playwright__browser_navigate`) as
     /// `"playwright · browser_navigate"`.
-    static func formattedMCPToolName(_ raw: String) -> String {
+    public static func formattedMCPToolName(_ raw: String) -> String {
         if raw.hasPrefix("mcp__") {
             let rest = String(raw.dropFirst(5))
             if let split = rest.range(of: "__") {
@@ -560,7 +589,7 @@ enum CodemodeNestedParser {
 
 /// Lightweight static hint extractor for `codemode` JS code before `details.calls`
 /// arrives (or when a script made zero nested tool calls).
-enum CodemodeScriptSummary {
+public enum CodemodeScriptSummary {
     private static let filePathRegex = try? NSRegularExpression(
         pattern: #"["']([^"'\n]{2,140}\.[A-Za-z0-9]{1,8})["']"#
     )
@@ -570,7 +599,7 @@ enum CodemodeScriptSummary {
 
     /// Produces a clean, human-readable one-line summary for a `codemode` call
     /// when `details.calls` is not yet populated.
-    static func infer(from code: String) -> String {
+    public static func infer(from code: String) -> String {
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
 
@@ -615,7 +644,7 @@ enum CodemodeScriptSummary {
         }
         let lineCount = TranscriptItem.lineCount(trimmed)
         if lineCount > 1 {
-            return Format.lineCount(lineCount)
+            return PieCoreFormat.lineCount(lineCount)
         }
         return trimmed.oneLinePreview(limit: 80)
     }
@@ -624,7 +653,7 @@ enum CodemodeScriptSummary {
     /// script when `details.calls[i].args` was clipped. Supports inline template
     /// literals (`` `...` ``), inline quoted strings, and local `const`/`let`/`var`
     /// bindings (e.g. `const check = \`...\`; tools.write({path: "...", content: check})`).
-    static func extractWrittenContent(forPath targetPath: String, from code: String) -> String? {
+    public static func extractWrittenContent(forPath targetPath: String, from code: String) -> String? {
         let normalizedTarget = normalizeRelative(targetPath)
         guard !normalizedTarget.isEmpty, !code.isEmpty else { return nil }
 
@@ -773,19 +802,35 @@ enum CodemodeScriptSummary {
 /// Structured result extracted from raw `codemode` tool output, separating the
 /// host envelope (`Script completed / Wall time / Output:`), console logs,
 /// script errors, and truncation spill paths.
-struct CodemodeParsedOutput: Equatable, Sendable {
-    var body: String?
-    var consoleOutput: String?
-    var scriptError: String?
-    var wallTimeSeconds: Double?
-    var isTruncated: Bool
-    var fullOutputPath: String?
+public struct CodemodeParsedOutput: Equatable, Sendable {
+    public var body: String?
+    public var consoleOutput: String?
+    public var scriptError: String?
+    public var wallTimeSeconds: Double?
+    public var isTruncated: Bool
+    public var fullOutputPath: String?
 
-    var hasVisibleContent: Bool {
+    public init(
+        body: String? = nil,
+        consoleOutput: String? = nil,
+        scriptError: String? = nil,
+        wallTimeSeconds: Double? = nil,
+        isTruncated: Bool,
+        fullOutputPath: String? = nil
+    ) {
+        self.body = body
+        self.consoleOutput = consoleOutput
+        self.scriptError = scriptError
+        self.wallTimeSeconds = wallTimeSeconds
+        self.isTruncated = isTruncated
+        self.fullOutputPath = fullOutputPath
+    }
+
+    public var hasVisibleContent: Bool {
         body != nil || consoleOutput != nil || scriptError != nil
     }
 
-    var totalLineCount: Int {
+    public var totalLineCount: Int {
         var total = 0
         if let body { total += TranscriptItem.lineCount(body) }
         if let consoleOutput { total += TranscriptItem.lineCount(consoleOutput) }
@@ -793,7 +838,7 @@ struct CodemodeParsedOutput: Equatable, Sendable {
         return total
     }
 
-    var previewLine: String? {
+    public var previewLine: String? {
         let primary = scriptError ?? body ?? consoleOutput
         guard let primary else { return nil }
         for rawLine in primary.split(separator: "\n", omittingEmptySubsequences: true) {
@@ -806,7 +851,7 @@ struct CodemodeParsedOutput: Equatable, Sendable {
     }
 }
 
-enum CodemodeOutputParser {
+public enum CodemodeOutputParser {
     private static let wallTimeRegex = try? NSRegularExpression(
         pattern: #"^Wall time\s+([0-9]+(?:\.[0-9]+)?)\s+seconds?$"#
     )
@@ -814,7 +859,7 @@ enum CodemodeOutputParser {
         pattern: #"\n*\[Full output:\s*([^\]]+?)(?:\s*\([^)]*\))?\]\s*$"#
     )
 
-    static func parse(rawOutput: String?, details: JSONValue? = nil) -> CodemodeParsedOutput? {
+    public static func parse(rawOutput: String?, details: JSONValue? = nil) -> CodemodeParsedOutput? {
         let detailPath = details?.string("fullOutputPath") ?? details?.string("outputPath")
         guard let rawOutput else {
             guard let detailPath, !detailPath.isEmpty else { return nil }

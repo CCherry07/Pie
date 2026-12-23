@@ -1094,6 +1094,7 @@ final class PiSessionController {
             includeVisualHint: preferences.visualRepliesPromptHintEnabled
         )
 
+        LocalMacRuntimeBootstrap.ensureRegistered()
         let client = AgentRuntimeFactory.make(
             descriptor: harness,
             installation: installation,

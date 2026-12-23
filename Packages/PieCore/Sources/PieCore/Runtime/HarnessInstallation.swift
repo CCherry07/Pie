@@ -8,26 +8,26 @@
 
 import Foundation
 
-struct HarnessInstallation: Equatable, Codable, Sendable {
-    enum InstallSource: String, Equatable, Codable, Sendable {
+public struct HarnessInstallation: Equatable, Codable, Sendable {
+    public enum InstallSource: String, Equatable, Codable, Sendable {
         case npm
         case bun
         case localBinary
     }
 
-    var harnessID: HarnessID
-    var executableURL: URL
-    var resolvedExecutableURL: URL
-    var installSource: InstallSource
-    var version: String
+    public var harnessID: HarnessID
+    public var executableURL: URL
+    public var resolvedExecutableURL: URL
+    public var installSource: InstallSource
+    public var version: String
     /// PATH from the login shell, forwarded to the child process so the harness
     /// can resolve its own runtime (Node, Bun) and dependencies.
-    var shellPath: String?
-    var shell: String?
+    public var shellPath: String?
+    public var shell: String?
     /// How the executable was located, for diagnostics.
-    var origin: String
+    public var origin: String
 
-    init(harnessID: HarnessID = .pi,
+    public init(harnessID: HarnessID = .pi,
          executableURL: URL,
          resolvedExecutableURL: URL? = nil,
          installSource: InstallSource? = nil,
@@ -49,13 +49,13 @@ struct HarnessInstallation: Equatable, Codable, Sendable {
         self.origin = origin
     }
 
-    var supportsInAppUpdate: Bool { installSource != .localBinary }
+    public var supportsInAppUpdate: Bool { installSource != .localBinary }
 
-    var displayPath: String { executableURL.path.abbreviatingHomeDirectory }
+    public var displayPath: String { executableURL.path.abbreviatingHomeDirectory }
 
     /// Classifies how a harness executable was installed so in-app update
     /// checks only run against package-manager installs (`npm` or `bun`).
-    static func classifyInstallSource(executableURL: URL, resolvedURL: URL) -> InstallSource {
+    public static func classifyInstallSource(executableURL: URL, resolvedURL: URL) -> InstallSource {
         let candidates = [resolvedURL.path, executableURL.path]
         if candidates.contains(where: { $0.contains("/.bun/") }) {
             return .bun
@@ -78,4 +78,4 @@ struct HarnessInstallation: Equatable, Codable, Sendable {
 
 /// Pi is the original harness, so the existing `PiInstallation` name keeps
 /// working while the rest of the app migrates to `HarnessInstallation`.
-typealias PiInstallation = HarnessInstallation
+public typealias PiInstallation = HarnessInstallation

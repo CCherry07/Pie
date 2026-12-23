@@ -10,42 +10,42 @@ import Foundation
 
 /// Distinguishes a single-directory project from a named multi-root workspace
 /// backed by `<agent_dir>/workspaces.json`.
-enum ProjectKind: Equatable, Hashable, Codable, Sendable {
+public enum ProjectKind: Equatable, Hashable, Codable, Sendable {
     case folder
     case workspace(presetName: String)
 
-    var workspacePresetName: String? {
+    public var workspacePresetName: String? {
         if case .workspace(let name) = self { return name }
         return nil
     }
 
-    var isWorkspace: Bool {
+    public var isWorkspace: Bool {
         if case .workspace = self { return true }
         return false
     }
 }
 
 /// Namespace helpers for collision-free `ProjectGroup.id` keys and `pi-rs` bucket parity.
-enum ProjectIdentity {
-    static let workspaceIDPrefix = "workspace:"
+public enum ProjectIdentity {
+    public static let workspaceIDPrefix = "workspace:"
 
-    static func workspaceProjectID(for presetName: String) -> String {
+    public static func workspaceProjectID(for presetName: String) -> String {
         workspaceIDPrefix + presetName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func workspacePresetName(fromProjectID id: String) -> String? {
+    public static func workspacePresetName(fromProjectID id: String) -> String? {
         guard id.hasPrefix(workspaceIDPrefix) else { return nil }
         let tail = String(id.dropFirst(workspaceIDPrefix.count))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return tail.isEmpty ? nil : tail
     }
 
-    static func isWorkspaceProjectID(_ id: String) -> Bool {
+    public static func isWorkspaceProjectID(_ id: String) -> Bool {
         workspacePresetName(fromProjectID: id) != nil
     }
 
     /// Normalizes any project key without corrupting `"workspace:<name>"` IDs.
-    static func normalizeProjectKey(_ key: String) -> String {
+    public static func normalizeProjectKey(_ key: String) -> String {
         if let preset = workspacePresetName(fromProjectID: key) {
             return workspaceProjectID(for: preset)
         }
@@ -55,7 +55,7 @@ enum ProjectIdentity {
     /// Encodes a workspace preset name into the exact single-segment session bucket
     /// directory name produced by `pi-rs` (`workspace_session_directory_name`),
     /// including FNV-1a 32-bit hashing for names containing spaces or punctuation.
-    static func workspaceSessionBucketName(for presetName: String) -> String {
+    public static func workspaceSessionBucketName(for presetName: String) -> String {
         let trimmed = presetName.trimmingCharacters(in: .whitespacesAndNewlines)
         let isPlainSafe = !trimmed.isEmpty && trimmed.unicodeScalars.allSatisfy { scalar in
             isRustAlphanumeric(scalar) || scalar == "-" || scalar == "_"
@@ -92,7 +92,7 @@ enum ProjectIdentity {
         }
     }
 
-    static func fnv1a32(_ text: String) -> UInt32 {
+    public static func fnv1a32(_ text: String) -> UInt32 {
         var hash: UInt32 = 0x811c_9dc5
         for byte in text.utf8 {
             hash ^= UInt32(byte)
@@ -102,7 +102,7 @@ enum ProjectIdentity {
     }
 
     /// Mirrors `pi-rs` `sanitize_root_id` so synthesized root IDs match runtime IDs.
-    static func sanitizeRootID(_ label: String) -> String {
+    public static func sanitizeRootID(_ label: String) -> String {
         var out = ""
         out.reserveCapacity(label.count)
         for ch in label {
@@ -118,33 +118,61 @@ enum ProjectIdentity {
 }
 
 /// One resolved directory root inside a project or active session workspace.
-struct WorkspaceRootDescriptor: Identifiable, Equatable, Hashable, Codable, Sendable {
-    var id: String
-    var name: String
+public struct WorkspaceRootDescriptor: Identifiable, Equatable, Hashable, Codable, Sendable {
+    public var id: String
+    public var name: String
     /// Canonical absolute path on disk.
-    var path: String
-    var description: String? = nil
-    var isPrimary: Bool = false
+    public var path: String
+    public var description: String? = nil
+    public var isPrimary: Bool = false
 
-    var displayPath: String {
+    public init(
+        id: String,
+        name: String,
+        path: String,
+        description: String? = nil,
+        isPrimary: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.description = description
+        self.isPrimary = isPrimary
+    }
+
+    public var displayPath: String {
         path.abbreviatingHomeDirectory
     }
 }
 
 /// Runtime / persisted workspace snapshot carried by a session header
 /// (`metadata["pi-rs.workspace"]`) or RPC `get_state` (`data.workspace`).
-struct SessionWorkspaceSnapshot: Equatable, Hashable, Codable, Sendable {
-    var presetName: String? = nil
-    var confineToRoots: Bool = false
-    var primaryRootID: String = "primary"
-    var executionDir: String
-    var roots: [WorkspaceRootDescriptor]
+public struct SessionWorkspaceSnapshot: Equatable, Hashable, Codable, Sendable {
+    public var presetName: String? = nil
+    public var confineToRoots: Bool = false
+    public var primaryRootID: String = "primary"
+    public var executionDir: String
+    public var roots: [WorkspaceRootDescriptor]
 
-    var isMultiRoot: Bool {
+    public init(
+        presetName: String? = nil,
+        confineToRoots: Bool = false,
+        primaryRootID: String = "primary",
+        executionDir: String,
+        roots: [WorkspaceRootDescriptor]
+    ) {
+        self.presetName = presetName
+        self.confineToRoots = confineToRoots
+        self.primaryRootID = primaryRootID
+        self.executionDir = executionDir
+        self.roots = roots
+    }
+
+    public var isMultiRoot: Bool {
         roots.count > 1
     }
 
-    var primaryRoot: WorkspaceRootDescriptor? {
+    public var primaryRoot: WorkspaceRootDescriptor? {
         roots.first(where: { $0.id == primaryRootID })
             ?? roots.first(where: \.isPrimary)
             ?? roots.first
@@ -152,7 +180,7 @@ struct SessionWorkspaceSnapshot: Equatable, Hashable, Codable, Sendable {
 
     /// Resolves a `SessionWorkspaceSnapshot` from either `metadata["pi-rs.workspace"]`
     /// or `get_state.data.workspace`.
-    static func decode(
+    public static func decode(
         workspaceJSON: JSONValue?,
         presetName: String? = nil,
         confineToRoots: Bool = false
@@ -232,7 +260,7 @@ struct SessionWorkspaceSnapshot: Equatable, Hashable, Codable, Sendable {
 
     /// Builds a validated multi-root snapshot from a primary execution directory
     /// plus supplemental directory paths.
-    static func build(
+    public static func build(
         primaryDir: String,
         additionalRoots: [WorkspaceRootDescriptor] = [],
         presetName: String? = nil,
@@ -294,15 +322,29 @@ struct SessionWorkspaceSnapshot: Equatable, Hashable, Codable, Sendable {
 }
 
 /// One additional root entry inside `<agent_dir>/workspaces.json`.
-struct WorkspacePresetRootEntry: Identifiable, Equatable, Hashable, Codable, Sendable {
-    var id: UUID = UUID()
-    var name: String? = nil
-    var path: String
-    var description: String? = nil
+public struct WorkspacePresetRootEntry: Identifiable, Equatable, Hashable, Codable, Sendable {
+    public var id: UUID = UUID()
+    public var name: String? = nil
+    public var path: String
+    public var description: String? = nil
     /// Preserves bare-string encoding when unchanged from disk.
-    var prefersCompactStringEncoding: Bool = false
+    public var prefersCompactStringEncoding: Bool = false
 
-    func resolvedCanonicalPath(relativeTo primaryRootPath: String) -> String {
+    public init(
+        id: UUID = UUID(),
+        name: String? = nil,
+        path: String,
+        description: String? = nil,
+        prefersCompactStringEncoding: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.description = description
+        self.prefersCompactStringEncoding = prefersCompactStringEncoding
+    }
+
+    public func resolvedCanonicalPath(relativeTo primaryRootPath: String) -> String {
         let expanded = path.expandedTildePath
         if expanded.isAbsolutePath {
             return CanonicalPath.of(expanded)
@@ -318,22 +360,48 @@ struct WorkspacePresetRootEntry: Identifiable, Equatable, Hashable, Codable, Sen
 /// One named workspace preset stored in `<agent_dir>/workspaces.json`.
 /// Only schema-approved `pi-rs` fields are modeled; Pie-private preferences
 /// live strictly in `PreferencesStore` because `pi-rs` enforces `deny_unknown_fields`.
-struct WorkspacePreset: Identifiable, Equatable, Sendable {
-    var id: String { name }
-    var name: String
-    var primaryRoot: String
-    var roots: [WorkspacePresetRootEntry] = []
-    var confineToRoots: Bool = false
-    var isDefault: Bool = false
-    var description: String? = nil
-    var instructions: String? = nil
-    var instructionsFile: String? = nil
-    var baseRef: String? = nil
-    var allowlistedBuildCommands: [String] = []
+public struct WorkspacePreset: Identifiable, Equatable, Sendable {
+    public var id: String { name }
+    public var name: String
+    public var primaryRoot: String
+    public var roots: [WorkspacePresetRootEntry] = []
+    public var confineToRoots: Bool = false
+    public var isDefault: Bool = false
+    public var description: String? = nil
+    public var instructions: String? = nil
+    public var instructionsFile: String? = nil
+    public var baseRef: String? = nil
+    public var allowlistedBuildCommands: [String] = []
     /// Losslessly preserved inline `settings` overlay (`$ref: ./settings.schema.json`).
-    var settings: [String: JSONValue]? = nil
+    public var settings: [String: JSONValue]? = nil
 
-    func resolvedPrimaryRoot(agentDirectory: URL = PiPaths.agentDirectory) -> String {
+    public init(
+        name: String,
+        primaryRoot: String,
+        roots: [WorkspacePresetRootEntry] = [],
+        confineToRoots: Bool = false,
+        isDefault: Bool = false,
+        description: String? = nil,
+        instructions: String? = nil,
+        instructionsFile: String? = nil,
+        baseRef: String? = nil,
+        allowlistedBuildCommands: [String] = [],
+        settings: [String: JSONValue]? = nil
+    ) {
+        self.name = name
+        self.primaryRoot = primaryRoot
+        self.roots = roots
+        self.confineToRoots = confineToRoots
+        self.isDefault = isDefault
+        self.description = description
+        self.instructions = instructions
+        self.instructionsFile = instructionsFile
+        self.baseRef = baseRef
+        self.allowlistedBuildCommands = allowlistedBuildCommands
+        self.settings = settings
+    }
+
+    public func resolvedPrimaryRoot(agentDirectory: URL = PiPaths.agentDirectory) -> String {
         let expanded = primaryRoot.expandedTildePath
         if expanded.isAbsolutePath {
             return CanonicalPath.of(expanded)
@@ -347,7 +415,7 @@ struct WorkspacePreset: Identifiable, Equatable, Sendable {
 
     /// Expands this preset into normalized `WorkspaceRootDescriptor` items
     /// (primary root first, followed by deduplicated supplemental roots).
-    func resolvedRoots(agentDirectory: URL = PiPaths.agentDirectory) -> [WorkspaceRootDescriptor] {
+    public func resolvedRoots(agentDirectory: URL = PiPaths.agentDirectory) -> [WorkspaceRootDescriptor] {
         let canonicalPrimary = resolvedPrimaryRoot(agentDirectory: agentDirectory)
         let extras: [WorkspaceRootDescriptor] = roots.map { entry in
             let canonical = entry.resolvedCanonicalPath(relativeTo: canonicalPrimary)
@@ -368,7 +436,7 @@ struct WorkspacePreset: Identifiable, Equatable, Sendable {
         ).roots
     }
 
-    func snapshot(agentDirectory: URL = PiPaths.agentDirectory) -> SessionWorkspaceSnapshot {
+    public func snapshot(agentDirectory: URL = PiPaths.agentDirectory) -> SessionWorkspaceSnapshot {
         let canonicalPrimary = resolvedPrimaryRoot(agentDirectory: agentDirectory)
         let extras: [WorkspaceRootDescriptor] = roots.map { entry in
             let canonical = entry.resolvedCanonicalPath(relativeTo: canonicalPrimary)
@@ -391,18 +459,28 @@ struct WorkspacePreset: Identifiable, Equatable, Sendable {
 }
 
 /// Parsed `<agent_dir>/workspaces.json` document preserving its top-level wire shape.
-struct WorkspacesDocument: Equatable, Sendable {
-    static let defaultSchemaPath = "./schemas/workspaces.schema.json"
+public struct WorkspacesDocument: Equatable, Sendable {
+    public static let defaultSchemaPath = "./schemas/workspaces.schema.json"
 
-    var schema: String? = Self.defaultSchemaPath
-    var usesObjectEnvelope: Bool = true
-    var workspaces: [WorkspacePreset] = []
+    public var schema: String? = Self.defaultSchemaPath
+    public var usesObjectEnvelope: Bool = true
+    public var workspaces: [WorkspacePreset] = []
 
-    func preset(named name: String) -> WorkspacePreset? {
+    public init(
+        schema: String? = Self.defaultSchemaPath,
+        usesObjectEnvelope: Bool = true,
+        workspaces: [WorkspacePreset] = []
+    ) {
+        self.schema = schema
+        self.usesObjectEnvelope = usesObjectEnvelope
+        self.workspaces = workspaces
+    }
+
+    public func preset(named name: String) -> WorkspacePreset? {
         workspaces.first { $0.name == name }
     }
 
-    var defaultPreset: WorkspacePreset? {
+    public var defaultPreset: WorkspacePreset? {
         workspaces.first(where: \.isDefault)
     }
 }

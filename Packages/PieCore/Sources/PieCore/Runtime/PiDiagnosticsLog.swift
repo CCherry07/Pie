@@ -11,18 +11,18 @@
 
 import Foundation
 
-final class PiDiagnosticsLog: @unchecked Sendable {
-    static let shared = PiDiagnosticsLog()
+public final class PiDiagnosticsLog: @unchecked Sendable {
+    public static let shared = PiDiagnosticsLog()
 
     private let lock = NSLock()
     private var entries: [String] = []
     private var entryByteCounts: [Int] = []
     private var totalBytes: Int = 0
-    let limit: Int
-    let maxEntryBytes: Int
-    let maxTotalBytes: Int
+    public let limit: Int
+    public let maxEntryBytes: Int
+    public let maxTotalBytes: Int
 
-    init(
+    public init(
         limit: Int = 2_000,
         maxEntryBytes: Int = 8 * 1024,
         maxTotalBytes: Int = 8 * 1024 * 1024
@@ -32,7 +32,7 @@ final class PiDiagnosticsLog: @unchecked Sendable {
         self.maxTotalBytes = maxTotalBytes
     }
 
-    func append(_ line: String) {
+    public func append(_ line: String) {
         let bounded: String
         if line.utf8.count > maxEntryBytes {
             let utf8 = line.utf8
@@ -63,17 +63,17 @@ final class PiDiagnosticsLog: @unchecked Sendable {
         lock.unlock()
     }
 
-    func snapshot() -> [String] {
+    public func snapshot() -> [String] {
         lock.lock()
         defer { lock.unlock() }
         return entries
     }
 
-    func text() -> String {
+    public func text() -> String {
         snapshot().joined(separator: "\n\n")
     }
 
-    func clear() {
+    public func clear() {
         lock.lock()
         entries.removeAll()
         entryByteCounts.removeAll()
@@ -81,13 +81,13 @@ final class PiDiagnosticsLog: @unchecked Sendable {
         lock.unlock()
     }
 
-    var count: Int {
+    public var count: Int {
         lock.lock()
         defer { lock.unlock() }
         return entries.count
     }
 
-    var currentByteSize: Int {
+    public var currentByteSize: Int {
         lock.lock()
         defer { lock.unlock() }
         return totalBytes

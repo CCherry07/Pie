@@ -9,7 +9,7 @@
 import Foundation
 
 /// Interactive tool permission mode matching `pi_permissions::OwnerPermissionMode`.
-enum PiPermissionMode: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+public enum PiPermissionMode: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     case plan = "plan"
     case `default` = "default"
     case acceptEdits = "accept-edits"
@@ -17,10 +17,10 @@ enum PiPermissionMode: String, CaseIterable, Identifiable, Codable, Hashable, Se
     case dontAsk = "dont-ask"
     case bypass = "bypass"
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
     /// Parses canonical kebab-case as well as camelCase / snake_case aliases accepted by `pi-rs`.
-    init?(wireValue: String) {
+    public init?(wireValue: String) {
         let normalized = wireValue
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -42,52 +42,52 @@ enum PiPermissionMode: String, CaseIterable, Identifiable, Codable, Hashable, Se
         }
     }
 
-    var nextCycledMode: PiPermissionMode {
+    public var nextCycledMode: PiPermissionMode {
         let all = Self.allCases
         guard let index = all.firstIndex(of: self) else { return .default }
         return all[(index + 1) % all.count]
     }
 
-    var shortLabel: String {
+    public var shortLabel: String {
         switch self {
-        case .plan: return L10n.string("Plan")
-        case .default: return L10n.string("Ask")
-        case .acceptEdits: return L10n.string("Accept Edits")
-        case .auto: return L10n.string("Auto")
-        case .dontAsk: return L10n.string("Don't Ask")
-        case .bypass: return L10n.string("Bypass")
+        case .plan: return PieCoreL10n.string("Plan")
+        case .default: return PieCoreL10n.string("Ask")
+        case .acceptEdits: return PieCoreL10n.string("Accept Edits")
+        case .auto: return PieCoreL10n.string("Auto")
+        case .dontAsk: return PieCoreL10n.string("Don't Ask")
+        case .bypass: return PieCoreL10n.string("Bypass")
         }
     }
 
-    var title: String {
+    public var title: String {
         switch self {
-        case .plan: return L10n.string("Plan Mode")
-        case .default: return L10n.string("Default (Ask)")
-        case .acceptEdits: return L10n.string("Accept Edits")
-        case .auto: return L10n.string("Auto")
-        case .dontAsk: return L10n.string("Don't Ask")
-        case .bypass: return L10n.string("Bypass Permissions")
+        case .plan: return PieCoreL10n.string("Plan Mode")
+        case .default: return PieCoreL10n.string("Default (Ask)")
+        case .acceptEdits: return PieCoreL10n.string("Accept Edits")
+        case .auto: return PieCoreL10n.string("Auto")
+        case .dontAsk: return PieCoreL10n.string("Don't Ask")
+        case .bypass: return PieCoreL10n.string("Bypass Permissions")
         }
     }
 
-    var summary: String {
+    public var summary: String {
         switch self {
         case .plan:
-            return L10n.string("Read-only analysis and planning. All file writes and mutating shell commands are blocked.")
+            return PieCoreL10n.string("Read-only analysis and planning. All file writes and mutating shell commands are blocked.")
         case .default:
-            return L10n.string("Allow read-only operations automatically and ask before file edits, shell writes, or external tools.")
+            return PieCoreL10n.string("Allow read-only operations automatically and ask before file edits, shell writes, or external tools.")
         case .acceptEdits:
-            return L10n.string("Auto-approve local file edits while still asking before non-readonly shell or external calls.")
+            return PieCoreL10n.string("Auto-approve local file edits while still asking before non-readonly shell or external calls.")
         case .auto:
-            return L10n.string("Auto-approve routine development work while enforcing declarative rules and high-risk guardrails.")
+            return PieCoreL10n.string("Auto-approve routine development work while enforcing declarative rules and high-risk guardrails.")
         case .dontAsk:
-            return L10n.string("Fail closed without prompting. Only read-only tools and explicit allow rules may execute.")
+            return PieCoreL10n.string("Fail closed without prompting. Only read-only tools and explicit allow rules may execute.")
         case .bypass:
-            return L10n.string("Skip approval prompts for local work while still enforcing explicit deny rules.")
+            return PieCoreL10n.string("Skip approval prompts for local work while still enforcing explicit deny rules.")
         }
     }
 
-    var systemImage: String {
+    public var systemImage: String {
         switch self {
         case .plan: return "list-checks"
         case .default: return "shield-01"
@@ -100,49 +100,49 @@ enum PiPermissionMode: String, CaseIterable, Identifiable, Codable, Hashable, Se
 }
 
 /// Declarative rule bucket matching `pi-rs` `permissions.{allow,ask,deny}` precedence (`deny > ask > allow`).
-enum PiPermissionRuleBucket: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+public enum PiPermissionRuleBucket: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     case deny
     case ask
     case allow
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var title: String {
+    public var title: String {
         switch self {
-        case .deny: return L10n.string("Deny")
-        case .ask: return L10n.string("Ask")
-        case .allow: return L10n.string("Allow")
+        case .deny: return PieCoreL10n.string("Deny")
+        case .ask: return PieCoreL10n.string("Ask")
+        case .allow: return PieCoreL10n.string("Allow")
         }
     }
 
-    var detail: String {
+    public var detail: String {
         switch self {
-        case .deny: return L10n.string("Always block matching tool calls, even in Bypass mode.")
-        case .ask: return L10n.string("Always require explicit approval before executing matching tool calls.")
-        case .allow: return L10n.string("Automatically allow matching tool calls unless blocked by a deny rule.")
+        case .deny: return PieCoreL10n.string("Always block matching tool calls, even in Bypass mode.")
+        case .ask: return PieCoreL10n.string("Always require explicit approval before executing matching tool calls.")
+        case .allow: return PieCoreL10n.string("Automatically allow matching tool calls unless blocked by a deny rule.")
         }
     }
 }
 
 /// Snapshot of declarative permission rules (`deny > ask > allow`).
-struct PiPermissionRuleSet: Equatable, Codable, Hashable, Sendable {
-    var allow: [String] = []
-    var ask: [String] = []
-    var deny: [String] = []
+public struct PiPermissionRuleSet: Equatable, Codable, Hashable, Sendable {
+    public var allow: [String] = []
+    public var ask: [String] = []
+    public var deny: [String] = []
 
-    init(allow: [String] = [], ask: [String] = [], deny: [String] = []) {
+    public init(allow: [String] = [], ask: [String] = [], deny: [String] = []) {
         self.allow = allow
         self.ask = ask
         self.deny = deny
     }
 
-    init(json: JSONValue?) {
+    public init(json: JSONValue?) {
         allow = json?.array("allow")?.compactMap(\.stringValue) ?? []
         ask = json?.array("ask")?.compactMap(\.stringValue) ?? []
         deny = json?.array("deny")?.compactMap(\.stringValue) ?? []
     }
 
-    func rules(in bucket: PiPermissionRuleBucket) -> [String] {
+    public func rules(in bucket: PiPermissionRuleBucket) -> [String] {
         switch bucket {
         case .allow: return allow
         case .ask: return ask
@@ -151,7 +151,7 @@ struct PiPermissionRuleSet: Equatable, Codable, Hashable, Sendable {
     }
 
     @discardableResult
-    mutating func add(_ rule: String, to bucket: PiPermissionRuleBucket) -> Bool {
+    public mutating func add(_ rule: String, to bucket: PiPermissionRuleBucket) -> Bool {
         let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         switch bucket {
@@ -169,7 +169,7 @@ struct PiPermissionRuleSet: Equatable, Codable, Hashable, Sendable {
     }
 
     @discardableResult
-    mutating func remove(_ rule: String, from bucket: PiPermissionRuleBucket) -> Bool {
+    public mutating func remove(_ rule: String, from bucket: PiPermissionRuleBucket) -> Bool {
         let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
         switch bucket {
         case .allow:
@@ -187,22 +187,22 @@ struct PiPermissionRuleSet: Equatable, Codable, Hashable, Sendable {
         }
     }
 
-    var totalCount: Int {
+    public var totalCount: Int {
         allow.count + ask.count + deny.count
     }
 
-    var isEmpty: Bool {
+    public var isEmpty: Bool {
         totalCount == 0
     }
 }
 
 /// Risk tier attached to an interactive tool approval request.
-enum PiPermissionRisk: String, Equatable, Codable, Hashable, Sendable {
+public enum PiPermissionRisk: String, Equatable, Codable, Hashable, Sendable {
     case low
     case medium
     case high
 
-    init(wireValue: String?) {
+    public init(wireValue: String?) {
         switch wireValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "high":
             self = .high
@@ -213,30 +213,30 @@ enum PiPermissionRisk: String, Equatable, Codable, Hashable, Sendable {
         }
     }
 
-    var label: String {
+    public var label: String {
         switch self {
-        case .low: return L10n.string("Low risk")
-        case .medium: return L10n.string("Review")
-        case .high: return L10n.string("High risk")
+        case .low: return PieCoreL10n.string("Low risk")
+        case .medium: return PieCoreL10n.string("Review")
+        case .high: return PieCoreL10n.string("High risk")
         }
     }
 }
 
 /// An inline, non-blocking tool approval prompt received from `pi --mode rpc`.
-struct PiPermissionApprovalRequest: Identifiable, Equatable, Sendable {
-    var id: String
-    var toolCallId: String
-    var toolName: String
-    var args: JSONValue
-    var summary: String
-    var risk: PiPermissionRisk
-    var mode: PiPermissionMode
-    var suggestedRule: String?
-    var isSubagent: Bool
-    var sourceSessionId: String?
-    var receivedAt: Date
+public struct PiPermissionApprovalRequest: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var toolCallId: String
+    public var toolName: String
+    public var args: JSONValue
+    public var summary: String
+    public var risk: PiPermissionRisk
+    public var mode: PiPermissionMode
+    public var suggestedRule: String?
+    public var isSubagent: Bool
+    public var sourceSessionId: String?
+    public var receivedAt: Date
 
-    init(
+    public init(
         id: String,
         toolCallId: String,
         toolName: String,
@@ -262,7 +262,7 @@ struct PiPermissionApprovalRequest: Identifiable, Equatable, Sendable {
         self.receivedAt = receivedAt
     }
 
-    init?(json: JSONValue) {
+    public init?(json: JSONValue) {
         guard let id = json.string("id"), !id.isEmpty else { return nil }
         self.id = id
         self.toolCallId = json.string("toolCallId") ?? ""
@@ -281,7 +281,7 @@ struct PiPermissionApprovalRequest: Identifiable, Equatable, Sendable {
     }
 
     /// Compact single-line target preview (command or file path) for quick inspection.
-    var primaryDetail: String? {
+    public var primaryDetail: String? {
         if let command = args.string("command") ?? args.string("cmd"), !command.isEmpty {
             return command.oneLinePreview(limit: 180)
         }
@@ -294,7 +294,7 @@ struct PiPermissionApprovalRequest: Identifiable, Equatable, Sendable {
         return nil
     }
 
-    var formattedArgumentsJSON: String? {
+    public var formattedArgumentsJSON: String? {
         guard !args.isNull else { return nil }
         let pretty = args.prettyDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !pretty.isEmpty, pretty != "{}", pretty != "null" else { return nil }
@@ -303,37 +303,47 @@ struct PiPermissionApprovalRequest: Identifiable, Equatable, Sendable {
 
     /// Structured, human-readable preview for shell commands and file edits so
     /// owners can approve/reject at a glance without inspecting raw JSON.
-    var inlinePreview: PiPermissionInlinePreview? {
+    public var inlinePreview: PiPermissionInlinePreview? {
         PiPermissionInlinePreview.make(toolName: toolName, args: args)
     }
 }
 
 /// One segment of a shell command preview annotated with risk highlighting.
-struct PiPermissionShellSegment: Equatable, Hashable, Sendable {
-    var text: String
-    var isRisky: Bool
+public struct PiPermissionShellSegment: Equatable, Hashable, Sendable {
+    public var text: String
+    public var isRisky: Bool
+
+    public init(text: String, isRisky: Bool) {
+        self.text = text
+        self.isRisky = isRisky
+    }
 }
 
 /// One line in a compact inline file-diff preview inside `PermissionApprovalBanner`.
-struct PiPermissionDiffLine: Equatable, Hashable, Sendable {
-    enum Kind: String, Equatable, Hashable, Sendable {
+public struct PiPermissionDiffLine: Equatable, Hashable, Sendable {
+    public enum Kind: String, Equatable, Hashable, Sendable {
         case context
         case removed
         case added
     }
 
-    var kind: Kind
-    var text: String
+    public var kind: Kind
+    public var text: String
+
+    public init(kind: Kind, text: String) {
+        self.kind = kind
+        self.text = text
+    }
 }
 
 /// Human-friendly inline preview extracted from a tool approval request's arguments.
-enum PiPermissionInlinePreview: Equatable, Sendable {
+public enum PiPermissionInlinePreview: Equatable, Sendable {
     case shellCommand(command: String, segments: [PiPermissionShellSegment], hasRiskyMatch: Bool)
     case fileDiff(path: String, lines: [PiPermissionDiffLine], truncatedLineCount: Int)
 
     private static let maxPreviewDiffLines = 8
 
-    static func make(toolName: String, args: JSONValue) -> PiPermissionInlinePreview? {
+    public static func make(toolName: String, args: JSONValue) -> PiPermissionInlinePreview? {
         let normalized = toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         // 1. Shell / bash commands
@@ -370,7 +380,7 @@ enum PiPermissionInlinePreview: Equatable, Sendable {
 
     /// Highlights high-risk shell subcommands/flags (force pushes, destructive `rm`,
     /// `git reset --hard`, `sudo`, piped remote execution, destructive SQL, etc.).
-    static func highlightShellRiskSegments(in command: String) -> [PiPermissionShellSegment] {
+    public static func highlightShellRiskSegments(in command: String) -> [PiPermissionShellSegment] {
         guard !command.isEmpty else { return [] }
         let patterns: [String] = [
             #"\bsudo\b"#,
@@ -531,13 +541,13 @@ enum PiPermissionInlinePreview: Equatable, Sendable {
 }
 
 /// 4-way owner decision returned to `pi --mode rpc` via `permission_response`.
-enum PiPermissionDecision: Equatable, Sendable {
+public enum PiPermissionDecision: Equatable, Sendable {
     case allowOnce
     case allowSession
     case allowAlways(rule: String?)
     case reject(reason: String?)
 
-    func responseJSON(requestId: String) -> JSONValue {
+    public func responseJSON(requestId: String) -> JSONValue {
         var object: [String: JSONValue] = [
             "type": .string("permission_response"),
             "id": .string(requestId)

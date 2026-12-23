@@ -13,8 +13,8 @@ import Foundation
 
 /// A single carried context payload attached to a prompt before sending or
 /// parsed back out of a persisted user message in the transcript.
-struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
-    enum Kind: String, Codable, Equatable, Hashable, Sendable {
+public struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public enum Kind: String, Codable, Equatable, Hashable, Sendable {
         /// Linked main-session read-only context summary carried into Sidecar.
         case sidecarLinked
         /// Direct selection quote from Transcript, Diff, Code Editor, Tool Output, Terminal, or Browser.
@@ -29,21 +29,21 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
         case browserContext
     }
 
-    var id: UUID
-    var kind: Kind
+    public var id: UUID
+    public var kind: Kind
     /// Compact contextual source label (e.g. `AppState.swift:L42–48`, `bash`, `Terminal`, `reviewer`).
     /// Intentionally `nil` for plain transcript quotes so the pill renders cleanly as `“ <snippet>`.
-    var sourceLabel: String?
+    public var sourceLabel: String?
     /// Single-line preview text displayed inside the compact pill.
-    var preview: String
+    public var preview: String
     /// Full LLM-facing Markdown/text payload serialized into the prompt.
-    var content: String
+    public var content: String
     /// Optional item count (e.g. number of review annotations in a batch).
-    var itemCount: Int?
+    public var itemCount: Int?
     /// Optional human-friendly body shown in hover cards and expanded `Show` drawers.
-    var displayBody: String?
+    public var displayBody: String?
 
-    init(
+    public init(
         id: UUID = UUID(),
         kind: Kind,
         sourceLabel: String? = nil,
@@ -64,7 +64,7 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
     }
 
     /// Clean, human-readable body for Composer hover preview cards and Transcript `Show` drawers.
-    var readableBody: String {
+    public var readableBody: String {
         if let displayBody, !displayBody.isEmpty {
             return displayBody
         }
@@ -72,7 +72,7 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
     }
 
     /// Whether the readable body is primarily code/diff/terminal output (prefer monospace in hover cards).
-    var prefersMonospacePreview: Bool {
+    public var prefersMonospacePreview: Bool {
         switch kind {
         case .quote:
             let body = readableBody
@@ -91,63 +91,63 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
     }
 
     /// Compact leading prefix label for pill display (e.g. `Started from`, `AppState.swift:L42`, `2 annotations`).
-    var pillPrefixText: String? {
+    public var pillPrefixText: String? {
         switch kind {
         case .sidecarLinked:
-            return L10n.string("Started from")
+            return PieCoreL10n.string("Started from")
         case .quote:
             return sourceLabel
         case .annotations:
             let count = itemCount ?? 1
             let countText = count == 1
-                ? L10n.string("1 annotation")
-                : L10n.string("\(count) annotations")
+                ? PieCoreL10n.string("1 annotation")
+                : PieCoreL10n.string("\(count) annotations")
             if let sourceLabel, !sourceLabel.isEmpty {
                 return "\(countText) · \(sourceLabel)"
             }
             return countText
         case .sidecarConclusion:
-            return L10n.string("From Sidecar")
+            return PieCoreL10n.string("From Sidecar")
         case .subagentReport:
             if let sourceLabel, !sourceLabel.isEmpty {
-                return L10n.string("Subagent (\(sourceLabel))")
+                return PieCoreL10n.string("Subagent (\(sourceLabel))")
             }
-            return L10n.string("Subagent")
+            return PieCoreL10n.string("Subagent")
         case .browserContext:
-            return sourceLabel ?? L10n.string("Browser")
+            return sourceLabel ?? PieCoreL10n.string("Browser")
         }
     }
 
     /// Clean popover header title when inspecting a chip in Composer.
-    var inspectorHeading: String {
+    public var inspectorHeading: String {
         switch kind {
         case .sidecarLinked:
-            return L10n.string("Linked main context")
+            return PieCoreL10n.string("Linked main context")
         case .quote:
             if let sourceLabel, !sourceLabel.isEmpty {
                 return sourceLabel
             }
-            return L10n.string("Quoted context")
+            return PieCoreL10n.string("Quoted context")
         case .annotations:
             let count = itemCount ?? 1
             return count == 1
-                ? L10n.string("1 review annotation")
-                : L10n.string("\(count) review annotations")
+                ? PieCoreL10n.string("1 review annotation")
+                : PieCoreL10n.string("\(count) review annotations")
         case .sidecarConclusion:
-            return L10n.string("From Sidecar")
+            return PieCoreL10n.string("From Sidecar")
         case .subagentReport:
             if let sourceLabel, !sourceLabel.isEmpty {
-                return L10n.string("Subagent (\(sourceLabel))")
+                return PieCoreL10n.string("Subagent (\(sourceLabel))")
             }
-            return L10n.string("Subagent findings")
+            return PieCoreL10n.string("Subagent findings")
         case .browserContext:
-            return sourceLabel ?? L10n.string("Browser context")
+            return sourceLabel ?? PieCoreL10n.string("Browser context")
         }
     }
 
     // MARK: - Factories
 
-    static func sidecarLinked(from input: SidecarContextSummaryInput) -> PromptContext? {
+    public static func sidecarLinked(from input: SidecarContextSummaryInput) -> PromptContext? {
         let cleanedTurns = input.recentTurns.compactMap { turn -> SidecarTurnDigest? in
             let cleanedText: String
             if turn.role == .user {
@@ -194,10 +194,10 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
         )
     }
 
-    static func sidecarLinked(fromRawSummary raw: String) -> PromptContext? {
+    public static func sidecarLinked(fromRawSummary raw: String) -> PromptContext? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let preview = extractLinkedPreview(from: trimmed) ?? L10n.string("Main session")
+        let preview = extractLinkedPreview(from: trimmed) ?? PieCoreL10n.string("Main session")
         return PromptContext(
             kind: .sidecarLinked,
             sourceLabel: extractLinkedProjectName(from: trimmed),
@@ -207,7 +207,7 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
         )
     }
 
-    static func quote(from snapshot: TextSelectionSnapshot) -> PromptContext? {
+    public static func quote(from snapshot: TextSelectionSnapshot) -> PromptContext? {
         let normalized = ReviewAnnotation.normalizeQuote(snapshot.selectedText) ?? snapshot.trimmedText
         guard !normalized.isEmpty else { return nil }
         let formatted = ReviewAnnotationFormatter.formatDirectQuote(snapshot, note: nil)
@@ -233,7 +233,7 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
         )
     }
 
-    static func annotations(_ annotations: [ReviewAnnotation]) -> PromptContext? {
+    public static func annotations(_ annotations: [ReviewAnnotation]) -> PromptContext? {
         guard !annotations.isEmpty else { return nil }
         let formatted = ReviewAnnotationFormatter.format(annotations)
         guard !formatted.isEmpty else { return nil }
@@ -260,7 +260,7 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
         let firstQuote = annotations
             .compactMap { $0.quote ?? ($0.linePreview.isEmpty ? nil : $0.linePreview) }
             .first
-        let previewSource = firstComment ?? firstQuote ?? sourceSummary ?? L10n.string("Review annotations")
+        let previewSource = firstComment ?? firstQuote ?? sourceSummary ?? PieCoreL10n.string("Review annotations")
         let preview = singleLineSnippet(previewSource, limit: 110) ?? previewSource.oneLinePreview(limit: 110)
 
         return PromptContext(
@@ -273,27 +273,27 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
         )
     }
 
-    static func sidecarConclusion(_ response: String) -> PromptContext? {
+    public static func sidecarConclusion(_ response: String) -> PromptContext? {
         let trimmed = response.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let formatted = ReviewAnnotationFormatter.formatSidecarConclusion(trimmed)
         let preview = SidecarPillSnapshot.sanitizePreview(trimmed, maxLength: 100)
             ?? singleLineSnippet(trimmed, limit: 100)
-            ?? L10n.string("Sidecar reply")
+            ?? PieCoreL10n.string("Sidecar reply")
         return PromptContext(
             kind: .sidecarConclusion,
-            sourceLabel: L10n.string("Sidecar"),
+            sourceLabel: PieCoreL10n.string("Sidecar"),
             preview: preview,
             content: formatted,
             displayBody: trimmed
         )
     }
 
-    static func subagentReport(_ report: String, title: String) -> PromptContext? {
+    public static func subagentReport(_ report: String, title: String) -> PromptContext? {
         let trimmed = report.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedTitle = cleanTitle.isEmpty ? L10n.string("Subagent") : cleanTitle
+        let resolvedTitle = cleanTitle.isEmpty ? PieCoreL10n.string("Subagent") : cleanTitle
         let formatted = "Subagent (`\(resolvedTitle)`) findings:\n\n\(trimmed)"
         let preview = SidecarPillSnapshot.sanitizePreview(trimmed, maxLength: 100)
             ?? singleLineSnippet(trimmed, limit: 100)
@@ -307,12 +307,12 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
         )
     }
 
-    static func browserContext(markdown: String, sourceLabel: String?) -> PromptContext? {
+    public static func browserContext(markdown: String, sourceLabel: String?) -> PromptContext? {
         let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let preview = SidecarPillSnapshot.sanitizePreview(trimmed, maxLength: 100)
             ?? singleLineSnippet(trimmed, limit: 100)
-            ?? (sourceLabel ?? L10n.string("Browser"))
+            ?? (sourceLabel ?? PieCoreL10n.string("Browser"))
         return PromptContext(
             kind: .browserContext,
             sourceLabel: sourceLabel,
@@ -324,7 +324,7 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
 
     // MARK: - Internal Helpers
 
-    static func compactSourceLabel(
+    public static func compactSourceLabel(
         for source: AnnotationSource,
         omitPlainTranscriptRole: Bool
     ) -> String? {
@@ -348,27 +348,30 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
         case .terminal(let workingDirectory):
             if let dir = workingDirectory, !dir.isEmpty {
                 let name = (dir as NSString).lastPathComponent
-                if !name.isEmpty { return "\(L10n.string("Terminal")) · \(name)" }
+                if !name.isEmpty { return "\(PieCoreL10n.string("Terminal")) · \(name)" }
             }
-            return L10n.string("Terminal")
+            return PieCoreL10n.string("Terminal")
         case .browser(_, let urlString, let title, let selector):
             if let selector, !selector.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return selector
             }
             if let url = URL(string: urlString), let host = url.host, !host.isEmpty {
-                return LocalDevURLDetector.compactLabel(for: url)
+                if let port = url.port {
+                    return "\(host):\(port)"
+                }
+                return host
             }
             if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return title.oneLinePreview(limit: 32)
             }
-            return L10n.string("Browser")
+            return PieCoreL10n.string("Browser")
         case .selection(let surfaceLabel):
             let trimmed = surfaceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
         }
     }
 
-    static func singleLineSnippet(_ raw: String, limit: Int = 120) -> String? {
+    public static func singleLineSnippet(_ raw: String, limit: Int = 120) -> String? {
         let collapsed = raw
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
@@ -378,7 +381,7 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
         return String(collapsed.prefix(max(1, limit - 1))).trimmingCharacters(in: .whitespaces) + "…"
     }
 
-    static func deriveReadableBody(kind: Kind, content: String) -> String {
+    public static func deriveReadableBody(kind: Kind, content: String) -> String {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         switch kind {
         case .sidecarLinked:
@@ -483,26 +486,38 @@ struct PromptContext: Identifiable, Codable, Equatable, Hashable, Sendable {
 
 // MARK: - Wire Codec & Legacy Markdown Parser
 
-enum PromptContextCodec {
-    static let openTagPrefix = "<pie-context"
-    static let closeTag = "</pie-context>"
+public enum PromptContextCodec {
+    public static let openTagPrefix = "<pie-context"
+    public static let closeTag = "</pie-context>"
     private static let escapedCloseTag = "<\\/pie-context>"
 
-    struct ParsedUserPrompt: Equatable, Sendable {
-        var skill: TranscriptItem.SkillInvocation?
-        var contexts: [PromptContext]
-        var userText: String
+    public struct ParsedUserPrompt: Equatable, Sendable {
+        public var skill: TranscriptItem.SkillInvocation?
+        public var contexts: [PromptContext]
+        public var userText: String
         /// Exact leading serialized context segment (preserved during inline fork-edit).
-        var rawContextPrefix: String?
+        public var rawContextPrefix: String?
 
-        var isContextOnly: Bool {
+        public init(
+            skill: TranscriptItem.SkillInvocation? = nil,
+            contexts: [PromptContext],
+            userText: String,
+            rawContextPrefix: String? = nil
+        ) {
+            self.skill = skill
+            self.contexts = contexts
+            self.userText = userText
+            self.rawContextPrefix = rawContextPrefix
+        }
+
+        public var isContextOnly: Bool {
             !contexts.isEmpty && userText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 
     /// Serializes carried contexts + user prompt into an LLM-friendly wire prompt
     /// that round-trips losslessly through `pi-rs` JSONL session persistence.
-    static func compose(userText: String, contexts: [PromptContext]) -> String {
+    public static func compose(userText: String, contexts: [PromptContext]) -> String {
         let trimmedUser = userText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !contexts.isEmpty else { return trimmedUser }
 
@@ -530,7 +545,7 @@ enum PromptContextCodec {
 
     /// True when `prompt` is a bare slash command (excluding `/skill:`) that should
     /// not have auto-linked Sidecar context prepended when no explicit context chips exist.
-    static func isBareNonSkillSlashCommand(_ prompt: String) -> Bool {
+    public static func isBareNonSkillSlashCommand(_ prompt: String) -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/"), !trimmed.hasPrefix("/skill:") else { return false }
         return !trimmed.contains("\n")
@@ -541,7 +556,7 @@ enum PromptContextCodec {
     /// and `U+FFFC` Object Replacement Character while preserving tabs (`\t`),
     /// newlines (`\n`, `\r`), and all printable Unicode / CJK / emoji scalars.
     /// Zero-allocation fast path when the string contains no control characters.
-    static func strippingNonPrintableControls(_ text: String) -> String {
+    public static func strippingNonPrintableControls(_ text: String) -> String {
         guard text.unicodeScalars.contains(where: isDisallowedControlScalar) else {
             return text
         }
@@ -563,7 +578,7 @@ enum PromptContextCodec {
 
     /// Parses any user prompt (newly serialized `<pie-context>` tags OR historical
     /// Pie Markdown blocks) into structured contexts + clean user prompt text.
-    static func parse(_ rawText: String) -> ParsedUserPrompt {
+    public static func parse(_ rawText: String) -> ParsedUserPrompt {
         let trimmed = strippingNonPrintableControls(rawText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return ParsedUserPrompt(skill: nil, contexts: [], userText: "", rawContextPrefix: nil)
@@ -628,7 +643,7 @@ enum PromptContextCodec {
 
     /// Produces a clean single-line summary for sidebar session titles, turn metadata,
     /// and auto-titling, never exposing raw `<pie-context>` tags or linked context walls.
-    static func cleanPromptSummary(from rawText: String, limit: Int = 140) -> String? {
+    public static func cleanPromptSummary(from rawText: String, limit: Int = 140) -> String? {
         let parsed = parse(rawText)
         let candidate: String
         if !parsed.userText.isEmpty {
@@ -643,7 +658,7 @@ enum PromptContextCodec {
 
     // MARK: - Tag Serialization
 
-    static func serializeTag(_ context: PromptContext) -> String {
+    public static func serializeTag(_ context: PromptContext) -> String {
         var attrs: [String] = ["kind=\"\(escapeAttr(context.kind.rawValue))\""]
         if let source = context.sourceLabel, !source.isEmpty {
             attrs.append("source=\"\(escapeAttr(source))\"")
@@ -982,8 +997,8 @@ enum PromptContextCodec {
             let base = (pathPart as NSString).lastPathComponent
             return base.isEmpty ? pathPart : base
         }
-        let preview = PromptContext.singleLineSnippet(firstHeading ?? L10n.string("Review annotations"), limit: 100)
-            ?? L10n.string("Review annotations")
+        let preview = PromptContext.singleLineSnippet(firstHeading ?? PieCoreL10n.string("Review annotations"), limit: 100)
+            ?? PieCoreL10n.string("Review annotations")
         let ctx = PromptContext(
             kind: .annotations,
             sourceLabel: sourceLabel,
