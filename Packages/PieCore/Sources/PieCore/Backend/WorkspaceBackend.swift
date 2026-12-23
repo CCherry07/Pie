@@ -266,6 +266,13 @@ public protocol SessionRuntimeFactory: Sendable {
     func makeRuntime(context: SessionRuntimeLaunchContext) throws -> any AgentRuntime
     @MainActor
     func teardownRuntimeResources()
+    func generateSessionTitle(
+        for prompt: String,
+        installation: HarnessInstallation?,
+        harness: HarnessDescriptor,
+        directory: String,
+        model: String?
+    ) async -> String?
 }
 
 public extension SessionRuntimeFactory {
@@ -281,6 +288,16 @@ public extension SessionRuntimeFactory {
 
     @MainActor
     func teardownRuntimeResources() {}
+
+    func generateSessionTitle(
+        for prompt: String,
+        installation: HarnessInstallation?,
+        harness: HarnessDescriptor,
+        directory: String,
+        model: String?
+    ) async -> String? {
+        nil
+    }
 }
 
 // MARK: - Workspace I/O Backend Protocol

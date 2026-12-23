@@ -17,18 +17,34 @@ import Foundation
 
 // MARK: - Dynamic Process Focus Model
 
-struct ProcessFocusSummary: Equatable, Sendable {
-    var title: String
-    var subtitle: String?
-    var iconName: String
-    var isActive: Bool
-    var liveStartDate: Date?
-    var settledDuration: TimeInterval?
+public struct ProcessFocusSummary: Equatable, Sendable {
+    public var title: String
+    public var subtitle: String?
+    public var iconName: String
+    public var isActive: Bool
+    public var liveStartDate: Date?
+    public var settledDuration: TimeInterval?
+
+    public init(
+        title: String,
+        subtitle: String? = nil,
+        iconName: String,
+        isActive: Bool,
+        liveStartDate: Date? = nil,
+        settledDuration: TimeInterval? = nil
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.iconName = iconName
+        self.isActive = isActive
+        self.liveStartDate = liveStartDate
+        self.settledDuration = settledDuration
+    }
 }
 
 // MARK: - Thinking Heading Extractor
 
-enum ThinkingHeadlineExtractor {
+public enum ThinkingHeadlineExtractor {
     private static let genericHeadings: Set<String> = [
         "plan", "planning", "thinking", "thought", "thoughts", "summary",
         "analysis", "reasoning", "notes", "note", "approach", "steps", "step",
@@ -39,7 +55,7 @@ enum ThinkingHeadlineExtractor {
     /// Extracts the most recent meaningful focus heading from a streaming
     /// thinking trace so the live header updates dynamically as reasoning moves
     /// through phases (e.g. `**Diagnosing Liquid Glass contrast bug**`).
-    static func latestFocus(in text: String, maxLength: Int = 78) -> String? {
+    public static func latestFocus(in text: String, maxLength: Int = 78) -> String? {
         guard !text.isEmpty else { return nil }
         // Scan only the trailing 12 KB window on long streaming traces (O(1) bounded work).
         let window: Substring
@@ -70,7 +86,7 @@ enum ThinkingHeadlineExtractor {
     }
 
     /// Extracts the best semantic summary title for a completed group's thinking items.
-    static func settledFocus(in items: [TranscriptItem], maxLength: Int = 72) -> String? {
+    public static func settledFocus(in items: [TranscriptItem], maxLength: Int = 72) -> String? {
         let nonEmpty = items
             .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -106,7 +122,7 @@ enum ThinkingHeadlineExtractor {
 
     /// Parses either a markdown ATX heading (`## Inspecting diff scroll`) or a
     /// standalone bold phase line (`**Inspecting diff scroll**`).
-    static func parseExplicitHeading(from rawLine: String) -> String? {
+    public static func parseExplicitHeading(from rawLine: String) -> String? {
         let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
@@ -226,7 +242,7 @@ enum ThinkingHeadlineExtractor {
         return clamp(text, maxLength: maxLength)
     }
 
-    static func clamp(_ text: String, maxLength: Int) -> String {
+    public static func clamp(_ text: String, maxLength: Int) -> String {
         guard text.count > maxLength else { return text }
         let prefix = String(text.prefix(max(1, maxLength - 1)))
         if let lastSpace = prefix.lastIndex(of: " "),
@@ -239,14 +255,14 @@ enum ThinkingHeadlineExtractor {
 
 // MARK: - Process Focus Narrator
 
-enum ProcessFocusNarrator {
+public enum ProcessFocusNarrator {
     /// Priority ranking when summarizing mixed multi-tool runs so high-signal
     /// outcomes (edits, subagents, commands) lead ahead of background reads.
     private static let familyImpactOrder: [QuietFamily] = [
         .edit, .subagent, .command, .mcp, .web, .search, .read, .script, .todo
     ]
 
-    static func summarize(
+    public static func summarize(
         row: TranscriptRow,
         includingThinking: Bool,
         subagentsByID: [String: SubagentSessionSummary] = [:]
@@ -290,7 +306,7 @@ enum ProcessFocusNarrator {
     }
 
     /// Formats a clean whole-second elapsed/settled duration (`8s`, `1m 24s`, `6m 27s`).
-    static func compactDuration(_ seconds: TimeInterval) -> String {
+    public static func compactDuration(_ seconds: TimeInterval) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "0s" }
         let total = max(1, Int(seconds.rounded(.down)))
         if total < 60 {
@@ -306,39 +322,39 @@ enum ProcessFocusNarrator {
 
     /// Localized natural elapsed duration for completed-turn CoT/work summaries
     /// (`"42s"` / `"42秒"`, `"7m 2s"` / `"7分钟 2秒"`, `"1h 5m"` / `"1小时 5分钟"`).
-    static func localizedElapsedDuration(_ seconds: TimeInterval) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return L10n.string("\(0)s") }
+    public static func localizedElapsedDuration(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return PieCoreL10n.string("\(0)s") }
         let total = max(1, Int(seconds.rounded(.down)))
         if total < 60 {
-            return L10n.string("\(total)s")
+            return PieCoreL10n.string("\(total)s")
         }
         if total < 3_600 {
             let minutes = total / 60
             let remainder = total % 60
             if remainder == 0 {
-                return L10n.string("\(minutes)m")
+                return PieCoreL10n.string("\(minutes)m")
             }
-            return L10n.string("\(minutes)m \(remainder)s")
+            return PieCoreL10n.string("\(minutes)m \(remainder)s")
         }
         let hours = total / 3_600
         let minutes = (total % 3_600) / 60
         if minutes == 0 {
-            return L10n.string("\(hours)h")
+            return PieCoreL10n.string("\(hours)h")
         }
-        return L10n.string("\(hours)h \(minutes)m")
+        return PieCoreL10n.string("\(hours)h \(minutes)m")
     }
 
     /// Compact Codex-style single-line narrative summary for a collapsed tool/thinking
     /// sub-group inside an expanded completed-turn timeline (e.g. `"Edited 3 files, ran 6 commands"` /
     /// `"编辑了 3 个文件，执行了 6 条命令"`).
-    static func compactSubGroupSummary(
+    public static func compactSubGroupSummary(
         for row: TranscriptRow,
         includingThinking: Bool,
         subagentsByID: [String: SubagentSessionSummary] = [:]
     ) -> (title: String, icon: String) {
         if row.isThinkingOnly {
             let title = ThinkingHeadlineExtractor.settledFocus(in: row.thinkingItems)
-                ?? L10n.string("Thought")
+                ?? PieCoreL10n.string("Thought")
             return (title, "bulb")
         }
 
@@ -356,41 +372,41 @@ enum ProcessFocusNarrator {
             guard count > 0 else { continue }
             switch family {
             case .read:
-                clauses.append(count == 1 ? L10n.string("Read 1 file") : L10n.string("Read \(count) files"))
+                clauses.append(count == 1 ? PieCoreL10n.string("Read 1 file") : PieCoreL10n.string("Read \(count) files"))
             case .edit:
-                clauses.append(count == 1 ? L10n.string("Edited 1 file") : L10n.string("Edited \(count) files"))
+                clauses.append(count == 1 ? PieCoreL10n.string("Edited 1 file") : PieCoreL10n.string("Edited \(count) files"))
             case .search:
                 if facts.hasListTools && !facts.hasPatternSearchTools {
-                    clauses.append(L10n.string("Listed files"))
+                    clauses.append(PieCoreL10n.string("Listed files"))
                 } else if facts.hasListTools && facts.hasPatternSearchTools {
-                    clauses.append(L10n.string("Listed files"))
+                    clauses.append(PieCoreL10n.string("Listed files"))
                     let searchCount = facts.patternSearchCount
-                    clauses.append(searchCount == 1 ? L10n.string("Searched files") : L10n.string("Searched \(searchCount) times"))
+                    clauses.append(searchCount == 1 ? PieCoreL10n.string("Searched files") : PieCoreL10n.string("Searched \(searchCount) times"))
                 } else {
-                    clauses.append(count == 1 ? L10n.string("Searched files") : L10n.string("Searched \(count) times"))
+                    clauses.append(count == 1 ? PieCoreL10n.string("Searched files") : PieCoreL10n.string("Searched \(count) times"))
                 }
             case .command:
-                clauses.append(count == 1 ? L10n.string("Ran 1 command") : L10n.string("Ran \(count) commands"))
+                clauses.append(count == 1 ? PieCoreL10n.string("Ran 1 command") : PieCoreL10n.string("Ran \(count) commands"))
             case .web:
-                clauses.append(count == 1 ? L10n.string("Searched the web") : L10n.string("Ran \(count) web lookups"))
+                clauses.append(count == 1 ? PieCoreL10n.string("Searched the web") : PieCoreL10n.string("Ran \(count) web lookups"))
             case .subagent:
                 if count == 1, let first = facts.subagentNames.first {
                     if let action = facts.singleSubagentLabel {
                         clauses.append("\(action) · \(first)")
                     } else {
-                        clauses.append(L10n.string("Subagent · \(first)"))
+                        clauses.append(PieCoreL10n.string("Subagent · \(first)"))
                     }
                 } else if count == 1, let action = facts.singleSubagentLabel {
                     clauses.append(action)
                 } else {
-                    clauses.append(L10n.string("Ran \(count) subagent actions"))
+                    clauses.append(PieCoreL10n.string("Ran \(count) subagent actions"))
                 }
             case .mcp:
-                clauses.append(count == 1 ? L10n.string("Called 1 MCP tool") : L10n.string("Called \(count) MCP tools"))
+                clauses.append(count == 1 ? PieCoreL10n.string("Called 1 MCP tool") : PieCoreL10n.string("Called \(count) MCP tools"))
             case .script:
-                clauses.append(count == 1 ? L10n.string("Ran 1 script") : L10n.string("Ran \(count) scripts"))
+                clauses.append(count == 1 ? PieCoreL10n.string("Ran 1 script") : PieCoreL10n.string("Ran \(count) scripts"))
             case .todo:
-                clauses.append(L10n.string("Updated tasks"))
+                clauses.append(PieCoreL10n.string("Updated tasks"))
             case .thinking:
                 break
             }
@@ -406,7 +422,7 @@ enum ProcessFocusNarrator {
         guard let first = clauses.first else { return "" }
         return clauses.dropFirst().reduce(first) { acc, next in
             let lowered = lowercasedLeadingASCIIWord(next)
-            return L10n.string("\(acc), \(lowered)")
+            return PieCoreL10n.string("\(acc), \(lowered)")
         }
     }
 
@@ -420,7 +436,7 @@ enum ProcessFocusNarrator {
 
     /// Quiet disclosure title for a completed turn whose CoT and intermediate work
     /// have folded above its final assistant reply (`"Worked for 7m 2s"` / `"用时 7分钟 2秒"`).
-    static func turnFoldSummaryTitle(
+    public static func turnFoldSummaryTitle(
         isThinkingOnly: Bool,
         duration: TimeInterval?,
         actionCount: Int
@@ -428,20 +444,20 @@ enum ProcessFocusNarrator {
         if let duration, duration.isFinite, duration >= 0.5 {
             let formatted = localizedElapsedDuration(duration)
             if isThinkingOnly {
-                return L10n.string("Thought for \(formatted)")
+                return PieCoreL10n.string("Thought for \(formatted)")
             }
-            return L10n.string("Worked for \(formatted)")
+            return PieCoreL10n.string("Worked for \(formatted)")
         }
         if isThinkingOnly {
-            return L10n.string("Thought")
+            return PieCoreL10n.string("Thought")
         }
         if actionCount == 1 {
-            return L10n.string("Worked · 1 step")
+            return PieCoreL10n.string("Worked · 1 step")
         }
         if actionCount > 1 {
-            return L10n.string("Worked · \(actionCount) steps")
+            return PieCoreL10n.string("Worked · \(actionCount) steps")
         }
-        return L10n.string("Thought & worked")
+        return PieCoreL10n.string("Thought & worked")
     }
 
     // MARK: - Live Narration
@@ -458,7 +474,7 @@ enum ProcessFocusNarrator {
             let (title, icon) = liveToolPhrase(for: active, subagentsByID: subagentsByID)
             let completedCount = completedActionCount(in: row.visibleSteps, excludingId: active.id)
             let subtitle: String? = completedCount >= 2
-                ? L10n.string("\(completedCount) completed")
+                ? PieCoreL10n.string("\(completedCount) completed")
                 : nil
             return ProcessFocusSummary(
                 title: title,
@@ -473,7 +489,7 @@ enum ProcessFocusNarrator {
         // Priority 2: Actively streaming thinking — promote latest bold/markdown focus heading!
         if includingThinking, let thought = row.streamingThinkingItem {
             let focus = ThinkingHeadlineExtractor.latestFocus(in: thought.text)
-                ?? L10n.string("Thinking…")
+                ?? PieCoreL10n.string("Thinking…")
             return ProcessFocusSummary(
                 title: focus,
                 subtitle: nil,
@@ -503,7 +519,7 @@ enum ProcessFocusNarrator {
         // command is still running — show a truthful in-progress state alongside
         // what has already completed.
         return ProcessFocusSummary(
-            title: L10n.string("Working…"),
+            title: PieCoreL10n.string("Working…"),
             subtitle: conciseFacetSubtitle(for: row, maxFacets: 2),
             iconName: row.groupSystemImage(includingThinking: includingThinking),
             isActive: true,
@@ -526,10 +542,10 @@ enum ProcessFocusNarrator {
             if let code = item.scriptCode {
                 let inferred = CodemodeScriptSummary.infer(from: code)
                 if !inferred.isEmpty {
-                    return (L10n.string("Running script · \(inferred)"), "code")
+                    return (PieCoreL10n.string("Running script · \(inferred)"), "code")
                 }
             }
-            return (L10n.string("Running script…"), "code")
+            return (PieCoreL10n.string("Running script…"), "code")
         }
 
         if QuietFamily.of(item) == .subagent {
@@ -548,35 +564,35 @@ enum ProcessFocusNarrator {
             return core
         }
         if let name = item.toolName, !name.isEmpty {
-            return (L10n.string("Running \(name)"), QuietFamily.stepIcon(for: item))
+            return (PieCoreL10n.string("Running \(name)"), QuietFamily.stepIcon(for: item))
         }
-        return (L10n.string("Working…"), "wrench-01")
+        return (PieCoreL10n.string("Working…"), "wrench-01")
     }
 
     private static func liveSubagentPhrase(for item: TranscriptItem, summary: String) -> String {
         let hasSummary = !summary.isEmpty
         guard item.kind == .toolCall, let lower = item.toolName?.lowercased() else {
-            return hasSummary ? L10n.string("Subagent · \(summary)") : L10n.string("Running subagent…")
+            return hasSummary ? PieCoreL10n.string("Subagent · \(summary)") : PieCoreL10n.string("Running subagent…")
         }
         switch lower {
         case "spawn_agent":
-            return hasSummary ? L10n.string("Spawning subagent · \(summary)") : L10n.string("Spawning subagent…")
+            return hasSummary ? PieCoreL10n.string("Spawning subagent · \(summary)") : PieCoreL10n.string("Spawning subagent…")
         case "wait_agent":
-            return hasSummary ? L10n.string("Waiting for subagent · \(summary)") : L10n.string("Waiting for subagent…")
+            return hasSummary ? PieCoreL10n.string("Waiting for subagent · \(summary)") : PieCoreL10n.string("Waiting for subagent…")
         case "send_message":
-            return hasSummary ? L10n.string("Messaging subagent · \(summary)") : L10n.string("Messaging subagent…")
+            return hasSummary ? PieCoreL10n.string("Messaging subagent · \(summary)") : PieCoreL10n.string("Messaging subagent…")
         case "followup_task":
-            return hasSummary ? L10n.string("Following up subagent · \(summary)") : L10n.string("Following up subagent…")
+            return hasSummary ? PieCoreL10n.string("Following up subagent · \(summary)") : PieCoreL10n.string("Following up subagent…")
         case "pause_agent":
-            return hasSummary ? L10n.string("Pausing subagent · \(summary)") : L10n.string("Pausing subagent…")
+            return hasSummary ? PieCoreL10n.string("Pausing subagent · \(summary)") : PieCoreL10n.string("Pausing subagent…")
         case "resume_agent":
-            return hasSummary ? L10n.string("Resuming subagent · \(summary)") : L10n.string("Resuming subagent…")
+            return hasSummary ? PieCoreL10n.string("Resuming subagent · \(summary)") : PieCoreL10n.string("Resuming subagent…")
         case "interrupt_agent":
-            return hasSummary ? L10n.string("Interrupting subagent · \(summary)") : L10n.string("Interrupting subagent…")
+            return hasSummary ? PieCoreL10n.string("Interrupting subagent · \(summary)") : PieCoreL10n.string("Interrupting subagent…")
         case "list_agents":
-            return hasSummary ? L10n.string("Listing subagents · \(summary)") : L10n.string("Listing subagents…")
+            return hasSummary ? PieCoreL10n.string("Listing subagents · \(summary)") : PieCoreL10n.string("Listing subagents…")
         default:
-            return hasSummary ? L10n.string("Subagent · \(summary)") : L10n.string("Running subagent…")
+            return hasSummary ? PieCoreL10n.string("Subagent · \(summary)") : PieCoreL10n.string("Running subagent…")
         }
     }
 
@@ -596,7 +612,7 @@ enum ProcessFocusNarrator {
         if !target.isEmpty {
             return ("\(QuietFamily.stepLabel(forToolName: call.name)) · \(target.oneLinePreview(limit: 42))", icon)
         }
-        return (L10n.string("Running \(call.name)"), icon)
+        return (PieCoreL10n.string("Running \(call.name)"), icon)
     }
 
     private static func liveCommonToolPhrase(
@@ -610,52 +626,52 @@ enum ProcessFocusNarrator {
         let lower = toolName.lowercased()
         if lower.hasPrefix("mcp__") || lower.hasPrefix("mcp:") {
             let name = CodemodeNestedParser.formattedMCPToolName(toolName)
-            return (L10n.string("Calling \(name)"), "puzzle")
+            return (PieCoreL10n.string("Calling \(name)"), "puzzle")
         }
         switch lower {
         case "read":
-            if let fileDisplayName { return (L10n.string("Reading \(fileDisplayName)"), "note-01") }
-            return (L10n.string("Reading file…"), "note-01")
+            if let fileDisplayName { return (PieCoreL10n.string("Reading \(fileDisplayName)"), "note-01") }
+            return (PieCoreL10n.string("Reading file…"), "note-01")
         case "write":
-            if let fileDisplayName { return (L10n.string("Creating \(fileDisplayName)"), "file-01") }
-            return (L10n.string("Creating file…"), "file-01")
+            if let fileDisplayName { return (PieCoreL10n.string("Creating \(fileDisplayName)"), "file-01") }
+            return (PieCoreL10n.string("Creating file…"), "file-01")
         case "edit", "hashline_edit", "multiedit", "patch", "apply_patch":
-            if let fileDisplayName { return (L10n.string("Editing \(fileDisplayName)"), "edit-02") }
-            return (L10n.string("Editing file…"), "edit-02")
+            if let fileDisplayName { return (PieCoreL10n.string("Editing \(fileDisplayName)"), "edit-02") }
+            return (PieCoreL10n.string("Editing file…"), "edit-02")
         case "bash", "powershell", "shell", "terminal":
             if let cmd = commandText?.oneLinePreview(limit: 52), !cmd.isEmpty {
-                return (L10n.string("Running \(cmd)"), "terminal")
+                return (PieCoreL10n.string("Running \(cmd)"), "terminal")
             }
-            return (L10n.string("Running command…"), "terminal")
+            return (PieCoreL10n.string("Running command…"), "terminal")
         case "grep", "search", "ripgrep", "tool_search":
             let pattern = arguments?.string("pattern") ?? arguments?.string("query") ?? ""
             if !pattern.isEmpty {
-                return (L10n.string("Searching \"\(pattern.oneLinePreview(limit: 42))\""), "search-01")
+                return (PieCoreL10n.string("Searching \"\(pattern.oneLinePreview(limit: 42))\""), "search-01")
             }
-            return (L10n.string("Searching codebase…"), "search-01")
+            return (PieCoreL10n.string("Searching codebase…"), "search-01")
         case "find", "glob":
             let pattern = arguments?.string("pattern") ?? arguments?.string("glob") ?? ""
             if !pattern.isEmpty {
-                return (L10n.string("Finding \(pattern.oneLinePreview(limit: 42))"), "folder-open")
+                return (PieCoreL10n.string("Finding \(pattern.oneLinePreview(limit: 42))"), "folder-open")
             }
-            return (L10n.string("Finding files…"), "folder-open")
+            return (PieCoreL10n.string("Finding files…"), "folder-open")
         case "ls":
             if let filePath, !filePath.isEmpty {
-                return (L10n.string("Listing \(filePath.oneLinePreview(limit: 42))"), "folder-open")
+                return (PieCoreL10n.string("Listing \(filePath.oneLinePreview(limit: 42))"), "folder-open")
             }
-            return (L10n.string("Listing directory…"), "folder-open")
+            return (PieCoreL10n.string("Listing directory…"), "folder-open")
         case "web_search", "websearch":
             if let query = arguments?.string("query"), !query.isEmpty {
-                return (L10n.string("Searching web · \(query.oneLinePreview(limit: 42))"), "globe")
+                return (PieCoreL10n.string("Searching web · \(query.oneLinePreview(limit: 42))"), "globe")
             }
-            return (L10n.string("Searching web…"), "globe")
+            return (PieCoreL10n.string("Searching web…"), "globe")
         case "web_extract", "webfetch", "fetch":
             if let url = arguments?.string("url"), !url.isEmpty {
-                return (L10n.string("Fetching \(url.oneLinePreview(limit: 46))"), "globe")
+                return (PieCoreL10n.string("Fetching \(url.oneLinePreview(limit: 46))"), "globe")
             }
-            return (L10n.string("Fetching page…"), "globe")
+            return (PieCoreL10n.string("Fetching page…"), "globe")
         case "todo", "todoread", "todowrite", "todo_write", "task_list":
-            return (L10n.string("Updating tasks…"), "list-checks")
+            return (PieCoreL10n.string("Updating tasks…"), "list-checks")
         default:
             _ = defaultIcon
             return nil
@@ -890,16 +906,16 @@ enum ProcessFocusNarrator {
         case .command:
             if let first = facts.commands.first {
                 if count == 1 {
-                    return L10n.string("Ran \(first)")
+                    return PieCoreL10n.string("Ran \(first)")
                 }
-                return L10n.string("Ran \(first) & \(count - 1) more")
+                return PieCoreL10n.string("Ran \(first) & \(count - 1) more")
             }
         case .search:
             if let first = facts.searchQueries.first {
                 if count == 1 {
-                    return L10n.string("Searched \"\(first)\"")
+                    return PieCoreL10n.string("Searched \"\(first)\"")
                 }
-                return L10n.string("Searched \"\(first)\" & \(count - 1) more")
+                return PieCoreL10n.string("Searched \"\(first)\" & \(count - 1) more")
             }
         case .subagent:
             if count == 1 {
@@ -907,7 +923,7 @@ enum ProcessFocusNarrator {
                     if let action = facts.singleSubagentLabel {
                         return "\(action) · \(first)"
                     }
-                    return L10n.string("Subagent · \(first)")
+                    return PieCoreL10n.string("Subagent · \(first)")
                 }
                 if let action = facts.singleSubagentLabel {
                     return action
@@ -922,22 +938,22 @@ enum ProcessFocusNarrator {
 
     private static func concreteEditedFilesTitle(_ files: [String]) -> String {
         if files.count == 1 {
-            return L10n.string("Edited \(files[0])")
+            return PieCoreL10n.string("Edited \(files[0])")
         }
         if files.count == 2 {
-            return L10n.string("Edited \(files[0]), \(files[1])")
+            return PieCoreL10n.string("Edited \(files[0]), \(files[1])")
         }
-        return L10n.string("Edited \(files[0]) & \(files.count - 1) more")
+        return PieCoreL10n.string("Edited \(files[0]) & \(files.count - 1) more")
     }
 
     private static func concreteReadFilesTitle(_ files: [String]) -> String {
         if files.count == 1 {
-            return L10n.string("Read \(files[0])")
+            return PieCoreL10n.string("Read \(files[0])")
         }
         if files.count == 2 {
-            return L10n.string("Read \(files[0]), \(files[1])")
+            return PieCoreL10n.string("Read \(files[0]), \(files[1])")
         }
-        return L10n.string("Read \(files[0]) & \(files.count - 1) more")
+        return PieCoreL10n.string("Read \(files[0]) & \(files.count - 1) more")
     }
 
     private static func conciseFacetSubtitle(
@@ -960,7 +976,7 @@ enum ProcessFocusNarrator {
         }
         let overflowCount = remaining.dropFirst(maxFacets).reduce(0) { $0 + (facts.counts[$1] ?? 1) }
         if overflowCount > 0 {
-            parts.append(L10n.string("+\(overflowCount) more"))
+            parts.append(PieCoreL10n.string("+\(overflowCount) more"))
         }
         return parts.joined(separator: " · ")
     }
@@ -975,7 +991,7 @@ enum ProcessFocusNarrator {
             family.countedBadge(count: facts.counts[family] ?? 1)
         }
         let overflowCount = ranked.dropFirst(maxFacets).reduce(0) { $0 + (facts.counts[$1] ?? 1) }
-        let overflow: String? = overflowCount > 0 ? L10n.string("+\(overflowCount) more") : nil
+        let overflow: String? = overflowCount > 0 ? PieCoreL10n.string("+\(overflowCount) more") : nil
         return (leadParts.joined(separator: " · "), overflow)
     }
 

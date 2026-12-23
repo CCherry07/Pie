@@ -16,12 +16,12 @@ import Observation
 
 @Observable
 @MainActor
-final class TranscriptStore {
-    let initialPageItemCount: Int
-    let earlierPageItemCount: Int
+public final class TranscriptStore {
+    public let initialPageItemCount: Int
+    public let earlierPageItemCount: Int
 
-    @ObservationIgnored private(set) var allBaseItems: [TranscriptItem] = []
-    @ObservationIgnored private(set) var baseItems: [TranscriptItem] = []
+    @ObservationIgnored public private(set) var allBaseItems: [TranscriptItem] = []
+    @ObservationIgnored public private(set) var baseItems: [TranscriptItem] = []
     @ObservationIgnored private var baseItemIDs: Set<String> = []
     @ObservationIgnored private var baseVersion: UInt64 = 0
     @ObservationIgnored private var visibleItemLimit: Int
@@ -36,21 +36,21 @@ final class TranscriptStore {
     @ObservationIgnored private var cachedFrozenTurns: [ConversationTurn] = []
     @ObservationIgnored private var cachedFrozenRenderEntries: [TranscriptRenderEntry] = []
 
-    private(set) var items: [TranscriptItem] = []
-    private(set) var turns: [ConversationTurn] = []
-    private(set) var renderEntries: [TranscriptRenderEntry] = []
-    private(set) var projectionRevision: UInt64 = 0
+    public private(set) var items: [TranscriptItem] = []
+    public private(set) var turns: [ConversationTurn] = []
+    public private(set) var renderEntries: [TranscriptRenderEntry] = []
+    public private(set) var projectionRevision: UInt64 = 0
     /// Stable empty/non-empty flag that flips ONLY on `0 <-> >0` transitions,
     /// keeping `SessionView` / `SidebarView` / `MenuBarStatusLabel` off the 30 Hz
     /// `items` mutation stream during live streaming.
-    private(set) var hasItems = false
+    public private(set) var hasItems = false
     /// Cached text of the first `.user` prompt (mutates at most once per session
     /// unless reset), so sidebar and menu-bar titles never subscribe to `items`.
-    private(set) var firstUserMessageText: String?
-    private(set) var hasEarlierTranscript = false
-    var isLoadingTranscriptHistory = false
+    public private(set) var firstUserMessageText: String?
+    public private(set) var hasEarlierTranscript = false
+    public var isLoadingTranscriptHistory = false
 
-    init(initialPageItemCount: Int = 160, earlierPageItemCount: Int = 80) {
+    public init(initialPageItemCount: Int = 160, earlierPageItemCount: Int = 80) {
         self.initialPageItemCount = initialPageItemCount
         self.earlierPageItemCount = earlierPageItemCount
         self.visibleItemLimit = initialPageItemCount
@@ -60,7 +60,7 @@ final class TranscriptStore {
 
     /// Replaces the durable base item list, updates the visible history window,
     /// and recomposes live items into turns.
-    func updateBaseItems(
+    public func updateBaseItems(
         _ newAllBaseItems: [TranscriptItem],
         optimisticUserItems: [TranscriptItem],
         liveItems: [TranscriptItem],
@@ -76,7 +76,7 @@ final class TranscriptStore {
 
     /// Direct replacement used by preview harnesses and read-only subagent logs
     /// where all loaded items should be visible without pagination.
-    func setDirectItems(_ directItems: [TranscriptItem], isStreaming: Bool) {
+    public func setDirectItems(_ directItems: [TranscriptItem], isStreaming: Bool) {
         allBaseItems = directItems
         setVisibleBaseItems(directItems)
         hasEarlierTranscript = false
@@ -86,7 +86,7 @@ final class TranscriptStore {
     }
 
     /// Expands the visible history window upward by one page.
-    func loadEarlierTranscript(
+    public func loadEarlierTranscript(
         optimisticUserItems: [TranscriptItem],
         liveItems: [TranscriptItem],
         isStreaming: Bool
@@ -103,7 +103,7 @@ final class TranscriptStore {
     /// Merges durable visible items, optimistic prompts, and live streaming items
     /// (deduplicating by id with durable-first precedence using the precomputed
     /// `baseItemIDs` set), then incrementally updates only the active tail turn.
-    func recompose(
+    public func recompose(
         optimisticUserItems: [TranscriptItem],
         liveItems: [TranscriptItem],
         isStreaming: Bool
@@ -137,11 +137,11 @@ final class TranscriptStore {
     }
 
     /// Re-projects the active turn when `isStreaming` flips without touching items.
-    func updateStreaming(_ isStreaming: Bool) {
+    public func updateStreaming(_ isStreaming: Bool) {
         recomputeProjection(isStreaming: isStreaming)
     }
 
-    func reset() {
+    public func reset() {
         allBaseItems = []
         setVisibleBaseItems([])
         visibleItemLimit = initialPageItemCount
@@ -157,7 +157,7 @@ final class TranscriptStore {
     }
 
     #if DEBUG
-    func debugGrowLastAssistant(
+    public func debugGrowLastAssistant(
         by chunk: String,
         optimisticUserItems: [TranscriptItem],
         liveItems: [TranscriptItem],

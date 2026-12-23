@@ -1,24 +1,20 @@
 //
 //  RemotePiRPCClient.swift
-//  PiCode
+//  PieCore
 //
 //  `AgentRuntime` adapter backed by a `PieCore.RemoteConnectionSupervisor`
 //  multiplexed session channel over `WSS /v1/ws` (`pi-daemon` Remote Gateway v1).
-//
-//  Zero `Process` or local filesystem usage — identical transport semantics on
-//  macOS and future iOS/iPadOS targets.
+//  Supports both `.interactive` (`pi-rpc`) and `.background` (`DaemonSessionSnapshot`
+//  + `DaemonLiveEvent`) profiles on macOS and iOS.
 //
 
 import Foundation
-import PieCore
-
-// MARK: - RemotePiRPCClient
 
 /// `AgentRuntime` implementation multiplexing over `RemoteConnectionSupervisor`.
-final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
-    var descriptor: HarnessDescriptor
-    let sessionID: String
-    private let supervisor: RemoteConnectionSupervisor
+public final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
+    public var descriptor: HarnessDescriptor
+    public let sessionID: String
+    public let supervisor: RemoteConnectionSupervisor
 
     private let lock = NSLock()
     private var subscriptionToken: UUID?
@@ -31,60 +27,66 @@ final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
     private var _onProtocolError: ((String) -> Void)?
     private var _onResponseWithoutID: ((RPCResponse) -> Void)?
     private var _onPayloadRecord: ((String) -> Void)?
-    private var _onSnapshotSynced: ((RemoteJSONValue) -> Void)?
+    private var _onSnapshotSynced: ((RemoteSessionProfile, UInt64, UInt64, JSONValue) -> Void)?
+    private var _onDaemonEvent: ((JSONValue) -> Void)?
     private var _onInteractionResolved: ((String, String) -> Void)?
 
-    var recordsPayloads: Bool {
+    public var recordsPayloads: Bool {
         get { lock.withLock { _recordsPayloads } }
         set { lock.withLock { _recordsPayloads = newValue } }
     }
 
-    var onEvent: ((PiEvent, JSONValue) -> Void)? {
+    public var onEvent: ((PiEvent, JSONValue) -> Void)? {
         get { lock.withLock { _onEvent } }
         set { lock.withLock { _onEvent = newValue } }
     }
 
-    var onDisconnect: ((RuntimeDisconnectReason) -> Void)? {
+    public var onDisconnect: ((RuntimeDisconnectReason) -> Void)? {
         get { lock.withLock { _onDisconnect } }
         set { lock.withLock { _onDisconnect = newValue } }
     }
 
-    var onConnectionStateChanged: ((RuntimeConnectionState) -> Void)? {
+    public var onConnectionStateChanged: ((RuntimeConnectionState) -> Void)? {
         get { lock.withLock { _onConnectionStateChanged } }
         set { lock.withLock { _onConnectionStateChanged = newValue } }
     }
 
-    var onStderr: ((String) -> Void)? {
+    public var onStderr: ((String) -> Void)? {
         get { lock.withLock { _onStderr } }
         set { lock.withLock { _onStderr = newValue } }
     }
 
-    var onProtocolError: ((String) -> Void)? {
+    public var onProtocolError: ((String) -> Void)? {
         get { lock.withLock { _onProtocolError } }
         set { lock.withLock { _onProtocolError = newValue } }
     }
 
-    var onResponseWithoutID: ((RPCResponse) -> Void)? {
+    public var onResponseWithoutID: ((RPCResponse) -> Void)? {
         get { lock.withLock { _onResponseWithoutID } }
         set { lock.withLock { _onResponseWithoutID = newValue } }
     }
 
-    var onPayloadRecord: ((String) -> Void)? {
+    public var onPayloadRecord: ((String) -> Void)? {
         get { lock.withLock { _onPayloadRecord } }
         set { lock.withLock { _onPayloadRecord = newValue } }
     }
 
-    var onSnapshotSynced: ((RemoteJSONValue) -> Void)? {
+    public var onSnapshotSynced: ((RemoteSessionProfile, UInt64, UInt64, JSONValue) -> Void)? {
         get { lock.withLock { _onSnapshotSynced } }
         set { lock.withLock { _onSnapshotSynced = newValue } }
     }
 
-    var onInteractionResolved: ((String, String) -> Void)? {
+    public var onDaemonEvent: ((JSONValue) -> Void)? {
+        get { lock.withLock { _onDaemonEvent } }
+        set { lock.withLock { _onDaemonEvent = newValue } }
+    }
+
+    public var onInteractionResolved: ((String, String) -> Void)? {
         get { lock.withLock { _onInteractionResolved } }
         set { lock.withLock { _onInteractionResolved = newValue } }
     }
 
-    init(
+    public init(
         sessionID: String,
         supervisor: RemoteConnectionSupervisor,
         descriptor: HarnessDescriptor = .descriptor(for: .pi)
@@ -94,23 +96,25 @@ final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
         self.descriptor = descriptor
     }
 
-    func prepare() async {
+    public func prepare() async {
         await supervisor.start()
         let subscriber = RemoteSessionSubscriber(
-            onSnapshot: { [weak self] _, _, _, snapshot in
+            onSnapshot: { [weak self] profile, epoch, seq, snapshot in
                 guard let self else { return }
-                // Re-inject any live unanswered permission or extension UI prompts carried in snapshot.
-                if let pendingPerms = snapshot.array("pendingPermissions") {
-                    for perm in pendingPerms {
-                        self.onEvent?(PiEvent(json: perm), perm)
+                if profile == .interactive {
+                    // Re-inject any live unanswered permission or extension UI prompts carried in snapshot.
+                    if let pendingPerms = snapshot.array("pendingPermissions") {
+                        for perm in pendingPerms {
+                            self.onEvent?(PiEvent(json: perm), perm)
+                        }
+                    }
+                    if let pendingDialogs = snapshot.array("pendingExtensionUi") {
+                        for dialog in pendingDialogs {
+                            self.onEvent?(PiEvent(json: dialog), dialog)
+                        }
                     }
                 }
-                if let pendingDialogs = snapshot.array("pendingExtensionUi") {
-                    for dialog in pendingDialogs {
-                        self.onEvent?(PiEvent(json: dialog), dialog)
-                    }
-                }
-                self.onSnapshotSynced?(snapshot)
+                self.onSnapshotSynced?(profile, epoch, seq, snapshot)
             },
             onRPCEvent: { [weak self] _, _, payload in
                 guard let self else { return }
@@ -118,6 +122,13 @@ final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
                     self.onPayloadRecord?("← \(payload.prettyDescription)")
                 }
                 self.onEvent?(PiEvent(json: payload), payload)
+            },
+            onDaemonEvent: { [weak self] event in
+                guard let self else { return }
+                if self.recordsPayloads {
+                    self.onPayloadRecord?("← daemon_event \(event.prettyDescription)")
+                }
+                self.onDaemonEvent?(event)
             },
             onInteractionResolved: { [weak self] interactionID, device in
                 self?.onInteractionResolved?(interactionID, device)
@@ -141,14 +152,14 @@ final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
         }
     }
 
-    func start() throws {
+    public func start() throws {
         let stopped = lock.withLock { isStopped }
         if stopped {
             throw PiRPCError.notRunning
         }
     }
 
-    func stop() {
+    public func stop() {
         let token: UUID? = lock.withLock {
             isStopped = true
             let t = subscriptionToken
@@ -164,7 +175,7 @@ final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
         }
     }
 
-    func send(_ command: RPCCommand, timeout: TimeInterval = PiRPCClient.defaultTimeout) async throws -> RPCResponse {
+    public func send(_ command: RPCCommand, timeout: TimeInterval = PiRPCDefaults.defaultTimeout) async throws -> RPCResponse {
         let wireJSON = command.json(id: UUID().uuidString)
         if recordsPayloads {
             onPayloadRecord?("→ \(wireJSON.prettyDescription)")
@@ -187,7 +198,7 @@ final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
         return response
     }
 
-    func sendRaw(_ payload: JSONValue) {
+    public func sendRaw(_ payload: JSONValue) {
         if recordsPayloads {
             onPayloadRecord?("→ \(payload.prettyDescription)")
         }

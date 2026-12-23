@@ -14,33 +14,10 @@
 import Foundation
 import PieCore
 
-enum PiRPCError: LocalizedError, Equatable {
-    case notRunning
-    case encodingFailed(String)
-    case timeout(command: String)
-    case processExited(code: Int32)
-    case commandFailed(command: String, message: String)
-
-    var errorDescription: String? {
-        switch self {
-        case .notRunning:
-            return L10n.string("The Pi process is not running.")
-        case .encodingFailed(let detail):
-            return L10n.string("Could not encode the RPC command: \(detail)")
-        case .timeout(let command):
-            return L10n.string("Pi did not answer `\(command)` in time.")
-        case .processExited(let code):
-            return L10n.string("Pi exited with status \(code).")
-        case .commandFailed(let command, let message):
-            return L10n.string("`\(command)` failed: \(message)")
-        }
-    }
-}
-
 final class PiRPCClient: AgentRuntime, @unchecked Sendable {
     /// Default timeout for commands that should answer promptly. Long-running
     /// commands (bash, compact, export) opt out with `timeout: .infinity`.
-    static let defaultTimeout: TimeInterval = 60
+    static let defaultTimeout: TimeInterval = PiRPCDefaults.defaultTimeout
 
     /// The harness this client is running (Pi by default). Set by the factory.
     var descriptor: HarnessDescriptor = .descriptor(for: .pi)

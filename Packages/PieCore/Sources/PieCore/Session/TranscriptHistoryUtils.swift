@@ -1,18 +1,18 @@
 import Foundation
 
-enum TranscriptHistory {
+public enum TranscriptHistory {
     /// Session entries retain the full branch even when get_messages contains
     /// only the compacted model context. Merge the not-yet-persisted tail into it.
-    static func messages(entries: [PiSessionEntry], leafId: String?, context: [PiMessage]) -> [PiMessage] {
+    public static func messages(entries: [PiSessionEntry], leafId: String?, context: [PiMessage]) -> [PiMessage] {
         let branch = TranscriptBuilder.activeBranchEntries(entries: entries, leafId: leafId)
         return messages(activeBranch: branch, context: context)
     }
 
-    static func messages(activeBranch branch: [PiSessionEntry], context: [PiMessage]) -> [PiMessage] {
+    public static func messages(activeBranch branch: [PiSessionEntry], context: [PiMessage]) -> [PiMessage] {
         messagesWithEntryIDs(activeBranch: branch, context: context).messages
     }
 
-    static func messagesWithEntryIDs(
+    public static func messagesWithEntryIDs(
         activeBranch branch: [PiSessionEntry],
         context: [PiMessage]
     ) -> (messages: [PiMessage], entryIds: [String?]) {

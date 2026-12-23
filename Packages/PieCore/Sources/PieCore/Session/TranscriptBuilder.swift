@@ -15,10 +15,10 @@
 
 import Foundation
 
-enum TranscriptBuilder {
+public enum TranscriptBuilder {
     /// Walks the tree from `leafId` to the root to find the entries that form the
     /// currently active branch, oldest first.
-    static func activeBranchEntries(entries: [PiSessionEntry], leafId: String?) -> [PiSessionEntry] {
+    public static func activeBranchEntries(entries: [PiSessionEntry], leafId: String?) -> [PiSessionEntry] {
         guard let leafId else { return [] }
         var byId: [String: PiSessionEntry] = [:]
         byId.reserveCapacity(entries.count)
@@ -38,7 +38,7 @@ enum TranscriptBuilder {
     /// Returns `true` when `leafId` is present in `entries` and walking `parentId`
     /// links from `leafId` reaches a root entry (`parentId == nil`) without hitting
     /// any missing ancestor or cycle.
-    static func hasCompleteActiveBranch(entries: [PiSessionEntry], leafId: String?) -> Bool {
+    public static func hasCompleteActiveBranch(entries: [PiSessionEntry], leafId: String?) -> Bool {
         guard let leafId else { return entries.isEmpty }
         var byId: [String: PiSessionEntry] = [:]
         byId.reserveCapacity(entries.count)
@@ -57,13 +57,13 @@ enum TranscriptBuilder {
 
     /// User message entry ids on the active branch, in message order. Used so the
     /// transcript can offer fork-from-here for exactly the messages Pi allows.
-    static func userEntryIds(entries: [PiSessionEntry], leafId: String?) -> [String] {
+    public static func userEntryIds(entries: [PiSessionEntry], leafId: String?) -> [String] {
         activeBranchEntries(entries: entries, leafId: leafId)
             .filter { $0.type == "message" && ($0.message?.isUser ?? false) }
             .map(\.id)
     }
 
-    static func items(
+    public static func items(
         messages: [PiMessage],
         userEntryIds: [String] = [],
         messageEntryIds: [String?] = [],
@@ -235,7 +235,7 @@ enum TranscriptBuilder {
                         timestamp: message.timestamp,
                         entryId: durableEntryId,
                         runId: runId,
-                        badge: L10n.string("Unsupported")
+                        badge: PieCoreL10n.string("Unsupported")
                     ))
                 }
             }
@@ -260,7 +260,7 @@ enum TranscriptBuilder {
 
             let failed = message.stopReason == "error" || (message.errorMessage?.isEmpty == false)
             guard failed else { return }
-            let text = message.errorMessage ?? L10n.string("The response ended with stop reason `\(message.stopReason ?? "error")`.")
+            let text = message.errorMessage ?? PieCoreL10n.string("The response ended with stop reason `\(message.stopReason ?? "error")`.")
             append(TranscriptItem(
                 id: wroteAnyBlock ? "msg-\(index)-error-note" : "msg-\(index)-error",
                 kind: .error,
@@ -427,7 +427,7 @@ enum TranscriptBuilder {
                 entryId: durableEntryId,
                 runId: runId,
                 toolDetails: message.details,
-                badge: message.customType ?? L10n.string("Extension")
+                badge: message.customType ?? PieCoreL10n.string("Extension")
             ))
         }
 

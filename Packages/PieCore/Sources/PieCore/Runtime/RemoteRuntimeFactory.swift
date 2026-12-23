@@ -1,26 +1,24 @@
 //
 //  RemoteRuntimeFactory.swift
-//  PiCode
+//  PieCore
 //
 //  `SessionRuntimeFactory` that constructs a `RemotePiRPCClient` bound to a
-//  `PieCore.RemoteSessionTarget`. Moves into `PieCore/Runtime/` alongside
-//  `RemotePiRPCClient` in Phase 3A.
+//  `PieCore.RemoteSessionTarget`.
 //
 
 import Foundation
-import PieCore
 
-final class RemoteRuntimeFactory: SessionRuntimeFactory, @unchecked Sendable {
-    let target: RemoteSessionTarget
+public final class RemoteRuntimeFactory: SessionRuntimeFactory, @unchecked Sendable {
+    public let target: RemoteSessionTarget
 
-    init(target: RemoteSessionTarget) {
+    public init(target: RemoteSessionTarget) {
         self.target = target
     }
 
-    var remoteTarget: RemoteSessionTarget? { target }
+    public var remoteTarget: RemoteSessionTarget? { target }
 
     @MainActor
-    func makeRuntime(context: SessionRuntimeLaunchContext) throws -> any AgentRuntime {
+    public func makeRuntime(context: SessionRuntimeLaunchContext) throws -> any AgentRuntime {
         let client = RemotePiRPCClient(
             sessionID: target.sessionID,
             supervisor: target.supervisor,

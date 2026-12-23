@@ -1081,11 +1081,11 @@ final class AppState {
         let controller = PiSessionController(
             projectPath: cwd,
             sessionFile: nil,
-            remoteTarget: backends.runtimeFactory.remoteTarget,
+            runtimeFactory: backends.runtimeFactory,
+            workspaceBackend: backends.workspaceBackend,
             installation: placeholderInstall,
             preferences: preferences,
             drafts: drafts,
-            sharedDocuments: backends.workspaceBackend.capabilities.contains(.localFilesystem) ? sharedDocuments : nil,
             harness: .descriptor(for: .pi)
         )
         controllers[key] = controller
@@ -2504,6 +2504,12 @@ final class AppState {
         }
         let resolvedSettingsPath = settingsProjectPath ?? projectPath
         let cachedTrustState = project(for: resolvedSettingsPath)?.trustState ?? .unknown
+        let backends = resolveSessionBackends(
+            for: nil,
+            cwd: projectPath,
+            sessionID: nil,
+            workspaceRoots: workspaceRoots
+        )
         let controller = PiSessionController(
             projectPath: projectPath,
             sessionFile: sessionFile,
@@ -2513,10 +2519,11 @@ final class AppState {
             workspaceConfineToRoots: workspaceConfineToRoots,
             additionalDirectories: additionalDirectories,
             workingDirectoryOverride: workingDirectoryOverride,
+            runtimeFactory: backends.runtimeFactory,
+            workspaceBackend: backends.workspaceBackend,
             installation: installation,
             preferences: preferences,
             drafts: drafts,
-            sharedDocuments: sharedDocuments,
             systemPrompt: systemPrompt,
             modelOverride: qualifiedModel(for: resolvedSettingsPath, harness: harness),
             initialTrustState: cachedTrustState,

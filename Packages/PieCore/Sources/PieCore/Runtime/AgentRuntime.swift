@@ -51,6 +51,35 @@ extension AgentRuntime {
     public func prepare() async {}
 }
 
+public enum PiRPCDefaults {
+    /// Default timeout for RPC commands that should answer promptly. Long-running
+    /// commands (bash, compact, export) opt out with `timeout: .infinity`.
+    public static let defaultTimeout: TimeInterval = 60
+}
+
+public enum PiRPCError: LocalizedError, Equatable, Sendable {
+    case notRunning
+    case encodingFailed(String)
+    case timeout(command: String)
+    case processExited(code: Int32)
+    case commandFailed(command: String, message: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notRunning:
+            return PieCoreL10n.string("The Pi process is not running.")
+        case .encodingFailed(let detail):
+            return PieCoreL10n.string("Could not encode the RPC command: \(detail)")
+        case .timeout(let command):
+            return PieCoreL10n.string("Pi did not answer `\(command)` in time.")
+        case .processExited(let code):
+            return PieCoreL10n.string("Pi exited with status \(code).")
+        case .commandFailed(let command, let message):
+            return PieCoreL10n.string("`\(command)` failed: \(message)")
+        }
+    }
+}
+
 public enum AgentRuntimeError: LocalizedError, Equatable, Sendable {
     case notRunning
     case unsupported(command: String, harness: String)

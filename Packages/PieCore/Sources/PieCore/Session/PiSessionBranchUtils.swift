@@ -3,14 +3,26 @@ import Foundation
 /// Sibling branch navigation metadata (`< 1 / 2 >`) for a user prompt entry
 /// when multiple conversation branches diverge from the same parent turn inside
 /// a single `.jsonl` session file.
-struct UserBranchNavigation: Equatable, Codable, Sendable {
-    var currentIndex: Int
-    var totalCount: Int
-    var previousLeafId: String?
-    var nextLeafId: String?
+public struct UserBranchNavigation: Equatable, Codable, Sendable {
+    public var currentIndex: Int
+    public var totalCount: Int
+    public var previousLeafId: String?
+    public var nextLeafId: String?
+
+    public init(
+        currentIndex: Int,
+        totalCount: Int,
+        previousLeafId: String? = nil,
+        nextLeafId: String? = nil
+    ) {
+        self.currentIndex = currentIndex
+        self.totalCount = totalCount
+        self.previousLeafId = previousLeafId
+        self.nextLeafId = nextLeafId
+    }
 }
 
-extension PiSessionController {
+public extension PiSessionController {
     private nonisolated static let passthroughConfigEntryTypes: Set<String> = [
         "model_change",
         "thinking_level_change",
@@ -35,18 +47,11 @@ extension PiSessionController {
         return messages.filter(\.isUser).map { message in
             let key = TranscriptMessageIdentity(role: message.role, timestamp: message.timestamp, text: message.textContent)
             if let matches = entryIDs[key], matches.count == 1 { return matches[0] }
-            // The quick RPC includes abandoned branches. Only an unambiguous
-            // text match is safe until the active branch entries have loaded.
             let points = pointsByText[message.textContent] ?? []
             return points.count == 1 ? points[0].entryId : ""
         }
     }
 
-    /// Resolves the parent entry ID immediately preceding `entryId` to check out
-    /// via `navigate_tree` before resending or editing that user turn in-place.
-    /// Walks across pure config-change entries (`model_change`, `thinking_level_change`,
-    /// `active_tools_change`) while keeping at least the root preamble entry so
-    /// even the first user turn in a session has a valid in-session anchor.
     nonisolated static func branchAnchorParentId(
         forEntryId entryId: String,
         entries: [PiSessionEntry]
@@ -75,8 +80,6 @@ extension PiSessionController {
         return anchorId
     }
 
-    /// Computes `< current / total >` sibling branch switchers for every active
-    /// user entry whose turn anchor has 2 or more user-bearing branches.
     nonisolated static func computeUserBranchNavigation(
         entries: [PiSessionEntry],
         leafId: String?

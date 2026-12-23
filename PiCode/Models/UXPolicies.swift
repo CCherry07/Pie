@@ -55,46 +55,7 @@ struct ComposerTrayCollapsePolicy: Equatable, Sendable {
     }
 }
 
-// MARK: - Plan Mode → Execute Transition
-
-enum PlanExecutePolicy {
-    /// Standard instruction sent when the user approves executing the plan produced
-    /// in read-only Plan mode.
-    static let defaultExecutionPrompt = "Proceed with implementing the plan above."
-
-    /// Returns true when a completed turn in Plan mode should surface the one-click
-    /// "Execute Plan" confirmation bar.
-    static func shouldOfferExecutionAfterTurn(
-        isSidecar: Bool,
-        isReadOnlySubagent: Bool,
-        supportsPermissions: Bool,
-        permissionMode: PiPermissionMode,
-        willRetry: Bool,
-        endedWithAssistantMessage: Bool
-    ) -> Bool {
-        guard !isSidecar, !isReadOnlySubagent else { return false }
-        guard supportsPermissions, permissionMode == .plan else { return false }
-        guard !willRetry, endedWithAssistantMessage else { return false }
-        return true
-    }
-
-    /// Whether the Plan Execute bar should currently remain visible in the tray.
-    static func shouldDisplayBanner(
-        hasCompletedPlanTurn: Bool,
-        isMainRole: Bool,
-        supportsPermissions: Bool,
-        permissionMode: PiPermissionMode,
-        hasPendingWork: Bool,
-        hasPendingPermissionRequest: Bool
-    ) -> Bool {
-        hasCompletedPlanTurn
-            && isMainRole
-            && supportsPermissions
-            && permissionMode == .plan
-            && !hasPendingWork
-            && !hasPendingPermissionRequest
-    }
-}
+// `PlanExecutePolicy` lives in `PieCore/Session/SessionPolicies.swift`.
 
 // MARK: - Active Session Ordering & Next-Attention Jump
 

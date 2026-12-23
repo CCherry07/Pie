@@ -17,35 +17,43 @@
 
 import Foundation
 import Observation
-import PieCore
+
+/// Optional host-UI render hooks (e.g. macOS WebView pool eviction and row-cache clearing)
+/// registered by the host app so `PieCore` remains free of `WebKit`/`AppKit`.
+@MainActor
+public enum PiSessionRenderHooks {
+    public static var onSessionStopped: (@MainActor (ObjectIdentifier) -> Void)?
+    public static var onTranscriptReset: (@MainActor (ObjectIdentifier) -> Void)?
+    public static var onCheckoutReset: (@MainActor (ObjectIdentifier) -> Void)?
+}
 
 @Observable
 @MainActor
-final class PiSessionController {
+public final class PiSessionController {
     // MARK: - Identity
 
     /// Canonical working directory for this session.
-    let projectPath: String
+    public let projectPath: String
     /// Non-nil when `projectPath` is a linked Git worktree (resolved once at init
     /// from `<projectPath>/.git` without spawning a subprocess).
-    let worktreeIdentity: WorktreeIdentity?
+    public let worktreeIdentity: WorktreeIdentity?
     /// Canonical main repository root for sidebar grouping, trust inheritance, and
     /// display naming; equals `projectPath` for regular non-worktree checkouts.
-    var mainProjectPath: String { worktreeIdentity?.mainRepositoryRoot ?? projectPath }
-    var isWorktreeSession: Bool { worktreeIdentity != nil }
+    public var mainProjectPath: String { worktreeIdentity?.mainRepositoryRoot ?? projectPath }
+    public var isWorktreeSession: Bool { worktreeIdentity != nil }
     /// Named `workspaces.json` preset backing this session, when active.
-    private(set) var workspacePresetName: String?
+    public private(set) var workspacePresetName: String?
     /// Resolved multi-root directories active for this session (primary root first).
-    private(set) var workspaceRoots: [WorkspaceRootDescriptor] = []
+    public private(set) var workspaceRoots: [WorkspaceRootDescriptor] = []
     /// Whether `confineToRoots` is enabled for this session's workspace.
-    private(set) var workspaceConfineToRoots: Bool = false
+    public private(set) var workspaceConfineToRoots: Bool = false
     /// Additional `--add-dir` directories passed on brand-new session launch.
     private let launchAdditionalDirectories: [String]
     /// Explicit `--cwd` override passed alongside `--workspace` when launching a
     /// worktree checkout inside a named workspace preset.
     private let launchWorkingDirectoryOverride: String?
     /// Normalized roots for file browsing, `@` mentions, and Git discovery.
-    var effectiveWorkspaceRoots: [WorkspaceRootDescriptor] {
+    public var effectiveWorkspaceRoots: [WorkspaceRootDescriptor] {
         if !workspaceRoots.isEmpty { return workspaceRoots }
         let dir = CanonicalPath.of(projectPath)
         let label = URL(fileURLWithPath: dir).lastPathComponent
@@ -59,9 +67,9 @@ final class PiSessionController {
             )
         ]
     }
-    var isMultiRootWorkspace: Bool { effectiveWorkspaceRoots.count > 1 }
+    public var isMultiRootWorkspace: Bool { effectiveWorkspaceRoots.count > 1 }
     /// Sidebar grouping ID (`"workspace:<preset>"` or canonical `mainProjectPath`).
-    var groupingProjectID: String {
+    public var groupingProjectID: String {
         if let preset = workspacePresetName?.trimmingCharacters(in: .whitespacesAndNewlines),
            !preset.isEmpty {
             return ProjectIdentity.workspaceProjectID(for: preset)
@@ -78,43 +86,50 @@ final class PiSessionController {
     /// Isolated `--session-dir` override for Sidecar sessions (nil for regular sessions).
     private let sessionDirectory: String?
     /// Whether this controller backs a companion Sidecar chat rather than a main session.
-    let isSidecar: Bool
+    public let isSidecar: Bool
     /// Unique identifier for a parallel Sidecar thread so multiple unsaved Sidecar
     /// threads inside the same workspace keep strictly isolated composer drafts.
-    let sidecarThreadID: UUID?
+    public let sidecarThreadID: UUID?
     /// True when this controller backs a zero-process read-only subagent Inspector tab.
-    let isReadOnlySubagent: Bool
+    public let isReadOnlySubagent: Bool
     /// Associated subagent ID when `isReadOnlySubagent == true`.
-    let readOnlySubagentID: String?
-    /// Non-nil when this controller connects to a remote `pi-daemon` session over `WSS /v1/ws`.
-    let remoteTarget: RemoteSessionTarget?
-    var isRemoteSession: Bool { remoteTarget != nil }
+    public let readOnlySubagentID: String?
+    /// Orthogonal runtime transport factory (`LocalMacRuntimeFactory` or `RemoteRuntimeFactory`).
+    public let runtimeFactory: any SessionRuntimeFactory
+    /// Orthogonal workspace I/O backend (`LocalMacWorkspaceBackend` or `RemoteWorkspaceBackend`).
+    public let workspaceBackend: any WorkspaceBackend
+    /// Feature capabilities of the attached workspace backend.
+    public var workspaceCapabilities: WorkspaceCapabilities { workspaceBackend.capabilities }
+    /// True when this session operates against an external remote workspace (never touches local disk).
+    public var isExternalRemoteWorkspace: Bool { !workspaceCapabilities.contains(.localFilesystem) }
+    /// Non-nil when this controller connects to a `pi-daemon` session over `WSS /v1/ws`.
+    public var remoteTarget: RemoteSessionTarget? {
+        runtimeFactory.remoteTarget ?? workspaceBackend.remoteTarget
+    }
+    public var isRemoteSession: Bool { remoteTarget != nil }
+    /// Active remote session profile (`.interactive` pi-rpc vs `.background` daemon session).
+    public private(set) var sessionProfile: RemoteSessionProfile = .interactive
+    public var isBackgroundDaemonSession: Bool { sessionProfile == .background }
+    /// Pending background daemon approvals hydrated from `DaemonSessionSnapshot` / `DaemonLiveEvent`.
+    public private(set) var pendingDaemonApprovals: [RemotePendingApproval] = []
+    /// Unified scope-gated permissions (always `true` for pure local sessions).
+    public var canWriteSession: Bool { remoteTarget?.canWriteSession ?? true }
+    public var canDecideApprovals: Bool { remoteTarget?.canDecideApprovals ?? true }
+    public var canChangePermissionMode: Bool { remoteTarget?.canChangePermissionMode ?? true }
+    public var canReadGit: Bool { remoteTarget?.canReadGit ?? true }
+    public var canWriteGit: Bool { remoteTarget?.canWriteGit ?? true }
+    public var canReadFiles: Bool { remoteTarget?.canReadFiles ?? true }
     /// Live transport state reported by `RemotePiRPCClient` (reconnecting, snapshot sync, live seq).
-    private(set) var remoteConnectionState: RuntimeConnectionState?
+    public private(set) var remoteConnectionState: RuntimeConnectionState?
     /// The harness this session runs on. Pi and Oh My Pi share the Pi-family RPC
     /// transport; the descriptor carries the argv differences.
-    let harness: HarnessDescriptor
-    private let installation: PiInstallation
-    private let preferences: PreferencesStore
-    let drafts: DraftStore
-    private let sharedDocuments: SharedDocumentStore?
-    private let trustService = ProjectTrustService()
-    private var gitService: GitStatusService {
-        GitStatusService(
-            executable: preferences.resolvedGitExecutableURL,
-            maxDiffBytes: preferences.gitMaxDiffBytes
-        )
-    }
-    private var checkpointService: GitCheckpointService {
-        GitCheckpointService(
-            executable: preferences.resolvedGitExecutableURL,
-            maxUntrackedFileBytes: preferences.checkpointMaxUntrackedFileBytes
-        )
-    }
-    private let checkpointCatalog = CheckpointCatalogStore()
+    public let harness: HarnessDescriptor
+    private let installation: PiInstallation?
+    private let preferences: any SessionPreferencesPort
+    public let drafts: DraftStore
 
     /// Turn-level hidden Git-ref checkpoints captured for this session.
-    private(set) var checkpoints: [TurnCheckpointRecord] = [] {
+    public private(set) var checkpoints: [TurnCheckpointRecord] = [] {
         didSet {
             if oldValue != checkpoints {
                 recomputeSessionTurnSnapshots()
@@ -122,55 +137,53 @@ final class PiSessionController {
         }
     }
     /// Most recent `beforeRestore` snapshot(s) allowing one-click Undo after restoring files.
-    private(set) var lastUndoCheckpoint: CheckpointSnapshot?
-    private(set) var lastUndoCheckpointsByDirectory: [String: CheckpointSnapshot]?
+    public private(set) var lastUndoCheckpoint: CheckpointSnapshot?
+    public private(set) var lastUndoCheckpointsByDirectory: [String: CheckpointSnapshot]?
     @ObservationIgnored private var pendingTurnCheckpoint: TurnCheckpointRecord?
 
-    var checkpointSessionKey: String {
+    public var checkpointSessionKey: String {
         sessionFile ?? sessionId ?? "ephemeral:\(projectPath)"
     }
 
-    private(set) var sessionFile: String?
-    private(set) var sessionId: String?
-    private(set) var sessionName: String?
+    public private(set) var sessionFile: String?
+    public private(set) var sessionId: String?
+    public private(set) var sessionName: String?
 
     /// Called when Pi finishes a run that produced an answer. The dock badge is a
     /// window-level fact, so the controller reports the completion and `AppState`
     /// decides whether the badge is warranted.
-    var onAgentCompleted: (() -> Void)?
+    public var onAgentCompleted: (() -> Void)?
     /// Called when a turn, retry, compaction, or process exits with a failure.
     /// `AppState` checks whether this session is currently frontmost before
     /// raising background attention state.
-    var onAgentFailed: ((String) -> Void)?
+    public var onAgentFailed: ((String) -> Void)?
     /// Called when an extension presents an interactive dialog awaiting user input.
-    var onExtensionDialog: ((ExtensionDialog) -> Void)?
+    public var onExtensionDialog: ((ExtensionDialog) -> Void)?
     /// Called when a tool call requires inline owner permission approval.
-    var onPermissionRequest: ((PiPermissionApprovalRequest) -> Void)?
+    public var onPermissionRequest: ((PiPermissionApprovalRequest) -> Void)?
     /// Called when a `bash` tool emits a local development server URL.
-    var onDetectedLocalURLs: (([URL]) -> Void)?
-    var onSessionForked: (() -> Void)?
-    var onLegacyV3Blocked: ((String) -> Void)?
+    public var onDetectedLocalURLs: (([URL]) -> Void)?
+    public var onSessionForked: (() -> Void)?
+    public var onLegacyV3Blocked: ((String) -> Void)?
     /// Called whenever Pi reports a persisted `.jsonl` path for this session.
-    var onSessionFileDiscovered: ((String) -> Void)?
+    public var onSessionFileDiscovered: ((String) -> Void)?
     /// Called when sidebar-visible session metadata changes on disk (e.g., first
     /// user message persisted, auto-generated title applied, or a non-completed turn settled).
-    var onSessionMetadataChanged: (() -> Void)?
+    public var onSessionMetadataChanged: (() -> Void)?
     /// Called whenever this session discovers or updates background subagent metadata.
-    var onSubagentRegistryUpdated: (() -> Void)?
+    public var onSubagentRegistryUpdated: (() -> Void)?
     /// Called whenever `get_state` reports a changed active workspace (e.g. `/workspace switch`).
-    var onWorkspaceChanged: ((SessionWorkspaceSnapshot) -> Void)?
-    /// Optional Phase 3 browser automation executor bridged via session-scoped loopback MCP.
-    var browserMCPToolExecutor: (any BrowserMCPToolExecutor)?
-    var isChangingBranch = false
+    public var onWorkspaceChanged: ((SessionWorkspaceSnapshot) -> Void)?
+    public var isChangingBranch = false
 
     /// Per-controller text insertion channel (e.g. `@path` or selection quote) so
     /// Main and Sidecar composers never cross-talk.
-    var composerInsertion: String?
+    public var composerInsertion: String?
     /// Structured one-shot linked main-session context carried on a fresh Sidecar's
     /// next outgoing prompt, rendered as a compact pill in the composer and cleared on send.
-    var pendingSidecarContext: PromptContext?
+    public var pendingSidecarContext: PromptContext?
     /// Legacy string view of `pendingSidecarContext` kept for compatibility.
-    var pendingSidecarContextPrefix: String? {
+    public var pendingSidecarContextPrefix: String? {
         get { pendingSidecarContext?.content }
         set {
             if let newValue, !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -181,10 +194,10 @@ final class PiSessionController {
         }
     }
     /// Tracks whether linked main context has already been sent in this Sidecar turn history.
-    var didInjectSidecarContext = false
+    public var didInjectSidecarContext = false
     /// Carried prompt contexts (selection quotes, routed annotations, conclusions, browser captures)
     /// rendered as compact pills at the top of this controller's composer.
-    private(set) var composerContexts: [PromptContext] = []
+    public private(set) var composerContexts: [PromptContext] = []
 
     /// The background title run and the one-shot latch that keeps it to the first
     /// message. Nothing is retried: a chat that failed to earn a name is not worth
@@ -195,7 +208,7 @@ final class PiSessionController {
     /// Draft key: sessions Pi has not written to disk yet fall back to a
     /// project-scoped key so a draft survives process start. Sidecar drafts live
     /// in their own namespace so they never collide with Main drafts.
-    var draftKey: String {
+    public var draftKey: String {
         let scoped: String
         if isReadOnlySubagent {
             let suffix = readOnlySubagentID ?? sessionFile ?? projectPath
@@ -211,11 +224,11 @@ final class PiSessionController {
 
     // MARK: - Connection
 
-    private(set) var connection: ConnectionState = .idle
-    private(set) var runtime: AgentRuntimeState = .idle
-    private(set) var piVersion: String
-    private(set) var lastError: String?
-    private(set) var protocolWarnings: [String] = []
+    public private(set) var connection: ConnectionState = .idle
+    public private(set) var runtime: AgentRuntimeState = .idle
+    public private(set) var piVersion: String
+    public private(set) var lastError: String?
+    public private(set) var protocolWarnings: [String] = []
     private var client: (any AgentRuntime)?
     private var exitReason: String?
     @ObservationIgnored private var stderrBuffer = ""
@@ -223,10 +236,7 @@ final class PiSessionController {
 
     // MARK: - Transcript
 
-    let transcript = TranscriptStore()
-    /// Per-session `TranscriptWebRowCache` retained across session switches so
-    /// revisiting a session avoids rebuilding Markdown/diff row payloads.
-    @ObservationIgnored let webRowCache = TranscriptWebRowCache()
+    public let transcript = TranscriptStore()
     @ObservationIgnored private var baseRebuildGeneration: UInt64 = 0
     @ObservationIgnored private var baseMessages: [PiMessage] = []
     @ObservationIgnored private var localHistoryTask: Task<Void, Never>?
@@ -236,18 +246,18 @@ final class PiSessionController {
     @ObservationIgnored private var localHistoryFile: String?
     @ObservationIgnored private var optimisticUserItems: [TranscriptItem] = []
 
-    var items: [TranscriptItem] { transcript.items }
-    var turns: [ConversationTurn] { transcript.turns }
-    var renderEntries: [TranscriptRenderEntry] { transcript.renderEntries }
-    var hasTranscriptItems: Bool { transcript.hasItems }
-    var firstUserMessageText: String? { transcript.firstUserMessageText }
-    var hasEarlierTranscript: Bool { transcript.hasEarlierTranscript }
-    var isLoadingTranscriptHistory: Bool {
+    public var items: [TranscriptItem] { transcript.items }
+    public var turns: [ConversationTurn] { transcript.turns }
+    public var renderEntries: [TranscriptRenderEntry] { transcript.renderEntries }
+    public var hasTranscriptItems: Bool { transcript.hasItems }
+    public var firstUserMessageText: String? { transcript.firstUserMessageText }
+    public var hasEarlierTranscript: Bool { transcript.hasEarlierTranscript }
+    public var isLoadingTranscriptHistory: Bool {
         get { transcript.isLoadingTranscriptHistory }
         set { transcript.isLoadingTranscriptHistory = newValue }
     }
 
-    private(set) var isStreaming = false {
+    public private(set) var isStreaming = false {
         // Liveness is half of the fold's input: the same items lay out as a live
         // run (one line per step) or as a finished turn, so a transition that does
         // not otherwise touch `items` still updates the active turn projection.
@@ -255,18 +265,18 @@ final class PiSessionController {
             if oldValue != isStreaming { transcript.updateStreaming(isStreaming) }
         }
     }
-    private(set) var isCompacting = false
-    private(set) var isSubmittingPrompt = false
-    private(set) var isSuspending = false
-    private(set) var isSuspended = false
-    private(set) var suspendReason: PiSuspendReason?
-    private(set) var canContinueStopped = false
-    private(set) var pendingRecovery: PiPendingRecovery?
-    private(set) var supportsSuspend = false
-    private(set) var streamingModel: String?
-    private(set) var streamingStartedAt: Date?
-    private(set) var currentTurnStartedAt: Date?
-    private(set) var lastTurnDuration: TimeInterval?
+    public private(set) var isCompacting = false
+    public private(set) var isSubmittingPrompt = false
+    public private(set) var isSuspending = false
+    public private(set) var isSuspended = false
+    public private(set) var suspendReason: PiSuspendReason?
+    public private(set) var canContinueStopped = false
+    public private(set) var pendingRecovery: PiPendingRecovery?
+    public private(set) var supportsSuspend = false
+    public private(set) var streamingModel: String?
+    public private(set) var streamingStartedAt: Date?
+    public private(set) var currentTurnStartedAt: Date?
+    public private(set) var lastTurnDuration: TimeInterval?
 
     /// Monotonic token bumped on every run lifecycle boundary (new prompt submission,
     /// `agent_start`, resume/continue, `agent_settled`, abort) so stale `get_state`
@@ -340,13 +350,13 @@ final class PiSessionController {
 
     // MARK: - Session data
 
-    private(set) var state: PiSessionState?
-    private(set) var entries: [PiSessionEntry] = []
-    private(set) var leafId: String?
-    private(set) var userBranchNavigationByEntryId: [String: UserBranchNavigation] = [:]
+    public private(set) var state: PiSessionState?
+    public private(set) var entries: [PiSessionEntry] = []
+    public private(set) var leafId: String?
+    public private(set) var userBranchNavigationByEntryId: [String: UserBranchNavigation] = [:]
     /// Durable `pi-rs` runs reconstructed from v4 `kind: "record"` lines and/or `get_runs`.
-    private(set) var runsByID: [String: PiSessionRun] = [:]
-    private(set) var supportsRuns = false
+    public private(set) var runsByID: [String: PiSessionRun] = [:]
+    public private(set) var supportsRuns = false
     @ObservationIgnored private var entryRunID: [String: String] = [:]
     @ObservationIgnored private var toolStartTimesByCallID: [String: Date] = [:]
     @ObservationIgnored private var activeRunId: String?
@@ -354,28 +364,28 @@ final class PiSessionController {
     /// Last entry id PiCode has seen; the cursor for cheap incremental refreshes.
     @ObservationIgnored private var lastEntryId: String?
     /// True while Pi is walking a long session history.
-    private(set) var isLoadingEntries = false
+    public private(set) var isLoadingEntries = false
     @ObservationIgnored private var entriesRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var entriesGapRepairTask: Task<Void, Never>?
     @ObservationIgnored private var needsAnotherEntriesRefresh = false
     @ObservationIgnored private var entriesRefreshGeneration = 0
-    private(set) var stats: PiSessionStats?
-    private(set) var availableModels: [PiModel] = []
-    private(set) var modelCatalogError: String?
-    private(set) var thinkingLevels: [String] = []
-    private(set) var forkPoints: [PiForkPoint] = []
-    private(set) var commands: [PiCommand] = []
-    private(set) var queue = QueueSnapshot()
-    private(set) var lastAssistantText: String?
+    public private(set) var stats: PiSessionStats?
+    public private(set) var availableModels: [PiModel] = []
+    public private(set) var modelCatalogError: String?
+    public private(set) var thinkingLevels: [String] = []
+    public private(set) var forkPoints: [PiForkPoint] = []
+    public private(set) var commands: [PiCommand] = []
+    public private(set) var queue = QueueSnapshot()
+    public private(set) var lastAssistantText: String?
 
-    var model: PiModel? { state?.model }
-    var thinkingLevel: String? { state?.thinkingLevel }
+    public var model: PiModel? { state?.model }
+    public var thinkingLevel: String? { state?.thinkingLevel }
 
     // MARK: - Workspace
 
     /// Aggregated Git state across all discovered repositories (explicit roots +
     /// shallow child repositories in non-Git parent folders).
-    private(set) var gitWorkspace = GitWorkspaceState() {
+    public private(set) var gitWorkspace = GitWorkspaceState() {
         didSet {
             if oldValue.repositories != gitWorkspace.repositories {
                 recomputeSessionDiffCaches()
@@ -383,7 +393,7 @@ final class PiSessionController {
         }
     }
 
-    private(set) var git = GitRepositoryState(isRepository: false) {
+    public private(set) var git = GitRepositoryState(isRepository: false) {
         didSet {
             if oldValue.changes != git.changes {
                 recomputeSessionDiffCaches()
@@ -391,13 +401,13 @@ final class PiSessionController {
         }
     }
 
-    var activeGitDirectory: String {
+    public var activeGitDirectory: String {
         gitWorkspace.activeRepository?.rootPath ?? git.root ?? projectPath
     }
 
     /// Selects the focused repository in a multi-repository workspace without
     /// mutating workspace roots or execution cwd.
-    func selectGitRepository(_ rootPath: String?) {
+    public func selectGitRepository(_ rootPath: String?) {
         let normalized = rootPath.map(CanonicalPath.of)
         guard gitWorkspace.selectedRepositoryRoot != normalized else { return }
         gitWorkspace.selectedRepositoryRoot = normalized
@@ -408,17 +418,17 @@ final class PiSessionController {
 
     /// Resolves the canonical repository root owning `filePath`, falling back to
     /// `activeGitDirectory`.
-    func repositoryRoot(forFilePath filePath: String) -> String {
+    public func repositoryRoot(forFilePath filePath: String) -> String {
         if let matched = gitWorkspace.repository(containingPath: filePath, baseDirectory: projectPath) {
             return matched.rootPath
         }
         return activeGitDirectory
     }
-    private(set) var trustState: ProjectTrustState = .unknown
+    public private(set) var trustState: ProjectTrustState = .unknown
     /// Session-only trust override chosen in the UI; never persisted.
-    private(set) var trustOverride: Bool?
+    public private(set) var trustOverride: Bool?
     private var gitRefreshTask: Task<Void, Never>?
-    private(set) var recentFileChanges: [FileChange] = [] {
+    public private(set) var recentFileChanges: [FileChange] = [] {
         didSet {
             if oldValue != recentFileChanges {
                 recomputeSessionDiffCaches()
@@ -428,19 +438,19 @@ final class PiSessionController {
     /// Cached files Pi wrote during this session, merged with git metadata.
     /// Updated only when `recentFileChanges` or `git.changes` mutate so sidebar
     /// and Inspector views read it in O(1) instead of filtering/sorting per frame.
-    private(set) var sessionChanges: [GitFileChange] = []
+    public private(set) var sessionChanges: [GitFileChange] = []
     /// Cached per-turn file change and checkpoint snapshots for Review's `Session` turn selector.
-    private(set) var sessionTurnSnapshots: [SessionTurnDiffSnapshot] = []
+    public private(set) var sessionTurnSnapshots: [SessionTurnDiffSnapshot] = []
     @ObservationIgnored private var sessionTurnItemsByID: [String: [TranscriptItem]] = [:]
     /// Cached aggregated line-count diff summary for files touched during this session.
-    private(set) var sessionDiffSummary: (additions: Int, deletions: Int)? = nil
+    public private(set) var sessionDiffSummary: (additions: Int, deletions: Int)? = nil
 
     // MARK: - Unified review annotations pool
 
-    private(set) var reviewAnnotations: [ReviewAnnotation] = []
+    public private(set) var reviewAnnotations: [ReviewAnnotation] = []
 
     /// Diff-anchored projection for inline DiffReviewView cards and Stage 2 compatibility.
-    var diffComments: [DiffReviewComment] {
+    public var diffComments: [DiffReviewComment] {
         reviewAnnotations.compactMap(\.asDiffComment)
     }
 
@@ -452,15 +462,15 @@ final class PiSessionController {
     }
 
     private var lastConsumedAnnotationsSnapshot: ConsumedAnnotationsSnapshot?
-    private(set) var composerSyncTick = 0
+    public private(set) var composerSyncTick = 0
     /// Programmatically injected composer attachments (e.g. browser screenshots)
     /// drained by `ComposerView` when `composerAttachmentSyncTick` advances.
     private var pendingInjectedAttachments: [Attachment] = []
     private var pendingRemovedAttachmentIDs: Set<UUID> = []
-    private(set) var composerAttachmentSyncTick = 0
+    public private(set) var composerAttachmentSyncTick = 0
 
     @discardableResult
-    func injectComposerAttachment(_ attachment: Attachment) -> () -> Void {
+    public func injectComposerAttachment(_ attachment: Attachment) -> () -> Void {
         pendingRemovedAttachmentIDs.remove(attachment.id)
         pendingInjectedAttachments.append(attachment)
         composerAttachmentSyncTick += 1
@@ -473,7 +483,7 @@ final class PiSessionController {
         }
     }
 
-    func consumeComposerAttachmentMutations() -> (added: [Attachment], removedIDs: Set<UUID>) {
+    public func consumeComposerAttachmentMutations() -> (added: [Attachment], removedIDs: Set<UUID>) {
         let added = pendingInjectedAttachments
         let removed = pendingRemovedAttachmentIDs
         pendingInjectedAttachments.removeAll()
@@ -481,13 +491,13 @@ final class PiSessionController {
         return (added, removed)
     }
 
-    var canUndoLastConsumedAnnotations: Bool {
+    public var canUndoLastConsumedAnnotations: Bool {
         lastConsumedAnnotationsSnapshot != nil
     }
 
     /// Latest non-empty assistant response text in this session (used by Sidecar's
     /// "Send Conclusion to Main" action).
-    var latestAssistantResponseText: String? {
+    public var latestAssistantResponseText: String? {
         for item in items.reversed() where item.kind == .assistant {
             let trimmed = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
@@ -498,7 +508,7 @@ final class PiSessionController {
     }
 
     /// Live runtime activity surfaced on the minimized Sidecar Liquid Glass capsule.
-    var liveSidecarActivity: SidecarPillActivity {
+    public var liveSidecarActivity: SidecarPillActivity {
         guard hasPendingWork else { return .none }
         if isCompacting { return .compacting }
         if retryDescription != nil { return .retrying }
@@ -529,7 +539,7 @@ final class PiSessionController {
     }
 
     /// Latest non-empty error summary for failed Sidecar status previews.
-    var latestErrorPreviewText: String? {
+    public var latestErrorPreviewText: String? {
         for item in items.reversed() {
             if item.kind == .error {
                 let raw = item.errorMessage ?? item.text
@@ -550,75 +560,73 @@ final class PiSessionController {
 
     /// Live attention priority for sidebar badges. Pending extension dialogs or
     /// tool permission requests always take precedence over stored states.
-    var sessionAttention: SessionAttention {
+    public var sessionAttention: SessionAttention {
         if activeDialog != nil || !pendingPermissionRequests.isEmpty { return .needsInput }
         return storedAttention
     }
 
-    func markAttentionRead() {
+    public func markAttentionRead() {
         if storedAttention == .unreadDone || storedAttention == .failed {
             storedAttention = .none
         }
     }
 
-    func recordAttention(_ attention: SessionAttention) {
+    public func recordAttention(_ attention: SessionAttention) {
         guard attention > storedAttention else { return }
         storedAttention = attention
     }
 
     // MARK: - Extension UI
 
-    private(set) var dialogs: [ExtensionDialog] = []
-    private(set) var extensionStatuses: [String: String] = [:]
+    public private(set) var dialogs: [ExtensionDialog] = []
+    public private(set) var extensionStatuses: [String: String] = [:]
     /// Pending local deadlines for dialogs Pi will resolve on its own.
     private var dialogTimeouts: [String: Task<Void, Never>] = [:]
-    private(set) var extensionWidgets: [WidgetPlacement: [String: [String]]] = [:]
-    private(set) var notifications: [ExtensionNotification] = []
-    private(set) var compatibilityNotices: [ExtensionCompatibilityNotice] = []
-    private(set) var windowTitle: String?
-    var composerPrefill: String?
+    public private(set) var extensionWidgets: [WidgetPlacement: [String: [String]]] = [:]
+    public private(set) var notifications: [ExtensionNotification] = []
+    public private(set) var compatibilityNotices: [ExtensionCompatibilityNotice] = []
+    public private(set) var windowTitle: String?
+    public var composerPrefill: String?
 
-    var activeDialog: ExtensionDialog? { dialogs.first }
+    public var activeDialog: ExtensionDialog? { dialogs.first }
 
     // MARK: - Interactive Permissions
 
     /// True when the connected `pi` runtime advertises Stage 7 permission support.
-    private(set) var supportsPermissions = false
+    public private(set) var supportsPermissions = false
     /// True when the connected `pi` runtime advertises in-memory ephemeral MCP injection.
-    private(set) var supportsEphemeralMCP = false
+    public private(set) var supportsEphemeralMCP = false
     /// Active interactive permission mode for this session.
-    private(set) var permissionMode: PiPermissionMode = .bypass
+    public private(set) var permissionMode: PiPermissionMode = .bypass
     /// Declarative `allow` / `ask` / `deny` rules active for this session.
-    private(set) var permissionRules = PiPermissionRuleSet()
+    public private(set) var permissionRules = PiPermissionRuleSet()
     /// FIFO queue of inline tool approval requests awaiting the user's decision.
-    private(set) var pendingPermissionRequests: [PiPermissionApprovalRequest] = []
+    public private(set) var pendingPermissionRequests: [PiPermissionApprovalRequest] = []
     /// True when the previous turn finished cleanly in read-only `Plan` mode so
     /// the UI can offer a one-click "Execute Plan" transition bar.
-    private(set) var showsPlanExecuteBanner = false
+    public private(set) var showsPlanExecuteBanner = false
     /// Empty-chat toggle opting this session into an isolated Git worktree when
     /// the user sends the first prompt.
-    var prefersWorktreeOnFirstSend = false
-    /// Session-scoped loopback HTTP MCP bridge exposing `pie_browser` tools to this `pi` process.
-    @ObservationIgnored private var browserMCPBridge: LocalBrowserMCPBridge?
+    public var prefersWorktreeOnFirstSend = false
 
-    var activePermissionRequest: PiPermissionApprovalRequest? {
+    public var activePermissionRequest: PiPermissionApprovalRequest? {
         pendingPermissionRequests.first
     }
 
     // MARK: - Activity
 
-    private(set) var activity: [ActivityEntry] = []
+    public private(set) var activity: [ActivityEntry] = []
     private let activityLimit = 300
-    private(set) var retryDescription: String?
-    private(set) var summarizationNote: String?
+    public private(set) var retryDescription: String?
+    public private(set) var summarizationNote: String?
 
     /// Live execution counters surfaced in the inspector header.
-    private(set) var toolCallCount = 0
-    private(set) var subagentCount = 0
+    public private(set) var toolCallCount = 0
+    public private(set) var subagentCount = 0
     /// Background subagents spawned by this session, keyed by `agentId`.
-    private(set) var subagentsByID: [String: SubagentSessionSummary] = [:]
+    public private(set) var subagentsByID: [String: SubagentSessionSummary] = [:]
 
-    var orderedSubagents: [SubagentSessionSummary] {
+    public var orderedSubagents: [SubagentSessionSummary] {
         subagentsByID.values.sorted { lhs, rhs in
             let lDate = lhs.createdAt ?? .distantPast
             let rDate = rhs.createdAt ?? .distantPast
@@ -640,29 +648,31 @@ final class PiSessionController {
 
     // MARK: - Init
 
-    init(projectPath: String,
-         sessionFile: String?,
-         sessionDirectory: String? = nil,
-         workspacePresetName: String? = nil,
-         workspaceRoots: [WorkspaceRootDescriptor] = [],
-         workspaceConfineToRoots: Bool = false,
-         additionalDirectories: [String] = [],
-         workingDirectoryOverride: String? = nil,
-         isSidecar: Bool = false,
-         sidecarThreadID: UUID? = nil,
-         isReadOnlySubagent: Bool = false,
-         readOnlySubagentID: String? = nil,
-         remoteTarget: RemoteSessionTarget? = nil,
-         installation: PiInstallation,
-         preferences: PreferencesStore,
-         drafts: DraftStore,
-         sharedDocuments: SharedDocumentStore? = nil,
-         systemPrompt: String? = nil,
-         modelOverride: String? = nil,
-         initialTrustState: ProjectTrustState = .unknown,
-         harness: HarnessDescriptor = HarnessDescriptor.descriptor(for: .pi)) {
-        self.projectPath = remoteTarget == nil ? CanonicalPath.of(projectPath) : projectPath
-        self.worktreeIdentity = remoteTarget == nil ? GitWorktreeLocator.identity(for: self.projectPath) : nil
+    public init(projectPath: String,
+                sessionFile: String?,
+                sessionDirectory: String? = nil,
+                workspacePresetName: String? = nil,
+                workspaceRoots: [WorkspaceRootDescriptor] = [],
+                workspaceConfineToRoots: Bool = false,
+                additionalDirectories: [String] = [],
+                workingDirectoryOverride: String? = nil,
+                isSidecar: Bool = false,
+                sidecarThreadID: UUID? = nil,
+                isReadOnlySubagent: Bool = false,
+                readOnlySubagentID: String? = nil,
+                runtimeFactory: any SessionRuntimeFactory,
+                workspaceBackend: any WorkspaceBackend,
+                installation: PiInstallation? = nil,
+                preferences: any SessionPreferencesPort,
+                drafts: DraftStore,
+                systemPrompt: String? = nil,
+                modelOverride: String? = nil,
+                initialTrustState: ProjectTrustState = .unknown,
+                harness: HarnessDescriptor = HarnessDescriptor.descriptor(for: .pi)) {
+        let isLocalWorkspace = workspaceBackend.capabilities.contains(.localFilesystem)
+        let resolvedRemoteTarget = runtimeFactory.remoteTarget ?? workspaceBackend.remoteTarget
+        self.projectPath = isLocalWorkspace ? CanonicalPath.of(projectPath) : projectPath
+        self.worktreeIdentity = isLocalWorkspace ? GitWorktreeLocator.identity(for: self.projectPath) : nil
         self.sessionFile = sessionFile
         self.sessionDirectory = sessionDirectory
         self.workspacePresetName = workspacePresetName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -674,27 +684,28 @@ final class PiSessionController {
         self.sidecarThreadID = sidecarThreadID
         self.isReadOnlySubagent = isReadOnlySubagent
         self.readOnlySubagentID = readOnlySubagentID
-        self.remoteTarget = remoteTarget
+        self.runtimeFactory = runtimeFactory
+        self.workspaceBackend = workspaceBackend
+        self.sessionProfile = resolvedRemoteTarget?.initialProfile ?? .interactive
         self.harness = harness
         self.installation = installation
         self.preferences = preferences
         self.drafts = drafts
-        self.sharedDocuments = sharedDocuments
         self.systemPrompt = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.modelOverride = modelOverride
-        self.piVersion = installation.version
-        self.sessionId = remoteTarget?.sessionID ?? sessionFile.flatMap { Self.sessionID(fromFile: $0) }
+        self.piVersion = installation?.version ?? resolvedRemoteTarget?.hostDisplayName ?? "remote"
+        self.sessionId = resolvedRemoteTarget?.sessionID ?? sessionFile.flatMap { Self.sessionID(fromFile: $0) }
         self.trustState = initialTrustState
-        if !isReadOnlySubagent, remoteTarget == nil {
+        if !isReadOnlySubagent, resolvedRemoteTarget == nil {
             seedWarmComposerMetadata()
         }
-        if !isSidecar && !isReadOnlySubagent && remoteTarget == nil {
-            self.checkpoints = checkpointCatalog.load(sessionKey: self.checkpointSessionKey)
+        if !isSidecar && !isReadOnlySubagent && workspaceBackend.capabilities.contains(.turnCheckpoints) {
+            self.checkpoints = workspaceBackend.loadCheckpoints(sessionKey: self.checkpointSessionKey)
             recomputeSessionTurnSnapshots()
         }
         // The session file is on disk and Pi's process is not: reading it here
         // puts the transcript on screen immediately, while Pi is still booting.
-        if sessionFile != nil, !isReadOnlySubagent, remoteTarget == nil {
+        if sessionFile != nil, !isReadOnlySubagent, workspaceBackend.capabilities.contains(.localSessionHistory) {
             beginLocalHistoryLoad()
         }
     }
@@ -745,7 +756,7 @@ final class PiSessionController {
     }
 
     #if DEBUG
-    func configureForPreview(
+    public func configureForPreview(
         sessionName: String? = nil,
         sessionId: String? = nil,
         connection: ConnectionState = .connected,
@@ -807,7 +818,7 @@ final class PiSessionController {
     /// Populates a read-only subagent tab from its persisted child `.jsonl` file
     /// without launching any `pi` subprocess. Falls back to the parent's subagent
     /// event metadata before the child file exists on disk.
-    func loadReadOnlySubagentSession(
+    public func loadReadOnlySubagentSession(
         summary: SubagentSessionSummary,
         fallbackEvents: [TranscriptItem] = []
     ) async {
@@ -947,14 +958,14 @@ final class PiSessionController {
         return name.split(separator: "_").last.map { String($0).replacingOccurrences(of: ".jsonl", with: "") }
     }
 
-    var projectName: String {
+    public var projectName: String {
         if let preset = workspacePresetName, !preset.isEmpty {
             return preset
         }
         return URL(fileURLWithPath: mainProjectPath).lastPathComponent
     }
 
-    var displayTitle: String {
+    public var displayTitle: String {
         if let sessionName, !sessionName.isEmpty { return sessionName }
         return projectName
     }
@@ -963,7 +974,7 @@ final class PiSessionController {
 
     @ObservationIgnored private var clientGeneration: UInt64 = 0
 
-    func start() async {
+    public func start() async {
         guard !isReadOnlySubagent else { return }
         #if DEBUG
         if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return }
@@ -986,12 +997,12 @@ final class PiSessionController {
             return
         }
 
-        let trustServiceSnapshot = trustService
+        let backendSnapshot = workspaceBackend
         let cwdSnapshot = projectPath
         let mainProjectSnapshot = mainProjectPath
         let isWorktreeSnapshot = isWorktreeSession
         let overrideSnapshot = trustOverride
-        let shouldProbeFormat = harness.id == .pi && sessionFile != nil
+        let shouldProbeFormat = harness.id == .pi && sessionFile != nil && workspaceCapabilities.contains(.localSessionHistory)
         let sessionFileSnapshot = sessionFile
 
         // Resolve format detection, project trust state, and launch trust args in a
@@ -1004,14 +1015,14 @@ final class PiSessionController {
             } else {
                 .unknown
             }
-            var resolvedTrustState = trustServiceSnapshot.state(for: cwdSnapshot)
+            var resolvedTrustState = backendSnapshot.trustState(for: cwdSnapshot)
             var trustLookupPath = cwdSnapshot
             // Linked worktrees inherit an explicit trust decision from their main
             // repository when the worktree folder itself has no dedicated entry.
             if isWorktreeSnapshot,
                mainProjectSnapshot != cwdSnapshot,
                !resolvedTrustState.isDecided {
-                let parentTrust = trustServiceSnapshot.state(for: mainProjectSnapshot)
+                let parentTrust = backendSnapshot.trustState(for: mainProjectSnapshot)
                 if parentTrust.isDecided {
                     resolvedTrustState = parentTrust
                     trustLookupPath = mainProjectSnapshot
@@ -1021,7 +1032,7 @@ final class PiSessionController {
             if let overrideSnapshot {
                 resolvedTrustArgs = [overrideSnapshot ? "--approve" : "--no-approve"]
             } else {
-                resolvedTrustArgs = trustServiceSnapshot.launchArguments(cwd: trustLookupPath)
+                resolvedTrustArgs = backendSnapshot.trustLaunchArguments(cwd: trustLookupPath)
             }
             return (format, resolvedTrustState, resolvedTrustArgs)
         }.value
@@ -1039,8 +1050,8 @@ final class PiSessionController {
             connection = .idle
             runtime = .disconnected
             record(kind: .sessionChange,
-                   title: L10n.string("Skipped opening a legacy v3 session"),
-                   detail: L10n.string("Session format v3 is unsupported by pi-rs"))
+                   title: PieCoreL10n.string("Skipped opening a legacy v3 session"),
+                   detail: PieCoreL10n.string("Session format v3 is unsupported by pi-rs"))
             onLegacyV3Blocked?(sessionFile)
             return
         }
@@ -1053,40 +1064,23 @@ final class PiSessionController {
             self.client = nil
         }
 
-        let parsedExtraArgs = PiMCPService.parseShellArguments(preferences.extraLaunchArguments)
-
-        var launchEnvironment = HarnessDiscoveryService.launchEnvironment(
-            executable: installation.executableURL,
-            shellPath: installation.shellPath
+        let parsedExtraArgs = PieCoreShell.parseShellArguments(preferences.extraLaunchArguments)
+        let (launchEnvironment, envWarning) = await runtimeFactory.prepareLaunchEnvironment(
+            base: [:],
+            descriptor: harness,
+            isReadOnlySubagent: isReadOnlySubagent,
+            browserAutomationEnabled: preferences.browserAgentAutomationEnabled
         )
-
-        // Spin up a session-scoped loopback MCP bridge (`pie_browser`) with a fresh
-        // 256-bit Bearer Token and pass it via `PI_EPHEMERAL_MCP_SERVERS` (never on
-        // disk and never in process argv; older `pi` binaries safely ignore the env var).
-        stopBrowserMCPBridge()
-        if harness.id == .pi,
-           !isReadOnlySubagent,
-           preferences.browserAgentAutomationEnabled,
-           let executor = browserMCPToolExecutor {
-            let bridge = LocalBrowserMCPBridge(executor: executor)
-            do {
-                let descriptor = try await bridge.start()
-                guard clientGeneration == generation, !Task.isCancelled else {
-                    bridge.stop()
-                    return
-                }
-                browserMCPBridge = bridge
-                launchEnvironment[BrowserMCPServerDescriptor.envVariableName] = descriptor.mergedEphemeralEnvJSON(
-                    existingEnvJSON: launchEnvironment[BrowserMCPServerDescriptor.envVariableName]
-                )
-            } catch {
-                bridge.stop()
-                record(
-                    kind: .connection,
-                    title: L10n.string("Browser automation bridge unavailable"),
-                    detail: error.localizedDescription
-                )
-            }
+        guard clientGeneration == generation, !Task.isCancelled else {
+            runtimeFactory.teardownRuntimeResources()
+            return
+        }
+        if let envWarning {
+            record(
+                kind: .connection,
+                title: PieCoreL10n.string("Browser automation bridge unavailable"),
+                detail: envWarning
+            )
         }
 
         let effectiveSystemPrompt = VisualReplyClassifier.composeSystemPrompt(
@@ -1094,13 +1088,12 @@ final class PiSessionController {
             includeVisualHint: preferences.visualRepliesPromptHintEnabled
         )
 
-        LocalMacRuntimeBootstrap.ensureRegistered()
-        let client = AgentRuntimeFactory.make(
+        let launchContext = SessionRuntimeLaunchContext(
             descriptor: harness,
             installation: installation,
             projectPath: projectPath,
-            sessionFile: sessionFile,
-            sessionDirectory: sessionDirectory,
+            sessionFile: sessionFile.map(URL.init(fileURLWithPath:)),
+            sessionDirectory: sessionDirectory.map(URL.init(fileURLWithPath:)),
             workspacePreset: workspacePresetName,
             additionalDirectories: launchAdditionalDirectories,
             workingDirectoryOverride: launchWorkingDirectoryOverride,
@@ -1110,8 +1103,21 @@ final class PiSessionController {
                 : nil,
             trustArguments: preflight.trustArgs,
             extraArguments: parsedExtraArgs,
-            environment: launchEnvironment
+            environment: launchEnvironment,
+            recordRPCPayloads: preferences.recordRPCPayloads
         )
+        let client: any AgentRuntime
+        do {
+            client = try runtimeFactory.makeRuntime(context: launchContext)
+        } catch {
+            runtimeFactory.teardownRuntimeResources()
+            connection = .failed(message: error.localizedDescription)
+            runtime = .disconnected
+            lastError = error.localizedDescription
+            record(kind: .connection, title: PieCoreL10n.string("Could not start \(harness.displayName)"),
+                   detail: error.localizedDescription, isError: true)
+            return
+        }
         client.recordsPayloads = preferences.recordRPCPayloads
         client.onEvent = { [weak self] event, raw in
             Self.deliver {
@@ -1180,7 +1186,7 @@ final class PiSessionController {
             connection = .failed(message: error.localizedDescription)
             runtime = .disconnected
             lastError = error.localizedDescription
-            record(kind: .connection, title: L10n.string("Could not start \(harness.displayName)"),
+            record(kind: .connection, title: PieCoreL10n.string("Could not start \(harness.displayName)"),
                    detail: error.localizedDescription, isError: true)
             return
         }
@@ -1201,7 +1207,7 @@ final class PiSessionController {
 
         connection = .connected
         runtime = .idle
-        record(kind: .connection, title: L10n.string("Connected to \(harness.displayName) \(piVersion)"))
+        record(kind: .connection, title: PieCoreL10n.string("Connected to \(harness.displayName) \(piVersion)"))
         beginLocalHistoryLoad()
         // Fire git status concurrently off the critical open path so slow repos
         // never delay first paint or `sessionOpenCompletedRevision`.
@@ -1218,25 +1224,38 @@ final class PiSessionController {
             self.client = nil
         }
 
-        let remoteClient = RemotePiRPCClient(
-            sessionID: target.sessionID,
-            supervisor: target.supervisor,
-            descriptor: harness
+        self.sessionProfile = target.initialProfile
+
+        let launchContext = SessionRuntimeLaunchContext(
+            descriptor: harness,
+            installation: installation,
+            projectPath: projectPath,
+            recordRPCPayloads: preferences.recordRPCPayloads
         )
-        remoteClient.recordsPayloads = preferences.recordRPCPayloads
-        remoteClient.onEvent = { [weak self] event, raw in
+        let runtimeClient: any AgentRuntime
+        do {
+            runtimeClient = try runtimeFactory.makeRuntime(context: launchContext)
+        } catch {
+            connection = .failed(message: error.localizedDescription)
+            runtime = .disconnected
+            lastError = error.localizedDescription
+            return
+        }
+
+        runtimeClient.recordsPayloads = preferences.recordRPCPayloads
+        runtimeClient.onEvent = { [weak self] event, raw in
             Self.deliver {
                 guard let self, self.clientGeneration == generation else { return }
                 self.handle(event: event, raw: raw)
             }
         }
-        remoteClient.onDisconnect = { [weak self] reason in
+        runtimeClient.onDisconnect = { [weak self] reason in
             Self.deliver {
                 guard let self, self.clientGeneration == generation else { return }
                 self.handleDisconnect(reason)
             }
         }
-        remoteClient.onConnectionStateChanged = { [weak self] state in
+        runtimeClient.onConnectionStateChanged = { [weak self] state in
             Self.deliver {
                 guard let self, self.clientGeneration == generation else { return }
                 self.remoteConnectionState = state
@@ -1246,50 +1265,65 @@ final class PiSessionController {
                 case .connecting, .syncingSnapshot:
                     if !self.connection.isConnected { self.connection = .starting }
                 case .reconnecting(_, let reason):
-                    self.record(kind: .connection, title: L10n.string("Reconnecting to \(target.hostDisplayName)"), detail: reason)
+                    self.record(kind: .connection, title: PieCoreL10n.string("Reconnecting to \(target.hostDisplayName)"), detail: reason)
                 case .disconnected:
                     break
                 }
             }
         }
-        remoteClient.onInteractionResolved = { [weak self] interactionID, _ in
-            Self.deliver {
-                guard let self, self.clientGeneration == generation else { return }
-                self.pendingPermissionRequests.removeAll { $0.id == interactionID }
-                self.dialogs.removeAll { $0.id == interactionID }
-            }
-        }
-        remoteClient.onSnapshotSynced = { [weak self] _ in
-            Self.deliver {
-                guard let self, self.clientGeneration == generation else { return }
-                Task { [weak self] in
-                    await self?.refreshAll()
-                }
-            }
-        }
-        remoteClient.onProtocolError = { [weak self] message in
+        runtimeClient.onProtocolError = { [weak self] message in
             Self.deliver {
                 guard let self, self.clientGeneration == generation else { return }
                 self.handleProtocolError(message)
             }
         }
-        remoteClient.onPayloadRecord = { message in
+        runtimeClient.onPayloadRecord = { message in
             PiDiagnosticsLog.shared.append(message)
         }
 
-        self.client = remoteClient
-        await remoteClient.prepare()
-        guard self.client === remoteClient, self.clientGeneration == generation, !Task.isCancelled else {
-            detachCallbacks(from: remoteClient)
-            remoteClient.stop()
+        if let remoteClient = runtimeClient as? RemotePiRPCClient {
+            remoteClient.onInteractionResolved = { [weak self] interactionID, _ in
+                Self.deliver {
+                    guard let self, self.clientGeneration == generation else { return }
+                    self.pendingPermissionRequests.removeAll { $0.id == interactionID }
+                    self.dialogs.removeAll { $0.id == interactionID }
+                }
+            }
+            remoteClient.onSnapshotSynced = { [weak self] profile, _, _, snapshot in
+                Self.deliver {
+                    guard let self, self.clientGeneration == generation else { return }
+                    self.sessionProfile = profile
+                    if profile == .background {
+                        self.applyDaemonSnapshot(snapshot)
+                    } else {
+                        self.pendingDaemonApprovals = []
+                        Task { [weak self] in
+                            await self?.refreshAll()
+                        }
+                    }
+                }
+            }
+            remoteClient.onDaemonEvent = { [weak self] event in
+                Self.deliver {
+                    guard let self, self.clientGeneration == generation else { return }
+                    self.applyDaemonEvent(event)
+                }
+            }
+        }
+
+        self.client = runtimeClient
+        await runtimeClient.prepare()
+        guard self.client === runtimeClient, self.clientGeneration == generation, !Task.isCancelled else {
+            detachCallbacks(from: runtimeClient)
+            runtimeClient.stop()
             return
         }
 
         do {
-            try remoteClient.start()
+            try runtimeClient.start()
         } catch {
-            detachCallbacks(from: remoteClient)
-            if self.client === remoteClient { self.client = nil }
+            detachCallbacks(from: runtimeClient)
+            if self.client === runtimeClient { self.client = nil }
             connection = .failed(message: error.localizedDescription)
             runtime = .disconnected
             lastError = error.localizedDescription
@@ -1298,8 +1332,252 @@ final class PiSessionController {
 
         connection = .connected
         runtime = .idle
-        record(kind: .connection, title: L10n.string("Connected to remote host \(target.hostDisplayName)"))
-        await refreshAll()
+        record(kind: .connection, title: PieCoreL10n.string("Connected to remote host \(target.hostDisplayName)"))
+        if canReadGit {
+            Task { [weak self] in
+                await self?.refreshGit(immediately: true)
+            }
+        }
+        if sessionProfile == .interactive {
+            await refreshAll()
+        }
+    }
+
+    // MARK: - Dual-Profile Background Daemon Support
+
+    /// Hydrates a `DaemonSessionSnapshot` for a `.background` daemon session without
+    /// firing interactive `pi-rpc` requests.
+    public func applyDaemonSnapshot(_ snapshot: JSONValue) {
+        sessionProfile = .background
+        let rawMessages = snapshot["messages"]?.array("messages") ?? snapshot.array("messages") ?? []
+        let parsedMessages = rawMessages.map { PiMessage(raw: $0) }
+        baseMessages = parsedMessages
+        let built = TranscriptBuilder.items(messages: parsedMessages)
+        optimisticUserItems = []
+        liveTurn = nil
+        toolRuntime.removeAll()
+        transcript.updateBaseItems(
+            built,
+            optimisticUserItems: [],
+            liveItems: [],
+            isStreaming: snapshot.bool("isRunning") ?? false
+        )
+
+        let rawApprovals = snapshot.array("pendingApprovals") ?? []
+        pendingDaemonApprovals = rawApprovals
+            .compactMap(RemotePendingApproval.init(json:))
+            .filter(\.isPending)
+
+        let running = snapshot.bool("isRunning") ?? false
+        isStreaming = running
+        runtime = running ? .working : .idle
+    }
+
+    /// Reduces one live `DaemonLiveEvent` frame (`event: "textDelta" | "thinkingDelta" | "messageAdded" | "toolStart" | "toolEnd" | "approvalRequested" | "approvalResolved" | "runStarted" | "runFinished"`)
+    /// directly onto the unified `TranscriptItem` stream and `pendingDaemonApprovals`.
+    public func applyDaemonEvent(_ event: JSONValue) {
+        let kind = event.string("event") ?? event.string("kind") ?? event.string("type") ?? ""
+        switch kind {
+        case "runStarted", "run_started", "turn_started":
+            isStreaming = true
+            runtime = .working
+
+        case "runFinished", "run_completed", "turn_completed", "run_failed":
+            isStreaming = false
+            runtime = .idle
+            finalizeBackgroundStreamingItems()
+            if let err = event.string("error"), !err.isEmpty {
+                lastError = err
+                appendBackgroundTranscriptItem(TranscriptItem(
+                    id: "bg-err-\(UUID().uuidString)",
+                    kind: .error,
+                    text: err,
+                    timestamp: Date()
+                ))
+            } else if let summary = event.string("summary") ?? event.string("output"), !summary.isEmpty {
+                appendBackgroundTranscriptItem(TranscriptItem(
+                    id: "bg-sum-\(UUID().uuidString)",
+                    kind: .assistant,
+                    text: summary,
+                    timestamp: Date()
+                ))
+            }
+
+        case "textDelta", "assistant_delta", "text_delta":
+            let delta = event.string("delta") ?? event.string("text") ?? ""
+            guard !delta.isEmpty else { return }
+            isStreaming = true
+            runtime = .working
+            var current = transcript.allBaseItems
+            if let idx = current.indices.last, current[idx].kind == .assistant, current[idx].isStreaming {
+                current[idx].text += delta
+            } else {
+                current.append(TranscriptItem(
+                    id: "bg-assistant-\(UUID().uuidString)",
+                    kind: .assistant,
+                    text: delta,
+                    isStreaming: true,
+                    timestamp: Date()
+                ))
+            }
+            transcript.updateBaseItems(current, optimisticUserItems: [], liveItems: [], isStreaming: true)
+
+        case "thinkingDelta", "thinking_delta":
+            let delta = event.string("delta") ?? event.string("text") ?? ""
+            guard !delta.isEmpty else { return }
+            isStreaming = true
+            runtime = .working
+            var current = transcript.allBaseItems
+            if let idx = current.indices.last, current[idx].kind == .thinking, current[idx].isStreaming {
+                current[idx].text += delta
+            } else {
+                current.append(TranscriptItem(
+                    id: "bg-thinking-\(UUID().uuidString)",
+                    kind: .thinking,
+                    text: delta,
+                    isStreaming: true,
+                    timestamp: Date()
+                ))
+            }
+            transcript.updateBaseItems(current, optimisticUserItems: [], liveItems: [], isStreaming: true)
+
+        case "messageAdded":
+            if let messageJSON = event["message"], !messageJSON.isNull {
+                let message = PiMessage(raw: messageJSON)
+                baseMessages.append(message)
+                let built = TranscriptBuilder.items(messages: baseMessages)
+                transcript.updateBaseItems(built, optimisticUserItems: [], liveItems: [], isStreaming: isStreaming)
+            }
+
+        case "toolStart":
+            let toolCallID = event.string("toolCallId") ?? UUID().uuidString
+            let toolName = event.string("toolName") ?? "tool"
+            let args: JSONValue? = event.string("argsJson").flatMap { try? JSONValue.decode(from: Data($0.utf8)) }
+            isStreaming = true
+            runtime = .working
+            var current = transcript.allBaseItems
+            if let idx = current.lastIndex(where: { $0.kind == .toolCall && $0.toolCallId == toolCallID }) {
+                current[idx].toolName = toolName
+                if let args { current[idx].toolArguments = args }
+                current[idx].toolStatus = .running
+            } else {
+                current.append(TranscriptItem(
+                    id: "bg-tool-\(toolCallID)",
+                    kind: .toolCall,
+                    isStreaming: true,
+                    timestamp: Date(),
+                    toolCallId: toolCallID,
+                    toolName: toolName,
+                    toolArguments: args,
+                    toolStatus: .running,
+                    toolStartedAt: Date()
+                ))
+            }
+            transcript.updateBaseItems(current, optimisticUserItems: [], liveItems: [], isStreaming: true)
+
+        case "toolEnd":
+            let toolCallID = event.string("toolCallId") ?? ""
+            let toolName = event.string("toolName") ?? "tool"
+            let outputPreview = event.string("outputPreview") ?? ""
+            let isError = event.bool("isError") ?? false
+            var current = transcript.allBaseItems
+            if let idx = current.lastIndex(where: { $0.kind == .toolCall && $0.toolCallId == toolCallID }) {
+                current[idx].isStreaming = false
+                current[idx].toolOutput = outputPreview
+                current[idx].toolStatus = isError ? .failure : .success
+                current[idx].toolEndedAt = Date()
+            } else {
+                current.append(TranscriptItem(
+                    id: "bg-tool-\(toolCallID.isEmpty ? UUID().uuidString : toolCallID)",
+                    kind: .toolCall,
+                    isStreaming: false,
+                    timestamp: Date(),
+                    toolCallId: toolCallID,
+                    toolName: toolName,
+                    toolOutput: outputPreview,
+                    toolStatus: isError ? .failure : .success,
+                    toolEndedAt: Date()
+                ))
+            }
+            transcript.updateBaseItems(current, optimisticUserItems: [], liveItems: [], isStreaming: isStreaming)
+
+        case "approvalRequested":
+            let approvalJSON = event["approval"] ?? event
+            if let approval = RemotePendingApproval(json: approvalJSON), approval.isPending {
+                if let idx = pendingDaemonApprovals.firstIndex(where: { $0.id == approval.id }) {
+                    pendingDaemonApprovals[idx] = approval
+                } else {
+                    pendingDaemonApprovals.append(approval)
+                }
+            }
+
+        case "approvalResolved":
+            let approvalJSON = event["approval"] ?? event
+            let resolvedID = approvalJSON.string("approvalId") ?? approvalJSON.string("id") ?? event.string("approvalId") ?? ""
+            if !resolvedID.isEmpty {
+                pendingDaemonApprovals.removeAll { $0.id == resolvedID }
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func finalizeBackgroundStreamingItems() {
+        var current = transcript.allBaseItems
+        var changed = false
+        for idx in current.indices where current[idx].isStreaming {
+            current[idx].isStreaming = false
+            changed = true
+        }
+        if changed {
+            transcript.updateBaseItems(current, optimisticUserItems: [], liveItems: [], isStreaming: false)
+        }
+    }
+
+    private func appendBackgroundTranscriptItem(_ item: TranscriptItem) {
+        var current = transcript.allBaseItems
+        current.append(item)
+        transcript.updateBaseItems(current, optimisticUserItems: [], liveItems: [], isStreaming: isStreaming)
+    }
+
+    /// Resolves a pending background daemon approval (`"approve"`, `"approve_session"`, or `"reject"`).
+    public func resolveDaemonApproval(id: String, action: String, note: String? = nil) async {
+        guard canDecideApprovals, let target = remoteTarget else {
+            lastError = PieCoreL10n.string("This device does not have permission to decide approvals.")
+            return
+        }
+        do {
+            _ = try await target.supervisor.resolveDaemonApproval(
+                approvalID: id,
+                action: action,
+                note: note
+            )
+            pendingDaemonApprovals.removeAll { $0.id == id }
+        } catch {
+            report(error, context: "Resolving approval failed")
+        }
+    }
+
+    /// Transitions a `.background` remote daemon session into a full `.interactive`
+    /// `pi-rpc` session via `POST /v1/sessions/:id/takeover`, then hydrates state.
+    @discardableResult
+    public func takeoverBackgroundSession() async -> Bool {
+        guard canWriteSession, let target = remoteTarget else {
+            lastError = PieCoreL10n.string("This device does not have permission to take over remote sessions.")
+            return false
+        }
+        do {
+            _ = try await workspaceBackend.takeoverSession(target.sessionID)
+            sessionProfile = .interactive
+            pendingDaemonApprovals = []
+            record(kind: .sessionChange, title: PieCoreL10n.string("Took over remote session"))
+            await refreshAll()
+            return true
+        } catch {
+            report(error, context: "Taking over session failed")
+            return false
+        }
     }
 
     private func detachCallbacks(from client: any AgentRuntime) {
@@ -1310,6 +1588,11 @@ final class PiSessionController {
         client.onProtocolError = nil
         client.onResponseWithoutID = nil
         client.onPayloadRecord = nil
+        if let remoteClient = client as? RemotePiRPCClient {
+            remoteClient.onSnapshotSynced = nil
+            remoteClient.onDaemonEvent = nil
+            remoteClient.onInteractionResolved = nil
+        }
     }
 
     /// `--model` restores the last model, but no launch flag carries the
@@ -1341,7 +1624,7 @@ final class PiSessionController {
         await refreshState()
     }
 
-    func stop() {
+    public func stop() {
         clientGeneration &+= 1
         pendingInitialThinkingLevel = nil
         localHistoryTask?.cancel()
@@ -1372,19 +1655,17 @@ final class PiSessionController {
             activeClient.stop()
             client = nil
         }
-        stopBrowserMCPBridge()
-        TranscriptWebViewPool.shared.evictSession(controllerID: ObjectIdentifier(self))
-        webRowCache.clear()
-        connection = .disconnected(reason: L10n.string("Stopped"))
+        runtimeFactory.teardownRuntimeResources()
+        PiSessionRenderHooks.onSessionStopped?(ObjectIdentifier(self))
+        connection = .disconnected(reason: PieCoreL10n.string("Stopped"))
         runtime = .disconnected
     }
 
     private func stopBrowserMCPBridge() {
-        browserMCPBridge?.stop()
-        browserMCPBridge = nil
+        runtimeFactory.teardownRuntimeResources()
     }
 
-    func restart() async {
+    public func restart() async {
         stop()
         try? await Task.sleep(nanoseconds: 250_000_000)
         toolRuntime.removeAll()
@@ -1403,41 +1684,41 @@ final class PiSessionController {
     /// resources always match the trust state shown in the UI.
     private func trustLaunchArguments() -> [String] {
         if let trustOverride { return [trustOverride ? "--approve" : "--no-approve"] }
-        return trustService.launchArguments(cwd: projectPath)
+        return workspaceBackend.trustLaunchArguments(cwd: projectPath)
     }
 
     // MARK: - Trust
 
-    func setTrust(_ decision: Bool, remember: Bool) {
+    public func setTrust(_ decision: Bool, remember: Bool) {
+        guard workspaceCapabilities.contains(.localProjectTrust) else { return }
         trustOverride = decision
         if remember {
             do {
-                try trustService.setDecision(cwd: projectPath, decision: decision)
-                trustState = trustService.state(for: projectPath)
+                trustState = try workspaceBackend.setTrustDecision(cwd: projectPath, decision: decision)
                 record(kind: .sessionChange,
-                       title: decision ? L10n.string("Project trusted") : L10n.string("Project not trusted"),
-                       detail: L10n.string("Saved to Pi's trust store"))
+                       title: decision ? PieCoreL10n.string("Project trusted") : PieCoreL10n.string("Project not trusted"),
+                       detail: PieCoreL10n.string("Saved to Pi's trust store"))
             } catch {
-                lastError = L10n.string("Could not update Pi's trust store: \(error.localizedDescription)")
-                record(kind: .error, title: L10n.string("Trust store not updated"),
+                lastError = PieCoreL10n.string("Could not update Pi's trust store: \(error.localizedDescription)")
+                record(kind: .error, title: PieCoreL10n.string("Trust store not updated"),
                        detail: error.localizedDescription, isError: true)
             }
         } else {
             trustState = decision ? .trusted : .untrusted
             record(kind: .sessionChange,
-                   title: decision ? L10n.string("Trusted for this session") : L10n.string("Not trusted for this session"))
+                   title: decision ? PieCoreL10n.string("Trusted for this session") : PieCoreL10n.string("Not trusted for this session"))
         }
         Task { await self.restart() }
     }
 
-    func trustParentFolder() {
+    public func trustParentFolder() {
+        guard workspaceCapabilities.contains(.localProjectTrust) else { return }
         do {
-            try trustService.trustParentFolder(of: projectPath)
-            trustState = trustService.state(for: projectPath)
+            trustState = try workspaceBackend.trustParentFolder(of: projectPath)
             trustOverride = nil
-            record(kind: .sessionChange, title: L10n.string("Parent folder trusted"))
+            record(kind: .sessionChange, title: PieCoreL10n.string("Parent folder trusted"))
         } catch {
-            lastError = L10n.string("Could not update Pi's trust store: \(error.localizedDescription)")
+            lastError = PieCoreL10n.string("Could not update Pi's trust store: \(error.localizedDescription)")
             return
         }
         Task { await self.restart() }
@@ -1445,16 +1726,16 @@ final class PiSessionController {
 
     // MARK: - Sending prompts
 
-    enum PromptDelivery {
+    public enum PromptDelivery {
         case automatic
         case steer
         case followUp
 
-        var label: String {
+        public var label: String {
             switch self {
-            case .automatic: return L10n.string("Send")
-            case .steer: return L10n.string("Queue as steering")
-            case .followUp: return L10n.string("Queue as follow-up")
+            case .automatic: return PieCoreL10n.string("Send")
+            case .steer: return PieCoreL10n.string("Queue as steering")
+            case .followUp: return PieCoreL10n.string("Queue as follow-up")
             }
         }
     }
@@ -1462,7 +1743,7 @@ final class PiSessionController {
     /// Synchronously marks an idle controller as submitting before the composer's
     /// async `Task { await controller.send(...) }` begins, preventing even a single
     /// frame of disabled-Send (`↑`) flash between pressing Return and `send()` entry.
-    func beginPendingSubmissionIfIdle() {
+    public func beginPendingSubmissionIfIdle() {
         guard connection.isConnected, !runtime.isBusy else { return }
         beginRunLifecycleTransition()
         isSubmittingPrompt = true
@@ -1487,23 +1768,23 @@ final class PiSessionController {
     private func cleanupAbortedPendingCheckpoint() {
         guard let aborted = pendingTurnCheckpoint else { return }
         pendingTurnCheckpoint = nil
-        let service = checkpointService
+        let backend = workspaceBackend
         let dir = aborted.directory
         let ref = aborted.beforeRef
         let repoSnaps = aborted.repoSnapshots
         Task {
             if let repoSnaps, !repoSnaps.isEmpty {
                 for (repoDir, snap) in repoSnaps {
-                    await service.deleteRef(directory: repoDir, refName: snap.refName)
+                    await backend.deleteCheckpointRef(directory: repoDir, refName: snap.refName)
                 }
             } else {
-                await service.deleteRef(directory: dir, refName: ref)
+                await backend.deleteCheckpointRef(directory: dir, refName: ref)
             }
         }
     }
 
     /// True whenever Pi is running a turn or a new prompt is actively being submitted.
-    var isActiveOrSubmitting: Bool { runtime.isBusy || isSubmittingPrompt }
+    public var isActiveOrSubmitting: Bool { runtime.isBusy || isSubmittingPrompt }
 
     private func sendSuspendRequest(reason: String?, deferUntilAgentStartIfNotReady: Bool) async {
         do {
@@ -1512,7 +1793,7 @@ final class PiSessionController {
                 pendingSuspendRequested = false
                 pendingSuspendReason = nil
                 isSuspending = true
-                record(kind: .agentEnd, title: L10n.string("Pausing after current step…"))
+                record(kind: .agentEnd, title: PieCoreL10n.string("Pausing after current step…"))
             } else if deferUntilAgentStartIfNotReady
                         && (runtime.isBusy || isSubmittingPrompt)
                         && !hasReceivedAgentStartForCurrentRun {
@@ -1536,7 +1817,7 @@ final class PiSessionController {
     }
 
     @discardableResult
-    func send(
+    public func send(
         text: String,
         attachments: [Attachment] = [],
         contexts: [PromptContext]? = nil,
@@ -1544,6 +1825,15 @@ final class PiSessionController {
         preservedImages: [PiImagePayload] = [],
         clearComposerDraft: Bool = true
     ) async -> Bool {
+        guard canWriteSession else {
+            lastError = PieCoreL10n.string("This device is read-only and cannot send prompts to this session.")
+            return false
+        }
+        guard !isBackgroundDaemonSession else {
+            lastError = PieCoreL10n.string("Take over this background session before sending a prompt.")
+            return false
+        }
+
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let textParts = attachments.compactMap(\.promptSnippet)
         var userBody = trimmed
@@ -1551,12 +1841,23 @@ final class PiSessionController {
             let header = textParts.joined(separator: "\n\n")
             userBody = userBody.isEmpty ? header : userBody + "\n\n" + header
         }
-        let images = preservedImages + attachments.compactMap(\.imagePayload)
+        let optimisticImages = preservedImages + attachments.compactMap(\.imagePayload)
         let explicitContexts = contexts ?? composerContexts
-        guard !userBody.isEmpty || !images.isEmpty || !explicitContexts.isEmpty else {
+        guard !userBody.isEmpty || !optimisticImages.isEmpty || !explicitContexts.isEmpty else {
             if !runtime.isBusy { isSubmittingPrompt = false }
             return false
         }
+
+        let preparedImages: PreparedPromptImages
+        do {
+            preparedImages = try await workspaceBackend.preparePromptImages(attachments)
+        } catch {
+            if !runtime.isBusy { isSubmittingPrompt = false }
+            report(error, context: "Uploading image attachment failed")
+            return false
+        }
+        let outboundInlineImages = preservedImages + preparedImages.inlineImages
+        let outboundBlobIds = preparedImages.blobIds
 
         let shouldInjectLinked = isSidecar
             && pendingSidecarContext != nil
@@ -1576,7 +1877,7 @@ final class PiSessionController {
         }
 
         let body = PromptContextCodec.compose(userText: userBody, contexts: allContexts)
-        guard !body.isEmpty || !images.isEmpty else {
+        guard !body.isEmpty || !outboundInlineImages.isEmpty || !outboundBlobIds.isEmpty else {
             if !runtime.isBusy { isSubmittingPrompt = false }
             return false
         }
@@ -1615,8 +1916,8 @@ final class PiSessionController {
             suspendReason = nil
             canContinueStopped = false
             pendingRecovery = nil
-            addOptimisticUserItem(text: body, images: images)
-            if !isSidecar && !isReadOnlySubagent && preferences.checkpointEnabled {
+            addOptimisticUserItem(text: body, images: optimisticImages)
+            if workspaceCapabilities.contains(.turnCheckpoints) && !isSidecar && !isReadOnlySubagent && preferences.checkpointEnabled {
                 await captureBeforeTurnCheckpoint(promptText: userBody)
             }
             if submissionAbortRequested {
@@ -1641,16 +1942,17 @@ final class PiSessionController {
             let response: RPCResponse
             switch delivery {
             case .steer:
-                response = try await request(.steer(message: body, images: images))
+                response = try await request(.steer(message: body, images: outboundInlineImages, blobIds: outboundBlobIds))
             case .followUp:
-                response = try await request(.followUp(message: body, images: images))
+                response = try await request(.followUp(message: body, images: outboundInlineImages, blobIds: outboundBlobIds))
             case .automatic:
                 if !queuesForLater {
                     submissionPromptDispatched = true
                 }
                 response = try await request(.prompt(
                     message: body,
-                    images: images,
+                    images: outboundInlineImages,
+                    blobIds: outboundBlobIds,
                     behavior: busy ? .steer : nil
                 ), timeout: promptTimeout(for: body))
             }
@@ -1720,7 +2022,7 @@ final class PiSessionController {
 
     /// Runs a slash command directly over RPC without adding an optimistic user
     /// bubble to the transcript (used for `/budget sync` from Settings).
-    func executeSilentSlashCommand(_ text: String, timeout: TimeInterval = 20) async throws -> String {
+    public func executeSilentSlashCommand(_ text: String, timeout: TimeInterval = 20) async throws -> String {
         guard let client, connection.isConnected else { throw AgentRuntimeError.notRunning }
         let startCount = notifications.count
         let response = try await client.send(
@@ -1733,12 +2035,12 @@ final class PiSessionController {
         let emitted = notifications.dropFirst(min(startCount, notifications.count))
         let lastNotice = emitted.last
         if !response.success {
-            throw UsageBudgetServiceError.syncFailed(response.error ?? lastNotice?.message ?? L10n.string("Command failed."))
+            throw AgentRuntimeError.failed(response.error ?? lastNotice?.message ?? PieCoreL10n.string("Command failed."))
         }
         if let lastNotice, lastNotice.level == .error {
-            throw UsageBudgetServiceError.syncFailed(lastNotice.message)
+            throw AgentRuntimeError.failed(lastNotice.message)
         }
-        return lastNotice?.message ?? L10n.string("Command completed.")
+        return lastNotice?.message ?? PieCoreL10n.string("Command completed.")
     }
 
     /// Pi answers `prompt` only once the text has been handled, and an extension
@@ -1754,7 +2056,7 @@ final class PiSessionController {
             .map(String.init)
         guard let name,
               commands.contains(where: { $0.name == name && $0.source == .extension })
-        else { return PiRPCClient.defaultTimeout }
+        else { return PiRPCDefaults.defaultTimeout }
         return 3600
     }
 
@@ -1778,13 +2080,13 @@ final class PiSessionController {
     }
 
     /// Drops everything Pi has queued without pulling it back into the composer.
-    func clearQueue() async {
+    public func clearQueue() async {
         guard (try? await request(.clearQueue)) != nil else { return }
         queue = QueueSnapshot()
     }
 
     /// What the queue card can do to one message that is still waiting its turn.
-    enum QueueAction {
+    public enum QueueAction {
         /// Move it into the steering list, so Pi takes it as soon as the current
         /// tool finishes rather than after the whole turn.
         case steer
@@ -1804,7 +2106,7 @@ final class PiSessionController {
     /// have gone had it been sent with the keyboard while Pi was busy. The queue
     /// Pi returns is preferred over the local snapshot, so a message it had already
     /// taken is never re-queued.
-    func act(on action: QueueAction, message: String) async {
+    public func act(on action: QueueAction, message: String) async {
         let steering = queue.steering.map(\.text)
         let followUp = queue.followUp.map(\.text)
         guard steering.contains(message) || followUp.contains(message) else { return }
@@ -1872,7 +2174,7 @@ final class PiSessionController {
 
     /// Esc behavior from Pi's documentation: pull queued messages back into the
     /// composer, then abort.
-    func interrupt() async {
+    public func interrupt() async {
         if isSubmittingPrompt && !submissionPromptDispatched && !runtime.isBusy {
             await abort()
             return
@@ -1890,7 +2192,7 @@ final class PiSessionController {
         await abort()
     }
 
-    func abort() async {
+    public func abort() async {
         guard runtime.isBusy || isSubmittingPrompt || isStreaming else { return }
         pendingSuspendRequested = false
         pendingSuspendReason = nil
@@ -1914,7 +2216,7 @@ final class PiSessionController {
             submissionOptimisticBody = nil
             submissionOriginalUserText = nil
             cleanupAbortedPendingCheckpoint()
-            record(kind: .agentEnd, title: L10n.string("Aborted by you"))
+            record(kind: .agentEnd, title: PieCoreL10n.string("Aborted by you"))
             return
         }
 
@@ -1924,7 +2226,7 @@ final class PiSessionController {
         pendingPermissionRequests = []
         do {
             try await request(.abort, timeout: 120)
-            record(kind: .agentEnd, title: L10n.string("Aborted by you"))
+            record(kind: .agentEnd, title: PieCoreL10n.string("Aborted by you"))
         } catch {
             report(error, context: "Aborting failed")
         }
@@ -1937,19 +2239,19 @@ final class PiSessionController {
         }
     }
 
-    func pause(reason: String? = nil) async {
+    public func pause(reason: String? = nil) async {
         guard (runtime.isBusy || isSubmittingPrompt), runtime != .stopping, supportsSuspend, !isSuspending else { return }
         isSuspending = true
         pendingSuspendReason = reason
         if isSubmittingPrompt && !runtime.isBusy {
             pendingSuspendRequested = true
-            record(kind: .agentEnd, title: L10n.string("Pausing after current step…"))
+            record(kind: .agentEnd, title: PieCoreL10n.string("Pausing after current step…"))
             return
         }
         await sendSuspendRequest(reason: reason, deferUntilAgentStartIfNotReady: !hasReceivedAgentStartForCurrentRun)
     }
 
-    func resumeSuspended() async {
+    public func resumeSuspended() async {
         guard !runtime.isBusy else { return }
         beginRunLifecycleTransition()
         hasReceivedAgentStartForCurrentRun = false
@@ -1962,7 +2264,7 @@ final class PiSessionController {
                 suspendReason = nil
                 runtime = .working
                 isStreaming = true
-                record(kind: .agentStart, title: L10n.string("Resumed paused run"))
+                record(kind: .agentStart, title: PieCoreL10n.string("Resumed paused run"))
             } else {
                 await refreshState()
             }
@@ -1971,7 +2273,7 @@ final class PiSessionController {
         }
     }
 
-    func continueStopped() async {
+    public func continueStopped() async {
         guard !runtime.isBusy else { return }
         beginRunLifecycleTransition()
         hasReceivedAgentStartForCurrentRun = false
@@ -1983,7 +2285,7 @@ final class PiSessionController {
                 canContinueStopped = false
                 runtime = .working
                 isStreaming = true
-                record(kind: .agentStart, title: L10n.string("Continued stopped run"))
+                record(kind: .agentStart, title: PieCoreL10n.string("Continued stopped run"))
             } else {
                 await refreshState()
             }
@@ -1992,7 +2294,7 @@ final class PiSessionController {
         }
     }
 
-    func resumeInterrupted() async {
+    public func resumeInterrupted() async {
         guard !runtime.isBusy else { return }
         beginRunLifecycleTransition()
         hasReceivedAgentStartForCurrentRun = false
@@ -2012,7 +2314,7 @@ final class PiSessionController {
         }
     }
 
-    func abandonInterrupted() async {
+    public func abandonInterrupted() async {
         guard !runtime.isBusy else { return }
         do {
             _ = try await request(.abandonInterrupted)
@@ -2024,7 +2326,7 @@ final class PiSessionController {
         }
     }
 
-    func resumeOrContinue() async {
+    public func resumeOrContinue() async {
         if pendingRecovery != nil {
             await resumeInterrupted()
         } else if isSuspended {
@@ -2034,7 +2336,7 @@ final class PiSessionController {
         }
     }
 
-    func pauseSubagent(agentID: String, reason: String? = nil) async -> Bool {
+    public func pauseSubagent(agentID: String, reason: String? = nil) async -> Bool {
         guard connection.isConnected, !isReadOnlySubagent else { return false }
         var payload: [String: Any] = ["target": agentID]
         if let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
@@ -2054,7 +2356,7 @@ final class PiSessionController {
         }
     }
 
-    func resumeSubagent(agentID: String, task: String? = nil) async -> Bool {
+    public func resumeSubagent(agentID: String, task: String? = nil) async -> Bool {
         guard connection.isConnected, !isReadOnlySubagent else { return false }
         var payload: [String: Any] = ["target": agentID]
         if let task = task?.trimmingCharacters(in: .whitespacesAndNewlines), !task.isEmpty {
@@ -2074,10 +2376,10 @@ final class PiSessionController {
         }
     }
 
-    func abortRetry() async {
+    public func abortRetry() async {
         do {
             try await request(.abortRetry)
-            record(kind: .retry, title: L10n.string("Retry cancelled"))
+            record(kind: .retry, title: PieCoreL10n.string("Retry cancelled"))
         } catch {
             report(error, context: "Cancelling the retry failed")
         }
@@ -2085,30 +2387,30 @@ final class PiSessionController {
 
     // MARK: - Session commands
 
-    func newSession() async {
+    public func newSession() async {
         do {
             let response = try await request(.newSession(parentSession: sessionFile))
             if response.data?.bool("cancelled") == true {
-                record(kind: .sessionChange, title: L10n.string("New session cancelled by an extension"))
+                record(kind: .sessionChange, title: PieCoreL10n.string("New session cancelled by an extension"))
                 return
             }
             resetSessionState()
-            record(kind: .sessionChange, title: L10n.string("Started a new session"))
+            record(kind: .sessionChange, title: PieCoreL10n.string("Started a new session"))
             await refreshAll()
         } catch {
             report(error, context: "Starting a new session failed")
         }
     }
 
-    func cloneSession() async {
+    public func cloneSession() async {
         do {
             let response = try await request(.clone)
             if response.data?.bool("cancelled") == true {
-                record(kind: .sessionChange, title: L10n.string("Clone cancelled by an extension"))
+                record(kind: .sessionChange, title: PieCoreL10n.string("Clone cancelled by an extension"))
                 return
             }
             resetSessionState()
-            record(kind: .sessionChange, title: L10n.string("Cloned the current branch"))
+            record(kind: .sessionChange, title: PieCoreL10n.string("Cloned the current branch"))
             await refreshState()
             onSessionForked?()
             await refreshAll()
@@ -2118,14 +2420,14 @@ final class PiSessionController {
     }
 
     @discardableResult
-    func fork(fromEntryId entryId: String, prefill: Bool = true, editedText: String? = nil) async -> Bool {
+    public func fork(fromEntryId entryId: String, prefill: Bool = true, editedText: String? = nil) async -> Bool {
         guard !runtime.isBusy, !isChangingBranch else { return false }
         isChangingBranch = true
         defer { isChangingBranch = false }
         do {
             let response = try await request(.fork(entryId: entryId))
             if response.data?.bool("cancelled") == true {
-                record(kind: .sessionChange, title: L10n.string("Fork cancelled by an extension"))
+                record(kind: .sessionChange, title: PieCoreL10n.string("Fork cancelled by an extension"))
                 return false
             }
             let forkedText = response.data?.string("text")
@@ -2144,7 +2446,7 @@ final class PiSessionController {
                     drafts.setText(text, for: draftKey)
                 }
             }
-            record(kind: .sessionChange, title: L10n.string("Forked from an earlier message"))
+            record(kind: .sessionChange, title: PieCoreL10n.string("Forked from an earlier message"))
             if let editedText {
                 await refreshMessages()
                 let sent = await send(text: editedText, contexts: [])
@@ -2163,14 +2465,14 @@ final class PiSessionController {
     /// Checks out `targetLeafId` inside the *same* session via `navigate_tree`
     /// without spawning a new sidebar session file.
     @discardableResult
-    func navigateInSessionBranch(toLeafEntryId targetLeafId: String) async -> Bool {
+    public func navigateInSessionBranch(toLeafEntryId targetLeafId: String) async -> Bool {
         guard !runtime.isBusy, !isChangingBranch, !targetLeafId.isEmpty else { return false }
         isChangingBranch = true
         defer { isChangingBranch = false }
         do {
             let response = try await request(.navigateTree(entryId: targetLeafId, summarize: false))
             if response.data?.bool("cancelled") == true {
-                record(kind: .sessionChange, title: L10n.string("Branch switch cancelled by an extension"))
+                record(kind: .sessionChange, title: PieCoreL10n.string("Branch switch cancelled by an extension"))
                 return false
             }
             applyInSessionCheckoutReset(newLeafId: targetLeafId)
@@ -2191,7 +2493,7 @@ final class PiSessionController {
     /// `navigate_tree` and immediately sends `newText` in the *same* session.
     /// Falls back to `fork(fromEntryId:)` only if the entry has no parent anchor.
     @discardableResult
-    func editUserMessageInSession(entryId: String, newText: String) async -> Bool {
+    public func editUserMessageInSession(entryId: String, newText: String) async -> Bool {
         guard !runtime.isBusy, !isChangingBranch else { return false }
         let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         if entries.isEmpty {
@@ -2210,7 +2512,7 @@ final class PiSessionController {
             let response = try await request(.navigateTree(entryId: anchorId, summarize: false))
             if response.data?.bool("cancelled") == true {
                 isChangingBranch = false
-                record(kind: .sessionChange, title: L10n.string("Branch switch cancelled by an extension"))
+                record(kind: .sessionChange, title: PieCoreL10n.string("Branch switch cancelled by an extension"))
                 return false
             }
             applyInSessionCheckoutReset(newLeafId: anchorId)
@@ -2237,7 +2539,7 @@ final class PiSessionController {
 
     /// One-click resend of an existing user turn (`entryId`) in the same session.
     @discardableResult
-    func resendUserMessageInSession(entryId: String) async -> Bool {
+    public func resendUserMessageInSession(entryId: String) async -> Bool {
         guard !runtime.isBusy, !isChangingBranch else { return false }
         if entries.isEmpty {
             await refreshEntries()
@@ -2248,38 +2550,38 @@ final class PiSessionController {
         return await editUserMessageInSession(entryId: entryId, newText: rawText)
     }
 
-    func switchSession(to path: String) async {
+    public func switchSession(to path: String) async {
         if harness.id == .pi,
            PiSessionJSONLDecoder.detectFormat(fileURL: URL(fileURLWithPath: path)) == .legacyV3 {
             record(kind: .sessionChange,
-                   title: L10n.string("Skipped opening a legacy v3 session"),
-                   detail: L10n.string("Session format v3 is unsupported by pi-rs"))
+                   title: PieCoreL10n.string("Skipped opening a legacy v3 session"),
+                   detail: PieCoreL10n.string("Session format v3 is unsupported by pi-rs"))
             onLegacyV3Blocked?(path)
             return
         }
         do {
             let response = try await request(.switchSession(path: path))
             if response.data?.bool("cancelled") == true {
-                record(kind: .sessionChange, title: L10n.string("Session switch cancelled by an extension"))
+                record(kind: .sessionChange, title: PieCoreL10n.string("Session switch cancelled by an extension"))
                 return
             }
             resetSessionState()
             sessionFile = path
             sessionId = Self.sessionID(fromFile: path)
-            record(kind: .sessionChange, title: L10n.string("Opened \(URL(fileURLWithPath: path).lastPathComponent)"))
+            record(kind: .sessionChange, title: PieCoreL10n.string("Opened \(URL(fileURLWithPath: path).lastPathComponent)"))
             await refreshAll()
         } catch {
             report(error, context: "Switching sessions failed")
         }
     }
 
-    func setSessionName(_ name: String) async {
+    public func setSessionName(_ name: String) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             try await request(.setSessionName(name: trimmed))
             sessionName = trimmed.isEmpty ? nil : trimmed
             record(kind: .sessionChange,
-                   title: trimmed.isEmpty ? L10n.string("Cleared the session name") : L10n.string("Named the session \(trimmed)"))
+                   title: trimmed.isEmpty ? PieCoreL10n.string("Cleared the session name") : PieCoreL10n.string("Named the session \(trimmed)"))
             await refreshState()
             if !isSidecar && !isReadOnlySubagent {
                 onSessionMetadataChanged?()
@@ -2300,10 +2602,11 @@ final class PiSessionController {
         let installation = installation
         let harness = harness
         let directory = projectPath
+        let factory = runtimeFactory
         let model = state?.model?.qualifiedID
             ?? preferences.defaultModelByHarness[harness.id.rawValue]
         titleTask = Task { [weak self] in
-            let generated = await SessionTitleService.generate(
+            let generated = await factory.generateSessionTitle(
                 for: prompt,
                 installation: installation,
                 harness: harness,
@@ -2313,12 +2616,12 @@ final class PiSessionController {
             // A manual rename while the run was in flight wins: a name is the
             // user's to choose, and this one is only a convenience.
             guard let self, !Task.isCancelled, self.sessionName == nil else { return }
-            guard let title = generated ?? SessionTitleService.fallback(for: prompt) else { return }
+            guard let title = generated ?? SessionTitleFallback.fallback(for: prompt) else { return }
             await self.setSessionName(title)
         }
     }
 
-    func compact(customInstructions: String? = nil) async {
+    public func compact(customInstructions: String? = nil) async {
         let trimmed = customInstructions?.trimmingCharacters(in: .whitespacesAndNewlines)
         isCompacting = true
         runtime = .compacting
@@ -2329,8 +2632,8 @@ final class PiSessionController {
             )
             if let data = response.data {
                 let result = PiCompactionResult(json: data)
-                record(kind: .compaction, title: L10n.string("Compacted context"),
-                       detail: L10n.string("\(Format.tokens(result.tokensBefore ?? 0)) → \(Format.tokens(result.estimatedTokensAfter ?? 0)) tokens"))
+                record(kind: .compaction, title: PieCoreL10n.string("Compacted context"),
+                       detail: PieCoreL10n.string("\(PieCoreFormat.tokens(result.tokensBefore ?? 0)) → \(PieCoreFormat.tokens(result.estimatedTokensAfter ?? 0)) tokens"))
             }
         } catch {
             report(error, context: "Compaction failed")
@@ -2344,12 +2647,12 @@ final class PiSessionController {
         }
     }
 
-    func exportHTML(to path: String? = nil) async -> String? {
+    public func exportHTML(to path: String? = nil) async -> String? {
         do {
             let response = try await request(.exportHTML(outputPath: path), timeout: 600)
             let outputPath = response.data?.string("path")
             if let outputPath {
-                record(kind: .sessionChange, title: L10n.string("Exported the session"), detail: outputPath)
+                record(kind: .sessionChange, title: PieCoreL10n.string("Exported the session"), detail: outputPath)
             }
             return outputPath
         } catch {
@@ -2358,7 +2661,7 @@ final class PiSessionController {
         }
     }
 
-    func runBash(_ command: String) async {
+    public func runBash(_ command: String) async {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let key = "bash-\(UUID().uuidString.prefix(8))"
@@ -2382,7 +2685,7 @@ final class PiSessionController {
         checkExternalChangesForProjectBuffers()
     }
 
-    func abortBash() async {
+    public func abortBash() async {
         do {
             try await request(.abortBash)
         } catch {
@@ -2412,7 +2715,7 @@ final class PiSessionController {
 
     // MARK: - Model and thinking
 
-    func setModel(_ model: PiModel) async {
+    public func setModel(_ model: PiModel) async {
         let previousState = state
         let previousThinkingLevels = thinkingLevels
         pendingInitialThinkingLevel = nil
@@ -2436,7 +2739,7 @@ final class PiSessionController {
             // harness-aware session path. It must never receive an OMP model.
             if harness.id == .pi { preferences.defaultModelQualifiedID = model.qualifiedID }
             preferences.persist()
-            record(kind: .sessionChange, title: L10n.string("Model set to \(model.displayName)"))
+            record(kind: .sessionChange, title: PieCoreL10n.string("Model set to \(model.displayName)"))
             async let stateTask: Void = refreshState()
             async let statsTask: Void = refreshStats()
             _ = await (stateTask, statsTask)
@@ -2448,14 +2751,14 @@ final class PiSessionController {
         }
     }
 
-    func cycleModel() async {
+    public func cycleModel() async {
         do {
             let response = try await request(.cycleModel)
             if let modelJSON = response.data?["model"], let model = PiModel(json: modelJSON) {
                 state?.model = model
-                record(kind: .sessionChange, title: L10n.string("Model cycled to \(model.displayName)"))
+                record(kind: .sessionChange, title: PieCoreL10n.string("Model cycled to \(model.displayName)"))
             } else if response.data?["model"]?.isNull ?? true {
-                record(kind: .sessionChange, title: L10n.string("Only one model is available"))
+                record(kind: .sessionChange, title: PieCoreL10n.string("Only one model is available"))
             }
             async let stateTask: Void = refreshState()
             async let statsTask: Void = refreshStats()
@@ -2466,7 +2769,7 @@ final class PiSessionController {
         }
     }
 
-    func setThinkingLevel(_ level: String) async {
+    public func setThinkingLevel(_ level: String) async {
         let previousLevel = state?.thinkingLevel
         pendingInitialThinkingLevel = nil
         state?.thinkingLevel = level
@@ -2475,18 +2778,18 @@ final class PiSessionController {
             preferences.defaultThinkingLevel = level
             preferences.persist()
             await refreshState()
-            record(kind: .sessionChange, title: L10n.string("Thinking level set to \(level.localizedReasoningEffort)"))
+            record(kind: .sessionChange, title: PieCoreL10n.string("Thinking level set to \(level.localizedReasoningEffort)"))
         } catch {
             state?.thinkingLevel = previousLevel
             report(error, context: "Setting the thinking level failed")
         }
     }
 
-    func cycleThinkingLevel() async {
+    public func cycleThinkingLevel() async {
         do {
             let response = try await request(.cycleThinkingLevel)
             if let level = response.data?.string("level") {
-                record(kind: .sessionChange, title: L10n.string("Thinking level cycled to \(level.localizedReasoningEffort)"))
+                record(kind: .sessionChange, title: PieCoreL10n.string("Thinking level cycled to \(level.localizedReasoningEffort)"))
             }
             await refreshState()
         } catch {
@@ -2494,7 +2797,7 @@ final class PiSessionController {
         }
     }
 
-    func setSteeringMode(_ mode: String) async {
+    public func setSteeringMode(_ mode: String) async {
         do {
             try await request(.setSteeringMode(mode: mode))
             await refreshState()
@@ -2503,7 +2806,7 @@ final class PiSessionController {
         }
     }
 
-    func setFollowUpMode(_ mode: String) async {
+    public func setFollowUpMode(_ mode: String) async {
         do {
             try await request(.setFollowUpMode(mode: mode))
             await refreshState()
@@ -2512,27 +2815,27 @@ final class PiSessionController {
         }
     }
 
-    func setAutoCompaction(_ enabled: Bool) async {
+    public func setAutoCompaction(_ enabled: Bool) async {
         do {
             try await request(.setAutoCompaction(enabled: enabled))
             await refreshState()
             await refreshStats()
             record(
                 kind: .sessionChange,
-                title: enabled ? L10n.string("Auto-compaction enabled") : L10n.string("Auto-compaction disabled")
+                title: enabled ? PieCoreL10n.string("Auto-compaction enabled") : PieCoreL10n.string("Auto-compaction disabled")
             )
         } catch {
             report(error, context: "Changing auto-compaction failed")
         }
     }
 
-    func setAutoRetry(_ enabled: Bool) async {
+    public func setAutoRetry(_ enabled: Bool) async {
         do {
             try await request(.setAutoRetry(enabled: enabled))
             await refreshState()
             record(
                 kind: .sessionChange,
-                title: enabled ? L10n.string("Auto-retry enabled") : L10n.string("Auto-retry disabled")
+                title: enabled ? PieCoreL10n.string("Auto-retry enabled") : PieCoreL10n.string("Auto-retry disabled")
             )
         } catch {
             report(error, context: "Changing auto-retry failed")
@@ -2541,7 +2844,7 @@ final class PiSessionController {
 
     // MARK: - Interactive permissions
 
-    func setPermissionMode(_ mode: PiPermissionMode) async {
+    public func setPermissionMode(_ mode: PiPermissionMode) async {
         guard supportsPermissions else { return }
         let previousMode = permissionMode
         let previousShowsPlanBanner = showsPlanExecuteBanner
@@ -2564,7 +2867,7 @@ final class PiSessionController {
             }
             record(
                 kind: .permission,
-                title: L10n.string("Permission mode set to \(permissionMode.title)")
+                title: PieCoreL10n.string("Permission mode set to \(permissionMode.title)")
             )
         } catch {
             permissionMode = previousMode
@@ -2573,14 +2876,14 @@ final class PiSessionController {
         }
     }
 
-    func dismissPlanExecuteBanner() {
+    public func dismissPlanExecuteBanner() {
         showsPlanExecuteBanner = false
     }
 
     /// Switches out of read-only `Plan` mode into an execution mode (`acceptEdits`
     /// or `auto`) and immediately dispatches the follow-up execution prompt.
     @discardableResult
-    func executeCurrentPlan(mode: PiPermissionMode) async -> Bool {
+    public func executeCurrentPlan(mode: PiPermissionMode) async -> Bool {
         guard supportsPermissions, mode != .plan else { return false }
         showsPlanExecuteBanner = false
         await setPermissionMode(mode)
@@ -2588,12 +2891,12 @@ final class PiSessionController {
         return await send(text: PlanExecutePolicy.defaultExecutionPrompt)
     }
 
-    func cyclePermissionMode() async {
+    public func cyclePermissionMode() async {
         guard supportsPermissions else { return }
         await setPermissionMode(permissionMode.nextCycledMode)
     }
 
-    func refreshPermissionRules() async {
+    public func refreshPermissionRules() async {
         guard supportsPermissions else { return }
         guard let response = try? await request(.getPermissionRules) else { return }
         if let mode = response.data?.string("mode").flatMap(PiPermissionMode.init(wireValue:)) {
@@ -2605,7 +2908,7 @@ final class PiSessionController {
     }
 
     @discardableResult
-    func addPermissionRule(
+    public func addPermissionRule(
         _ rule: String,
         to bucket: PiPermissionRuleBucket,
         persist: Bool = true
@@ -2621,7 +2924,7 @@ final class PiSessionController {
             }
             record(
                 kind: .permission,
-                title: L10n.string("Added \(bucket.title) permission rule"),
+                title: PieCoreL10n.string("Added \(bucket.title) permission rule"),
                 detail: trimmed
             )
             return response.data?.bool("added") ?? true
@@ -2632,7 +2935,7 @@ final class PiSessionController {
     }
 
     @discardableResult
-    func removePermissionRule(
+    public func removePermissionRule(
         _ rule: String,
         from bucket: PiPermissionRuleBucket,
         persist: Bool = true
@@ -2648,7 +2951,7 @@ final class PiSessionController {
             }
             record(
                 kind: .permission,
-                title: L10n.string("Removed \(bucket.title) permission rule"),
+                title: PieCoreL10n.string("Removed \(bucket.title) permission rule"),
                 detail: trimmed
             )
             return response.data?.bool("removed") ?? true
@@ -2659,28 +2962,28 @@ final class PiSessionController {
     }
 
     /// Sends an inline, non-blocking approval decision to `pi --mode rpc` and pops the prompt.
-    func respondToPermission(_ request: PiPermissionApprovalRequest, decision: PiPermissionDecision) {
+    public func respondToPermission(_ request: PiPermissionApprovalRequest, decision: PiPermissionDecision) {
         client?.sendRaw(decision.responseJSON(requestId: request.id))
         pendingPermissionRequests.removeAll { $0.id == request.id }
 
         let actionTitle: String
         switch decision {
         case .allowOnce:
-            actionTitle = L10n.string("Allowed `\(request.toolName)` once")
+            actionTitle = PieCoreL10n.string("Allowed `\(request.toolName)` once")
         case .allowSession:
-            actionTitle = L10n.string("Allowed `\(request.toolName)` for this session")
+            actionTitle = PieCoreL10n.string("Allowed `\(request.toolName)` for this session")
         case .allowAlways(let rule):
             let resolvedRule = rule ?? request.suggestedRule ?? request.toolName
-            actionTitle = L10n.string("Always allowed `\(resolvedRule)`")
+            actionTitle = PieCoreL10n.string("Always allowed `\(resolvedRule)`")
             permissionRules.add(resolvedRule, to: .allow)
             Task { [weak self] in
                 await self?.refreshPermissionRules()
             }
         case .reject(let reason):
             if let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                actionTitle = L10n.string("Denied `\(request.toolName)`: \(reason)")
+                actionTitle = PieCoreL10n.string("Denied `\(request.toolName)`: \(reason)")
             } else {
-                actionTitle = L10n.string("Denied `\(request.toolName)`")
+                actionTitle = PieCoreL10n.string("Denied `\(request.toolName)`")
             }
         }
         record(kind: .permission, title: actionTitle, detail: request.summary)
@@ -2688,17 +2991,17 @@ final class PiSessionController {
 
     // MARK: - Extension dialog responses
 
-    func respond(to dialog: ExtensionDialog, value: String) {
+    public func respond(to dialog: ExtensionDialog, value: String) {
         client?.sendRaw(dialog.request.valueResponse(value))
         dismiss(dialog.id)
     }
 
-    func confirm(_ dialog: ExtensionDialog, confirmed: Bool) {
+    public func confirm(_ dialog: ExtensionDialog, confirmed: Bool) {
         client?.sendRaw(dialog.request.confirmResponse(confirmed))
         dismiss(dialog.id)
     }
 
-    func cancel(_ dialog: ExtensionDialog) {
+    public func cancel(_ dialog: ExtensionDialog) {
         client?.sendRaw(dialog.request.cancelResponse())
         dismiss(dialog.id)
     }
@@ -2728,15 +3031,15 @@ final class PiSessionController {
         guard dialogs.contains(where: { $0.id == id }) else { return }
         dialogs.removeAll { $0.id == id }
         record(kind: .extensionRequest,
-               title: L10n.string("Extension request expired"),
-               detail: L10n.string("Nobody answered, so Pi resolved it after \(Format.duration(seconds))."))
+               title: PieCoreL10n.string("Extension request expired"),
+               detail: PieCoreL10n.string("Nobody answered, so Pi resolved it after \(PieCoreFormat.duration(seconds))."))
     }
 
-    func dismissNotification(_ id: UUID) {
+    public func dismissNotification(_ id: UUID) {
         notifications.removeAll { $0.id == id }
     }
 
-    func dismissAllNotifications() {
+    public func dismissAllNotifications() {
         notifications.removeAll()
     }
 
@@ -2754,7 +3057,7 @@ final class PiSessionController {
     ///           blocks behind multi-MB transcript history payloads.
     ///   Wave 2 (heavy durable history): `get_messages`, `get_fork_messages`,
     ///           `get_entries`, `get_runs`.
-    func refreshAll(applyDefaultThinking: Bool = false) async {
+    public func refreshAll(applyDefaultThinking: Bool = false) async {
         guard connection.isConnected, client != nil else { return }
         if !applyDefaultThinking {
             pendingInitialThinkingLevel = nil
@@ -2803,7 +3106,7 @@ final class PiSessionController {
         }
     }
 
-    func refreshState() async {
+    public func refreshState() async {
         let requestEpoch = runLifecycleEpoch
         guard let response = try? await request(.getState) else { return }
         guard requestEpoch == runLifecycleEpoch else { return }
@@ -2880,7 +3183,7 @@ final class PiSessionController {
         }
     }
 
-    func refreshMessages() async {
+    public func refreshMessages() async {
         guard let response = try? await request(.getMessages) else { return }
         let rawMessages = response.data?.array("messages") ?? []
         let messages: [PiMessage]
@@ -2965,7 +3268,7 @@ final class PiSessionController {
         optimisticUserItems = remaining
     }
 
-    func refreshModels() async {
+    public func refreshModels() async {
         do {
             let response = try await request(.getAvailableModels)
             let fetched = response.data?.array("models")?.compactMap(PiModel.init(json:)) ?? []
@@ -2976,12 +3279,12 @@ final class PiSessionController {
             modelCatalogError = nil
         } catch {
             modelCatalogError = error.localizedDescription
-            record(kind: .connection, title: L10n.string("Could not load \(harness.displayName) models"),
+            record(kind: .connection, title: PieCoreL10n.string("Could not load \(harness.displayName) models"),
                    detail: error.localizedDescription, isError: true)
         }
     }
 
-    func refreshThinkingLevels() async {
+    public func refreshThinkingLevels() async {
         // Several harnesses expose supported efforts in model metadata instead
         // of implementing Pi's `get_available_thinking_levels` command.
         let activeModel = state?.model
@@ -3000,7 +3303,7 @@ final class PiSessionController {
         thinkingLevels = response.data?.array("levels")?.compactMap(\.stringValue) ?? []
     }
 
-    func refreshCommands() async {
+    public func refreshCommands() async {
         guard let response = try? await request(.getCommands) else { return }
         let fetched = response.data?.array("commands")?.map(PiCommand.init(json:)) ?? []
         commands = fetched
@@ -3009,7 +3312,7 @@ final class PiSessionController {
         }
     }
 
-    func refreshStats() async {
+    public func refreshStats() async {
         guard let response = try? await request(.getSessionStats) else { return }
         stats = PiSessionStats(json: response.data)
     }
@@ -3025,7 +3328,7 @@ final class PiSessionController {
     /// that the durable cursor from the last entry id makes each refresh
     /// effectively free (measured at 0.01s). That matters because this runs after
     /// every settled turn. If the cursor is rejected, the full fetch is retried.
-    func refreshEntries() async {
+    public func refreshEntries() async {
         await localHistoryTask?.value
         if let existing = entriesRefreshTask {
             needsAnotherEntriesRefresh = true
@@ -3115,7 +3418,7 @@ final class PiSessionController {
         await rebuildBaseItemsOffMainIfLarge()
     }
 
-    func refreshRuns() async {
+    public func refreshRuns() async {
         guard supportsRuns else { return }
         await localHistoryTask?.value
         var response: RPCResponse?
@@ -3134,7 +3437,7 @@ final class PiSessionController {
         }
     }
 
-    nonisolated static func indexRuns(
+    public nonisolated static func indexRuns(
         _ runs: [PiSessionRun]
     ) -> (byID: [String: PiSessionRun], entryRunID: [String: String], toolStartTimes: [String: Date]) {
         var byID: [String: PiSessionRun] = [:]
@@ -3173,7 +3476,7 @@ final class PiSessionController {
     }
 
     @discardableResult
-    func mergeSessionRuns(_ incoming: [PiSessionRun]) -> Bool {
+    public func mergeSessionRuns(_ incoming: [PiSessionRun]) -> Bool {
         guard !incoming.isEmpty else { return false }
         var changed = false
         for run in incoming {
@@ -3222,7 +3525,7 @@ final class PiSessionController {
         return changed
     }
 
-    func refreshForkPoints() async {
+    public func refreshForkPoints() async {
         guard let response = try? await request(.getForkMessages) else { return }
         let raw = response.data?.array("messages") ?? []
         let next: [PiForkPoint]
@@ -3245,39 +3548,115 @@ final class PiSessionController {
         await rebuildBaseItemsOffMainIfLarge()
     }
 
-    func refreshLastAssistantText() async {
+    public func refreshLastAssistantText() async {
         guard let response = try? await request(.getLastAssistantText) else { return }
         lastAssistantText = response.data?.string("text")
     }
 
-    // MARK: - Git
+    // MARK: - Git & Remote Workspace I/O
 
-    func branches(in directory: String? = nil) async -> [String] {
-        await gitService.branches(directory: directory ?? activeGitDirectory)
+    public func branches(in directory: String? = nil) async -> [String] {
+        await workspaceBackend.branches(directory: directory ?? activeGitDirectory).branches
+    }
+
+    public func branchInventory(in directory: String? = nil) async -> (branches: [String], defaultBaseRef: String?) {
+        await workspaceBackend.branches(directory: directory ?? activeGitDirectory)
     }
 
     /// Returns git's error text when the switch fails.
-    func switchBranch(to branch: String, in directory: String? = nil, create: Bool = false) async -> String? {
+    public func switchBranch(to branch: String, in directory: String? = nil, create: Bool = false) async -> String? {
+        guard workspaceCapabilities.contains(.gitBranchSwitchAndCommits) else {
+            return PieCoreL10n.string("Switching branches is not supported on this workspace.")
+        }
         let targetDir = directory ?? activeGitDirectory
-        let error = await gitService.switchBranch(directory: targetDir, to: branch, create: create)
+        let error = await workspaceBackend.switchBranch(directory: targetDir, to: branch, create: create)
         await refreshGit(immediately: true)
         return error
     }
 
-    func refreshGit(immediately: Bool = false) async {
+    /// Commits changes on the active workspace (local or remote) and refreshes Git status.
+    /// Returns the commit summary or SHA on success, or throws on failure.
+    @discardableResult
+    public func commitChanges(
+        message: String,
+        stageAll: Bool,
+        amend: Bool = false,
+        repositoryRoot: String? = nil
+    ) async throws -> String? {
+        guard canWriteGit && workspaceCapabilities.contains(.gitCommit) else {
+            throw WorkspaceBackendError.permissionDenied(
+                PieCoreL10n.string("This device does not have permission to commit changes on this workspace.")
+            )
+        }
+        let targetDir = repositoryRoot ?? activeGitDirectory
+        let result = await workspaceBackend.commitChanges(
+            directory: targetDir,
+            message: message,
+            stageAll: stageAll,
+            amend: amend
+        )
+        await refreshGit(immediately: true)
+        guard result.success else {
+            throw AgentRuntimeError.failed(result.errorMessage ?? PieCoreL10n.string("Commit failed."))
+        }
+        return result.commitSHA ?? (result.output.isEmpty ? nil : result.output)
+    }
+
+    public func listFileTree(
+        relativePath: String? = nil,
+        depth: Int? = nil,
+        includeHidden: Bool = false
+    ) async throws -> RemoteFileTreeResponse {
+        let response = try await workspaceBackend.listFileTree(
+            path: relativePath,
+            maxDepth: depth,
+            maxEntries: nil
+        )
+        guard !includeHidden else { return response }
+        let filtered = response.entries.filter { !$0.name.hasPrefix(".") }
+        return RemoteFileTreeResponse(
+            workspaceId: response.workspaceId,
+            basePath: response.basePath,
+            entries: filtered,
+            truncated: response.truncated
+        )
+    }
+
+    public func readFileContent(
+        relativePath: String,
+        startLine: Int? = nil,
+        endLine: Int? = nil,
+        maxBytes: Int? = nil
+    ) async throws -> RemoteFileContentResponse {
+        try await workspaceBackend.readFileContent(
+            path: relativePath,
+            startLine: startLine,
+            endLine: endLine,
+            maxBytes: maxBytes
+        )
+    }
+
+    public func searchWorkspaceFiles(query: String, limit: Int = 50) async -> [WorkspaceFileSearchMatch] {
+        guard canReadFiles && workspaceCapabilities.contains(.fileSearch) else { return [] }
+        return (try? await workspaceBackend.searchFiles(query: query, limit: limit)) ?? []
+    }
+
+    public func refreshGit(immediately: Bool = false) async {
+        guard canReadGit && workspaceCapabilities.contains(.gitStatusAndDiff) else { return }
         gitRefreshTask?.cancel()
         let roots = effectiveWorkspaceRoots
         let preferredRoot = gitWorkspace.selectedRepositoryRoot
-        let service = gitService
+        let backend = workspaceBackend
+        let cwd = projectPath
         let task = Task { [weak self] in
             if !immediately {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 if Task.isCancelled { return }
             }
-            let discovery = GitRepositoryDiscoveryService(gitService: service)
-            let workspace = await discovery.workspaceState(
-                for: roots,
-                preferredSelectedRoot: preferredRoot
+            let workspace = await backend.fetchWorkspaceGitState(
+                projectPath: cwd,
+                workspaceRoots: roots,
+                previousSelectedRoot: preferredRoot
             )
             if Task.isCancelled { return }
             guard let self else { return }
@@ -3291,7 +3670,7 @@ final class PiSessionController {
                 let prev = previousByRoot[repo.rootPath]
                 if prev?.changes != repo.state.changes || prev?.branch != repo.state.branch {
                     let rootToInvalidate = repo.rootPath
-                    Task { await ProjectFileIndex.shared.invalidate(root: rootToInvalidate) }
+                    Task { await backend.invalidateFileIndex(root: rootToInvalidate) }
                 }
             }
             self.checkExternalChangesForProjectBuffers()
@@ -3302,7 +3681,7 @@ final class PiSessionController {
 
     /// Applies an already-fetched repository snapshot (e.g., deduplicated across sibling
     /// sessions sharing the same git root) without spawning redundant `git` processes.
-    func applyExternalGitState(_ state: GitRepositoryState) {
+    public func applyExternalGitState(_ state: GitRepositoryState) {
         gitRefreshTask?.cancel()
         gitRefreshTask = nil
         if gitWorkspace.isMultiRepository, let stateRoot = state.root.map(CanonicalPath.of),
@@ -3337,27 +3716,19 @@ final class PiSessionController {
     }
 
     private func checkExternalChangesForProjectBuffers(touchedPaths: [String]) {
-        guard let sharedDocuments, !sharedDocuments.buffers.isEmpty else { return }
-        var checked: Set<String> = []
+        guard workspaceCapabilities.contains(.localFilesystem) else { return }
+        let backend = workspaceBackend
+        let root = projectPath
+        var resolvedPaths: [String] = []
         for touchedPath in touchedPaths where !touchedPath.isEmpty {
             let expanded = touchedPath.expandedTildePath
             let absolute = expanded.isAbsolutePath
                 ? expanded
                 : (projectPath as NSString).appendingPathComponent(expanded)
-            let canonical = CanonicalPath.of(absolute)
-            if checked.insert(canonical).inserted, sharedDocuments.buffer(for: canonical) != nil {
-                sharedDocuments.checkExternalChange(path: canonical)
-            }
+            resolvedPaths.append(CanonicalPath.of(absolute))
         }
-
-        let rootPrefixes = effectiveWorkspaceRoots.map { root -> (String, String) in
-            let p = root.path
-            return (p, p.hasSuffix("/") ? p : p + "/")
-        }
-        for path in Array(sharedDocuments.buffers.keys) where !checked.contains(path) {
-            if rootPrefixes.contains(where: { path == $0.0 || path.hasPrefix($0.1) }) {
-                sharedDocuments.checkExternalChange(path: path)
-            }
+        Task { @MainActor in
+            await backend.notifyExternalDocumentChanges(paths: resolvedPaths, projectRoot: root)
         }
     }
 
@@ -3374,12 +3745,12 @@ final class PiSessionController {
         return nil
     }
 
-    func diff(for change: GitFileChange) async -> String {
+    public func diff(for change: GitFileChange) async -> String {
         let source: DiffSource = (change.hasStagedChanges && !change.hasUnstagedChanges) ? .staged : .workingTree
         return await diff(for: change, source: source)
     }
 
-    func diff(
+    public func diff(
         for change: GitFileChange,
         source: DiffSource,
         ignoreWhitespace: Bool = false
@@ -3389,7 +3760,7 @@ final class PiSessionController {
             return SessionWriteDiffBuilder.combinedDiff(for: change.path, in: transcript.allBaseItems)
         case .workingTree, .staged:
             let dir = change.repositoryRoot ?? activeGitDirectory
-            return await gitService.diff(
+            return await workspaceBackend.diff(
                 directory: dir,
                 path: change.path,
                 source: source,
@@ -3401,7 +3772,7 @@ final class PiSessionController {
         }
     }
 
-    func sessionTurnDiff(for path: String, turnIDs: Set<String>) -> String {
+    public func sessionTurnDiff(for path: String, turnIDs: Set<String>) -> String {
         guard !turnIDs.isEmpty else { return "" }
         var scopedItems: [TranscriptItem] = []
         for turn in sessionTurnSnapshots where turnIDs.contains(turn.id) {
@@ -3413,13 +3784,13 @@ final class PiSessionController {
         return SessionWriteDiffBuilder.combinedDiff(for: path, in: scopedItems)
     }
 
-    func refRangeChanges(
+    public func refRangeChanges(
         fromRef: String,
         toRef: String,
         repositoryRoot: String? = nil
     ) async -> [GitFileChange]? {
         let dir = repositoryRoot ?? activeGitDirectory
-        guard let changes = await gitService.refRangeChanges(directory: dir, fromRef: fromRef, toRef: toRef) else {
+        guard let changes = await workspaceBackend.refRangeChanges(directory: dir, fromRef: fromRef, toRef: toRef) else {
             return nil
         }
         return changes.map { change in
@@ -3429,7 +3800,7 @@ final class PiSessionController {
         }
     }
 
-    func refRangeDiff(
+    public func refRangeDiff(
         fromRef: String,
         toRef: String,
         path: String,
@@ -3437,87 +3808,90 @@ final class PiSessionController {
         ignoreWhitespace: Bool = false
     ) async -> String {
         let dir = repositoryRoot ?? activeGitDirectory
-        return await gitService.refRangeDiff(
+        return await workspaceBackend.refRangeDiff(
             directory: dir,
+            path: path,
             fromRef: fromRef,
             toRef: toRef,
-            path: path,
             ignoreWhitespace: ignoreWhitespace
         )
     }
 
-    func resolveDefaultBaseRef(in repositoryRoot: String? = nil) async -> String {
-        await gitService.resolveDefaultBaseRef(directory: repositoryRoot ?? activeGitDirectory)
+    public func resolveDefaultBaseRef(in repositoryRoot: String? = nil) async -> String {
+        await workspaceBackend.resolveDefaultBaseRef(directory: repositoryRoot ?? activeGitDirectory) ?? "HEAD"
     }
 
-    func branchChanges(baseRef: String, in repositoryRoot: String? = nil) async -> [GitFileChange] {
+    public func branchChanges(baseRef: String, in repositoryRoot: String? = nil) async -> [GitFileChange] {
         let dir = repositoryRoot ?? activeGitDirectory
-        return await gitService.branchChanges(directory: dir, baseRef: baseRef).map { change in
+        return await workspaceBackend.branchChanges(directory: dir, baseRef: baseRef).map { change in
             var copy = change
             copy.repositoryRoot = dir
             return copy
         }
     }
 
-    func branchDiff(
+    public func branchDiff(
         baseRef: String,
         path: String,
         repositoryRoot: String? = nil,
         ignoreWhitespace: Bool = false
     ) async -> String {
         let dir = repositoryRoot ?? activeGitDirectory
-        return await gitService.branchDiff(
+        return await workspaceBackend.branchDiff(
             directory: dir,
-            baseRef: baseRef,
             path: path,
+            baseRef: baseRef,
             ignoreWhitespace: ignoreWhitespace
         )
     }
 
-    func recentCommits(limit: Int = 100, in repositoryRoot: String? = nil) async -> [GitCommitSummary] {
-        await gitService.recentCommits(directory: repositoryRoot ?? activeGitDirectory, limit: limit)
+    public func recentCommits(limit: Int = 100, in repositoryRoot: String? = nil) async -> [GitCommitSummary] {
+        await workspaceBackend.recentCommits(directory: repositoryRoot ?? activeGitDirectory, limit: limit)
     }
 
-    func commitChanges(sha: String, in repositoryRoot: String? = nil) async -> [GitFileChange] {
+    public func commitChanges(sha: String, in repositoryRoot: String? = nil) async -> [GitFileChange] {
         let dir = repositoryRoot ?? activeGitDirectory
-        return await gitService.commitChanges(directory: dir, sha: sha).map { change in
+        return await workspaceBackend.commitChanges(directory: dir, sha: sha).map { change in
             var copy = change
             copy.repositoryRoot = dir
             return copy
         }
     }
 
-    func commitDiff(
+    public func commitDiff(
         sha: String,
         path: String,
         repositoryRoot: String? = nil,
         ignoreWhitespace: Bool = false
     ) async -> String {
         let dir = repositoryRoot ?? activeGitDirectory
-        return await gitService.commitDiff(
+        return await workspaceBackend.commitDiff(
             directory: dir,
-            sha: sha,
             path: path,
+            sha: sha,
             ignoreWhitespace: ignoreWhitespace
         )
     }
 
-    func diffFileLines(for path: String, atRef ref: String, repositoryRoot: String? = nil) async -> [String]? {
-        await gitService.fileLines(directory: repositoryRoot ?? activeGitDirectory, path: path, atRef: ref)
+    public func diffFileLines(for path: String, atRef ref: String, repositoryRoot: String? = nil) async -> [String]? {
+        await workspaceBackend.fileLines(directory: repositoryRoot ?? activeGitDirectory, path: path, atRef: ref)
     }
 
-    func diffFileLines(for path: String, source: DiffSource, repositoryRoot: String? = nil) async -> [String]? {
-        await gitService.fileLines(directory: repositoryRoot ?? activeGitDirectory, path: path, source: source)
+    public func diffFileLines(for path: String, source: DiffSource, repositoryRoot: String? = nil) async -> [String]? {
+        await workspaceBackend.fileLines(directory: repositoryRoot ?? activeGitDirectory, path: path, source: source)
     }
 
-    func applyDiffHunkPatch(
+    public func applyDiffHunkPatch(
         _ patch: String,
         cached: Bool,
         reverse: Bool,
         repositoryRoot: String? = nil
     ) async -> String? {
+        guard canWriteGit && workspaceCapabilities.contains(.gitHunkWrite) else {
+            return PieCoreL10n.string("This device does not have permission to modify Git changes on the remote host.")
+        }
         let dir = repositoryRoot ?? activeGitDirectory
-        let error = await gitService.applyPatch(
+        let error = await workspaceBackend.applyHunk(
             directory: dir,
             patch: patch,
             cached: cached,
@@ -3529,8 +3903,8 @@ final class PiSessionController {
         return error
     }
 
-    func fullGitDiff(in repositoryRoot: String? = nil) async -> String {
-        await gitService.fullDiff(directory: repositoryRoot ?? activeGitDirectory)
+    public func fullGitDiff(in repositoryRoot: String? = nil) async -> String {
+        await workspaceBackend.fullDiff(directory: repositoryRoot ?? activeGitDirectory)
     }
 
     private func recomputeSessionDiffCaches() {
@@ -3623,7 +3997,7 @@ final class PiSessionController {
     // MARK: - Unified review annotation pool
 
     @discardableResult
-    func addAnnotation(
+    public func addAnnotation(
         source: AnnotationSource,
         linePreview: String = "",
         quote: String? = nil,
@@ -3639,21 +4013,21 @@ final class PiSessionController {
         return annotation
     }
 
-    func updateAnnotation(id: UUID, body: String) {
+    public func updateAnnotation(id: UUID, body: String) {
         guard let index = reviewAnnotations.firstIndex(where: { $0.id == id }) else { return }
         reviewAnnotations[index].body = body
     }
 
-    func deleteAnnotation(id: UUID) {
+    public func deleteAnnotation(id: UUID) {
         reviewAnnotations.removeAll { $0.id == id }
     }
 
-    func clearAnnotations() {
+    public func clearAnnotations() {
         reviewAnnotations.removeAll()
     }
 
     @discardableResult
-    func addDiffComment(
+    public func addDiffComment(
         filePath: String,
         source: DiffSource,
         side: DiffReviewComment.Side,
@@ -3677,18 +4051,18 @@ final class PiSessionController {
         return comment
     }
 
-    func updateDiffComment(id: UUID, body: String) {
+    public func updateDiffComment(id: UUID, body: String) {
         updateAnnotation(id: id, body: body)
     }
 
-    func deleteDiffComment(id: UUID) {
+    public func deleteDiffComment(id: UUID) {
         deleteAnnotation(id: id)
     }
 
     /// Appends a formatted block cleanly to this controller's composer draft without
     /// overwriting existing user text or auto-sending, returning an Undo closure.
     @discardableResult
-    func appendBlockToComposerDraft(_ block: String) -> (() -> Void)? {
+    public func appendBlockToComposerDraft(_ block: String) -> (() -> Void)? {
         let trimmedBlock = block.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedBlock.isEmpty else { return nil }
 
@@ -3730,7 +4104,7 @@ final class PiSessionController {
     /// Appends a structured carried context pill to this controller's composer
     /// (plus an optional user note into the editor), returning an Undo closure.
     @discardableResult
-    func appendComposerContext(_ context: PromptContext, note: String? = nil) -> (() -> Void) {
+    public func appendComposerContext(_ context: PromptContext, note: String? = nil) -> (() -> Void) {
         let targetDraftKey = draftKey
         composerContexts.append(context)
         drafts.setContexts(composerContexts, for: targetDraftKey)
@@ -3749,25 +4123,25 @@ final class PiSessionController {
         }
     }
 
-    func removeComposerContext(id: UUID) {
+    public func removeComposerContext(id: UUID) {
         composerContexts.removeAll { $0.id == id }
         drafts.setContexts(composerContexts, for: draftKey)
     }
 
-    func dismissPendingSidecarContext() {
+    public func dismissPendingSidecarContext() {
         pendingSidecarContext = nil
     }
 
     /// Removes a context pill and returns its full Markdown payload so the user
     /// can expand and edit it directly in the composer text view if desired.
-    func takeComposerContextContentForExpansion(id: UUID) -> String? {
+    public func takeComposerContextContentForExpansion(id: UUID) -> String? {
         guard let idx = composerContexts.firstIndex(where: { $0.id == id }) else { return nil }
         let removed = composerContexts.remove(at: idx)
         drafts.setContexts(composerContexts, for: draftKey)
         return removed.content
     }
 
-    func restoreComposerContextsFromDraftIfNeeded() {
+    public func restoreComposerContextsFromDraftIfNeeded() {
         guard composerContexts.isEmpty else { return }
         let saved = drafts.contexts(for: draftKey)
         if !saved.isEmpty {
@@ -3779,7 +4153,7 @@ final class PiSessionController {
     /// composer (defaulting to `self`) without overwriting existing input or calling `send`.
     /// Stores a snapshot so Undo restores both the annotations pool and removes the chip.
     @discardableResult
-    func consumeAnnotations(to target: PiSessionController? = nil) -> Int {
+    public func consumeAnnotations(to target: PiSessionController? = nil) -> Int {
         guard !reviewAnnotations.isEmpty,
               let context = PromptContext.annotations(reviewAnnotations) else { return 0 }
 
@@ -3799,7 +4173,7 @@ final class PiSessionController {
         return consumed.count
     }
 
-    func undoLastConsumedAnnotations() {
+    public func undoLastConsumedAnnotations() {
         guard let snapshot = lastConsumedAnnotationsSnapshot else { return }
         lastConsumedAnnotationsSnapshot = nil
 
@@ -3817,7 +4191,7 @@ final class PiSessionController {
 
     @discardableResult
     private func request(_ command: RPCCommand,
-                         timeout: TimeInterval = PiRPCClient.defaultTimeout) async throws -> RPCResponse {
+                         timeout: TimeInterval = PiRPCDefaults.defaultTimeout) async throws -> RPCResponse {
         guard let client, connection.isConnected else { throw AgentRuntimeError.notRunning }
         return try await client.send(command, timeout: timeout)
     }
@@ -3834,17 +4208,17 @@ final class PiSessionController {
     private func handleDisconnect(_ reason: RuntimeDisconnectReason) {
         let (reasonText, isError): (String, Bool) = switch reason {
         case .normalExit(let code):
-            (exitReason ?? L10n.string("exit code \(code)"), code != 0)
+            (exitReason ?? PieCoreL10n.string("exit code \(code)"), code != 0)
         case .uncaughtSignal(let code):
-            (exitReason ?? L10n.string("signal"), code != 0)
+            (exitReason ?? PieCoreL10n.string("signal"), code != 0)
         case .hostStopped:
-            (L10n.string("remote daemon stopped"), false)
+            (PieCoreL10n.string("remote daemon stopped"), false)
         case .leaseReleased:
-            (L10n.string("session lease released"), false)
+            (PieCoreL10n.string("session lease released"), false)
         case .authRevoked:
-            (L10n.string("device credentials revoked"), true)
+            (PieCoreL10n.string("device credentials revoked"), true)
         case .networkLost(let detail):
-            (detail.isEmpty ? L10n.string("connection lost") : detail, true)
+            (detail.isEmpty ? PieCoreL10n.string("connection lost") : detail, true)
         }
         connection = .disconnected(reason: reasonText)
         beginRunLifecycleTransition()
@@ -3865,14 +4239,14 @@ final class PiSessionController {
         pendingPermissionRequests = []
         stopBrowserMCPBridge()
         recomposeItems()
-        record(kind: .connection, title: L10n.string("\(harness.displayName) stopped (\(reasonText))"),
+        record(kind: .connection, title: PieCoreL10n.string("\(harness.displayName) stopped (\(reasonText))"),
                detail: stderrDiagnostic ?? exitReason, isError: isError)
         if isError {
             onAgentFailed?(stderrDiagnostic ?? reasonText)
         }
     }
 
-    static func diagnosticHint(forStderr stderr: String) -> String? {
+    public static func diagnosticHint(forStderr stderr: String) -> String? {
         PiRuntimeDiagnostics.diagnosticHint(forStderr: stderr)
     }
 
@@ -3904,12 +4278,12 @@ final class PiSessionController {
     private func handleProtocolError(_ message: String) {
         protocolWarnings.append(message)
         if protocolWarnings.count > 40 { protocolWarnings.removeFirst() }
-        record(kind: .error, title: L10n.string("Protocol problem"), detail: message, isError: true)
+        record(kind: .error, title: PieCoreL10n.string("Protocol problem"), detail: message, isError: true)
     }
 
     private func handleUnmatchedResponse(_ response: RPCResponse) {
         if !response.success {
-            record(kind: .error, title: L10n.string("`\(response.command)` failed"),
+            record(kind: .error, title: PieCoreL10n.string("`\(response.command)` failed"),
                    detail: response.error, isError: true)
         }
     }
@@ -3921,8 +4295,8 @@ final class PiSessionController {
         }
     }
 
-    private func report(_ error: Error, context: LocalizedStringResource) {
-        let localizedContext = L10n.string(context)
+    private func report(_ error: Error, context: String.LocalizationValue) {
+        let localizedContext = PieCoreL10n.string(context)
         let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         lastError = message
         record(kind: .error, title: localizedContext, detail: message, isError: true)
@@ -3932,12 +4306,12 @@ final class PiSessionController {
 
     // MARK: - Turn Checkpoints
 
-    func checkpoint(id: String) -> TurnCheckpointRecord? {
+    public func checkpoint(id: String) -> TurnCheckpointRecord? {
         checkpoints.first { $0.id == id }
     }
 
     /// Resolves the checkpoint associated with a user prompt row in the transcript.
-    func checkpointID(forUserPromptItem item: TranscriptItem, turnIndex: Int) -> String? {
+    public func checkpointID(forUserPromptItem item: TranscriptItem, turnIndex: Int) -> String? {
         guard !checkpoints.isEmpty else { return nil }
         if let entryId = item.forkEntryId,
            let exact = checkpoints.last(where: { $0.forkEntryId == entryId }) {
@@ -3965,6 +4339,7 @@ final class PiSessionController {
     }
 
     private func captureBeforeTurnCheckpoint(promptText: String) async {
+        guard workspaceCapabilities.contains(.turnCheckpoints) else { return }
         let currentKey = checkpointSessionKey
         let turnIdx = transcript.turns.count
         let checkpointID = String(UUID().uuidString.prefix(8)).lowercased()
@@ -3973,7 +4348,7 @@ final class PiSessionController {
         let label = "t\(turnIdx)-\(checkpointID)-before"
 
         if targetDirs.count > 1 {
-            let captured = await checkpointService.captureSnapshots(
+            let captured = await workspaceBackend.captureCheckpointSnapshots(
                 directories: targetDirs,
                 sessionKey: currentKey,
                 label: label
@@ -4013,7 +4388,7 @@ final class PiSessionController {
 
         let targetDir = targetDirs.first ?? projectPath
         do {
-            let snap = try await checkpointService.captureSnapshot(
+            let snap = try await workspaceBackend.captureCheckpointSnapshot(
                 directory: targetDir,
                 sessionKey: currentKey,
                 label: label
@@ -4046,7 +4421,7 @@ final class PiSessionController {
 
         let currentKey = checkpointSessionKey
         if pending.sessionKey != currentKey {
-            checkpointCatalog.migrate(from: pending.sessionKey, to: currentKey)
+            workspaceBackend.migrateCheckpoints(from: pending.sessionKey, to: currentKey)
         }
         pending = TurnCheckpointRecord(
             id: pending.id,
@@ -4069,7 +4444,7 @@ final class PiSessionController {
 
         if let beforeMap = pending.repoSnapshots, beforeMap.count > 1 {
             if didModifyWorkspace {
-                let afterMap = await checkpointService.captureSnapshots(
+                let afterMap = await workspaceBackend.captureCheckpointSnapshots(
                     directories: Array(beforeMap.keys),
                     sessionKey: currentKey,
                     label: "t\(pending.turnIndex)-\(pending.id)-after"
@@ -4094,7 +4469,7 @@ final class PiSessionController {
                 pending.afterHeadSHA = pending.beforeHeadSHA
             }
         } else if didModifyWorkspace {
-            if let afterSnap = try? await checkpointService.captureSnapshot(
+            if let afterSnap = try? await workspaceBackend.captureCheckpointSnapshot(
                 directory: pending.directory,
                 sessionKey: currentKey,
                 label: "t\(pending.turnIndex)-\(pending.id)-after"
@@ -4113,24 +4488,24 @@ final class PiSessionController {
         }
 
         checkpoints.append(pending)
-        let pruned = checkpointCatalog.save(checkpoints, for: currentKey)
+        let pruned = workspaceBackend.saveCheckpoints(checkpoints, for: currentKey)
         if !pruned.isEmpty {
-            let service = checkpointService
+            let backend = workspaceBackend
             Task {
                 for old in pruned {
                     if let beforeMap = old.repoSnapshots, !beforeMap.isEmpty {
                         for (repoDir, snap) in beforeMap {
-                            await service.deleteRef(directory: repoDir, refName: snap.refName)
+                            await backend.deleteCheckpointRef(directory: repoDir, refName: snap.refName)
                         }
                         if let afterMap = old.afterRepoSnapshots {
                             for (repoDir, snap) in afterMap {
-                                await service.deleteRef(directory: repoDir, refName: snap.refName)
+                                await backend.deleteCheckpointRef(directory: repoDir, refName: snap.refName)
                             }
                         }
                     } else {
-                        await service.deleteRef(directory: old.directory, refName: old.beforeRef)
+                        await backend.deleteCheckpointRef(directory: old.directory, refName: old.beforeRef)
                         if let after = old.afterRef {
-                            await service.deleteRef(directory: old.directory, refName: after)
+                            await backend.deleteCheckpointRef(directory: old.directory, refName: after)
                         }
                     }
                 }
@@ -4138,11 +4513,11 @@ final class PiSessionController {
         }
     }
 
-    func previewRestore(
+    public func previewRestore(
         checkpoint: TurnCheckpointRecord,
         concurrentActiveSessionCount: Int
     ) async throws -> CheckpointRestorePreview {
-        try await checkpointService.previewRestore(
+        try await workspaceBackend.previewCheckpointRestore(
             checkpoint: checkpoint,
             concurrentActiveSessionCount: concurrentActiveSessionCount,
             repoDisplayNames: repoDisplayNamesByRoot
@@ -4150,13 +4525,13 @@ final class PiSessionController {
     }
 
     /// Restores working tree files to the checkpoint's `beforeTreeSHA` (across one
-    /// or all repositories in a multi-repo workspace), synchronizes open buffers in
-    /// `SharedDocumentStore`, refreshes Git state, and optionally forks the conversation.
-    func restoreFiles(
+    /// or all repositories in a multi-repo workspace), synchronizes open buffers,
+    /// refreshes Git state, and optionally forks the conversation.
+    public func restoreFiles(
         to checkpoint: TurnCheckpointRecord,
         forkConversation: Bool
     ) async throws -> CheckpointRestoreResult {
-        let result = try await checkpointService.restoreCheckpoint(
+        let result = try await workspaceBackend.restoreCheckpoint(
             checkpoint,
             sessionKey: checkpointSessionKey,
             captureUndoSnapshot: true,
@@ -4179,9 +4554,9 @@ final class PiSessionController {
         return result
     }
 
-    func undoLastCheckpointRestore() async throws -> CheckpointRestoreResult {
+    public func undoLastCheckpointRestore() async throws -> CheckpointRestoreResult {
         if let undoMap = lastUndoCheckpointsByDirectory, !undoMap.isEmpty {
-            let result = try await checkpointService.restoreSnapshots(
+            let result = try await workspaceBackend.restoreCheckpointSnapshots(
                 undoMap,
                 sessionKey: checkpointSessionKey,
                 deleteSourceRefs: true,
@@ -4198,13 +4573,13 @@ final class PiSessionController {
             return CheckpointRestoreResult(restoredPaths: [], removedPaths: [], undoSnapshot: nil)
         }
         let targetDir = activeGitDirectory
-        let result = try await checkpointService.restoreToTree(
+        let result = try await workspaceBackend.restoreCheckpointToTree(
             directory: targetDir,
             sessionKey: checkpointSessionKey,
             targetTreeSHA: undo.treeSHA,
             captureUndoSnapshot: false
         )
-        await checkpointService.deleteRef(directory: targetDir, refName: undo.refName)
+        await workspaceBackend.deleteCheckpointRef(directory: targetDir, refName: undo.refName)
         lastUndoCheckpoint = nil
         await syncDocumentsAndGitAfterRestore(
             touchedPathsByDirectory: [CanonicalPath.of(targetDir): result.allTouchedPaths]
@@ -4213,7 +4588,7 @@ final class PiSessionController {
     }
 
     private func syncDocumentsAndGitAfterRestore(touchedPathsByDirectory: [String: [String]]) async {
-        if let sharedDocuments {
+        if workspaceCapabilities.contains(.localFilesystem) {
             var absolutePaths: [String] = []
             for (directory, relativePaths) in touchedPathsByDirectory where !relativePaths.isEmpty {
                 let rootURL = URL(fileURLWithPath: CanonicalPath.of(directory))
@@ -4222,7 +4597,7 @@ final class PiSessionController {
                 })
             }
             if !absolutePaths.isEmpty {
-                await sharedDocuments.checkExternalChangesAsync(paths: absolutePaths)
+                await workspaceBackend.notifyExternalDocumentChanges(paths: absolutePaths, projectRoot: projectPath)
             }
         }
         await refreshGit(immediately: true)
@@ -4258,7 +4633,7 @@ final class PiSessionController {
             }
             beginLiveTurn()
             showsPlanExecuteBanner = false
-            record(kind: .agentStart, title: L10n.string("Agent started"))
+            record(kind: .agentStart, title: PieCoreL10n.string("Agent started"))
             if pendingSuspendRequested {
                 let reason = pendingSuspendReason
                 Task { [weak self] in
@@ -4287,8 +4662,8 @@ final class PiSessionController {
                 }
                 mergeAgentEndMessages(stamped)
             }
-            record(kind: .agentEnd, title: L10n.string("Agent finished"),
-                   detail: willRetry ? L10n.string("A retry will follow") : nil)
+            record(kind: .agentEnd, title: PieCoreL10n.string("Agent finished"),
+                   detail: willRetry ? PieCoreL10n.string("A retry will follow") : nil)
             // A finished turn that ended on Pi's own words is the “message
             // completed” the dock badge counts. A retry is not finished, and a
             // turn that ended on a tool result has no answer to announce.
@@ -4310,7 +4685,7 @@ final class PiSessionController {
         case .suspendRequested(let reason, _):
             isSuspending = true
             if let reason { suspendReason = reason }
-            record(kind: .agentEnd, title: L10n.string("Pausing after current step…"), detail: reason?.summary)
+            record(kind: .agentEnd, title: PieCoreL10n.string("Pausing after current step…"), detail: reason?.summary)
 
         case .sessionSuspended(let reason, let runId):
             isSuspending = false
@@ -4322,7 +4697,7 @@ final class PiSessionController {
                 run.outcome = .suspended
                 runsByID[settledRunId] = run
             }
-            record(kind: .settled, title: L10n.string("Paused"), detail: suspendReason?.summary)
+            record(kind: .settled, title: PieCoreL10n.string("Paused"), detail: suspendReason?.summary)
 
         case .agentSettled(let aborted, let runId):
             let settledRunId = runId ?? activeRunId
@@ -4359,7 +4734,7 @@ final class PiSessionController {
             turnMayHaveModifiedWorkspace = false
             let needsPostSettleIndexRefresh = !notifiedAgentCompletedInTurn && !isSidecar && !isReadOnlySubagent
             notifiedAgentCompletedInTurn = false
-            record(kind: .settled, title: L10n.string("Session settled"))
+            record(kind: .settled, title: PieCoreL10n.string("Session settled"))
             recomposeItems()
             postSettleRefreshTask?.cancel()
             postSettleRefreshTask = Task { [weak self] in
@@ -4395,15 +4770,15 @@ final class PiSessionController {
                 activeRunId = runId
             }
             currentTurnStartedAt = currentTurnStartedAt ?? Date()
-            record(kind: .turn, title: L10n.string("Turn started"))
+            record(kind: .turn, title: PieCoreL10n.string("Turn started"))
 
         case .turnEnd(_, let toolResults, let runId):
             if let runId, !runId.isEmpty {
                 activeRunId = runId
             }
             lastTurnDuration = currentTurnStartedAt.map { Date().timeIntervalSince($0) }
-            record(kind: .turn, title: L10n.string("Turn finished"),
-                   detail: toolResults.isEmpty ? nil : L10n.string("\(toolResults.count) tool result(s)"))
+            record(kind: .turn, title: PieCoreL10n.string("Turn finished"),
+                   detail: toolResults.isEmpty ? nil : PieCoreL10n.string("\(toolResults.count) tool result(s)"))
 
         case .messageStart(let message, let runId):
             if let runId, !runId.isEmpty {
@@ -4487,7 +4862,7 @@ final class PiSessionController {
                     let startIdx = output.utf8.index(output.utf8.startIndex, offsetBy: scanStartByte)
                     let slice = String(output[startIdx...])
                     bashURLScanOffsetByToolID[toolCallId] = utf8Count
-                    let detected = LocalDevURLDetector.extractURLs(from: slice)
+                    let detected = PieCoreLocalDevURLScanner.extractURLs(from: slice)
                     if !detected.isEmpty {
                         onDetectedLocalURLs?(detected)
                     }
@@ -4529,7 +4904,7 @@ final class PiSessionController {
                     let scanStartByte = max(0, prevScanned - 256)
                     let startIdx = output.utf8.index(output.utf8.startIndex, offsetBy: scanStartByte)
                     let slice = String(output[startIdx...])
-                    let detected = LocalDevURLDetector.extractURLs(from: slice)
+                    let detected = PieCoreLocalDevURLScanner.extractURLs(from: slice)
                     if !detected.isEmpty {
                         onDetectedLocalURLs?(detected)
                     }
@@ -4563,14 +4938,14 @@ final class PiSessionController {
 
         case .queueUpdate(let steering, let followUp):
             queue.update(steering: steering, followUp: followUp)
-            record(kind: .queue, title: L10n.string("Queue changed"),
-                   detail: L10n.string("\(steering.count) steering, \(followUp.count) follow-up"))
+            record(kind: .queue, title: PieCoreL10n.string("Queue changed"),
+                   detail: PieCoreL10n.string("\(steering.count) steering, \(followUp.count) follow-up"))
 
         case .compactionStart(let reason):
             isCompacting = true
             liveCompaction = true
             runtime = .compacting
-            record(kind: .compaction, title: L10n.string("Compacting context"), detail: L10n.string("Reason: \(reason)"))
+            record(kind: .compaction, title: PieCoreL10n.string("Compacting context"), detail: PieCoreL10n.string("Reason: \(reason)"))
             recomposeItems()
 
         case .compactionEnd(let reason, let result, let aborted, let errorMessage, let willRetry):
@@ -4578,14 +4953,14 @@ final class PiSessionController {
             liveCompaction = false
             runtime = willRetry ? .working : .idle
             if let errorMessage {
-                record(kind: .error, title: L10n.string("Compaction failed"), detail: errorMessage, isError: true)
-                appendNotification(ExtensionNotification(message: L10n.string("Compaction failed: \(errorMessage)"), level: .error))
+                record(kind: .error, title: PieCoreL10n.string("Compaction failed"), detail: errorMessage, isError: true)
+                appendNotification(ExtensionNotification(message: PieCoreL10n.string("Compaction failed: \(errorMessage)"), level: .error))
                 onAgentFailed?(errorMessage)
             } else if aborted {
-                record(kind: .compaction, title: L10n.string("Compaction aborted"), detail: L10n.string("Reason: \(reason)"))
+                record(kind: .compaction, title: PieCoreL10n.string("Compaction aborted"), detail: PieCoreL10n.string("Reason: \(reason)"))
             } else if let result {
-                record(kind: .compaction, title: L10n.string("Compacted context"),
-                       detail: L10n.string("\(Format.tokens(result.tokensBefore ?? 0)) → \(Format.tokens(result.estimatedTokensAfter ?? 0)) tokens"))
+                record(kind: .compaction, title: PieCoreL10n.string("Compacted context"),
+                       detail: PieCoreL10n.string("\(PieCoreFormat.tokens(result.tokensBefore ?? 0)) → \(PieCoreFormat.tokens(result.estimatedTokensAfter ?? 0)) tokens"))
             }
             recomposeItems()
             Task { [weak self] in
@@ -4599,12 +4974,12 @@ final class PiSessionController {
         case .autoRetryStart(let attempt, let maxAttempts, let delayMs, let errorMessage):
             let until = Date().addingTimeInterval(Double(delayMs) / 1000)
             runtime = .retrying(attempt: attempt, maxAttempts: maxAttempts, until: until)
-            retryDescription = L10n.string("Attempt \(attempt) of \(maxAttempts) in \(Format.duration(Double(delayMs) / 1000))")
-            record(kind: .retry, title: L10n.string("Retrying after a transient error"),
+            retryDescription = PieCoreL10n.string("Attempt \(attempt) of \(maxAttempts) in \(PieCoreFormat.duration(Double(delayMs) / 1000))")
+            record(kind: .retry, title: PieCoreL10n.string("Retrying after a transient error"),
                    detail: errorMessage?.oneLinePreview(limit: 240))
             if let errorMessage {
                 appendNotification(ExtensionNotification(
-                    message: L10n.string("Retrying (\(attempt)/\(maxAttempts)): \(errorMessage.oneLinePreview(limit: 160))"),
+                    message: PieCoreL10n.string("Retrying (\(attempt)/\(maxAttempts)): \(errorMessage.oneLinePreview(limit: 160))"),
                     level: .warning
                 ))
             }
@@ -4613,39 +4988,39 @@ final class PiSessionController {
             retryDescription = nil
             if success {
                 runtime = .working
-                record(kind: .retry, title: L10n.string("Retry succeeded"), detail: L10n.string("Attempt \(attempt)"))
+                record(kind: .retry, title: PieCoreL10n.string("Retry succeeded"), detail: PieCoreL10n.string("Attempt \(attempt)"))
             } else {
                 runtime = .idle
                 isStreaming = false
-                let detail = finalError ?? L10n.string("Pi stopped retrying.")
-                record(kind: .error, title: L10n.string("Retry failed"), detail: detail, isError: true)
+                let detail = finalError ?? PieCoreL10n.string("Pi stopped retrying.")
+                record(kind: .error, title: PieCoreL10n.string("Retry failed"), detail: detail, isError: true)
                 appendNotification(ExtensionNotification(message: detail, level: .error))
                 onAgentFailed?(detail)
             }
 
         case .summarizationRetryScheduled(let attempt, let maxAttempts, let delayMs, let errorMessage):
-            summarizationNote = L10n.string("Summarization retry \(attempt)/\(maxAttempts) in \(Format.duration(Double(delayMs) / 1000))")
-            record(kind: .summarizationRetry, title: L10n.string("Summarization retry scheduled"),
+            summarizationNote = PieCoreL10n.string("Summarization retry \(attempt)/\(maxAttempts) in \(PieCoreFormat.duration(Double(delayMs) / 1000))")
+            record(kind: .summarizationRetry, title: PieCoreL10n.string("Summarization retry scheduled"),
                    detail: errorMessage?.oneLinePreview(limit: 240))
 
         case .summarizationRetryAttemptStart(let source, let reason):
-            let target = source ?? L10n.string("summarization")
+            let target = source ?? PieCoreL10n.string("summarization")
             if let reason {
-                summarizationNote = L10n.string("Retrying \(target) (\(reason))")
+                summarizationNote = PieCoreL10n.string("Retrying \(target) (\(reason))")
             } else {
-                summarizationNote = L10n.string("Retrying \(target)")
+                summarizationNote = PieCoreL10n.string("Retrying \(target)")
             }
-            record(kind: .summarizationRetry, title: L10n.string("Summarization retry started"),
+            record(kind: .summarizationRetry, title: PieCoreL10n.string("Summarization retry started"),
                    detail: [source, reason].compactMap { $0 }.joined(separator: " • "))
 
         case .summarizationRetryFinished:
             summarizationNote = nil
-            record(kind: .summarizationRetry, title: L10n.string("Summarization retry finished"))
+            record(kind: .summarizationRetry, title: PieCoreL10n.string("Summarization retry finished"))
 
         case .extensionError(let extensionPath, let event, let error):
-            let name = extensionPath.map { ($0 as NSString).lastPathComponent } ?? L10n.string("extension")
-            record(kind: .extensionError, title: L10n.string("\(name) reported an error"),
-                   detail: "\(event ?? L10n.string("unknown event")): \(error)", isError: true)
+            let name = extensionPath.map { ($0 as NSString).lastPathComponent } ?? PieCoreL10n.string("extension")
+            record(kind: .extensionError, title: PieCoreL10n.string("\(name) reported an error"),
+                   detail: "\(event ?? PieCoreL10n.string("unknown event")): \(error)", isError: true)
             appendNotification(ExtensionNotification(
                 message: "\(name): \(error.oneLinePreview(limit: 200))",
                 level: .error,
@@ -4663,8 +5038,8 @@ final class PiSessionController {
                 record(
                     kind: .permission,
                     title: request.isSubagent
-                        ? L10n.string("Subagent requested permission for `\(request.toolName)`")
-                        : L10n.string("Permission requested for `\(request.toolName)`"),
+                        ? PieCoreL10n.string("Subagent requested permission for `\(request.toolName)`")
+                        : PieCoreL10n.string("Permission requested for `\(request.toolName)`"),
                     detail: request.summary
                 )
                 onPermissionRequest?(request)
@@ -4676,7 +5051,7 @@ final class PiSessionController {
                 permissionMode = mode
                 record(
                     kind: .permission,
-                    title: L10n.string("Permission mode switched to \(mode.title)")
+                    title: PieCoreL10n.string("Permission mode switched to \(mode.title)")
                 )
             }
 
@@ -4933,8 +5308,8 @@ final class PiSessionController {
             }
             onExtensionDialog?(dialog)
             record(kind: .extensionRequest,
-                   title: L10n.string("\(dialog.title) requested by an extension"),
-                   detail: request.timeoutSeconds.map { L10n.string("Pi will resolve this itself after \(Format.duration($0)) if nobody answers.") })
+                   title: PieCoreL10n.string("\(dialog.title) requested by an extension"),
+                   detail: request.timeoutSeconds.map { PieCoreL10n.string("Pi will resolve this itself after \(PieCoreFormat.duration($0)) if nobody answers.") })
 
         case .notify:
             let level = ExtensionNotification.Level(rawValue: request.notifyType ?? "info") ?? .info
@@ -4973,11 +5348,11 @@ final class PiSessionController {
             if !compatibilityNotices.contains(where: { $0.surface == name }) {
                 compatibilityNotices.append(ExtensionCompatibilityNotice(
                     surface: name,
-                    detail: L10n.string("Pi sent an extension UI request PiCode does not render yet. The extension keeps running; this request was ignored.")
+                    detail: PieCoreL10n.string("Pi sent an extension UI request PiCode does not render yet. The extension keeps running; this request was ignored.")
                 ))
             }
-            record(kind: .extensionError, title: L10n.string("Unsupported extension request `\(name)`"),
-                   detail: L10n.string("Ignored. Pi's TUI may support this surface."), isError: false)
+            record(kind: .extensionError, title: PieCoreL10n.string("Unsupported extension request `\(name)`"),
+                   detail: PieCoreL10n.string("Ignored. Pi's TUI may support this surface."), isError: false)
         }
     }
 
@@ -5126,7 +5501,7 @@ final class PiSessionController {
         }
     }
 
-    func loadEarlierTranscript() {
+    public func loadEarlierTranscript() {
         transcript.loadEarlierTranscript(
             optimisticUserItems: optimisticUserItems,
             liveItems: composedLiveItems(),
@@ -5450,7 +5825,7 @@ final class PiSessionController {
         Self.aggregateFileChanges(from: transcript.allBaseItems)
     }
 
-    nonisolated static func aggregateFileChanges(from items: [TranscriptItem]) -> [FileChange] {
+    public nonisolated static func aggregateFileChanges(from items: [TranscriptItem]) -> [FileChange] {
         var order: [String: Int] = [:]
         var result: [FileChange] = []
         for item in items {
@@ -5490,8 +5865,7 @@ final class PiSessionController {
         transcriptMessageOffset = 0
         baseMessages = []
         transcript.reset()
-        webRowCache.clear()
-        TranscriptWebViewPool.shared.invalidateSessionDOM(controllerID: ObjectIdentifier(self))
+        PiSessionRenderHooks.onTranscriptReset?(ObjectIdentifier(self))
         localHistoryTask?.cancel()
         localHistoryTask = nil
         localHistoryFile = nil
@@ -5560,11 +5934,11 @@ final class PiSessionController {
     /// Clears active-branch message state when `navigate_tree` checks out another
     /// node inside the *same* session, while preserving `entries` and `lastEntryId`
     /// so sibling branch metadata and O(1) incremental `get_entries(since:)` stay hot.
-    func applyInSessionCheckoutReset(newLeafId: String) {
+    public func applyInSessionCheckoutReset(newLeafId: String) {
         baseRebuildGeneration &+= 1
         transcriptMessageOffset = 0
         baseMessages = []
-        webRowCache.clear()
+        PiSessionRenderHooks.onCheckoutReset?(ObjectIdentifier(self))
         optimisticUserItems = []
         liveTurn = nil
         liveCompaction = false
@@ -5594,9 +5968,9 @@ final class PiSessionController {
 
     /// Only true while Pi says a request is in flight; used by the composer to
     /// decide between Send and Queue.
-    var canSendImmediately: Bool { runtime.canAcceptPrompt }
+    public var canSendImmediately: Bool { runtime.canAcceptPrompt }
 
-    var resolvedContextWindow: Int? {
+    public var resolvedContextWindow: Int? {
         if let window = model?.contextWindow, window > 0 { return window }
         if let active = model,
            let catalog = availableModels.first(where: { $0.qualifiedID == active.qualifiedID }),
@@ -5606,18 +5980,18 @@ final class PiSessionController {
         return nil
     }
 
-    var contextBudgetSnapshot: ContextBudgetSnapshot? {
+    public var contextBudgetSnapshot: ContextBudgetSnapshot? {
         ContextBudgetSnapshot.resolve(
             stats: stats,
             modelContextWindow: resolvedContextWindow
         )
     }
 
-    var hasPendingWork: Bool { isStreaming || isCompacting || runtime.isBusy || isSubmittingPrompt }
+    public var hasPendingWork: Bool { isStreaming || isCompacting || runtime.isBusy || isSubmittingPrompt }
 }
 
 #if DEBUG
-extension PiSessionController {
+public extension PiSessionController {
     /// Clears process-wide warm metadata caches for deterministic unit tests.
     static func debugResetWarmMetadataCache() {
         warmModelsByHarness.removeAll()

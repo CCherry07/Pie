@@ -771,16 +771,18 @@ final class SidecarCoordinator {
         let sidecarDirURL = PiPaths.sidecarSessionDirectory(for: projectPath)
         try? FileManager.default.createDirectory(at: sidecarDirURL, withIntermediateDirectories: true)
 
+        let backends = app.resolveSessionBackends(for: nil, cwd: projectPath, sessionID: nil)
         let sidecar = PiSessionController(
             projectPath: projectPath,
             sessionFile: resumeSessionFile,
             sessionDirectory: resumeSessionFile == nil ? sidecarDirURL.path : nil,
             isSidecar: true,
             sidecarThreadID: thread.id,
+            runtimeFactory: backends.runtimeFactory,
+            workspaceBackend: backends.workspaceBackend,
             installation: installation,
             preferences: app.preferences,
             drafts: app.drafts,
-            sharedDocuments: app.sharedDocuments,
             systemPrompt: app.preferences.projectSettings(for: projectPath).systemPrompt,
             modelOverride: app.qualifiedModel(for: projectPath, harness: harness),
             harness: harness

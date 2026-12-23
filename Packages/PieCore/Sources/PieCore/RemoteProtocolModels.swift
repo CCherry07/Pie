@@ -496,6 +496,79 @@ public struct RemoteUnifiedApprovalItem: Identifiable, Codable, Equatable, Senda
     public var profile: RemoteSessionProfile
     public var kind: String
     public var payload: RemoteJSONValue
+
+    public init(
+        id: String,
+        sessionId: String,
+        profile: RemoteSessionProfile,
+        kind: String,
+        payload: RemoteJSONValue
+    ) {
+        self.id = id
+        self.sessionId = sessionId
+        self.profile = profile
+        self.kind = kind
+        self.payload = payload
+    }
+}
+
+/// Typed pending approval record for a background `pi-daemon` session
+/// (decoded from `DaemonSessionSnapshot.pendingApprovals` or `DaemonLiveEvent.ApprovalRequested`).
+public struct RemotePendingApproval: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String
+    public var sessionId: String
+    public var runId: String
+    public var toolCallId: String
+    public var toolName: String
+    public var canonicalArgsJSON: String
+    public var summary: String
+    public var status: String
+    public var createdAtMs: Int64
+    public var expiresAtMs: Int64
+
+    public init(
+        id: String,
+        sessionId: String,
+        runId: String = "",
+        toolCallId: String = "",
+        toolName: String,
+        canonicalArgsJSON: String = "",
+        summary: String,
+        status: String = "pending",
+        createdAtMs: Int64 = 0,
+        expiresAtMs: Int64 = 0
+    ) {
+        self.id = id
+        self.sessionId = sessionId
+        self.runId = runId
+        self.toolCallId = toolCallId
+        self.toolName = toolName
+        self.canonicalArgsJSON = canonicalArgsJSON
+        self.summary = summary
+        self.status = status
+        self.createdAtMs = createdAtMs
+        self.expiresAtMs = expiresAtMs
+    }
+
+    public init?(json: JSONValue) {
+        let approvalID = json.string("approvalId") ?? json.string("id") ?? ""
+        guard !approvalID.isEmpty else { return nil }
+        self.id = approvalID
+        self.sessionId = json.string("sessionId") ?? ""
+        self.runId = json.string("runId") ?? ""
+        self.toolCallId = json.string("toolCallId") ?? ""
+        self.toolName = json.string("toolName") ?? "tool"
+        self.canonicalArgsJSON = json.string("canonicalArgsJson") ?? ""
+        let rawSummary = json.string("summary")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.summary = rawSummary.isEmpty ? self.toolName : rawSummary
+        self.status = json.string("status") ?? "pending"
+        self.createdAtMs = Int64(json.double("createdAtMs") ?? 0)
+        self.expiresAtMs = Int64(json.double("expiresAtMs") ?? 0)
+    }
+
+    public var isPending: Bool {
+        status.lowercased() == "pending"
+    }
 }
 
 public struct RemoteApprovalsListResponse: Codable, Equatable, Sendable {

@@ -11,9 +11,10 @@ import PieCore
 import Synchronization
 
 final class LocalMacRuntimeFactory: SessionRuntimeFactory, @unchecked Sendable {
-    private let browserMCPToolExecutor: (any BrowserMCPToolExecutor)?
+    @MainActor var browserMCPToolExecutor: (any BrowserMCPToolExecutor)?
     private let bridgeLock = Mutex<LocalBrowserMCPBridge?>(nil)
 
+    @MainActor
     init(
         browserMCPToolExecutor: (any BrowserMCPToolExecutor)? = nil
     ) {
@@ -92,5 +93,22 @@ final class LocalMacRuntimeFactory: SessionRuntimeFactory, @unchecked Sendable {
             return old
         }
         existing?.stop()
+    }
+
+    func generateSessionTitle(
+        for prompt: String,
+        installation: HarnessInstallation?,
+        harness: HarnessDescriptor,
+        directory: String,
+        model: String?
+    ) async -> String? {
+        guard let installation else { return nil }
+        return await SessionTitleService.generate(
+            for: prompt,
+            installation: installation,
+            harness: harness,
+            directory: directory,
+            model: model
+        )
     }
 }

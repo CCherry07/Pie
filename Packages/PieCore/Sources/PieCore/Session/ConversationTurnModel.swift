@@ -15,7 +15,7 @@
 import Foundation
 
 /// One chronological presentation block inside a `ConversationTurn`.
-enum TurnSegment: Identifiable, Equatable {
+public enum TurnSegment: Identifiable, Equatable, Sendable {
     /// Folded process run (thinking, tool calls, nested codemode steps, subagent callbacks).
     case activityGroup(TranscriptRow)
     /// Assistant prose / images rendered in the open transcript column.
@@ -23,21 +23,21 @@ enum TurnSegment: Identifiable, Equatable {
     /// System, error, compaction, retry, turn-duration, or standalone orphan notice.
     case notice(TranscriptItem)
 
-    var id: String {
+    public var id: String {
         switch self {
         case .activityGroup(let row): return row.id
         case .assistantProse(let item), .notice(let item): return item.id
         }
     }
 
-    var row: TranscriptRow {
+    public var row: TranscriptRow {
         switch self {
         case .activityGroup(let row): return row
         case .assistantProse(let item), .notice(let item): return .item(item)
         }
     }
 
-    var isThinkingOnly: Bool {
+    public var isThinkingOnly: Bool {
         guard case .activityGroup(let row) = self else { return false }
         return row.isThinkingOnly
     }
@@ -45,18 +45,40 @@ enum TurnSegment: Identifiable, Equatable {
 
 /// Turn-level completion summary computed once per turn (eliminates reverse-scanning
 /// flat row arrays to reconstruct modified files, duration, usage, or prompt text).
-struct TurnSummary: Equatable {
-    var responseText: String
-    var entryID: String?
-    var hoverID: String
-    var timestamp: Date?
-    var modelName: String?
-    var usage: PiUsage?
-    var duration: TimeInterval?
-    var modifiedFiles: [FileChange]
-    var turnPrompt: String?
+public struct TurnSummary: Equatable, Sendable {
+    public var responseText: String
+    public var entryID: String?
+    public var hoverID: String
+    public var timestamp: Date?
+    public var modelName: String?
+    public var usage: PiUsage?
+    public var duration: TimeInterval?
+    public var modifiedFiles: [FileChange]
+    public var turnPrompt: String?
 
-    func asResponseMetadata(endsTurn: Bool, isLastTurn: Bool) -> TranscriptResponseMetadata {
+    public init(
+        responseText: String,
+        entryID: String? = nil,
+        hoverID: String,
+        timestamp: Date? = nil,
+        modelName: String? = nil,
+        usage: PiUsage? = nil,
+        duration: TimeInterval? = nil,
+        modifiedFiles: [FileChange] = [],
+        turnPrompt: String? = nil
+    ) {
+        self.responseText = responseText
+        self.entryID = entryID
+        self.hoverID = hoverID
+        self.timestamp = timestamp
+        self.modelName = modelName
+        self.usage = usage
+        self.duration = duration
+        self.modifiedFiles = modifiedFiles
+        self.turnPrompt = turnPrompt
+    }
+
+    public func asResponseMetadata(endsTurn: Bool, isLastTurn: Bool) -> TranscriptResponseMetadata {
         TranscriptResponseMetadata(
             text: endsTurn ? responseText : "",
             entryID: entryID,
@@ -75,16 +97,32 @@ struct TurnSummary: Equatable {
 
 /// One complete (or currently streaming) conversation turn: optional user prompt,
 /// chronological response segments, and precomputed turn-level telemetry.
-struct ConversationTurn: Identifiable, Equatable {
-    var id: String
-    var prompt: TranscriptItem?
-    var segments: [TurnSegment]
-    var isLive: Bool
-    var isLastTurn: Bool
-    var summary: TurnSummary?
+public struct ConversationTurn: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var prompt: TranscriptItem?
+    public var segments: [TurnSegment]
+    public var isLive: Bool
+    public var isLastTurn: Bool
+    public var summary: TurnSummary?
+
+    public init(
+        id: String,
+        prompt: TranscriptItem? = nil,
+        segments: [TurnSegment] = [],
+        isLive: Bool = false,
+        isLastTurn: Bool = false,
+        summary: TurnSummary? = nil
+    ) {
+        self.id = id
+        self.prompt = prompt
+        self.segments = segments
+        self.isLive = isLive
+        self.isLastTurn = isLastTurn
+        self.summary = summary
+    }
 
     /// Segments visible under the user's current `thinkingDisplayMode`.
-    func visibleSegments(hidingThinking: Bool) -> [TurnSegment] {
+    public func visibleSegments(hidingThinking: Bool) -> [TurnSegment] {
         guard hidingThinking else { return segments }
         return segments.filter { !$0.isThinkingOnly }
     }
@@ -93,7 +131,7 @@ struct ConversationTurn: Identifiable, Equatable {
     /// `NSTableView` (Route B). Splitting each turn into segment-level entries
     /// ensures streaming deltas only invalidate the single active tail cell
     /// rather than re-laying out all earlier tool groups and prose in the turn.
-    func renderEntries() -> [TranscriptRenderEntry] {
+    public func renderEntries() -> [TranscriptRenderEntry] {
         var entries: [TranscriptRenderEntry] = []
         entries.reserveCapacity((prompt == nil ? 0 : 1) + segments.count + (summary == nil ? 0 : 1))
         if let prompt {
@@ -124,7 +162,7 @@ struct ConversationTurn: Identifiable, Equatable {
 }
 
 /// One independently recyclable transcript row projected from a `ConversationTurn`.
-enum TranscriptRenderEntry: Identifiable, Equatable {
+public enum TranscriptRenderEntry: Identifiable, Equatable, Sendable {
     case userPrompt(turnID: String, item: TranscriptItem)
     case activityGroup(turnID: String, row: TranscriptRow)
     case assistantProse(turnID: String, item: TranscriptItem)
@@ -136,7 +174,7 @@ enum TranscriptRenderEntry: Identifiable, Equatable {
         hasPrecedingSegments: Bool
     )
 
-    var id: String {
+    public var id: String {
         switch self {
         case .userPrompt(_, let item): return item.id
         case .activityGroup(_, let row): return row.id
@@ -146,7 +184,7 @@ enum TranscriptRenderEntry: Identifiable, Equatable {
         }
     }
 
-    var turnID: String {
+    public var turnID: String {
         switch self {
         case .userPrompt(let turnID, _),
              .activityGroup(let turnID, _),
@@ -157,12 +195,12 @@ enum TranscriptRenderEntry: Identifiable, Equatable {
         }
     }
 
-    var isThinkingOnly: Bool {
+    public var isThinkingOnly: Bool {
         guard case .activityGroup(_, let row) = self else { return false }
         return row.isThinkingOnly
     }
 
-    var isStreamingTail: Bool {
+    public var isStreamingTail: Bool {
         switch self {
         case .userPrompt(_, let item), .assistantProse(_, let item), .notice(_, let item):
             return item.isStreaming
@@ -176,8 +214,8 @@ enum TranscriptRenderEntry: Identifiable, Equatable {
 
 /// Pure, Foundation-only builder turning flat `[TranscriptItem]` into immutable
 /// `[ConversationTurn]` snapshots.
-enum ConversationTurnBuilder {
-    static func buildTurns(from items: [TranscriptItem], isWorking: Bool = false) -> [ConversationTurn] {
+public enum ConversationTurnBuilder {
+    public static func buildTurns(from items: [TranscriptItem], isWorking: Bool = false) -> [ConversationTurn] {
         guard !items.isEmpty else { return [] }
 
         var rawTurns: [(prompt: TranscriptItem?, body: [TranscriptItem])] = []
@@ -212,7 +250,7 @@ enum ConversationTurnBuilder {
         }
     }
 
-    static func buildTurn(
+    public static func buildTurn(
         prompt: TranscriptItem?,
         bodyItems: [TranscriptItem],
         isLastTurn: Bool,
@@ -260,7 +298,7 @@ enum ConversationTurnBuilder {
 
     /// Single source of truth for whether the transcript needs a bottom
     /// "Thinking…" indicator while waiting for the next token or tool event.
-    static func showsThinkingIndicator(
+    public static func showsThinkingIndicator(
         turns: [ConversationTurn],
         hidingThinking: Bool,
         hasPendingWork: Bool,

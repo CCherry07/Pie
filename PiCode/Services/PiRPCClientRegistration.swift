@@ -36,6 +36,19 @@ enum LocalMacRuntimeBootstrap {
         VisualReplyPalette.registerThemeProvider { isDark in
             VisualReplyPalette.from(AppTheme.resolved(isDark: isDark))
         }
+        Task { @MainActor in
+            PiSessionRenderHooks.onSessionStopped = { id in
+                TranscriptWebViewPool.shared.evictSession(controllerID: id)
+                MacSessionWebCacheRegistry.evict(for: id)
+            }
+            PiSessionRenderHooks.onTranscriptReset = { id in
+                MacSessionWebCacheRegistry.clear(for: id)
+                TranscriptWebViewPool.shared.invalidateSessionDOM(controllerID: id)
+            }
+            PiSessionRenderHooks.onCheckoutReset = { id in
+                MacSessionWebCacheRegistry.clear(for: id)
+            }
+        }
         return true
     }()
 

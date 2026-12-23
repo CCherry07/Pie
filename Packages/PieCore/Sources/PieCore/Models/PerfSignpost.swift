@@ -1,6 +1,6 @@
 //
 //  PerfSignpost.swift
-//  PiCode
+//  PieCore
 //
 //  Lightweight `OSSignposter` wrapper and memory footprint helper for Instruments
 //  profiling and debug performance benchmarks. Zero overhead when no tracing
@@ -11,31 +11,31 @@ import Darwin
 import Foundation
 import os
 
-enum PiPerfSignpost {
-    static let signposter = OSSignposter(subsystem: "xyz.hieunguyen.PiCode", category: "Performance")
+public enum PiPerfSignpost {
+    public static let signposter = OSSignposter(subsystem: "xyz.hieunguyen.PiCode", category: "Performance")
 
     @inline(__always)
-    static func begin(_ name: StaticString) -> OSSignpostIntervalState {
+    public static func begin(_ name: StaticString) -> OSSignpostIntervalState {
         signposter.beginInterval(name)
     }
 
     @inline(__always)
-    static func begin(_ name: StaticString, _ message: String) -> OSSignpostIntervalState {
+    public static func begin(_ name: StaticString, _ message: String) -> OSSignpostIntervalState {
         signposter.beginInterval(name, "\(message, privacy: .public)")
     }
 
     @inline(__always)
-    static func end(_ name: StaticString, _ state: OSSignpostIntervalState) {
+    public static func end(_ name: StaticString, _ state: OSSignpostIntervalState) {
         signposter.endInterval(name, state)
     }
 
     @inline(__always)
-    static func end(_ name: StaticString, _ state: OSSignpostIntervalState, _ message: String) {
+    public static func end(_ name: StaticString, _ state: OSSignpostIntervalState, _ message: String) {
         signposter.endInterval(name, state, "\(message, privacy: .public)")
     }
 
     @inline(__always)
-    static func event(_ name: StaticString, _ message: String = "") {
+    public static func event(_ name: StaticString, _ message: String = "") {
         if message.isEmpty {
             signposter.emitEvent(name)
         } else {
@@ -44,14 +44,14 @@ enum PiPerfSignpost {
     }
 
     @inline(__always)
-    static func withInterval<T>(_ name: StaticString, _ body: () throws -> T) rethrows -> T {
+    public static func withInterval<T>(_ name: StaticString, _ body: () throws -> T) rethrows -> T {
         let state = signposter.beginInterval(name)
         defer { signposter.endInterval(name, state) }
         return try body()
     }
 
     /// Current process physical memory footprint in bytes (matching Activity Monitor / Xcode).
-    static func currentFootprintBytes() -> UInt64 {
+    public static func currentFootprintBytes() -> UInt64 {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
         let result = withUnsafeMutablePointer(to: &info) { pointer in

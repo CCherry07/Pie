@@ -208,3 +208,88 @@ public enum PieCoreFormat {
     }
 }
 
+// MARK: - Shell Argument & Picker Display Utilities
+
+public enum PieCoreShell {
+    public static func parseShellArguments(_ raw: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        var quote: Character?
+        var escaping = false
+
+        for ch in raw {
+            if escaping {
+                current.append(ch)
+                escaping = false
+                continue
+            }
+            if ch == "\\", quote != "'" {
+                escaping = true
+                continue
+            }
+            if let activeQuote = quote {
+                if ch == activeQuote {
+                    quote = nil
+                } else {
+                    current.append(ch)
+                }
+                continue
+            }
+            if ch == "\"" || ch == "'" {
+                quote = ch
+                continue
+            }
+            if ch.isWhitespace {
+                if !current.isEmpty {
+                    result.append(current)
+                    current = ""
+                }
+            } else {
+                current.append(ch)
+            }
+        }
+        if escaping {
+            current.append("\\")
+        }
+        if !current.isEmpty {
+            result.append(current)
+        }
+        return result
+    }
+}
+
+public extension String {
+    /// Turns catalog identifiers into menu labels without damaging brand names
+    /// which already contain intentional capitalization.
+    var pickerCapitalized: String {
+        let brands = [
+            "openai": "OpenAI",
+            "openrouter": "OpenRouter",
+            "deepseek": "DeepSeek",
+            "xai": "xAI",
+            "lmstudio": "LM Studio"
+        ]
+        if let brand = brands[lowercased()] { return brand }
+        guard self == lowercased() else { return self }
+        return split(separator: "-", omittingEmptySubsequences: false)
+            .map { String($0).localizedCapitalized }
+            .joined(separator: " ")
+    }
+
+    /// Localized display label for a model's reasoning effort level.
+    var localizedReasoningEffort: String {
+        switch lowercased() {
+        case "off": return PieCoreL10n.string("Off")
+        case "none": return PieCoreL10n.string("None")
+        case "minimal": return PieCoreL10n.string("Minimal")
+        case "low": return PieCoreL10n.string("Low")
+        case "medium": return PieCoreL10n.string("Medium")
+        case "high": return PieCoreL10n.string("High")
+        case "xhigh": return PieCoreL10n.string("XHigh")
+        case "max": return PieCoreL10n.string("Max")
+        case "ultra": return PieCoreL10n.string("Ultra")
+        default: return pickerCapitalized
+        }
+    }
+}
+

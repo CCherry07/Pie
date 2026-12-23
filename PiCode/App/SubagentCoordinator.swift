@@ -79,16 +79,18 @@ final class SubagentCoordinator {
                     version: mainController.piVersion,
                     origin: "subagent-readonly"
                 )
+            let backends = app.resolveSessionBackends(for: nil, cwd: mainController.projectPath, sessionID: nil)
             let readOnly = PiSessionController(
                 projectPath: mainController.projectPath,
                 sessionFile: summary.childPath,
                 isSidecar: false,
                 isReadOnlySubagent: true,
                 readOnlySubagentID: agentID,
+                runtimeFactory: backends.runtimeFactory,
+                workspaceBackend: backends.workspaceBackend,
                 installation: installation,
                 preferences: app.preferences,
                 drafts: app.drafts,
-                sharedDocuments: app.sharedDocuments,
                 harness: mainController.harness
             )
             controllersByKey[key] = readOnly
