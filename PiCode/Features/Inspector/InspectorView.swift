@@ -124,8 +124,13 @@ struct InspectorView: View {
                     ChangesPane(state: state, controller: controller)
                         .transition(standardTabContentTransition)
                 case .files:
-                    RepoFilesPane(state: state, controller: controller)
-                        .transition(standardTabContentTransition)
+                    if controller.isExternalRemoteWorkspace {
+                        RemoteFilesTreeView(state: state, controller: controller)
+                            .transition(standardTabContentTransition)
+                    } else {
+                        RepoFilesPane(state: state, controller: controller)
+                            .transition(standardTabContentTransition)
+                    }
                 case .terminal(let tabID):
                     InspectorTerminalTabView(tabID: tabID, state: state, controller: controller)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -149,17 +154,31 @@ struct InspectorView: View {
                         .transition(standardTabContentTransition)
                         .id(agentID)
                 case .file(let path):
-                    CodeEditorTabView(
-                        path: path,
-                        line: workspace.pendingHighlightLine,
-                        jumpToken: state.fileJumpRevision,
-                        controller: controller,
-                        state: state,
-                        wrapsText: wrapsTextBinding
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(standardTabContentTransition)
-                    .id("\(ObjectIdentifier(controller))::\(CanonicalPath.of(path))")
+                    if controller.isExternalRemoteWorkspace {
+                        RemoteFilePreviewTab(
+                            path: path,
+                            line: workspace.pendingHighlightLine,
+                            jumpToken: state.fileJumpRevision,
+                            controller: controller,
+                            state: state,
+                            wrapsText: wrapsTextBinding
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(standardTabContentTransition)
+                        .id("\(ObjectIdentifier(controller))::remote::\(path)")
+                    } else {
+                        CodeEditorTabView(
+                            path: path,
+                            line: workspace.pendingHighlightLine,
+                            jumpToken: state.fileJumpRevision,
+                            controller: controller,
+                            state: state,
+                            wrapsText: wrapsTextBinding
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(standardTabContentTransition)
+                        .id("\(ObjectIdentifier(controller))::\(CanonicalPath.of(path))")
+                    }
                 case .diff(let path, let source):
                     DiffReviewView(
                         path: path,

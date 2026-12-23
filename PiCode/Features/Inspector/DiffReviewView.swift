@@ -129,6 +129,9 @@ struct DiffReviewView: View {
 
     private var absolutePath: String {
         if path.isAbsolutePath { return path }
+        if controller.isExternalRemoteWorkspace {
+            return path
+        }
         let activeCandidate = (controller.activeGitDirectory as NSString).appendingPathComponent(path)
         if FileManager.default.fileExists(atPath: activeCandidate) {
             return activeCandidate
@@ -186,7 +189,10 @@ struct DiffReviewView: View {
         let fileScopeToken: String
         switch source {
         case .workingTree:
-            if let stat = SharedDocumentStore.statInfo(atPath: absolutePath) {
+            if controller.isExternalRemoteWorkspace {
+                let gitStamp = controller.git.lastUpdated?.timeIntervalSinceReferenceDate ?? 0
+                fileScopeToken = "wt:remote:\(gitStamp)"
+            } else if let stat = SharedDocumentStore.statInfo(atPath: absolutePath) {
                 fileScopeToken = "wt:\(stat.signature.mtimeSec).\(stat.signature.mtimeNsec):\(stat.signature.size):\(stat.signature.inode)"
             } else {
                 fileScopeToken = "wt:missing"
@@ -194,7 +200,8 @@ struct DiffReviewView: View {
         case .staged:
             let gitRoot = resolvedRepositoryRoot
             let indexPath = (gitRoot as NSString).appendingPathComponent(".git/index")
-            if let stat = SharedDocumentStore.statInfo(atPath: indexPath) {
+            if !controller.isExternalRemoteWorkspace,
+               let stat = SharedDocumentStore.statInfo(atPath: indexPath) {
                 fileScopeToken = "st:\(stat.signature.mtimeSec).\(stat.signature.mtimeNsec):\(stat.signature.size)"
             } else {
                 let gitStamp = controller.git.lastUpdated?.timeIntervalSinceReferenceDate ?? 0
@@ -437,7 +444,7 @@ struct DiffReviewView: View {
 
                 DiffCircularIconButton(
                     iconName: "note-01",
-                    help: "Edit file",
+                    help: controller.isExternalRemoteWorkspace ? "Preview file" : "Edit file",
                     action: { state.openInspectorTab(.file(path: absolutePath), line: nil) }
                 )
 
@@ -446,11 +453,13 @@ struct DiffReviewView: View {
                     help: "Copy Relative Path"
                 )
 
-                DiffCircularIconButton(
-                    iconName: "folder-02",
-                    help: "Reveal in Finder",
-                    action: { WorkspaceLauncher.reveal(absolutePath) }
-                )
+                if controller.workspaceCapabilities.contains(.localFilesystem) {
+                    DiffCircularIconButton(
+                        iconName: "folder-02",
+                        help: "Reveal in Finder",
+                        action: { WorkspaceLauncher.reveal(absolutePath) }
+                    )
+                }
 
                 DiffHeaderSettingsMenu(
                     wrapsText: $wrapsText,
@@ -859,6 +868,7 @@ struct DiffReviewView: View {
         contentWidth: CGFloat? = nil
     ) -> some View {
         let hunk = hunksByID[line.id]
+        let canWriteHunks = controller.canWriteGit && controller.workspaceCapabilities.contains(.gitHunkWrite)
         return DiffHunkHeaderRowView(
             rawLine: line,
             hunk: hunk,
@@ -867,13 +877,13 @@ struct DiffReviewView: View {
             isApplying: hunk != nil && applyingHunkID == hunk?.id,
             gutterWidth: gutterWidth,
             contentWidth: contentWidth,
-            onStageHunk: source == .workingTree ? { target in
+            onStageHunk: (canWriteHunks && source == .workingTree) ? { target in
                 Task { await applyHunk(target, cached: true, reverse: false) }
             } : nil,
-            onUnstageHunk: source == .staged ? { target in
+            onUnstageHunk: (canWriteHunks && source == .staged) ? { target in
                 Task { await applyHunk(target, cached: true, reverse: true) }
             } : nil,
-            onRevertHunk: source == .workingTree ? { target in
+            onRevertHunk: (canWriteHunks && source == .workingTree) ? { target in
                 if state.preferences.confirmBeforeRevertHunk {
                     pendingRevertHunk = target
                 } else {
@@ -1027,7 +1037,7 @@ struct DiffReviewView: View {
             return
         }
 
-        if !cached && reverse {
+        if !cached && reverse && controller.workspaceCapabilities.contains(.localFilesystem) {
             if let openBuffer = state.sharedDocuments.buffer(for: absolutePath), !openBuffer.isDirty {
                 try? state.sharedDocuments.reloadFromDisk(path: absolutePath)
             }

@@ -273,10 +273,33 @@ struct ComposerView: View {
         linkedComposerContext != nil || !controller.composerContexts.isEmpty
     }
 
+    private var isComposerEditable: Bool {
+        controller.connection.isConnected
+            && controller.canWriteSession
+            && !controller.isBackgroundDaemonSession
+    }
+
     /// One rounded box: optional carried-context pills on top, the editor below,
     /// and every control on one row beneath it.
     private var composerBox: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if !controller.canWriteSession {
+                HStack(spacing: 6) {
+                    Image(systemName: "eye")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Text("Read-only observer mode — this device cannot send prompts or modify remote files.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .padding(.top, 8)
+            }
+
             if hasDisplayedContexts {
                 ComposerContextChipsBar(
                     linkedContext: linkedComposerContext,
@@ -297,7 +320,7 @@ struct ComposerView: View {
                 focusTick: focusTick &+ localFocusTick,
                 sendKey: state.preferences.sendKey,
                 suggestionsActive: isCompletionPanelVisible,
-                isEnabled: controller.connection.isConnected,
+                isEnabled: isComposerEditable,
                 onSend: { send() },
                 onFollowUp: { send(delivery: .followUp) },
                 onEscape: handleEscape,
@@ -380,11 +403,13 @@ struct ComposerView: View {
     }
 
     private func focusEditor() {
-        guard controller.connection.isConnected else { return }
+        guard isComposerEditable else { return }
         localFocusTick &+= 1
     }
 
     private var placeholder: String {
+        if !controller.canWriteSession { return L10n.string("Read-only observer mode") }
+        if controller.isBackgroundDaemonSession { return L10n.string("Take over this background session to send prompts…") }
         if !controller.connection.isConnected { return L10n.string("Pi is not running…") }
         if controller.isActiveOrSubmitting { return L10n.string("Steer Pi, or queue a follow-up…") }
         if role == .main && controller.isSuspended {
@@ -711,6 +736,7 @@ struct ComposerView: View {
     private var isStreamingRun: Bool { controller.isActiveOrSubmitting }
 
     private var canSend: Bool {
+        guard controller.canWriteSession && !controller.isBackgroundDaemonSession else { return false }
         let sanitized = PromptContextCodec.strippingNonPrintableControls(text)
         let hasContent = !sanitized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !controller.composerContexts.isEmpty
@@ -1019,6 +1045,7 @@ struct ComposerView: View {
     }
 
     private func refreshGitHubReferencesIfNeeded() {
+        guard !controller.isExternalRemoteWorkspace else { return }
         guard let trigger = activeTrigger, case .gitHubReference = trigger else { return }
         let root = CanonicalPath.of(controller.projectPath)
         guard gitHubRefsLoadedForPath != root, gitHubRefsTask == nil else { return }
@@ -1033,6 +1060,7 @@ struct ComposerView: View {
     }
 
     private func refreshFileMatchesIfNeeded() {
+        let isRemote = controller.isExternalRemoteWorkspace
         let roots = controller.effectiveWorkspaceRoots
         let currentFileQuery: FileQueryKey?
         if let trigger = activeTrigger, case .file(let query, _) = trigger {
@@ -1051,13 +1079,43 @@ struct ComposerView: View {
         }
 
         let query = fileQuery.query
+        let activeController = controller
         fileSearchTask?.cancel()
         fileSearchTask = Task {
-            try? await Task.sleep(nanoseconds: 70_000_000)
+            try? await Task.sleep(nanoseconds: isRemote ? 120_000_000 : 70_000_000)
             guard !Task.isCancelled else { return }
-            let matches = await ProjectFileIndex.shared.search(roots: roots, query: query, limit: 60)
-            guard !Task.isCancelled else { return }
-            fileMatches = matches
+            if isRemote {
+                let remoteMatches = await activeController.searchWorkspaceFiles(query: query, limit: 40)
+                guard !Task.isCancelled else { return }
+                let virtualRoot = WorkspaceRootDescriptor(
+                    id: "remote:\(activeController.projectPath)",
+                    name: activeController.projectName,
+                    path: activeController.projectPath,
+                    isPrimary: true
+                )
+                let prefix = activeController.projectPath.hasSuffix("/")
+                    ? activeController.projectPath
+                    : activeController.projectPath + "/"
+                fileMatches = remoteMatches.map { match in
+                    let fullPath = match.relativePath.hasPrefix("/")
+                        ? match.relativePath
+                        : prefix + match.relativePath
+                    return ProjectFileIndex.MultiRootFileMatch(
+                        root: virtualRoot,
+                        node: FileNode(
+                            path: fullPath,
+                            name: match.name,
+                            isDirectory: false,
+                            byteSize: 0,
+                            children: nil
+                        )
+                    )
+                }
+            } else {
+                let matches = await ProjectFileIndex.shared.search(roots: roots, query: query, limit: 60)
+                guard !Task.isCancelled else { return }
+                fileMatches = matches
+            }
         }
     }
 
@@ -1676,6 +1734,8 @@ private struct ComposerControlRowView: View, @MainActor Equatable {
         let leadingSpacing: CGFloat = layoutTier == .regular ? 6 : 4
         let trailingSpacing: CGFloat = layoutTier == .regular ? 6 : 4
 
+        let canMutateSession = controller.canWriteSession && !controller.isBackgroundDaemonSession
+
         HStack(spacing: leadingSpacing) {
             ComposerIconCircleButton(
                 systemImage: "add-01",
@@ -1683,6 +1743,8 @@ private struct ComposerControlRowView: View, @MainActor Equatable {
                 help: "Attach images or text files — drag and drop works too",
                 action: onChooseAttachments
             )
+            .disabled(!canMutateSession)
+            .opacity(canMutateSession ? 1.0 : 0.45)
             .fixedSize()
 
             ComposerModelPickerTrigger(
@@ -1746,14 +1808,15 @@ private struct ComposerControlRowView: View, @MainActor Equatable {
                     .fixedSize()
                 }
                 ComposerPrimaryActionButton(
-                    isStreaming: isStreamingRun,
+                    isStreaming: isStreamingRun && canMutateSession,
                     canPause: isStreamingRun
+                        && canMutateSession
                         && controller.runtime != .stopping
                         && controller.supportsSuspend
                         && !controller.isSuspending,
                     isSuspending: controller.isSuspending,
                     canSend: canSend,
-                    canResume: canResumeFromPrimaryButton,
+                    canResume: canResumeFromPrimaryButton && canMutateSession,
                     resumeHelp: resumeButtonHelpText,
                     onPause: {
                         Task { await controller.pause() }
@@ -1769,6 +1832,7 @@ private struct ComposerControlRowView: View, @MainActor Equatable {
                     },
                     onSend: onSend
                 )
+                .disabled(!canMutateSession && !canSend)
                 .fixedSize()
             }
             .fixedSize(horizontal: true, vertical: false)

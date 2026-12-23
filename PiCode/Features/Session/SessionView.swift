@@ -92,6 +92,9 @@ struct SessionView: View {
     /// an urgent approval/trust prompt is active; resets automatically once resolved.
     @State private var isSecondaryTrayExpandedDuringUrgent = false
     @State private var isExecutingPlan = false
+    @State private var isTakingOverBackground = false
+    @State private var daemonApprovalNotes: [String: String] = [:]
+    @State private var resolvingDaemonApprovalIDs: Set<String> = []
 
     private nonisolated static let paneSpace = "picode-session-pane"
     private static let landingAnimation = Animation.spring(response: 0.5, dampingFraction: 0.86)
@@ -350,7 +353,10 @@ struct SessionView: View {
 
     private var trayCollapsePolicy: ComposerTrayCollapsePolicy {
         ComposerTrayCollapsePolicy(
-            hasUrgentPrompt: !controller.pendingPermissionRequests.isEmpty || needsTrustDecision,
+            hasUrgentPrompt: !controller.pendingPermissionRequests.isEmpty
+                || !controller.pendingDaemonApprovals.isEmpty
+                || controller.isBackgroundDaemonSession
+                || needsTrustDecision,
             pendingAnnotationCount: role == .main ? controller.reviewAnnotations.count : 0,
             queuedMessageCount: controller.queue.count,
             showsPlanExecute: showsPlanExecuteBanner,
@@ -363,6 +369,10 @@ struct SessionView: View {
     private var trayContent: some View {
         let policy = trayCollapsePolicy
         return VStack(alignment: .leading, spacing: 0) {
+            if controller.isBackgroundDaemonSession || !controller.pendingDaemonApprovals.isEmpty {
+                backgroundDaemonTray
+            }
+
             if !controller.pendingPermissionRequests.isEmpty {
                 PermissionApprovalBanner(controller: controller)
             }
@@ -559,8 +569,124 @@ struct SessionView: View {
         .padding(.vertical, 9)
     }
 
+    @ViewBuilder
+    private var backgroundDaemonTray: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if controller.isBackgroundDaemonSession {
+                HStack(spacing: 8) {
+                    HugeIcon(name: "globe", size: 13)
+                        .foregroundStyle(AppTheme.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Background Daemon Session")
+                            .font(Typography.noticeSemibold)
+                            .foregroundStyle(.primary)
+                        Text("Live read-only stream. Take over to convert this into a full interactive session.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    if controller.canWriteSession {
+                        Button {
+                            guard !isTakingOverBackground else { return }
+                            isTakingOverBackground = true
+                            Task {
+                                _ = await controller.takeoverBackgroundSession()
+                                isTakingOverBackground = false
+                            }
+                        } label: {
+                            if isTakingOverBackground {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Text("Take Over")
+                            }
+                        }
+                        .buttonStyle(.settingsPillProminent)
+                        .disabled(isTakingOverBackground)
+                    }
+                }
+            }
+
+            ForEach(controller.pendingDaemonApprovals) { approval in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                        Text(verbatim: approval.toolName)
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        Text(verbatim: approval.summary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                    }
+
+                    if controller.canDecideApprovals {
+                        HStack(spacing: 6) {
+                            TextField(
+                                L10n.string("Optional note…"),
+                                text: Binding(
+                                    get: { daemonApprovalNotes[approval.id] ?? "" },
+                                    set: { daemonApprovalNotes[approval.id] = $0 }
+                                )
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption)
+
+                            let isResolving = resolvingDaemonApprovalIDs.contains(approval.id)
+                            Button("Approve") {
+                                resolveInlineDaemonApproval(approval, action: "approve")
+                            }
+                            .buttonStyle(.settingsPillProminent)
+                            .disabled(isResolving)
+
+                            Button("Approve Session") {
+                                resolveInlineDaemonApproval(approval, action: "approve_session")
+                            }
+                            .buttonStyle(.settingsPill)
+                            .disabled(isResolving)
+
+                            Button("Reject") {
+                                resolveInlineDaemonApproval(approval, action: "reject")
+                            }
+                            .buttonStyle(.settingsPill)
+                            .disabled(isResolving)
+                        }
+                    } else {
+                        Text("Approval requires owner or approver permissions.")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(8)
+                .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.cardStroke, lineWidth: 0.75))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
+    private func resolveInlineDaemonApproval(_ approval: RemotePendingApproval, action: String) {
+        guard !resolvingDaemonApprovalIDs.contains(approval.id) else { return }
+        resolvingDaemonApprovalIDs.insert(approval.id)
+        let rawNote = daemonApprovalNotes[approval.id]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = (rawNote?.isEmpty == false) ? rawNote : nil
+        Task {
+            await controller.resolveDaemonApproval(id: approval.id, action: action, note: note)
+            resolvingDaemonApprovalIDs.remove(approval.id)
+            daemonApprovalNotes.removeValue(forKey: approval.id)
+            if let hostID = controller.remoteTarget?.hostID,
+               let host = state.remoteHosts.hosts.first(where: { $0.id == hostID }) {
+                await state.remoteCatalog.refresh(host: host, remoteHosts: state.remoteHosts)
+            }
+        }
+    }
+
     private var hasTrayContent: Bool {
-        !controller.pendingPermissionRequests.isEmpty
+        controller.isBackgroundDaemonSession
+            || !controller.pendingDaemonApprovals.isEmpty
+            || !controller.pendingPermissionRequests.isEmpty
             || !(controller.extensionWidgets[.aboveEditor] ?? [:]).isEmpty
             || !(controller.extensionWidgets[.belowEditor] ?? [:]).isEmpty
             || !controller.compatibilityNotices.isEmpty

@@ -73,10 +73,20 @@ struct GitCommitPushPRSheet: View {
         targetGitState.changes.filter { $0.hasUnstagedChanges || $0.status == .untracked }.count
     }
 
+    private var isExternalRemote: Bool {
+        controller.isExternalRemoteWorkspace
+    }
+
+    private var remoteHostDisplayName: String {
+        controller.remoteTarget?.hostDisplayName ?? L10n.string("Remote")
+    }
+
     private var canCommit: Bool {
         !isBusy
+            && controller.canWriteGit
+            && controller.workspaceCapabilities.contains(.gitCommit)
             && !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (stageAllChanges ? !targetGitState.changes.isEmpty : stagedCount > 0 || amendLastCommit)
+            && (stageAllChanges ? !targetGitState.changes.isEmpty : stagedCount > 0 || (!isExternalRemote && amendLastCommit))
     }
 
     var body: some View {
@@ -89,7 +99,9 @@ struct GitCommitPushPRSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     commitSection
-                    pushAndPRSection
+                    if !isExternalRemote {
+                        pushAndPRSection
+                    }
 
                     if let lastOutput, !lastOutput.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
@@ -151,8 +163,22 @@ struct GitCommitPushPRSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Source Control & Pull Request")
-                        .font(.title3.weight(.semibold))
+                    HStack(spacing: 8) {
+                        Text(isExternalRemote ? "Source Control" : "Source Control & Pull Request")
+                            .font(.title3.weight(.semibold))
+                        if isExternalRemote {
+                            HStack(spacing: 4) {
+                                HugeIcon(name: "globe", size: 10.5)
+                                Text(L10n.string("Commit on \(remoteHostDisplayName)"))
+                                    .font(.caption.weight(.medium))
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(AppTheme.elevated, in: Capsule())
+                            .overlay(Capsule().stroke(AppTheme.cardStroke, lineWidth: 0.75))
+                        }
+                    }
                     HStack(spacing: 8) {
                         if let branch = targetGitState.branch, !branch.isEmpty {
                             Label {
@@ -163,14 +189,16 @@ struct GitCommitPushPRSheet: View {
                             }
                             .foregroundStyle(.secondary)
                         }
-                        if aheadBehind.hasUpstream {
-                            Text(verbatim: "↑\(aheadBehind.ahead) ↓\(aheadBehind.behind)")
-                                .font(.system(.caption, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        } else if !isLoadingMetadata {
-                            Text("No upstream")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
+                        if !isExternalRemote {
+                            if aheadBehind.hasUpstream {
+                                Text(verbatim: "↑\(aheadBehind.ahead) ↓\(aheadBehind.behind)")
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            } else if !isLoadingMetadata {
+                                Text("No upstream")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
                     }
                 }
@@ -235,16 +263,22 @@ struct GitCommitPushPRSheet: View {
                 Toggle("Stage all changes", isOn: $stageAllChanges)
                     .toggleStyle(.checkbox)
                     .font(.caption)
-                Toggle("Amend", isOn: $amendLastCommit)
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
+                if !isExternalRemote {
+                    Toggle("Amend", isOn: $amendLastCommit)
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                }
                 Spacer(minLength: 0)
-                Button("Commit") { performCommit(andPush: false) }
-                    .buttonStyle(.settingsPill)
-                    .disabled(!canCommit)
-                Button("Commit & Push") { performCommit(andPush: true) }
-                    .buttonStyle(.settingsPillProminent)
-                    .disabled(!canCommit)
+                Button(isExternalRemote ? L10n.string("Commit on \(remoteHostDisplayName)") : L10n.string("Commit")) {
+                    performCommit(andPush: false)
+                }
+                .buttonStyle(.settingsPillProminent)
+                .disabled(!canCommit)
+                if !isExternalRemote {
+                    Button("Commit & Push") { performCommit(andPush: true) }
+                        .buttonStyle(.settingsPill)
+                        .disabled(!canCommit)
+                }
             }
         }
     }
@@ -408,6 +442,10 @@ struct GitCommitPushPRSheet: View {
     // MARK: - Actions
 
     private func refreshGitAndPRMetadata() async {
+        guard !isExternalRemote else {
+            isLoadingMetadata = false
+            return
+        }
         isLoadingMetadata = true
         let dir = targetDirectory
         async let ab = writeService.aheadBehind(directory: dir)
@@ -439,6 +477,22 @@ struct GitCommitPushPRSheet: View {
         let doStageAll = stageAllChanges
         let doAmend = amendLastCommit
         Task {
+            if isExternalRemote {
+                do {
+                    let output = try await controller.commitChanges(
+                        message: msg,
+                        stageAll: doStageAll,
+                        amend: false,
+                        repositoryRoot: dir
+                    )
+                    lastOutput = output
+                    commitMessage = ""
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+                isBusy = false
+                return
+            }
             let result = await writeService.commit(
                 directory: dir,
                 message: msg,

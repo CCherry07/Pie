@@ -157,6 +157,7 @@ private enum CodeViewerSyntaxRenderer {
 
 private final class CodeViewerNSTextView: NSTextView {
     var supportsFileAnnotations = false
+    var allowsSidecarAction = true
     var onContextMenuAction: ((CodeViewerMenuAction, NSRange?) -> Void)?
 
     private var lastContextClickRange: NSRange?
@@ -203,7 +204,9 @@ private final class CodeViewerNSTextView: NSTextView {
             action: .annotate,
             iconName: "edit-02"
         )
-        insertItem(title: L10n.string("Ask Sidecar"), action: .askSidecar, iconName: "message-multiple-01")
+        if allowsSidecarAction {
+            insertItem(title: L10n.string("Ask Sidecar"), action: .askSidecar, iconName: "message-multiple-01")
+        }
         insertItem(title: L10n.string("Quote in Main Chat"), action: .quoteInMain, iconName: "message-01")
         menu.insertItem(.separator(), at: insertIndex)
         return menu
@@ -744,6 +747,7 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
 
             let canAnnotate = (annotationFilePath != nil && state != nil)
             textView?.supportsFileAnnotations = canAnnotate
+            textView?.allowsSidecarAction = state?.activeController?.canWriteSession ?? true
             rulerView?.allowsGutterAnnotation = canAnnotate
             rulerView?.palette = palette
             rulerView?.highlightLine = highlightLine

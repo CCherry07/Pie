@@ -2265,23 +2265,29 @@ struct TurnDiffReviewView: View {
         .background(AppTheme.elevated)
     }
 
+    private var workspaceTabOptions: [DiffSegmentedOption<WorkspaceTab>] {
+        var options: [DiffSegmentedOption<WorkspaceTab>] = [
+            DiffSegmentedOption(value: WorkspaceTab.session, title: "Session"),
+            DiffSegmentedOption(value: WorkspaceTab.git, title: "Git")
+        ]
+        if hasAnyGitRepository {
+            if controller.workspaceCapabilities.contains(.gitBranchReview) {
+                options.append(DiffSegmentedOption(value: WorkspaceTab.branch, title: "Branch"))
+            }
+            if controller.workspaceCapabilities.contains(.gitBranchSwitchAndCommits) {
+                options.append(DiffSegmentedOption(value: WorkspaceTab.commits, title: "Commits"))
+            }
+        }
+        return options
+    }
+
     @ViewBuilder
     private var toolbarLeadingScope: some View {
         if isWorkspaceScope {
             HStack(spacing: 7) {
                 DiffSegmentedControl(
                     selection: workspaceTabBinding,
-                    options: hasAnyGitRepository
-                        ? [
-                            DiffSegmentedOption(value: WorkspaceTab.session, title: "Session"),
-                            DiffSegmentedOption(value: WorkspaceTab.git, title: "Git"),
-                            DiffSegmentedOption(value: WorkspaceTab.branch, title: "Branch"),
-                            DiffSegmentedOption(value: WorkspaceTab.commits, title: "Commits")
-                        ]
-                        : [
-                            DiffSegmentedOption(value: WorkspaceTab.session, title: "Session"),
-                            DiffSegmentedOption(value: WorkspaceTab.git, title: "Git")
-                        ],
+                    options: workspaceTabOptions,
                     expandsHorizontally: false,
                     style: .embedded
                 )
@@ -2290,11 +2296,13 @@ struct TurnDiffReviewView: View {
                     repositoryPickerPill
                 }
 
-                if workspaceTab == .session, !controller.sessionTurnSnapshots.isEmpty {
+                if workspaceTab == .session,
+                   controller.workspaceCapabilities.contains(.turnCheckpoints),
+                   !controller.sessionTurnSnapshots.isEmpty {
                     sessionTurnPickerPill
                 } else if workspaceTab == .branch {
                     branchBasePickerPill
-                } else if workspaceTab == .commits {
+                } else if workspaceTab == .commits && controller.workspaceCapabilities.contains(.gitBranchSwitchAndCommits) {
                     commitPickerPill
                 } else if workspaceTab == .git {
                     if !isViewingAllRepositoriesInGit,
@@ -3621,6 +3629,15 @@ struct TurnDiffReviewView: View {
     }
 
     private func resolvedGitChange(for path: String) -> GitFileChange {
+        if controller.isExternalRemoteWorkspace {
+            let trimmed = path.hasPrefix(controller.projectPath + "/")
+                ? String(path.dropFirst(controller.projectPath.count + 1))
+                : path
+            if let existing = controller.git.changes.first(where: { $0.path == trimmed || $0.path == path }) {
+                return existing
+            }
+            return GitFileChange(path: trimmed, repositoryRoot: controller.projectPath, status: .modified)
+        }
         let canonical = CanonicalPath.of(
             path.isAbsolutePath ? path : (controller.projectPath as NSString).appendingPathComponent(path)
         )
