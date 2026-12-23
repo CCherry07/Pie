@@ -37,8 +37,32 @@ struct TurnCheckpointRecord: Identifiable, Codable, Equatable, Sendable {
     var afterHeadSHA: String?
     var skippedLargeUntrackedPaths: [String]
     let createdAt: Date
+    /// Optional per-repository pre-turn snapshots keyed by canonical repository root
+    /// for multi-repository workspaces (`nil` for single-repository checkpoints).
+    var repoSnapshots: [String: CheckpointSnapshot]? = nil
+    /// Optional per-repository post-turn snapshots keyed by canonical repository root.
+    var afterRepoSnapshots: [String: CheckpointSnapshot]? = nil
+
+    var isMultiRepository: Bool {
+        (repoSnapshots?.count ?? 0) > 1
+    }
+
+    var trackedDirectories: [String] {
+        if let repoSnapshots, !repoSnapshots.isEmpty {
+            return repoSnapshots.keys.sorted()
+        }
+        return [CanonicalPath.of(directory)]
+    }
 
     var hasWorkspaceDiff: Bool {
+        if let repoSnapshots, !repoSnapshots.isEmpty {
+            guard let afterRepoSnapshots else { return true }
+            for (repoRoot, before) in repoSnapshots {
+                guard let after = afterRepoSnapshots[repoRoot] else { return true }
+                if after.treeSHA != before.treeSHA { return true }
+            }
+            return false
+        }
         guard let afterTreeSHA else { return true }
         return afterTreeSHA != beforeTreeSHA
     }
@@ -55,9 +79,23 @@ struct CheckpointDiffEntry: Identifiable, Equatable, Sendable {
         case remove
     }
 
-    var id: String { "\(kind.rawValue):\(path)" }
+    var id: String {
+        if let repositoryRoot, !repositoryRoot.isEmpty {
+            return "\(repositoryRoot)::\(kind.rawValue):\(path)"
+        }
+        return "\(kind.rawValue):\(path)"
+    }
     let path: String
     let kind: ChangeKind
+    var repositoryRoot: String? = nil
+    var repoDisplayName: String? = nil
+
+    var displayPath: String {
+        if let repoDisplayName, !repoDisplayName.isEmpty {
+            return "\(repoDisplayName)/\(path)"
+        }
+        return path
+    }
 }
 
 /// Safety and diff preview computed before applying a checkpoint restore.
@@ -76,6 +114,14 @@ struct CheckpointRestoreResult: Equatable, Sendable {
     let restoredPaths: [String]
     let removedPaths: [String]
     let undoSnapshot: CheckpointSnapshot?
+    /// Per-repository undo snapshots for multi-repository restores.
+    var undoSnapshotsByDirectory: [String: CheckpointSnapshot]? = nil
+    /// Per-repository relative paths touched during restore (for accurate buffer reload).
+    var touchedPathsByDirectory: [String: [String]]? = nil
+
+    var hasUndoSnapshot: Bool {
+        undoSnapshot != nil || !(undoSnapshotsByDirectory ?? [:]).isEmpty
+    }
 
     var allTouchedPaths: [String] {
         restoredPaths + removedPaths
@@ -240,12 +286,105 @@ struct GitCheckpointService: Sendable {
         )
     }
 
+    /// Captures hidden Git-ref snapshots across multiple Git repositories concurrently.
+    /// Non-Git directories are silently skipped; returns snapshots keyed by canonical repo root.
+    func captureSnapshots(
+        directories: [String],
+        sessionKey: String,
+        label: String
+    ) async -> [String: CheckpointSnapshot] {
+        var uniqueDirs: [String] = []
+        var seen: Set<String> = []
+        for dir in directories {
+            let canonical = CanonicalPath.of(dir)
+            if !canonical.isEmpty && seen.insert(canonical).inserted {
+                uniqueDirs.append(canonical)
+            }
+        }
+        guard !uniqueDirs.isEmpty else { return [:] }
+        let service = self
+        return await withTaskGroup(of: (String, CheckpointSnapshot?).self) { group in
+            for dir in uniqueDirs {
+                group.addTask {
+                    let snap = try? await service.captureSnapshot(
+                        directory: dir,
+                        sessionKey: sessionKey,
+                        label: label
+                    )
+                    return (dir, snap)
+                }
+            }
+            var map: [String: CheckpointSnapshot] = [:]
+            for await (dir, snap) in group {
+                if let snap { map[dir] = snap }
+            }
+            return map
+        }
+    }
+
     // MARK: - Preview & Exact Delta Restore
 
     func previewRestore(
         checkpoint: TurnCheckpointRecord,
-        concurrentActiveSessionCount: Int = 0
+        concurrentActiveSessionCount: Int = 0,
+        repoDisplayNames: [String: String] = [:]
     ) async throws -> CheckpointRestorePreview {
+        if let repoSnapshots = checkpoint.repoSnapshots, repoSnapshots.count > 1 {
+            var allEntries: [CheckpointDiffEntry] = []
+            var anyHeadChanged = false
+            var primaryCurrentHead: String?
+
+            let sortedRoots = repoSnapshots.keys.sorted()
+            for repoRoot in sortedRoots {
+                guard let beforeSnap = repoSnapshots[repoRoot] else { continue }
+                let canonicalDir = CanonicalPath.of(repoRoot)
+                let current = try await captureSnapshot(
+                    directory: canonicalDir,
+                    sessionKey: checkpoint.sessionKey,
+                    label: "preview-\(UUID().uuidString.prefix(8))"
+                )
+                await deleteRef(directory: canonicalDir, refName: current.refName)
+
+                let repoLabel = repoDisplayNames[canonicalDir]
+                    ?? repoDisplayNames[repoRoot]
+                    ?? URL(fileURLWithPath: canonicalDir).lastPathComponent
+                let entries = try await diffTreeEntries(
+                    directory: canonicalDir,
+                    fromTree: current.treeSHA,
+                    toTree: beforeSnap.treeSHA
+                ).map { entry in
+                    CheckpointDiffEntry(
+                        path: entry.path,
+                        kind: entry.kind,
+                        repositoryRoot: canonicalDir,
+                        repoDisplayName: repoLabel
+                    )
+                }
+                allEntries.append(contentsOf: entries)
+                if beforeSnap.headSHA != current.headSHA {
+                    anyHeadChanged = true
+                }
+                if canonicalDir == CanonicalPath.of(checkpoint.directory) || primaryCurrentHead == nil {
+                    primaryCurrentHead = current.headSHA
+                }
+            }
+
+            allEntries.sort { lhs, rhs in
+                if lhs.repoDisplayName != rhs.repoDisplayName {
+                    return (lhs.repoDisplayName ?? "") < (rhs.repoDisplayName ?? "")
+                }
+                return lhs.path < rhs.path
+            }
+
+            return CheckpointRestorePreview(
+                checkpoint: checkpoint,
+                changes: allEntries,
+                headChangedSinceCheckpoint: anyHeadChanged,
+                currentHeadSHA: primaryCurrentHead,
+                concurrentActiveSessionCount: concurrentActiveSessionCount
+            )
+        }
+
         let canonicalDir = CanonicalPath.of(checkpoint.directory)
         let current = try await captureSnapshot(
             directory: canonicalDir,
@@ -270,6 +409,114 @@ struct GitCheckpointService: Sendable {
             headChangedSinceCheckpoint: headChanged,
             currentHeadSHA: current.headSHA,
             concurrentActiveSessionCount: concurrentActiveSessionCount
+        )
+    }
+
+    /// Restores either a single-repository or multi-repository turn checkpoint.
+    func restoreCheckpoint(
+        _ checkpoint: TurnCheckpointRecord,
+        sessionKey: String,
+        captureUndoSnapshot: Bool = true,
+        repoDisplayNames: [String: String] = [:]
+    ) async throws -> CheckpointRestoreResult {
+        if let repoSnapshots = checkpoint.repoSnapshots, repoSnapshots.count > 1 {
+            var restoredPaths: [String] = []
+            var removedPaths: [String] = []
+            var undoByDir: [String: CheckpointSnapshot] = [:]
+            var touchedByDir: [String: [String]] = [:]
+
+            for repoRoot in repoSnapshots.keys.sorted() {
+                guard let beforeSnap = repoSnapshots[repoRoot] else { continue }
+                let canonicalDir = CanonicalPath.of(repoRoot)
+                let res = try await restoreToTree(
+                    directory: canonicalDir,
+                    sessionKey: sessionKey,
+                    targetTreeSHA: beforeSnap.treeSHA,
+                    captureUndoSnapshot: captureUndoSnapshot
+                )
+                if let undo = res.undoSnapshot {
+                    undoByDir[canonicalDir] = undo
+                }
+                if !res.allTouchedPaths.isEmpty {
+                    touchedByDir[canonicalDir] = res.allTouchedPaths
+                }
+                let prefix = repoDisplayNames[canonicalDir]
+                    ?? repoDisplayNames[repoRoot]
+                    ?? URL(fileURLWithPath: canonicalDir).lastPathComponent
+                restoredPaths.append(contentsOf: res.restoredPaths.map { "\(prefix)/\($0)" })
+                removedPaths.append(contentsOf: res.removedPaths.map { "\(prefix)/\($0)" })
+            }
+
+            return CheckpointRestoreResult(
+                restoredPaths: restoredPaths,
+                removedPaths: removedPaths,
+                undoSnapshot: undoByDir[CanonicalPath.of(checkpoint.directory)] ?? undoByDir.values.first,
+                undoSnapshotsByDirectory: undoByDir.isEmpty ? nil : undoByDir,
+                touchedPathsByDirectory: touchedByDir.isEmpty ? nil : touchedByDir
+            )
+        }
+
+        let canonicalDir = CanonicalPath.of(checkpoint.directory)
+        var res = try await restoreToTree(
+            directory: canonicalDir,
+            sessionKey: sessionKey,
+            targetTreeSHA: checkpoint.beforeTreeSHA,
+            captureUndoSnapshot: captureUndoSnapshot
+        )
+        if !res.allTouchedPaths.isEmpty {
+            res.touchedPathsByDirectory = [canonicalDir: res.allTouchedPaths]
+        }
+        if let undo = res.undoSnapshot {
+            res.undoSnapshotsByDirectory = [canonicalDir: undo]
+        }
+        return res
+    }
+
+    /// Restores a map of `[canonicalRepoRoot: CheckpointSnapshot]` (used for multi-repo Undo).
+    func restoreSnapshots(
+        _ snapshotsByDirectory: [String: CheckpointSnapshot],
+        sessionKey: String,
+        deleteSourceRefs: Bool = true,
+        repoDisplayNames: [String: String] = [:]
+    ) async throws -> CheckpointRestoreResult {
+        var restoredPaths: [String] = []
+        var removedPaths: [String] = []
+        var touchedByDir: [String: [String]] = [:]
+        let isMulti = snapshotsByDirectory.count > 1
+
+        for repoRoot in snapshotsByDirectory.keys.sorted() {
+            guard let snap = snapshotsByDirectory[repoRoot] else { continue }
+            let canonicalDir = CanonicalPath.of(repoRoot)
+            let res = try await restoreToTree(
+                directory: canonicalDir,
+                sessionKey: sessionKey,
+                targetTreeSHA: snap.treeSHA,
+                captureUndoSnapshot: false
+            )
+            if deleteSourceRefs {
+                await deleteRef(directory: canonicalDir, refName: snap.refName)
+            }
+            if !res.allTouchedPaths.isEmpty {
+                touchedByDir[canonicalDir] = res.allTouchedPaths
+            }
+            if isMulti {
+                let prefix = repoDisplayNames[canonicalDir]
+                    ?? repoDisplayNames[repoRoot]
+                    ?? URL(fileURLWithPath: canonicalDir).lastPathComponent
+                restoredPaths.append(contentsOf: res.restoredPaths.map { "\(prefix)/\($0)" })
+                removedPaths.append(contentsOf: res.removedPaths.map { "\(prefix)/\($0)" })
+            } else {
+                restoredPaths.append(contentsOf: res.restoredPaths)
+                removedPaths.append(contentsOf: res.removedPaths)
+            }
+        }
+
+        return CheckpointRestoreResult(
+            restoredPaths: restoredPaths,
+            removedPaths: removedPaths,
+            undoSnapshot: nil,
+            undoSnapshotsByDirectory: nil,
+            touchedPathsByDirectory: touchedByDir.isEmpty ? nil : touchedByDir
         )
     }
 
@@ -369,6 +616,15 @@ struct GitCheckpointService: Sendable {
             let ref = String(line).trimmingCharacters(in: .whitespaces)
             guard ref.hasPrefix(prefix) else { continue }
             _ = await git(["-C", canonicalDir, "update-ref", "-d", ref])
+        }
+    }
+
+    func deleteSessionRefs(directories: [String], sessionKey: String) async {
+        var seen: Set<String> = []
+        for dir in directories {
+            let canonical = CanonicalPath.of(dir)
+            guard !canonical.isEmpty, seen.insert(canonical).inserted else { continue }
+            await deleteSessionRefs(directory: canonical, sessionKey: sessionKey)
         }
     }
 
@@ -630,7 +886,9 @@ struct CheckpointCatalogStore: Sendable {
                 afterTreeSHA: rec.afterTreeSHA,
                 afterHeadSHA: rec.afterHeadSHA,
                 skippedLargeUntrackedPaths: rec.skippedLargeUntrackedPaths,
-                createdAt: rec.createdAt
+                createdAt: rec.createdAt,
+                repoSnapshots: rec.repoSnapshots,
+                afterRepoSnapshots: rec.afterRepoSnapshots
             )
         }
         _ = save(updated, for: newKey)

@@ -114,6 +114,7 @@ final class PiTerminalView: LocalProcessTerminalView {
     var onDetectedLocalURLs: (([URL]) -> Void)?
     var shouldSniffLocalURLs: (() -> Bool)?
     private var appliedColorScheme: ColorScheme?
+    private var appliedThemeSignature: String?
     private var oscCursorColorOverride: SwiftTerm.Color?
     private var sniffTailBytes: [UInt8] = []
     private var sniffTailDirty = false
@@ -243,14 +244,8 @@ final class PiTerminalView: LocalProcessTerminalView {
     }
 
     private static func themeCaretRGB(for colorScheme: ColorScheme) -> (caret: UInt32, text: UInt32) {
-        switch colorScheme {
-        case .dark:
-            return (caret: 0xE5E5E5, text: 0x171717)
-        case .light:
-            return (caret: 0x1A1A1A, text: 0xFFFFFF)
-        @unknown default:
-            return (caret: 0xE5E5E5, text: 0x171717)
-        }
+        let resolved = AppTheme.resolved(for: colorScheme)
+        return (caret: resolved.terminalCursor.rgb, text: resolved.terminalCursorText.rgb)
     }
 
     private static func themeCaretSwiftTermColor(for colorScheme: ColorScheme) -> SwiftTerm.Color {
@@ -334,16 +329,7 @@ final class PiTerminalView: LocalProcessTerminalView {
     }
 
     static func backgroundNSColor(for colorScheme: ColorScheme) -> NSColor {
-        switch colorScheme {
-        case .dark:
-            // Matches `AppTheme.background` (#171717) verbatim in dark mode.
-            return NSColor(rgb: 0x171717)
-        case .light:
-            // High-contrast light canvas matching `AppTheme.background`.
-            return NSColor(rgb: 0xFFFFFF)
-        @unknown default:
-            return NSColor(rgb: 0x171717)
-        }
+        AppTheme.resolved(for: colorScheme).terminalBackground.nsColor()
     }
 
     static func effectiveColorScheme(for appearance: NSAppearance) -> ColorScheme {
@@ -351,35 +337,13 @@ final class PiTerminalView: LocalProcessTerminalView {
     }
 
     func applyTheme(colorScheme: ColorScheme, force: Bool = false) {
-        guard force || appliedColorScheme != colorScheme else { return }
+        let resolved = AppTheme.resolved(for: colorScheme)
+        guard force || appliedColorScheme != colorScheme || appliedThemeSignature != resolved.signature else { return }
         appliedColorScheme = colorScheme
+        appliedThemeSignature = resolved.signature
 
-        let background = Self.backgroundNSColor(for: colorScheme)
-        let foreground: NSColor
-        let selectionBackground: NSColor
-        let selectionForeground: NSColor
-        let ansiPalette: [SwiftTerm.Color]
-
-        switch colorScheme {
-        case .dark:
-            foreground = NSColor(rgb: 0xE5E5E5)
-            selectionBackground = NSColor(rgb: 0x3A4F6B)
-            selectionForeground = NSColor(rgb: 0xFFFFFF)
-            ansiPalette = Self.darkANSIPalette
-        case .light:
-            foreground = NSColor(rgb: 0x1A1A1A)
-            selectionBackground = NSColor(rgb: 0xB8D4F5)
-            selectionForeground = NSColor(rgb: 0x111111)
-            ansiPalette = Self.lightANSIPalette
-        @unknown default:
-            foreground = NSColor(rgb: 0xE5E5E5)
-            selectionBackground = NSColor(rgb: 0x3A4F6B)
-            selectionForeground = NSColor(rgb: 0xFFFFFF)
-            ansiPalette = Self.darkANSIPalette
-        }
-
-        nativeBackgroundColor = background
-        nativeForegroundColor = foreground
+        nativeBackgroundColor = resolved.terminalBackground.nsColor()
+        nativeForegroundColor = resolved.terminalForeground.nsColor()
         if let override = oscCursorColorOverride {
             setCursorColor(
                 source: getTerminal(),
@@ -389,9 +353,9 @@ final class PiTerminalView: LocalProcessTerminalView {
         } else {
             applyThemeCaretColors(for: colorScheme)
         }
-        selectedTextBackgroundColor = selectionBackground
-        selectedTextForegroundColor = selectionForeground
-        installColors(ansiPalette)
+        selectedTextBackgroundColor = resolved.terminalSelectionBackground.nsColor()
+        selectedTextForegroundColor = resolved.terminalSelectionForeground.nsColor()
+        installColors(resolved.terminalANSI16.map { Self.swiftTermColor(rgb: $0.rgb) })
     }
 
     /// Context-menu callback for selected terminal text: `target == nil` opens
@@ -460,44 +424,6 @@ final class PiTerminalView: LocalProcessTerminalView {
         let b = UInt16(rgb & 0xff)
         return SwiftTerm.Color(red: r * 257, green: g * 257, blue: b * 257)
     }
-
-    private static let darkANSIPalette: [SwiftTerm.Color] = [
-        swiftTermColor(rgb: 0x1F1F1F), // 0 black
-        swiftTermColor(rgb: 0xE06C75), // 1 red
-        swiftTermColor(rgb: 0x7EC699), // 2 green
-        swiftTermColor(rgb: 0xE5C07B), // 3 yellow
-        swiftTermColor(rgb: 0x61AFEF), // 4 blue
-        swiftTermColor(rgb: 0xC678DD), // 5 magenta
-        swiftTermColor(rgb: 0x56B6C2), // 6 cyan
-        swiftTermColor(rgb: 0xD4D4D4), // 7 white
-        swiftTermColor(rgb: 0x6E6E6E), // 8 bright black
-        swiftTermColor(rgb: 0xF28B94), // 9 bright red
-        swiftTermColor(rgb: 0x98D8B1), // 10 bright green
-        swiftTermColor(rgb: 0xF0D196), // 11 bright yellow
-        swiftTermColor(rgb: 0x7CC2FA), // 12 bright blue
-        swiftTermColor(rgb: 0xD99BE8), // 13 bright magenta
-        swiftTermColor(rgb: 0x76D0DC), // 14 bright cyan
-        swiftTermColor(rgb: 0xFFFFFF)  // 15 bright white
-    ]
-
-    private static let lightANSIPalette: [SwiftTerm.Color] = [
-        swiftTermColor(rgb: 0x1A1A1A), // 0 black
-        swiftTermColor(rgb: 0xC72E36), // 1 red
-        swiftTermColor(rgb: 0x1F7A3E), // 2 green
-        swiftTermColor(rgb: 0x9A6700), // 3 yellow
-        swiftTermColor(rgb: 0x0969DA), // 4 blue
-        swiftTermColor(rgb: 0x8250DF), // 5 magenta
-        swiftTermColor(rgb: 0x0E7C86), // 6 cyan
-        swiftTermColor(rgb: 0x57606A), // 7 white
-        swiftTermColor(rgb: 0x6E7781), // 8 bright black
-        swiftTermColor(rgb: 0xCF222E), // 9 bright red
-        swiftTermColor(rgb: 0x1A7F37), // 10 bright green
-        swiftTermColor(rgb: 0xBF8700), // 11 bright yellow
-        swiftTermColor(rgb: 0x218BFF), // 12 bright blue
-        swiftTermColor(rgb: 0xA475F9), // 13 bright magenta
-        swiftTermColor(rgb: 0x1B9AAA), // 14 bright cyan
-        swiftTermColor(rgb: 0x24292F)  // 15 bright white
-    ]
 }
 
 // MARK: - Managed PTY session

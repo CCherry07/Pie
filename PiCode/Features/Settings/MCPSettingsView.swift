@@ -402,41 +402,37 @@ struct MCPSettingsView: View {
             caption: "Servers from ~/.pi/agent/mcp.json and trusted project .pi/mcp.json files."
         ) {
             SettingsBlock {
-                HStack(spacing: 10) {
+                SettingsAdaptiveBar(horizontalSpacing: 10, verticalSpacing: 8) {
                     SettingsGlassSegmentedControl(
                         selection: $model.scopeFilter,
                         options: MCPSettingsModel.ScopeFilter.allCases,
                         label: { $0.label }
                     )
-
-                    Spacer(minLength: 8)
-
-                    PiGlassMorphContainer(spacing: 8) {
-                        HStack(spacing: 8) {
-                            if model.isProbing {
-                                HStack(spacing: 6) {
-                                    ProgressView().controlSize(.mini)
-                                    Text("Probing…")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            } else {
-                                Button("Check Status") {
-                                    Task {
-                                        await model.probeLive(
-                                            projectPath: state.selectedProjectPath,
-                                            installation: state.installation
-                                        )
-                                    }
-                                }
-                                .buttonStyle(.settingsPill)
+                } trailing: {
+                    HStack(spacing: 8) {
+                        if model.isProbing {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                Text("Probing…")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
-
-                            Button("Add Server…") {
-                                isAddingServer = true
+                        } else {
+                            Button("Check Status") {
+                                Task {
+                                    await model.probeLive(
+                                        projectPath: state.selectedProjectPath,
+                                        installation: state.installation
+                                    )
+                                }
                             }
-                            .buttonStyle(.settingsPillProminent)
+                            .buttonStyle(.settingsPill)
                         }
+
+                        Button("Add Server…") {
+                            isAddingServer = true
+                        }
+                        .buttonStyle(.settingsPillProminent)
                     }
                 }
             }
@@ -551,12 +547,24 @@ struct MCPSettingsView: View {
 
                     Spacer(minLength: 8)
 
-                    PiGlassMorphContainer(spacing: 6) {
-                        HStack(spacing: 8) {
-                            if server.state == .needsAuth || server.isHTTP {
-                                Button("Sign In") {
+                    HStack(spacing: 8) {
+                        if server.state == .needsAuth || server.isHTTP {
+                            Button("Sign In") {
+                                Task {
+                                    await model.login(
+                                        server,
+                                        projectPath: state.selectedProjectPath,
+                                        installation: state.installation
+                                    )
+                                }
+                            }
+                            .buttonStyle(.settingsPill)
+                            .disabled(isBusy)
+
+                            if server.authProvider != nil || server.state == .connected {
+                                Button("Sign Out") {
                                     Task {
-                                        await model.login(
+                                        await model.logout(
                                             server,
                                             projectPath: state.selectedProjectPath,
                                             installation: state.installation
@@ -565,36 +573,22 @@ struct MCPSettingsView: View {
                                 }
                                 .buttonStyle(.settingsPill)
                                 .disabled(isBusy)
-
-                                if server.authProvider != nil || server.state == .connected {
-                                    Button("Sign Out") {
-                                        Task {
-                                            await model.logout(
-                                                server,
-                                                projectPath: state.selectedProjectPath,
-                                                installation: state.installation
-                                            )
-                                        }
-                                    }
-                                    .buttonStyle(.settingsPill)
-                                    .disabled(isBusy)
-                                }
                             }
+                        }
 
-                            if let draft = server.draft {
-                                Button("Edit") {
-                                    editingDraft = draft
-                                }
-                                .buttonStyle(.settingsPill)
-                                .disabled(isBusy)
-                            }
-
-                            Button("Remove") {
-                                pendingRemoval = server
+                        if let draft = server.draft {
+                            Button("Edit") {
+                                editingDraft = draft
                             }
                             .buttonStyle(.settingsPill)
                             .disabled(isBusy)
                         }
+
+                        Button("Remove") {
+                            pendingRemoval = server
+                        }
+                        .buttonStyle(.settingsPill)
+                        .disabled(isBusy)
                     }
                 }
 

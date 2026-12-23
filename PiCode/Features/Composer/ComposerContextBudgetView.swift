@@ -24,59 +24,61 @@ struct ComposerContextBudgetChip: View {
     @Environment(\.composerLayoutTier) private var layoutTier
 
     @Environment(\.locale) private var locale
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     var body: some View {
         let _ = locale
+        let _ = appearanceRevision
         let rounded = snapshot.roundedPercent
         let progress = min(max(snapshot.percent / 100, 0), 1)
-        let tint = chipTint
+        let ringTint = gaugeTint
         let isActive = isHoveringChip || isPopoverPresented
         let isCompact = layoutTier != .regular
-        let barWidth: CGFloat = isCompact ? 22 : 28
-        let barHeight: CGFloat = isCompact ? 4 : 4.5
+        let ringSize: CGFloat = isCompact ? 11.5 : 13
+        let ringLineWidth: CGFloat = isCompact ? 1.8 : 2.0
+        let hasSemanticAlert = snapshot.isCritical || snapshot.isWarning
 
         Button {
             hoverTask?.cancel()
             isPopoverPresented = false
             onOpenContext?()
         } label: {
-            HStack(spacing: isCompact ? 5 : 6) {
-                ZStack(alignment: .leading) {
-                    Capsule(style: .continuous)
-                        .fill(tint.opacity(0.18))
+            HStack(spacing: isCompact ? 3.5 : 5) {
+                ZStack {
+                    Circle()
+                        .stroke(ringTint.opacity(0.24), lineWidth: ringLineWidth)
                     if snapshot.usedTokens > 0 {
-                        Capsule(style: .continuous)
-                            .fill(isActive ? activeLabelTint : tint)
-                            .frame(width: max(barHeight + 1.5, barWidth * progress))
+                        Circle()
+                            .trim(from: 0, to: max(0.08, progress))
+                            .stroke(
+                                ringTint,
+                                style: StrokeStyle(lineWidth: ringLineWidth, lineCap: .round)
+                            )
+                            .rotationEffect(.degrees(-90))
                     }
                 }
-                .overlay(
-                    Capsule(style: .continuous)
-                        .stroke(tint.opacity(0.14), lineWidth: 0.5)
-                )
-                .frame(width: barWidth, height: barHeight)
+                .frame(width: ringSize, height: ringSize)
 
-                Group {
-                    if isCompact {
-                        Text(verbatim: "\(rounded)%")
-                    } else {
-                        Text("ctx \(rounded)%")
-                    }
-                }
-                .font(.system(size: 12, weight: .regular).monospacedDigit())
-                .foregroundStyle(isActive ? activeLabelTint : tint)
-                .lineLimit(1)
+                Text(verbatim: "\(rounded)%")
+                    .font(.system(size: isCompact ? 11 : 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(isActive ? activeLabelTint : chipTint)
+                    .lineLimit(1)
             }
-            .padding(.horizontal, isCompact ? 5 : 7)
-            .frame(height: 24)
+            .padding(.horizontal, isCompact ? 4.5 : 7.5)
+            .frame(height: 28)
             .background(
-                Capsule(style: .continuous)
-                    .fill(isActive ? AppTheme.sidebarRowHighlight : .clear)
+                Capsule()
+                    .fill(
+                        hasSemanticAlert
+                            ? ringTint.opacity(isActive ? 0.16 : 0.10)
+                            : (isActive ? AppTheme.composerGhostHoverFill : .clear)
+                    )
             )
-            .contentShape(Capsule(style: .continuous))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .fixedSize()
+        .pointerStyle(.link)
         .animation(.easeOut(duration: 0.12), value: isActive)
         .accessibilityLabel(L10n.string("Context window usage: \(rounded)%"))
         .onHover { hovering in
@@ -119,16 +121,22 @@ struct ComposerContextBudgetChip: View {
         }
     }
 
+    private var gaugeTint: Color {
+        if snapshot.isCritical { return .red }
+        if snapshot.isWarning { return .orange }
+        return AppTheme.composerContextRingTint
+    }
+
     private var chipTint: Color {
         if snapshot.isCritical { return .red }
         if snapshot.isWarning { return .orange }
-        return .secondary
+        return AppTheme.composerControlTextSecondary
     }
 
     private var activeLabelTint: Color {
         if snapshot.isCritical { return .red }
         if snapshot.isWarning { return .orange }
-        return .primary
+        return AppTheme.composerControlText
     }
 
     private func schedulePopoverUpdate() {
@@ -167,9 +175,11 @@ struct ComposerContextBudgetPopover: View {
     @State private var isHoveringBudgetButton = false
 
     @Environment(\.locale) private var locale
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     var body: some View {
         let _ = locale
+        let _ = appearanceRevision
         VStack(alignment: .leading, spacing: 10) {
             header
             progressCard
@@ -211,6 +221,7 @@ struct ComposerContextBudgetPopover: View {
                 .buttonStyle(.plain)
                 .focusable(false)
                 .onHover { isHoveringOpenContext = $0 }
+                .pointerStyle(.link)
                 .animation(.easeOut(duration: 0.12), value: isHoveringOpenContext)
                 .accessibilityLabel(L10n.string("Open Session Settings"))
             }
@@ -344,17 +355,18 @@ struct ComposerContextBudgetPopover: View {
                             Button(action: onOpenBudgetSettings) {
                                 Text("Usage & Budget…")
                                     .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(AppTheme.accent)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3.5)
                                     .background(
                                         Capsule(style: .continuous)
-                                            .fill(isHoveringBudgetButton ? Color.accentColor.opacity(0.12) : .clear)
+                                            .fill(isHoveringBudgetButton ? AppTheme.accent.opacity(0.12) : .clear)
                                     )
                                     .contentShape(Capsule(style: .continuous))
                             }
                             .buttonStyle(.plain)
                             .onHover { isHoveringBudgetButton = $0 }
+                            .pointerStyle(.link)
                             .animation(.easeOut(duration: 0.12), value: isHoveringBudgetButton)
                         }
                     }

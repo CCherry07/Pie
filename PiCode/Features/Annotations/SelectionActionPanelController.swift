@@ -86,6 +86,22 @@ final class SelectionActionPanelController {
         }
     }
 
+    var appearanceRevision = 0 {
+        didSet {
+            if appearanceRevision != oldValue {
+                refreshActivePresentationIfNeeded()
+            }
+        }
+    }
+
+    var colorScheme: ColorScheme? = nil {
+        didSet {
+            if colorScheme != oldValue {
+                refreshActivePresentationIfNeeded()
+            }
+        }
+    }
+
     var locale: Locale = .autoupdatingCurrent {
         didSet {
             if locale != oldValue {
@@ -248,6 +264,8 @@ final class SelectionActionPanelController {
     ) -> SelectionActionPillRootView {
         SelectionActionPillRootView(
             usesSolidFallback: backdrop == .solidFallback,
+            appearanceRevision: appearanceRevision,
+            colorScheme: colorScheme,
             locale: locale,
             onAnnotate: { [weak self] in
                 guard let self else { return }
@@ -344,18 +362,24 @@ private final class NonFocusableSelectionHostingView<Content: View>: NSHostingVi
 
 private struct SelectionActionPillRootView: View {
     var usesSolidFallback: Bool
+    var appearanceRevision: Int
+    var colorScheme: ColorScheme?
     var locale: Locale
     var onAnnotate: () -> Void
     var onAskSidecar: () -> Void
     var onSendToMain: () -> Void
 
     var body: some View {
+        let _ = appearanceRevision
         SelectionActionPillContent(
             onAnnotate: onAnnotate,
             onAskSidecar: onAskSidecar,
             onSendToMain: onSendToMain
         )
+        .tint(AppTheme.accent)
+        .preferredColorScheme(colorScheme)
         .environment(\.piReduceTransparencyOverride, usesSolidFallback)
+        .environment(\.piAppearanceRevision, appearanceRevision)
         .environment(\.locale, locale)
     }
 }
@@ -424,7 +448,7 @@ private struct SelectionPillButton: View {
                     .font(.system(size: 11.5, weight: emphasize ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(emphasize ? Color.accentColor : Color.primary)
+            .foregroundStyle(emphasize ? AppTheme.accent : Color.primary)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(

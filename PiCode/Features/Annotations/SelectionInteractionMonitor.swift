@@ -20,6 +20,8 @@ struct SelectionInteractionMonitor: NSViewRepresentable {
     var onSendToMain: (TextSelectionSnapshot) -> Void
 
     @Environment(\.piReduceTransparencyOverride) private var reduceTransparencyOverride
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
 
     func makeNSView(context: Context) -> SelectionMonitorNSView {
@@ -27,6 +29,8 @@ struct SelectionInteractionMonitor: NSViewRepresentable {
         view.isEnabled = isEnabled
         view.registry = registry
         view.reduceTransparencyOverride = reduceTransparencyOverride
+        view.appearanceRevision = appearanceRevision
+        view.colorScheme = colorScheme
         view.locale = locale
         view.onAnnotate = onAnnotate
         view.onAskSidecar = onAskSidecar
@@ -38,6 +42,8 @@ struct SelectionInteractionMonitor: NSViewRepresentable {
         nsView.isEnabled = isEnabled
         nsView.registry = registry
         nsView.reduceTransparencyOverride = reduceTransparencyOverride
+        nsView.appearanceRevision = appearanceRevision
+        nsView.colorScheme = colorScheme
         nsView.locale = locale
         nsView.onAnnotate = onAnnotate
         nsView.onAskSidecar = onAskSidecar
@@ -62,6 +68,12 @@ final class SelectionMonitorNSView: NSView {
     private let panelController = SelectionActionPanelController()
     var reduceTransparencyOverride = false {
         didSet { panelController.reduceTransparencyOverride = reduceTransparencyOverride }
+    }
+    var appearanceRevision = 0 {
+        didSet { panelController.appearanceRevision = appearanceRevision }
+    }
+    var colorScheme: ColorScheme? = nil {
+        didSet { panelController.colorScheme = colorScheme }
     }
     var locale: Locale = .autoupdatingCurrent {
         didSet { panelController.locale = locale }

@@ -39,7 +39,7 @@ private func runPreferencesAndAppearanceTests() {
     let prefs = PreferencesStore(defaults: defaults)
     check("default readingFontSize is 14", prefs.readingFontSize == 14)
     check("default codeFontFamily is .system", prefs.codeFontFamily == .system)
-    check("default syntaxPalette is .standard", prefs.syntaxPalette == .standard)
+    check("default theme preset is .default", prefs.themeConfiguration.preset == .default)
     check("default editorTabWidth is 4", prefs.editorTabWidth == 4)
     check("default reduceTransparencyOverride is false", prefs.reduceTransparencyOverride == false)
     check("default transcriptDensity is .comfortable", prefs.transcriptDensity == .comfortable)
@@ -48,7 +48,8 @@ private func runPreferencesAndAppearanceTests() {
 
     prefs.readingFontSize = 16
     prefs.codeFontFamily = .menlo
-    prefs.syntaxPalette = .tokyoNight
+    prefs.themeConfiguration.preset = .tokyoNight
+    prefs.themeConfiguration.darkOverrides.background = ThemeColor(rgb: 0x000000)
     prefs.editorTabWidth = 2
     prefs.reduceTransparencyOverride = true
     prefs.transcriptDensity = .compact
@@ -64,7 +65,8 @@ private func runPreferencesAndAppearanceTests() {
     let reloaded = PreferencesStore(defaults: defaults)
     check("reloaded readingFontSize is 16", reloaded.readingFontSize == 16)
     check("reloaded codeFontFamily is .menlo", reloaded.codeFontFamily == .menlo)
-    check("reloaded syntaxPalette is .tokyoNight", reloaded.syntaxPalette == .tokyoNight)
+    check("reloaded theme preset is .tokyoNight", reloaded.themeConfiguration.preset == .tokyoNight)
+    check("reloaded dark background override is #000000", reloaded.themeConfiguration.darkOverrides.background == ThemeColor(rgb: 0x000000))
     check("reloaded editorTabWidth is 2", reloaded.editorTabWidth == 2)
     check("reloaded reduceTransparencyOverride is true", reloaded.reduceTransparencyOverride == true)
     check("reloaded transcriptDensity is .compact", reloaded.transcriptDensity == .compact)
@@ -83,13 +85,22 @@ private func runPreferencesAndAppearanceTests() {
     check("Typography.codeFontFamilyName updated to Menlo", Typography.codeFontFamilyName == "Menlo")
 
     let sampleCode = "let value = \"hello\""
-    let stdHighlighted = SyntaxHighlighter.highlight(sampleCode, language: .init(identifier: "swift"), theme: .standard)
-    let tnHighlighted = SyntaxHighlighter.highlight(sampleCode, language: .init(identifier: "swift"), theme: .tokyoNight)
+    let stdTheme = SyntaxTheme.from(
+        light: ResolvedThemePalette.resolve(configuration: .init(preset: .default), isDark: false),
+        dark: ResolvedThemePalette.resolve(configuration: .init(preset: .default), isDark: true)
+    )
+    let tnTheme = SyntaxTheme.from(
+        light: ResolvedThemePalette.resolve(configuration: .init(preset: .tokyoNight), isDark: false),
+        dark: ResolvedThemePalette.resolve(configuration: .init(preset: .tokyoNight), isDark: true)
+    )
+    let stdHighlighted = SyntaxHighlighter.highlight(sampleCode, language: .init(identifier: "swift"), theme: stdTheme)
+    let tnHighlighted = SyntaxHighlighter.highlight(sampleCode, language: .init(identifier: "swift"), theme: tnTheme)
     check("different syntax themes do not collide in RenderCache", stdHighlighted != tnHighlighted)
 
     reloaded.resetAppearanceDefaults()
     check("resetAppearanceDefaults restores readingFontSize 14", reloaded.readingFontSize == 14)
-    check("resetAppearanceDefaults restores standard syntaxPalette", reloaded.syntaxPalette == .standard)
+    check("resetAppearanceDefaults restores default theme preset", reloaded.themeConfiguration.preset == .default)
+    check("resetAppearanceDefaults clears dark overrides", reloaded.themeConfiguration.darkOverrides.isEmpty)
     check("Typography.baseSize restored to 14", Typography.baseSize == 14)
 }
 

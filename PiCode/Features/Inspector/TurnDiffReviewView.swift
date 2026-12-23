@@ -15,6 +15,11 @@
 import AppKit
 import SwiftUI
 
+@MainActor
+private final class ReviewWidthTracker {
+    var width: CGFloat = 0
+}
+
 struct TurnDiffReviewView: View {
     enum Scope: Equatable {
         case workspace
@@ -90,6 +95,9 @@ struct TurnDiffReviewView: View {
 
     @State private var workspaceTab: WorkspaceTab = .session
     @State private var didResolveInitialWorkspaceTab = false
+    @State private var showsAllRepositoriesInGit = true
+    @State private var showsRepoPicker = false
+    @State private var isHoveringRepoPill = false
     @State private var gitFilter: GitFilter = .all
     @State private var branchBaseRef: String = ""
     @State private var defaultBaseRef: String = ""
@@ -128,6 +136,9 @@ struct TurnDiffReviewView: View {
     @AppStorage("inspectorReviewShowsFileTree") private var showsFileTree = true
     @AppStorage("inspectorReviewTreeWidth") private var fileTreeWidth: Double = 216
     @State private var collapsedTreeDirectoryIDs: Set<String> = []
+    @State private var canShowFileTree = true
+    @State private var isDiffTooNarrowForSplit = false
+    @State private var totalWidthTracker = ReviewWidthTracker()
 
     @State private var isFindVisible = false
     @State private var findQuery = ""
@@ -158,8 +169,9 @@ struct TurnDiffReviewView: View {
     @State private var rowFrameTracker = DiffRowFrameTracker()
 
     nonisolated struct FileDiffEntry: Identifiable, Equatable, Sendable {
-        var id: String { path }
+        var id: String { change.id }
         var path: String
+        var repoDisplayName: String?
         var source: DiffSource
         var status: GitFileChange.Status
         var change: GitFileChange
@@ -185,9 +197,11 @@ struct TurnDiffReviewView: View {
             fileLines: [String]?,
             additions: Int,
             deletions: Int,
-            change: GitFileChange? = nil
+            change: GitFileChange? = nil,
+            repoDisplayName: String? = nil
         ) {
             self.path = path
+            self.repoDisplayName = repoDisplayName
             self.source = source
             self.status = status
             self.change = change ?? GitFileChange(
@@ -198,7 +212,11 @@ struct TurnDiffReviewView: View {
             )
             let split = Self.splitDisplayPath(path)
             self.fileName = split.fileName
-            self.directoryPrefix = split.directoryPrefix
+            if let repoDisplayName, !repoDisplayName.isEmpty {
+                self.directoryPrefix = split.directoryPrefix.map { "\(repoDisplayName)/\($0)" } ?? "\(repoDisplayName)/"
+            } else {
+                self.directoryPrefix = split.directoryPrefix
+            }
             self.iconName = FileIconResolver.iconName(for: path)
             self.diffText = diffText
             self.lines = lines
@@ -360,7 +378,7 @@ struct TurnDiffReviewView: View {
             var targets: [TurnHunkTarget] = []
             if entry.hunks.isEmpty {
                 if let firstLine = visibleLines.first {
-                    targets.append(TurnHunkTarget(path: entry.path, lineID: firstLine.id))
+                    targets.append(TurnHunkTarget(path: entry.id, lineID: firstLine.id))
                 }
             } else {
                 let sessionMetaLineByHunkID = Dictionary(
@@ -369,9 +387,9 @@ struct TurnDiffReviewView: View {
                 let visibleNonMetadataLines = visibleLines.filter { $0.kind != .metadata }
                 for hunk in entry.hunks {
                     if let metaID = sessionMetaLineByHunkID[hunk.id] {
-                        targets.append(TurnHunkTarget(path: entry.path, lineID: metaID))
+                        targets.append(TurnHunkTarget(path: entry.id, lineID: metaID))
                     } else if let line = visibleNonMetadataLines.first(where: { $0.id >= hunk.id }) {
-                        targets.append(TurnHunkTarget(path: entry.path, lineID: line.id))
+                        targets.append(TurnHunkTarget(path: entry.id, lineID: line.id))
                     }
                 }
             }
@@ -439,28 +457,28 @@ struct TurnDiffReviewView: View {
         split.reserveCapacity(estimatedCapacity)
 
         for (index, entry) in entries.enumerated() {
-            let path = entry.path
-            unified.append(.fileHeader(entryIndex: index, path: path))
-            split.append(.fileHeader(entryIndex: index, path: path))
+            let entryKey = entry.id
+            unified.append(.fileHeader(entryIndex: index, path: entryKey))
+            split.append(.fileHeader(entryIndex: index, path: entryKey))
 
-            if expandedPaths.contains(path) {
-                unified.append(.fileTopDivider(path: path))
-                split.append(.fileTopDivider(path: path))
+            if expandedPaths.contains(entryKey) {
+                unified.append(.fileTopDivider(path: entryKey))
+                split.append(.fileTopDivider(path: entryKey))
 
-                if let model = modelsByPath[path], !model.items.isEmpty {
+                if let model = modelsByPath[entryKey], !model.items.isEmpty {
                     for item in model.items {
-                        unified.append(.unifiedItem(entryIndex: index, path: path, item: item))
+                        unified.append(.unifiedItem(entryIndex: index, path: entryKey, item: item))
                     }
                     for row in model.splitRows {
-                        split.append(.splitRow(entryIndex: index, path: path, row: row))
+                        split.append(.splitRow(entryIndex: index, path: entryKey, row: row))
                     }
                 } else {
-                    unified.append(.emptyPlaceholder(entryIndex: index, path: path))
-                    split.append(.emptyPlaceholder(entryIndex: index, path: path))
+                    unified.append(.emptyPlaceholder(entryIndex: index, path: entryKey))
+                    split.append(.emptyPlaceholder(entryIndex: index, path: entryKey))
                 }
 
-                unified.append(.fileBottomDivider(path: path))
-                split.append(.fileBottomDivider(path: path))
+                unified.append(.fileBottomDivider(path: entryKey))
+                split.append(.fileBottomDivider(path: entryKey))
             }
         }
 
@@ -521,11 +539,8 @@ struct TurnDiffReviewView: View {
         )
     }
 
-    private func effectiveLayoutMode(for width: CGFloat) -> DiffLayoutMode {
-        guard layoutMode == .split, width >= AppState.minSplitDiffRenderWidth else {
-            return .unified
-        }
-        return .split
+    private var resolvedEffectiveLayout: DiffLayoutMode {
+        (layoutMode == .split && !isDiffTooNarrowForSplit) ? .split : .unified
     }
 
     private var trimmedFindQuery: String {
@@ -540,15 +555,27 @@ struct TurnDiffReviewView: View {
         cachedHasAnyDiffContent
     }
 
+    private var hasAnyGitRepository: Bool {
+        controller.gitWorkspace.hasAnyRepository || controller.git.isRepository
+    }
+
+    private var isViewingAllRepositoriesInGit: Bool {
+        controller.gitWorkspace.isMultiRepository && showsAllRepositoriesInGit
+    }
+
+    private var activeGitChanges: [GitFileChange] {
+        isViewingAllRepositoriesInGit ? controller.gitWorkspace.allChanges : controller.git.changes
+    }
+
     private var hasStagedGitChanges: Bool {
-        controller.git.changes.contains(where: \.hasStagedChanges)
+        activeGitChanges.contains(where: \.hasStagedChanges)
     }
 
     private var resolvedSessionTurnScope: ResolvedSessionTurnScope {
         SessionTurnDiffBuilder.resolveScope(
             selection: sessionTurnSelection,
             allTurns: controller.sessionTurnSnapshots,
-            isGitRepository: controller.git.isRepository
+            isGitRepository: hasAnyGitRepository
         )
     }
 
@@ -600,16 +627,17 @@ struct TurnDiffReviewView: View {
                     ReviewFileTreeItem(path: $0.path, change: $0, source: .sessionWrite)
                 }
             case .git:
+                let sourceChanges = activeGitChanges
                 let filtered: [GitFileChange]
                 switch gitFilter {
                 case .all:
-                    filtered = controller.git.changes
+                    filtered = sourceChanges
                 case .workingTree:
-                    filtered = controller.git.changes.filter {
+                    filtered = sourceChanges.filter {
                         $0.hasUnstagedChanges || $0.status == .untracked || (!$0.hasStagedChanges && !$0.hasUnstagedChanges)
                     }
                 case .staged:
-                    filtered = controller.git.changes.filter(\.hasStagedChanges)
+                    filtered = sourceChanges.filter(\.hasStagedChanges)
                 }
                 return filtered.map { change in
                     let src: DiffSource
@@ -660,10 +688,12 @@ struct TurnDiffReviewView: View {
         var tabRaw: String
         var filterRaw: String
         var extraScope: String
+        var activeGitDirectory: String
+        var showsAllRepos: Bool
         var sourcePart: String
         var itemCount: Int
-        var firstPath: String?
-        var lastPath: String?
+        var firstID: String?
+        var lastID: String?
         var itemsDigest: Int
         var ignoreWhitespace: Bool
         var refreshGeneration: Int
@@ -674,7 +704,7 @@ struct TurnDiffReviewView: View {
         switch scope {
         case .workspace:
             for item in reviewItems {
-                hasher.combine(item.path)
+                hasher.combine(item.id)
                 hasher.combine(item.change.status.rawValue)
                 hasher.combine(item.source.rawValue)
                 hasher.combine(item.change.additions ?? -1)
@@ -696,10 +726,12 @@ struct TurnDiffReviewView: View {
                 tabRaw: workspaceTab.rawValue,
                 filterRaw: gitFilter.rawValue,
                 extraScope: extraScope,
+                activeGitDirectory: controller.activeGitDirectory,
+                showsAllRepos: isViewingAllRepositoriesInGit,
                 sourcePart: "",
                 itemCount: reviewItems.count,
-                firstPath: reviewItems.first?.path,
-                lastPath: reviewItems.last?.path,
+                firstID: reviewItems.first?.id,
+                lastID: reviewItems.last?.id,
                 itemsDigest: hasher.finalize(),
                 ignoreWhitespace: ignoreWhitespace,
                 refreshGeneration: refreshGeneration
@@ -714,10 +746,12 @@ struct TurnDiffReviewView: View {
                 tabRaw: "",
                 filterRaw: "",
                 extraScope: "",
+                activeGitDirectory: controller.activeGitDirectory,
+                showsAllRepos: false,
                 sourcePart: didResolveInitialSource ? selectedSource.rawValue : "auto",
                 itemCount: paths.count,
-                firstPath: paths.first,
-                lastPath: paths.last,
+                firstID: paths.first,
+                lastID: paths.last,
                 itemsDigest: hasher.finalize(),
                 ignoreWhitespace: ignoreWhitespace,
                 refreshGeneration: refreshGeneration
@@ -732,11 +766,11 @@ struct TurnDiffReviewView: View {
             case .session:
                 sessionTurnSelectionKey
             case .git:
-                ""
+                isViewingAllRepositoriesInGit ? "all-repos" : controller.activeGitDirectory
             case .branch:
-                branchBaseRef
+                "\(controller.activeGitDirectory)::\(branchBaseRef)"
             case .commits:
-                selectedCommitSHA ?? ""
+                "\(controller.activeGitDirectory)::\(selectedCommitSHA ?? "")"
             }
             return "\(ObjectIdentifier(controller))::ws::\(workspaceTab.rawValue)::\(gitFilter.rawValue)::\(extraScope)"
         case .turn(let paths, _):
@@ -751,7 +785,7 @@ struct TurnDiffReviewView: View {
         } else {
             sessionRangeKey = ""
         }
-        return "\(ObjectIdentifier(controller))::\(workspaceTab.rawValue)::\(branchBaseRef)::\(selectedCommitSHA ?? "")::\(sessionRangeKey)::\(controller.git.branch ?? "")::\(refreshGeneration)"
+        return "\(ObjectIdentifier(controller))::\(controller.activeGitDirectory)::\(workspaceTab.rawValue)::\(branchBaseRef)::\(selectedCommitSHA ?? "")::\(sessionRangeKey)::\(controller.git.branch ?? "")::\(refreshGeneration)"
     }
 
     private var activeGlobalMatch: TurnSearchMatch? {
@@ -768,138 +802,148 @@ struct TurnDiffReviewView: View {
         let reviewItems = activeReviewItems
         let currentLoadKey = makeLoadKey(reviewItems: reviewItems)
         let currentTotalStats = resolvedTotalStats(reviewItems: reviewItems)
-        GeometryReader { geometry in
-            let totalWidth = max(0, geometry.size.width)
-            let treeVisible = showsFileTree && totalWidth >= 420 && !reviewItems.isEmpty
-            let resolvedTreeWidth: CGFloat = treeVisible
-                ? min(max(CGFloat(fileTreeWidth), 160), min(340, totalWidth * 0.44))
-                : 0
-            let diffWidth = max(0, totalWidth - (treeVisible ? resolvedTreeWidth + 1 : 0))
-            let effectiveLayout = effectiveLayoutMode(for: diffWidth)
-            let isSplitFallback = layoutMode == .split && diffWidth < AppState.minSplitDiffRenderWidth
-            let currentActiveMatch = activeGlobalMatch
-            let showFindBadge = isFindVisible && !trimmedFindQuery.isEmpty
-            let usesHorizontalScroll = effectiveLayout == .unified && !wrapsText && !expandedPaths.isEmpty
-            let scrollAxes: Axis.Set = usesHorizontalScroll ? [.vertical, .horizontal] : .vertical
+        let treeVisible = showsFileTree && canShowFileTree && !reviewItems.isEmpty
+        let minSplitWidth = AppState.minSplitDiffRenderWidth
+        let effectiveLayout = resolvedEffectiveLayout
+        let isSplitFallback = layoutMode == .split && isDiffTooNarrowForSplit
+        let currentActiveMatch = activeGlobalMatch
+        let showFindBadge = isFindVisible && !trimmedFindQuery.isEmpty
+        let usesHorizontalScroll = effectiveLayout == .unified && !wrapsText && !expandedPaths.isEmpty
+        let scrollAxes: Axis.Set = usesHorizontalScroll ? [.vertical, .horizontal] : .vertical
 
-            VStack(spacing: 0) {
-                topToolbar(
-                    stats: currentTotalStats,
-                    isSplitFallback: isSplitFallback,
-                    effectiveLayout: effectiveLayout,
-                    hunkTargets: cachedHunkTargets,
-                    hasItems: !reviewItems.isEmpty,
-                    treeVisible: treeVisible,
-                    totalWidth: totalWidth
-                )
+        VStack(spacing: 0) {
+            topToolbar(
+                stats: currentTotalStats,
+                isSplitFallback: isSplitFallback,
+                effectiveLayout: effectiveLayout,
+                hunkTargets: cachedHunkTargets,
+                hasItems: !reviewItems.isEmpty,
+                treeVisible: treeVisible
+            )
 
-                Rectangle()
-                    .fill(AppTheme.cardStroke)
-                    .frame(height: 1)
+            Rectangle()
+                .fill(AppTheme.cardStroke)
+                .frame(height: 1)
 
-                HStack(spacing: 0) {
-                    // Left column: stacked multi-file diff accordion
-                    VStack(spacing: 0) {
-                        if isFindVisible {
-                            DiffFindBarView(
-                                query: $findQuery,
-                                matchCount: cachedSearchMatches.count,
-                                currentMatchIndex: min(currentMatchIndex, max(0, cachedSearchMatches.count - 1)),
-                                onPrevious: {
-                                    stepSearchMatch(by: -1, layout: effectiveLayout)
-                                },
-                                onNext: {
-                                    stepSearchMatch(by: 1, layout: effectiveLayout)
-                                },
-                                onClose: closeFind
-                            )
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(AppTheme.elevated)
-                            .transition(.move(edge: .top).combined(with: .opacity))
-
-                            Rectangle()
-                                .fill(AppTheme.cardStroke.opacity(0.6))
-                                .frame(height: 1)
-                        }
-
-                        diffAccordionBody(
-                            reviewItems: reviewItems,
-                            effectiveLayout: effectiveLayout,
-                            scrollAxes: scrollAxes,
-                            currentActiveMatch: currentActiveMatch,
-                            showFindBadge: showFindBadge,
-                            availableWidth: diffWidth
-                        )
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if treeVisible {
-                        ReviewPaneResizeHandle(
-                            trailingWidth: $fileTreeWidth,
-                            minWidth: 160,
-                            maxWidth: Double(min(340, totalWidth * 0.44))
-                        )
-
-                        ReviewFileTreeSidebar(
-                            items: reviewItems,
-                            selectedPath: selectedPath,
-                            collapsedDirectoryIDs: $collapsedTreeDirectoryIDs,
-                            state: state,
-                            controller: controller,
-                            onSelectFile: { path in
-                                selectAndScrollToFile(path)
+            ReviewResizableSplitView(
+                showsTrailing: treeVisible,
+                committedTrailingWidth: $fileTreeWidth,
+                minTrailingWidth: 160,
+                maxTrailingWidth: 340,
+                maxTrailingFraction: 0.44
+            ) {
+                // Left column: stacked multi-file diff accordion
+                VStack(spacing: 0) {
+                    if isFindVisible {
+                        DiffFindBarView(
+                            query: $findQuery,
+                            matchCount: cachedSearchMatches.count,
+                            currentMatchIndex: min(currentMatchIndex, max(0, cachedSearchMatches.count - 1)),
+                            onPrevious: {
+                                stepSearchMatch(by: -1, layout: effectiveLayout)
                             },
-                            onOpenStandaloneDiff: { path, source in
-                                state.openInspectorTab(.diff(path: path, source: source), line: nil)
-                            }
+                            onNext: {
+                                stepSearchMatch(by: 1, layout: effectiveLayout)
+                            },
+                            onClose: closeFind
                         )
-                        .frame(width: resolvedTreeWidth)
-                        .frame(maxHeight: .infinity)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(AppTheme.elevated)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+
+                        Rectangle()
+                            .fill(AppTheme.cardStroke.opacity(0.6))
+                            .frame(height: 1)
+                    }
+
+                    diffAccordionBody(
+                        reviewItems: reviewItems,
+                        effectiveLayout: effectiveLayout,
+                        scrollAxes: scrollAxes,
+                        currentActiveMatch: currentActiveMatch,
+                        showFindBadge: showFindBadge
+                    )
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: Bool.self) { proxy in
+                    proxy.size.width < minSplitWidth
+                } action: { narrow in
+                    if isDiffTooNarrowForSplit != narrow {
+                        isDiffTooNarrowForSplit = narrow
                     }
                 }
+            } trailing: {
+                ReviewFileTreeSidebar(
+                    items: reviewItems,
+                    selectedPath: selectedPath,
+                    collapsedDirectoryIDs: $collapsedTreeDirectoryIDs,
+                    state: state,
+                    controller: controller,
+                    onSelectFile: { path in
+                        selectAndScrollToFile(path)
+                    },
+                    onOpenStandaloneDiff: { path, source in
+                        state.openInspectorTab(.diff(path: path, source: source), line: nil)
+                    }
+                )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                if !controller.reviewAnnotations.isEmpty {
-                    commentPoolArea(effectiveLayout: effectiveLayout)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.width >= 420
+        } action: { canShow in
+            if canShowFileTree != canShow {
+                canShowFileTree = canShow
             }
-            .animation(.easeOut(duration: 0.14), value: isFindVisible)
-            .animation(.easeInOut(duration: 0.16), value: controller.reviewAnnotations.count)
-            .onChange(of: activeComposerAnchor) { _, _ in
-                syncActiveDiffSelection()
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            if newWidth.isFinite {
+                totalWidthTracker.width = newWidth
             }
-            .onChange(of: activeComposerScopePath) { _, _ in
-                syncActiveDiffSelection()
+        }
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            if !controller.reviewAnnotations.isEmpty {
+                commentPoolArea(effectiveLayout: effectiveLayout)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .onDisappear {
-                state.annotationSurfaces.activeDiffSelection = nil
-            }
-            .background(
-                DiffFindShortcutMonitor(
-                    isFindVisible: isFindVisible,
-                    onTriggerFind: { toggleFind() },
-                    onNextMatch: { stepSearchMatch(by: 1, layout: effectiveLayout) },
-                    onPreviousMatch: { stepSearchMatch(by: -1, layout: effectiveLayout) },
-                    onCopySelection: { copyActiveSelectionIfAvailable() },
-                    onEscape: { dismissSelectionOrEmptyComposer() }
-                )
+        }
+        .animation(.easeOut(duration: 0.14), value: isFindVisible)
+        .animation(.easeInOut(duration: 0.16), value: controller.reviewAnnotations.count)
+        .onChange(of: activeComposerAnchor) { _, _ in
+            syncActiveDiffSelection()
+        }
+        .onChange(of: activeComposerScopePath) { _, _ in
+            syncActiveDiffSelection()
+        }
+        .onDisappear {
+            state.annotationSurfaces.activeDiffSelection = nil
+        }
+        .background(
+            DiffFindShortcutMonitor(
+                isFindVisible: isFindVisible,
+                onTriggerFind: { toggleFind() },
+                onNextMatch: { stepSearchMatch(by: 1, layout: effectiveLayout) },
+                onPreviousMatch: { stepSearchMatch(by: -1, layout: effectiveLayout) },
+                onCopySelection: { copyActiveSelectionIfAvailable() },
+                onEscape: { dismissSelectionOrEmptyComposer() }
             )
-            .onChange(of: findQuery) { _, _ in
-                currentMatchIndex = 0
-                scheduleSearchIndexRebuild(scrollToFirstInLayout: effectiveLayout)
-            }
-            .onChange(of: isFindVisible) { _, _ in
-                scheduleSearchIndexRebuild(scrollToFirstInLayout: nil)
-            }
-            .onChange(of: effectiveLayout) { _, _ in
-                rowFrameTracker.reset()
-            }
+        )
+        .onChange(of: findQuery) { _, _ in
+            currentMatchIndex = 0
+            scheduleSearchIndexRebuild(scrollToFirstInLayout: effectiveLayout)
+        }
+        .onChange(of: isFindVisible) { _, _ in
+            scheduleSearchIndexRebuild(scrollToFirstInLayout: nil)
+        }
+        .onChange(of: effectiveLayout) { _, _ in
+            rowFrameTracker.reset()
         }
         .onAppear {
             resolveInitialWorkspaceTabIfNeeded()
@@ -925,6 +969,21 @@ struct TurnDiffReviewView: View {
             sessionTurnSelection = .all
             sessionCheckpointFileChanges = nil
             showsSessionTurnPicker = false
+            showsAllRepositoriesInGit = true
+            branchBaseRef = ""
+            selectedCommitSHA = nil
+            branchFileChanges = []
+            commitFileChanges = []
+            recentCommits = []
+        }
+        .onChange(of: controller.activeGitDirectory) { _, _ in
+            branchBaseRef = ""
+            defaultBaseRef = ""
+            availableBaseRefs = []
+            branchFileChanges = []
+            recentCommits = []
+            selectedCommitSHA = nil
+            commitFileChanges = []
         }
         .onChange(of: scopeIdentityKey) { _, _ in
             didResolveInitialSource = false
@@ -962,8 +1021,7 @@ struct TurnDiffReviewView: View {
         effectiveLayout: DiffLayoutMode,
         scrollAxes: Axis.Set,
         currentActiveMatch: TurnSearchMatch?,
-        showFindBadge: Bool,
-        availableWidth: CGFloat
+        showFindBadge: Bool
     ) -> some View {
         if reviewItems.isEmpty {
             VStack(spacing: 14) {
@@ -1020,26 +1078,6 @@ struct TurnDiffReviewView: View {
                         message: emptySourceMessage
                     )
                 }
-                if isWorkspaceScope {
-                    HStack(spacing: 8) {
-                        if workspaceTab == .session && sessionTurnSelection != .all {
-                            Button("Show All Turns") {
-                                sessionTurnSelection = .all
-                            }
-                            .buttonStyle(.settingsPillProminent)
-                        } else if workspaceTab == .session && !controller.git.changes.isEmpty {
-                            Button("View Git Changes") {
-                                didResolveInitialWorkspaceTab = true
-                                workspaceTab = .git
-                            }
-                            .buttonStyle(.settingsPillProminent)
-                        }
-                        Button("Browse All Files") {
-                            state.openFilesTab()
-                        }
-                        .buttonStyle(.settingsPill)
-                    }
-                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AppTheme.background)
@@ -1059,10 +1097,15 @@ struct TurnDiffReviewView: View {
         } else {
             let activeRows = effectiveLayout == .split ? flattenedSplitRows : flattenedUnifiedRows
             let anchoredCommentsByPath = partitionAnchoredCommentsByPath()
-            let constrainsHeaderWidth = !scrollAxes.contains(.horizontal)
+            let hasHorizontalScroll = scrollAxes.contains(.horizontal)
             let hasReviewAnnotations = !controller.reviewAnnotations.isEmpty
             ScrollViewReader { proxy in
-                ScrollView(scrollAxes) {
+                DiffViewportScrollView(
+                    scrollAxes,
+                    onScrollPhaseChange: { _, phase in
+                        headerHoverCoordinator.setScrolling(phase != .idle)
+                    }
+                ) {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(activeRows) { row in
                             flattenedRowView(
@@ -1070,17 +1113,12 @@ struct TurnDiffReviewView: View {
                                 anchoredCommentsByPath: anchoredCommentsByPath,
                                 currentActiveMatch: currentActiveMatch,
                                 showFindBadge: showFindBadge,
-                                availableWidth: availableWidth,
-                                constrainsHeaderWidth: constrainsHeaderWidth
+                                hasHorizontalScroll: hasHorizontalScroll
                             )
                         }
                     }
                     .coordinateSpace(name: DiffInteractiveCanvas.coordinateSpaceName)
-                    .frame(minWidth: availableWidth, alignment: .leading)
                     .padding(.bottom, 24)
-                }
-                .onScrollPhaseChange { _, phase in
-                    headerHoverCoordinator.setScrolling(phase != .idle)
                 }
                 .scrollEdgeEffectStyle(hasReviewAnnotations ? .soft : .automatic, for: [.bottom])
                 .background(AppTheme.background)
@@ -1100,7 +1138,7 @@ struct TurnDiffReviewView: View {
         if !controller.sessionChanges.isEmpty {
             workspaceTab = .session
             didResolveInitialWorkspaceTab = true
-        } else if !controller.git.changes.isEmpty {
+        } else if !controller.gitWorkspace.allChanges.isEmpty || !controller.git.changes.isEmpty {
             workspaceTab = .git
             didResolveInitialWorkspaceTab = true
         }
@@ -1114,16 +1152,16 @@ struct TurnDiffReviewView: View {
         anchoredCommentsByPath: [String: [DiffReviewComment]],
         currentActiveMatch: TurnSearchMatch?,
         showFindBadge: Bool,
-        availableWidth: CGFloat,
-        constrainsHeaderWidth: Bool
+        hasHorizontalScroll: Bool
     ) -> some View {
         switch row {
-        case .fileHeader(let entryIndex, let path):
+        case .fileHeader(let entryIndex, let entryKey):
             if entryIndex < entries.count {
                 let entry = entries[entryIndex]
-                let isExpanded = expandedPaths.contains(path)
+                let isExpanded = expandedPaths.contains(entryKey)
+                let copyablePath = entry.repoDisplayName.map { "\($0)/\(entry.path)" } ?? entry.path
                 TurnAccordionFileHeaderRow(
-                    path: entry.path,
+                    path: copyablePath,
                     fileName: entry.fileName,
                     directoryPrefix: entry.directoryPrefix,
                     iconName: entry.iconName,
@@ -1131,25 +1169,26 @@ struct TurnDiffReviewView: View {
                     additions: entry.additions,
                     deletions: entry.deletions,
                     isExpanded: isExpanded,
-                    isSelected: selectedPath == path,
+                    isSelected: selectedPath == entryKey,
                     showsBottomDivider: !isExpanded,
-                    constrainsMaxWidth: constrainsHeaderWidth,
-                    matchCount: cachedMatchCountsByPath[path] ?? 0,
+                    matchCount: cachedMatchCountsByPath[entryKey] ?? 0,
                     showMatchBadge: showFindBadge,
-                    minWidth: availableWidth,
-                    hoverBox: headerHoverCoordinator.box(for: path),
+                    hoverBox: headerHoverCoordinator.box(for: entryKey),
                     onHoverChanged: { hovering in
-                        headerHoverCoordinator.setHovering(path, hovering: hovering)
+                        headerHoverCoordinator.setHovering(entryKey, hovering: hovering)
                     },
                     onToggleExpand: {
-                        selectedPath = path
-                        toggleExpanded(path: path)
+                        selectedPath = entryKey
+                        toggleExpanded(path: entryKey)
                     },
-                    onCopyPath: { state.copyToPasteboard(entry.path) },
+                    onCopyPath: { state.copyToPasteboard(copyablePath) },
                     onOpenSingleDiff: {
-                        state.openInspectorTab(.diff(path: entry.path, source: entry.source), line: nil)
+                        state.openInspectorTab(
+                            .diff(path: standaloneDiffPath(for: entry.change), source: entry.source),
+                            line: nil
+                        )
                     },
-                    onOpenFile: { openEntryFile(path) }
+                    onOpenFile: { openEntryFile(entry) }
                 )
                 .equatable()
                 .contextMenu {
@@ -1166,7 +1205,7 @@ struct TurnDiffReviewView: View {
         case .fileTopDivider:
             Rectangle()
                 .fill(AppTheme.cardStroke.opacity(0.45))
-                .frame(minWidth: availableWidth, maxWidth: .infinity, minHeight: 0.5, maxHeight: 0.5)
+                .frame(maxWidth: .infinity, minHeight: 0.5, maxHeight: 0.5)
 
         case .unifiedItem(let entryIndex, let path, let item):
             if entryIndex < entries.count, let model = renderedModelsByPath[path] {
@@ -1181,7 +1220,7 @@ struct TurnDiffReviewView: View {
                     anchoredComments: fileAnchoredComments,
                     matchesByLine: fileMatchesByLine,
                     activeFileMatch: activeFileMatch,
-                    availableWidth: availableWidth
+                    constrainCommentLaneToViewport: hasHorizontalScroll
                 )
             }
 
@@ -1191,39 +1230,38 @@ struct TurnDiffReviewView: View {
                 let fileMatchesByLine = cachedMatchesByPathAndLine[path] ?? [:]
                 let activeFileMatch = (currentActiveMatch?.path == path) ? currentActiveMatch?.match : nil
                 let fileAnchoredComments = anchoredCommentsByPath[path] ?? []
-                let columnWidth = max(0, (availableWidth - 1) / 2)
                 splitRowView(
                     row: splitRow,
                     entry: entry,
                     model: model,
                     anchoredComments: fileAnchoredComments,
                     matchesByLine: fileMatchesByLine,
-                    activeFileMatch: activeFileMatch,
-                    availableWidth: availableWidth,
-                    columnWidth: columnWidth
+                    activeFileMatch: activeFileMatch
                 )
             }
 
-        case .emptyPlaceholder(_, let path):
+        case .emptyPlaceholder(let entryIndex, _):
             HStack(spacing: 8) {
                 Text("No diff available for this file.")
                     .font(Typography.notice)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                Button("Open File") { openEntryFile(path) }
-                    .buttonStyle(.light)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.accentColor)
+                if entryIndex < entries.count {
+                    Button("Open File") { openEntryFile(entries[entryIndex]) }
+                        .buttonStyle(.light)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppTheme.accent)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .frame(minWidth: availableWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(AppTheme.background)
 
         case .fileBottomDivider:
             Rectangle()
                 .fill(AppTheme.cardStroke.opacity(0.65))
-                .frame(minWidth: availableWidth, maxWidth: .infinity, minHeight: 0.5, maxHeight: 0.5)
+                .frame(maxWidth: .infinity, minHeight: 0.5, maxHeight: 0.5)
         }
     }
 
@@ -1235,7 +1273,7 @@ struct TurnDiffReviewView: View {
         anchoredComments: [DiffReviewComment],
         matchesByLine: [Int: [DiffSearchMatch]],
         activeFileMatch: DiffSearchMatch?,
-        availableWidth: CGFloat
+        constrainCommentLaneToViewport: Bool
     ) -> some View {
         switch item {
         case .expandGap(let gap):
@@ -1248,16 +1286,16 @@ struct TurnDiffReviewView: View {
                 onExpandUp: { expandGap(gap, in: entry, direction: .up) },
                 onExpandAll: { expandGap(gap, in: entry, direction: .all) }
             )
-            .frame(minWidth: availableWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
         case .line(let line) where line.kind == .metadata:
             DiffMetadataRowView(
                 line: line,
                 attachedHunk: model.attachedSessionHunks[line.id],
                 gutterWidth: DiffVisualMetrics.unifiedGutterWidth,
-                contentWidth: wrapsText ? availableWidth : nil
+                contentWidth: nil
             )
-            .frame(minWidth: availableWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
         case .line(let line) where line.kind == .hunk:
             DiffHunkHeaderRowView(
@@ -1267,15 +1305,15 @@ struct TurnDiffReviewView: View {
                 ignoreWhitespace: false,
                 isApplying: false,
                 gutterWidth: DiffVisualMetrics.unifiedGutterWidth,
-                contentWidth: wrapsText ? availableWidth : nil,
+                contentWidth: nil,
                 onStageHunk: nil,
                 onUnstageHunk: nil,
                 onRevertHunk: nil
             )
-            .frame(minWidth: availableWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
         case .line(let line):
-            let scopePath = entry.path
+            let scopePath = entry.id
             let isCommentable = DiffCommentAttachment.commentAnchor(for: line) != nil
             let lineComments = anchoredComments.isEmpty
                 ? []
@@ -1356,7 +1394,7 @@ struct TurnDiffReviewView: View {
                     }
                 )
                 .equatable()
-                .frame(minWidth: availableWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: ClosedRange<CGFloat>.self) { proxy in
                     let rect = proxy.frame(in: .named(DiffInteractiveCanvas.coordinateSpaceName))
                     return rect.minY...max(rect.minY, rect.maxY)
@@ -1369,7 +1407,7 @@ struct TurnDiffReviewView: View {
                         entry: entry,
                         comments: lineComments,
                         composerAnchor: showComposer ? activeComposerAnchor : nil,
-                        width: availableWidth
+                        constrainToViewport: constrainCommentLaneToViewport
                     )
                 }
             }
@@ -1383,9 +1421,7 @@ struct TurnDiffReviewView: View {
         model: RenderedFileDiffModel,
         anchoredComments: [DiffReviewComment],
         matchesByLine: [Int: [DiffSearchMatch]],
-        activeFileMatch: DiffSearchMatch?,
-        availableWidth: CGFloat,
-        columnWidth: CGFloat
+        activeFileMatch: DiffSearchMatch?
     ) -> some View {
         switch row.kind {
         case .expandGap(let gap):
@@ -1398,14 +1434,14 @@ struct TurnDiffReviewView: View {
                 onExpandUp: { expandGap(gap, in: entry, direction: .up) },
                 onExpandAll: { expandGap(gap, in: entry, direction: .all) }
             )
-            .frame(width: availableWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
         case .metadata(let line):
             DiffMetadataRowView(
                 line: line,
                 attachedHunk: model.attachedSessionHunks[line.id],
                 gutterWidth: 0,
-                contentWidth: availableWidth
+                contentWidth: nil
             )
 
         case .hunk(let line):
@@ -1416,14 +1452,14 @@ struct TurnDiffReviewView: View {
                 ignoreWhitespace: false,
                 isApplying: false,
                 gutterWidth: 0,
-                contentWidth: availableWidth,
+                contentWidth: nil,
                 onStageHunk: nil,
                 onUnstageHunk: nil,
                 onRevertHunk: nil
             )
 
         case .pair(let oldLine, let newLine):
-            let scopePath = entry.path
+            let scopePath = entry.id
             let rowComments = anchoredComments.isEmpty
                 ? []
                 : DiffCommentAttachment.splitRowComments(oldLine: oldLine, newLine: newLine, in: anchoredComments)
@@ -1445,7 +1481,7 @@ struct TurnDiffReviewView: View {
             let newActive = (newLine != nil && activeFileMatch?.lineID == newLine?.id) ? activeFileMatch : nil
 
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top, spacing: 0) {
+                DiffSplitPairLayout {
                     splitCell(
                         line: oldLine,
                         entry: entry,
@@ -1454,8 +1490,7 @@ struct TurnDiffReviewView: View {
                         activeSearchMatch: oldActive,
                         selectionRange: oldCharRange,
                         isRowSelected: oldRowSelected,
-                        forcedSide: .old,
-                        columnWidth: columnWidth
+                        forcedSide: .old
                     )
                     Rectangle()
                         .fill(AppTheme.cardStroke.opacity(0.55))
@@ -1468,12 +1503,10 @@ struct TurnDiffReviewView: View {
                         activeSearchMatch: newActive,
                         selectionRange: newCharRange,
                         isRowSelected: newRowSelected,
-                        forcedSide: .new,
-                        columnWidth: columnWidth
+                        forcedSide: .new
                     )
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: availableWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: ClosedRange<CGFloat>.self) { proxy in
                     let rect = proxy.frame(in: .named(DiffInteractiveCanvas.coordinateSpaceName))
                     return rect.minY...max(rect.minY, rect.maxY)
@@ -1487,7 +1520,7 @@ struct TurnDiffReviewView: View {
                         entry: entry,
                         comments: rowComments,
                         composerAnchor: showComposer ? activeComposerAnchor : nil,
-                        width: availableWidth
+                        constrainToViewport: false
                     )
                 }
             }
@@ -1502,10 +1535,9 @@ struct TurnDiffReviewView: View {
         activeSearchMatch: DiffSearchMatch?,
         selectionRange: DiffUTF16Range?,
         isRowSelected: Bool,
-        forcedSide: DiffReviewComment.Side,
-        columnWidth: CGFloat
+        forcedSide: DiffReviewComment.Side
     ) -> some View {
-        let scopePath = entry.path
+        let scopePath = entry.id
         let isNewSide = forcedSide == .new
         let hasAccent = isRowSelected || selectionRange != nil
         return InteractiveSplitDiffCellView(
@@ -1520,7 +1552,6 @@ struct TurnDiffReviewView: View {
             hasAccentSelection: hasAccent,
             isNewSide: isNewSide,
             wrapsText: wrapsText,
-            width: columnWidth,
             appearanceRevision: state.preferences.appearanceRevision,
             onTextRectChanged: { rect in
                 guard let line else { return }
@@ -1593,17 +1624,30 @@ struct TurnDiffReviewView: View {
 
     // MARK: - Interactive Selection & Inline Review Comments
 
-    private func normalizedPath(for path: String) -> String {
-        InspectorPathHelper.normalizedDiffPath(for: path, projectPath: controller.projectPath)
+    private func normalizedPath(for entry: FileDiffEntry) -> String {
+        if let repoRoot = entry.change.repositoryRoot,
+           CanonicalPath.of(repoRoot) != CanonicalPath.of(controller.projectPath) {
+            let abs = InspectorPathHelper.absolutePath(for: entry.path, projectPath: repoRoot)
+            return InspectorPathHelper.normalizedDiffPath(for: abs, projectPath: controller.projectPath)
+        }
+        return InspectorPathHelper.normalizedDiffPath(for: entry.path, projectPath: controller.projectPath)
+    }
+
+    private func standaloneDiffPath(for change: GitFileChange) -> String {
+        if let repoRoot = change.repositoryRoot,
+           CanonicalPath.of(repoRoot) != CanonicalPath.of(controller.projectPath) {
+            return InspectorPathHelper.absolutePath(for: change.path, projectPath: repoRoot)
+        }
+        return change.path
     }
 
     private func partitionAnchoredCommentsByPath() -> [String: [DiffReviewComment]] {
         let comments = controller.diffComments
         guard !comments.isEmpty else { return [:] }
         var map: [String: [DiffReviewComment]] = [:]
-        for entry in entries where expandedPaths.contains(entry.path) {
-            guard let model = renderedModelsByPath[entry.path], !model.visibleLines.isEmpty else { continue }
-            let norm = normalizedPath(for: entry.path)
+        for entry in entries where expandedPaths.contains(entry.id) {
+            guard let model = renderedModelsByPath[entry.id], !model.visibleLines.isEmpty else { continue }
+            let norm = normalizedPath(for: entry)
             let partition = DiffCommentFormatter.partition(
                 comments: comments,
                 diffLines: model.visibleLines,
@@ -1611,7 +1655,7 @@ struct TurnDiffReviewView: View {
                 source: entry.source
             )
             if !partition.anchored.isEmpty {
-                map[entry.path] = partition.anchored
+                map[entry.id] = partition.anchored
             }
         }
         return map
@@ -1648,11 +1692,11 @@ struct TurnDiffReviewView: View {
         entry: FileDiffEntry,
         comments: [DiffReviewComment],
         composerAnchor: DiffCommentAnchor?,
-        width: CGFloat
+        constrainToViewport: Bool
     ) -> some View {
-        DiffCommentThreadLane(width: width) {
+        DiffCommentThreadLane(constrainToViewport: constrainToViewport) {
             ForEach(comments) { comment in
-                commentCardOrEditor(comment, scopePath: entry.path)
+                commentCardOrEditor(comment, scopePath: entry.id)
             }
             if let composerAnchor {
                 inlineAddComposer(for: composerAnchor, entry: entry)
@@ -1721,7 +1765,7 @@ struct TurnDiffReviewView: View {
     }
 
     private func inlineAddComposer(for anchor: DiffCommentAnchor, entry: FileDiffEntry) -> some View {
-        let normPath = normalizedPath(for: entry.path)
+        let normPath = normalizedPath(for: entry)
         return DiffCommentComposer(
             side: anchor.side,
             lineNumber: anchor.lineNumber,
@@ -2075,7 +2119,7 @@ struct TurnDiffReviewView: View {
     private func askSidecarForLine(_ line: GitDiffLine, entry: FileDiffEntry, forcedSide: DiffReviewComment.Side?) {
         guard let snap = DiffSelectionController.sidecarSnapshot(
             for: line,
-            filePath: normalizedPath(for: entry.path),
+            filePath: normalizedPath(for: entry),
             source: entry.source,
             forcedSide: forcedSide
         ) else { return }
@@ -2087,13 +2131,13 @@ struct TurnDiffReviewView: View {
     private func syncActiveDiffSelection() {
         guard let scopePath = activeComposerScopePath,
               let anchor = activeComposerAnchor,
-              let entry = entries.first(where: { $0.path == scopePath }) else {
+              let entry = entries.first(where: { $0.id == scopePath }) else {
             state.annotationSurfaces.activeDiffSelection = nil
             return
         }
         state.annotationSurfaces.activeDiffSelection = DiffSelectionController.activeDiffSnapshot(
             for: anchor,
-            filePath: normalizedPath(for: entry.path),
+            filePath: normalizedPath(for: entry),
             source: entry.source
         )
     }
@@ -2127,13 +2171,13 @@ struct TurnDiffReviewView: View {
     private func jumpToAnnotation(_ annotation: ReviewAnnotation, effectiveLayout: DiffLayoutMode) {
         if let comment = annotation.asDiffComment,
            let entry = entries.first(where: {
-               normalizedPath(for: $0.path) == comment.filePath && $0.source == comment.source
+               normalizedPath(for: $0) == comment.filePath && $0.source == comment.source
            }),
-           let model = renderedModelsByPath[entry.path],
+           let model = renderedModelsByPath[entry.id],
            let matchingLine = model.visibleLines.first(where: {
                DiffCommentAttachment.commentAttachesToLine(comment, line: $0, forcedSide: nil)
            }) {
-            scrollToLine(path: entry.path, lineID: matchingLine.id, layout: effectiveLayout)
+            scrollToLine(path: entry.id, lineID: matchingLine.id, layout: effectiveLayout)
             return
         }
         state.jumpToAnnotation(annotation)
@@ -2181,8 +2225,7 @@ struct TurnDiffReviewView: View {
         effectiveLayout: DiffLayoutMode,
         hunkTargets: [TurnHunkTarget],
         hasItems: Bool,
-        treeVisible: Bool,
-        totalWidth: CGFloat
+        treeVisible: Bool
     ) -> some View {
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
@@ -2194,8 +2237,7 @@ struct TurnDiffReviewView: View {
                     effectiveLayout: effectiveLayout,
                     hunkTargets: hunkTargets,
                     hasItems: hasItems,
-                    treeVisible: treeVisible,
-                    totalWidth: totalWidth
+                    treeVisible: treeVisible
                 )
             }
 
@@ -2212,8 +2254,7 @@ struct TurnDiffReviewView: View {
                         effectiveLayout: effectiveLayout,
                         hunkTargets: hunkTargets,
                         hasItems: hasItems,
-                        treeVisible: treeVisible,
-                        totalWidth: totalWidth
+                        treeVisible: treeVisible
                     )
                     Spacer(minLength: 0)
                 }
@@ -2230,7 +2271,7 @@ struct TurnDiffReviewView: View {
             HStack(spacing: 7) {
                 DiffSegmentedControl(
                     selection: workspaceTabBinding,
-                    options: controller.git.isRepository
+                    options: hasAnyGitRepository
                         ? [
                             DiffSegmentedOption(value: WorkspaceTab.session, title: "Session"),
                             DiffSegmentedOption(value: WorkspaceTab.git, title: "Git"),
@@ -2245,6 +2286,10 @@ struct TurnDiffReviewView: View {
                     style: .embedded
                 )
 
+                if controller.gitWorkspace.isMultiRepository {
+                    repositoryPickerPill
+                }
+
                 if workspaceTab == .session, !controller.sessionTurnSnapshots.isEmpty {
                     sessionTurnPickerPill
                 } else if workspaceTab == .branch {
@@ -2252,7 +2297,8 @@ struct TurnDiffReviewView: View {
                 } else if workspaceTab == .commits {
                     commitPickerPill
                 } else if workspaceTab == .git {
-                    if let branch = controller.git.branch, !branch.isEmpty {
+                    if !isViewingAllRepositoriesInGit,
+                       let branch = controller.git.branch, !branch.isEmpty {
                         HStack(spacing: 4) {
                             HugeIcon(name: "git-branch", size: 11.5)
                                 .foregroundStyle(.tertiary)
@@ -2302,10 +2348,10 @@ struct TurnDiffReviewView: View {
                 HStack(spacing: 5) {
                     Text("For Turn")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(AppTheme.accent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        .background(AppTheme.accent.opacity(0.12), in: Capsule())
                         .fixedSize()
 
                     Text(verbatim: scopeSubtitle)
@@ -2347,11 +2393,10 @@ struct TurnDiffReviewView: View {
         effectiveLayout: DiffLayoutMode,
         hunkTargets: [TurnHunkTarget],
         hasItems: Bool,
-        treeVisible: Bool,
-        totalWidth: CGFloat
+        treeVisible: Bool
     ) -> some View {
         HStack(spacing: 5) {
-            if isWorkspaceScope && controller.git.isRepository {
+            if isWorkspaceScope && hasAnyGitRepository {
                 Button {
                     state.run(.gitCommitPush)
                 } label: {
@@ -2479,7 +2524,7 @@ struct TurnDiffReviewView: View {
                             withAnimation(.easeInOut(duration: 0.16)) {
                                 showsFileTree = true
                             }
-                            if totalWidth < 460 {
+                            if totalWidthTracker.width < 460 {
                                 state.requestReviewInspectorRoom()
                             }
                         }
@@ -2491,8 +2536,9 @@ struct TurnDiffReviewView: View {
 
     // MARK: - Incremental Updates, Search Index & Navigation
 
-    private func openEntryFile(_ path: String) {
-        let abs = InspectorPathHelper.absolutePath(for: path, projectPath: controller.projectPath)
+    private func openEntryFile(_ entry: FileDiffEntry) {
+        let base = entry.change.repositoryRoot ?? controller.activeGitDirectory
+        let abs = InspectorPathHelper.absolutePath(for: entry.path, projectPath: base)
         state.openInInspector(path: abs, line: nil)
     }
 
@@ -2515,40 +2561,41 @@ struct TurnDiffReviewView: View {
 
     /// Lazily loads source file lines for context-gap expansion when a collapsed file
     /// is expanded for the first time (avoids reading 40+ full files upfront on open).
-    private func ensureFileLinesLoaded(for path: String) {
-        guard !loadedFileLinesPaths.contains(path),
-              let entryIdx = entries.firstIndex(where: { $0.path == path }),
+    private func ensureFileLinesLoaded(for entryKey: String) {
+        guard !loadedFileLinesPaths.contains(entryKey),
+              let entryIdx = entries.firstIndex(where: { $0.id == entryKey }),
               entries[entryIdx].fileLines == nil,
               !entries[entryIdx].lines.isEmpty else {
             return
         }
-        loadedFileLinesPaths.insert(path)
+        loadedFileLinesPaths.insert(entryKey)
         let entrySnapshot = entries[entryIdx]
         let activeController = self.controller
-        let existingRange = expandedRangesByPath[path]
+        let existingRange = expandedRangesByPath[entryKey]
         let activeCommitRef = selectedCommitSHA
         let activeCheckpointToRef = activeSessionCheckpointRange?.toRef
+        let targetRepoRoot = entrySnapshot.change.repositoryRoot
 
         Task {
             var lines: [String]?
             switch entrySnapshot.source {
             case .branchDiff:
-                lines = await activeController.diffFileLines(for: entrySnapshot.path, atRef: "HEAD")
+                lines = await activeController.diffFileLines(for: entrySnapshot.path, atRef: "HEAD", repositoryRoot: targetRepoRoot)
             case .commitDiff:
                 if let activeCommitRef {
-                    lines = await activeController.diffFileLines(for: entrySnapshot.path, atRef: activeCommitRef)
+                    lines = await activeController.diffFileLines(for: entrySnapshot.path, atRef: activeCommitRef, repositoryRoot: targetRepoRoot)
                 }
             case .sessionWrite:
                 if let activeCheckpointToRef {
-                    lines = await activeController.diffFileLines(for: entrySnapshot.path, atRef: activeCheckpointToRef)
+                    lines = await activeController.diffFileLines(for: entrySnapshot.path, atRef: activeCheckpointToRef, repositoryRoot: targetRepoRoot)
                 }
                 if lines == nil {
-                    lines = await activeController.diffFileLines(for: entrySnapshot.path, source: .workingTree)
+                    lines = await activeController.diffFileLines(for: entrySnapshot.path, source: .workingTree, repositoryRoot: targetRepoRoot)
                 }
             default:
-                lines = await activeController.diffFileLines(for: entrySnapshot.path, source: entrySnapshot.source)
+                lines = await activeController.diffFileLines(for: entrySnapshot.path, source: entrySnapshot.source, repositoryRoot: targetRepoRoot)
                 if lines == nil && entrySnapshot.source != .workingTree {
-                    lines = await activeController.diffFileLines(for: entrySnapshot.path, source: .workingTree)
+                    lines = await activeController.diffFileLines(for: entrySnapshot.path, source: .workingTree, repositoryRoot: targetRepoRoot)
                 }
             }
             guard !Task.isCancelled, let lines else { return }
@@ -2560,12 +2607,12 @@ struct TurnDiffReviewView: View {
                 return (updated, ranges, model)
             }.value
             guard !Task.isCancelled,
-                  let currentIdx = entries.firstIndex(where: { $0.path == path }),
+                  let currentIdx = entries.firstIndex(where: { $0.id == entryKey }),
                   entries[currentIdx].diffText == entrySnapshot.diffText else { return }
             entries[currentIdx] = rebuilt.0
-            expandedRangesByPath[path] = rebuilt.1
-            renderedModelsByPath[path] = rebuilt.2
-            rowFrameTracker.reset(scopeID: path)
+            expandedRangesByPath[entryKey] = rebuilt.1
+            renderedModelsByPath[entryKey] = rebuilt.2
+            rowFrameTracker.reset(scopeID: entryKey)
             rebuildFlattenedRows()
             rebuildCachedHunkTargets()
             if isFindVisible && !trimmedFindQuery.isEmpty {
@@ -2575,7 +2622,8 @@ struct TurnDiffReviewView: View {
     }
 
     private func expandGap(_ gap: DiffContextGap, in entry: FileDiffEntry, direction: GapExpandDirection) {
-        var ranges = expandedRangesByPath[entry.path] ?? DiffExpandedRanges()
+        let targetKey = entry.id
+        var ranges = expandedRangesByPath[targetKey] ?? DiffExpandedRanges()
         switch direction {
         case .down:
             ranges.expandDown(gapID: gap.id, by: 10)
@@ -2584,17 +2632,16 @@ struct TurnDiffReviewView: View {
         case .all:
             ranges.expandDown(gapID: gap.id, by: gap.hiddenCount)
         }
-        expandedRangesByPath[entry.path] = ranges
-        let targetPath = entry.path
+        expandedRangesByPath[targetKey] = ranges
         let updatedRanges = ranges
         if entry.lines.count > 200 {
             Task {
                 let model = await Task.detached(priority: .userInitiated) {
                     RenderedFileDiffModel.build(for: entry, expanded: updatedRanges)
                 }.value
-                guard !Task.isCancelled, expandedRangesByPath[targetPath] == updatedRanges else { return }
-                renderedModelsByPath[targetPath] = model
-                rowFrameTracker.reset(scopeID: targetPath)
+                guard !Task.isCancelled, expandedRangesByPath[targetKey] == updatedRanges else { return }
+                renderedModelsByPath[targetKey] = model
+                rowFrameTracker.reset(scopeID: targetKey)
                 rebuildFlattenedRows()
                 rebuildCachedHunkTargets()
                 if isFindVisible && !trimmedFindQuery.isEmpty {
@@ -2602,8 +2649,8 @@ struct TurnDiffReviewView: View {
                 }
             }
         } else {
-            renderedModelsByPath[targetPath] = RenderedFileDiffModel.build(for: entry, expanded: updatedRanges)
-            rowFrameTracker.reset(scopeID: targetPath)
+            renderedModelsByPath[targetKey] = RenderedFileDiffModel.build(for: entry, expanded: updatedRanges)
+            rowFrameTracker.reset(scopeID: targetKey)
             rebuildFlattenedRows()
             rebuildCachedHunkTargets()
             if isFindVisible && !trimmedFindQuery.isEmpty {
@@ -2625,7 +2672,7 @@ struct TurnDiffReviewView: View {
     private func rebuildCachedHunkTargets() {
         var targets: [TurnHunkTarget] = []
         for entry in entries {
-            if let model = renderedModelsByPath[entry.path] {
+            if let model = renderedModelsByPath[entry.id] {
                 targets.append(contentsOf: model.hunkTargets)
             }
         }
@@ -2643,8 +2690,8 @@ struct TurnDiffReviewView: View {
         }
         let query = trimmedFindQuery
         let itemSlices: [(path: String, items: [DiffDisplayItem])] = entries.compactMap { entry in
-            guard let items = renderedModelsByPath[entry.path]?.items, !items.isEmpty else { return nil }
-            return (entry.path, items)
+            guard let items = renderedModelsByPath[entry.id]?.items, !items.isEmpty else { return nil }
+            return (entry.id, items)
         }
         searchTask = Task {
             if !immediate {
@@ -2807,7 +2854,7 @@ struct TurnDiffReviewView: View {
                 dismissInlineEditors()
                 rowFrameTracker.reset()
             } else {
-                expandedPaths = Set(entries.map(\.path))
+                expandedPaths = Set(entries.map(\.id))
             }
             rebuildFlattenedRows()
         }
@@ -2857,6 +2904,7 @@ struct TurnDiffReviewView: View {
                             rawText = await controller.branchDiff(
                                 baseRef: activeBaseRef,
                                 path: change.path,
+                                repositoryRoot: change.repositoryRoot,
                                 ignoreWhitespace: ignoreWS
                             )
                         case .commitDiff:
@@ -2864,6 +2912,7 @@ struct TurnDiffReviewView: View {
                             rawText = await controller.commitDiff(
                                 sha: activeCommitSHA,
                                 path: change.path,
+                                repositoryRoot: change.repositoryRoot,
                                 ignoreWhitespace: ignoreWS
                             )
                         case .sessionWrite:
@@ -2872,6 +2921,7 @@ struct TurnDiffReviewView: View {
                                     fromRef: range.fromRef,
                                     toRef: range.toRef,
                                     path: change.path,
+                                    repositoryRoot: change.repositoryRoot,
                                     ignoreWhitespace: ignoreWS
                                 )
                             } else if let sessionTurnIDs {
@@ -3006,29 +3056,30 @@ struct TurnDiffReviewView: View {
 
         // Determine which files should eagerly load source `fileLines` (expanded files only;
         // collapsed files fetch `fileLines` lazily when expanded to avoid reading 40+ files upfront).
-        let eagerFileLinePaths: Set<String>
+        let eagerFileLineKeys: Set<String>
         if didInitializeExpansion {
-            eagerFileLinePaths = expandedPaths
+            eagerFileLineKeys = expandedPaths
         } else {
             var initialSet: Set<String> = []
             for item in indexedItems {
                 if let diffResult = diffsByIndex[item.index], !diffResult.text.isEmpty {
-                    initialSet.insert(item.path)
+                    initialSet.insert(item.change.id)
                     if initialSet.count >= 3 { break }
                 }
             }
-            eagerFileLinePaths = initialSet
+            eagerFileLineKeys = initialSet
         }
 
         let activeController = self.controller
         let fileLinesByIndex: [Int: [String]] = await withTaskGroup(of: (Int, [String]?).self) { group in
             let targets = indexedItems.filter { item in
-                eagerFileLinePaths.contains(item.path)
+                eagerFileLineKeys.contains(item.change.id)
                     && !(diffsByIndex[item.index]?.text.isEmpty ?? true)
             }
             for item in targets {
                 let idx = item.index
                 let path = item.path
+                let repoRoot = item.change.repositoryRoot
                 let resolvedSrc = diffsByIndex[item.index]?.source ?? item.source
                 let commitRef = selectedCommitSHA
                 let checkpointToRef = checkpointRangeSnapshot?.toRef
@@ -3036,22 +3087,22 @@ struct TurnDiffReviewView: View {
                     var lines: [String]?
                     switch resolvedSrc {
                     case .branchDiff:
-                        lines = await activeController.diffFileLines(for: path, atRef: "HEAD")
+                        lines = await activeController.diffFileLines(for: path, atRef: "HEAD", repositoryRoot: repoRoot)
                     case .commitDiff:
                         if let commitRef {
-                            lines = await activeController.diffFileLines(for: path, atRef: commitRef)
+                            lines = await activeController.diffFileLines(for: path, atRef: commitRef, repositoryRoot: repoRoot)
                         }
                     case .sessionWrite:
                         if let checkpointToRef {
-                            lines = await activeController.diffFileLines(for: path, atRef: checkpointToRef)
+                            lines = await activeController.diffFileLines(for: path, atRef: checkpointToRef, repositoryRoot: repoRoot)
                         }
                         if lines == nil {
-                            lines = await activeController.diffFileLines(for: path, source: .workingTree)
+                            lines = await activeController.diffFileLines(for: path, source: .workingTree, repositoryRoot: repoRoot)
                         }
                     default:
-                        lines = await activeController.diffFileLines(for: path, source: resolvedSrc)
+                        lines = await activeController.diffFileLines(for: path, source: resolvedSrc, repositoryRoot: repoRoot)
                         if lines == nil && resolvedSrc != .workingTree {
-                            lines = await activeController.diffFileLines(for: path, source: .workingTree)
+                            lines = await activeController.diffFileLines(for: path, source: .workingTree, repositoryRoot: repoRoot)
                         }
                     }
                     return (idx, lines)
@@ -3065,7 +3116,7 @@ struct TurnDiffReviewView: View {
         }
 
         guard !Task.isCancelled else { return }
-        loadedFileLinesPaths = Set(indexedItems.compactMap { fileLinesByIndex[$0.index] != nil ? $0.path : nil })
+        loadedFileLinesPaths = Set(indexedItems.compactMap { fileLinesByIndex[$0.index] != nil ? $0.change.id : nil })
 
         let rawPayloads: [RawFetchedFile] = indexedItems.map { item in
             let fetched = diffsByIndex[item.index]
@@ -3082,6 +3133,12 @@ struct TurnDiffReviewView: View {
             )
         }
         let existingRanges = expandedRangesByPath
+        let showRepoPrefix = controller.gitWorkspace.isMultiRepository
+            && (isViewingAllRepositoriesInGit || workspaceTab == .session || !isWorkspaceScope)
+        let repoNamesByRoot = Dictionary(
+            controller.gitWorkspace.repositories.map { ($0.rootPath, $0.displayName) },
+            uniquingKeysWith: { first, _ in first }
+        )
 
         // Parse diffs, Myers word-diffs, display items, and split rows off the main thread.
         let built = await Task.detached(priority: .userInitiated) {
@@ -3118,6 +3175,9 @@ struct TurnDiffReviewView: View {
                 totalAdditions += additions
                 totalDeletions += deletions
 
+                let repoName = showRepoPrefix
+                    ? raw.change.repositoryRoot.flatMap { repoNamesByRoot[$0] }
+                    : nil
                 let entry = FileDiffEntry(
                     path: raw.path,
                     source: raw.source,
@@ -3129,17 +3189,18 @@ struct TurnDiffReviewView: View {
                     fileLines: raw.fileLines,
                     additions: additions,
                     deletions: deletions,
-                    change: raw.change
+                    change: raw.change,
+                    repoDisplayName: repoName
                 )
                 loadedEntries.append(entry)
 
-                let ranges = nextRanges[entry.path] ?? FileDiffEntry.initialExpandedRanges(
+                let ranges = nextRanges[entry.id] ?? FileDiffEntry.initialExpandedRanges(
                     hunks: entry.hunks,
                     fileLines: entry.fileLines
                 )
-                nextRanges[entry.path] = ranges
+                nextRanges[entry.id] = ranges
                 let model = RenderedFileDiffModel.build(for: entry, expanded: ranges)
-                nextModels[entry.path] = model
+                nextModels[entry.id] = model
                 allTargets.append(contentsOf: model.hunkTargets)
             }
             return (
@@ -3163,8 +3224,8 @@ struct TurnDiffReviewView: View {
         cachedTotalDeletions = built.totalDeletions
         cachedHasAnyDiffContent = built.hasAnyDiffContent
         entries = built.entries
-        let validPaths = Set(built.entries.map(\.path))
-        headerHoverCoordinator.prune(keeping: validPaths)
+        let validKeys = Set(built.entries.map(\.id))
+        headerHoverCoordinator.prune(keeping: validKeys)
 
         if !didInitializeExpansion {
             didInitializeExpansion = true
@@ -3172,28 +3233,28 @@ struct TurnDiffReviewView: View {
             var lineBudget = 220
             for entry in built.entries where !entry.lines.isEmpty {
                 if initialExpanded.isEmpty || (initialExpanded.count < 3 && entry.lines.count <= lineBudget) {
-                    initialExpanded.insert(entry.path)
+                    initialExpanded.insert(entry.id)
                     lineBudget -= entry.lines.count
                 }
                 if initialExpanded.count >= 3 || lineBudget <= 0 { break }
             }
             if initialExpanded.isEmpty, let first = built.entries.first {
-                initialExpanded.insert(first.path)
+                initialExpanded.insert(first.id)
             }
             expandedPaths = initialExpanded
         } else {
-            expandedPaths = expandedPaths.intersection(validPaths)
-            let anyExpandedHasDiff = built.entries.contains { expandedPaths.contains($0.path) && !$0.lines.isEmpty }
+            expandedPaths = expandedPaths.intersection(validKeys)
+            let anyExpandedHasDiff = built.entries.contains { expandedPaths.contains($0.id) && !$0.lines.isEmpty }
             if !anyExpandedHasDiff, let firstWithDiff = built.entries.first(where: { !$0.lines.isEmpty }) {
-                expandedPaths.insert(firstWithDiff.path)
+                expandedPaths.insert(firstWithDiff.id)
             }
             if let activeScope = activeComposerScopePath, !expandedPaths.contains(activeScope) {
                 dismissInlineEditors(forScopePath: activeScope)
             }
         }
 
-        if selectedPath == nil || !built.entries.contains(where: { $0.path == selectedPath }) {
-            selectedPath = built.entries.first(where: { expandedPaths.contains($0.path) })?.path ?? built.entries.first?.path
+        if selectedPath == nil || !built.entries.contains(where: { $0.id == selectedPath }) {
+            selectedPath = built.entries.first(where: { expandedPaths.contains($0.id) })?.id ?? built.entries.first?.id
         }
 
         rebuildFlattenedRows()
@@ -3206,7 +3267,90 @@ struct TurnDiffReviewView: View {
         isLoading = false
     }
 
-    // MARK: - Session Turn, Branch & Commit Scope Pickers
+    // MARK: - Repository, Session Turn, Branch & Commit Scope Pickers
+
+    private var repositoryPickerPill: some View {
+        let repos = controller.gitWorkspace.repositories
+        let allowsAll = workspaceTab == .git
+        let isAllActive = allowsAll && showsAllRepositoriesInGit
+        let activeRepo = controller.gitWorkspace.activeRepository
+        let pillLabel: String = if isAllActive {
+            L10n.string("All Repos (\(repos.count))")
+        } else {
+            activeRepo?.displayName ?? L10n.string("Repository")
+        }
+
+        return Button {
+            showsRepoPicker.toggle()
+        } label: {
+            HStack(spacing: 4.5) {
+                HugeIcon(name: isAllActive ? "package" : "folder-02", size: 11)
+                    .foregroundStyle(showsRepoPicker ? AppTheme.accent : Color.secondary.opacity(0.8))
+                Text(verbatim: pillLabel)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(showsRepoPicker || isHoveringRepoPill ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 150, alignment: .leading)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 7.5)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(
+                        showsRepoPicker
+                            ? AppTheme.accent.opacity(0.10)
+                            : Color.primary.opacity(isHoveringRepoPill ? 0.085 : 0.05)
+                    )
+            )
+            .overlay(
+                Capsule()
+                    .stroke(
+                        showsRepoPicker ? AppTheme.accent.opacity(0.32) : Color.clear,
+                        lineWidth: 0.75
+                    )
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { isHoveringRepoPill = $0 }
+        .help("Select repository scope")
+        .popover(isPresented: $showsRepoPicker, arrowEdge: .bottom) {
+            ReviewRepositoryPickerPopover(
+                repositories: repos,
+                selectedRepositoryRoot: isAllActive ? nil : activeRepo?.rootPath,
+                allowsAllRepositories: allowsAll,
+                canPromoteToWorkspace: controller.gitWorkspace.isPureDiscoveredSubrepos,
+                onSelectAll: {
+                    showsAllRepositoriesInGit = true
+                },
+                onSelectRepository: { repo in
+                    showsAllRepositoriesInGit = false
+                    controller.selectGitRepository(repo.rootPath)
+                },
+                onPromoteToWorkspace: {
+                    guard let first = repos.first else { return }
+                    let additional = repos.dropFirst().map { WorkspacePresetRootEntry(path: $0.rootPath) }
+                    let sourceProject = state.project(for: controller.groupingProjectID)
+                    let defaultName = URL(fileURLWithPath: controller.projectPath).lastPathComponent
+                    state.presentWorkspaceEditor(
+                        PendingWorkspaceEditor(
+                            promotingSourceProject: sourceProject,
+                            initialName: defaultName,
+                            initialPrimaryRoot: first.rootPath,
+                            initialAdditionalRoots: additional,
+                            openAfterSave: true
+                        )
+                    )
+                },
+                onDismiss: { showsRepoPicker = false }
+            )
+        }
+    }
 
     private var sessionTurnPickerPill: some View {
         let turns = controller.sessionTurnSnapshots
@@ -3225,7 +3369,7 @@ struct TurnDiffReviewView: View {
             HStack(spacing: 4.5) {
                 HugeIcon(name: "list-checks", size: 11)
                     .foregroundStyle(
-                        showsSessionTurnPicker || isFiltered ? Color.accentColor : Color.secondary.opacity(0.75)
+                        showsSessionTurnPicker || isFiltered ? AppTheme.accent : Color.secondary.opacity(0.75)
                     )
                 Text(verbatim: label)
                     .font(.system(size: 11.5, weight: .medium))
@@ -3250,14 +3394,14 @@ struct TurnDiffReviewView: View {
                 Capsule()
                     .fill(
                         showsSessionTurnPicker || isFiltered
-                            ? Color.accentColor.opacity(0.10)
+                            ? AppTheme.accent.opacity(0.10)
                             : Color.primary.opacity(isHoveringSessionTurnPill ? 0.085 : 0.05)
                     )
             )
             .overlay(
                 Capsule()
                     .stroke(
-                        showsSessionTurnPicker || isFiltered ? Color.accentColor.opacity(0.32) : Color.clear,
+                        showsSessionTurnPicker || isFiltered ? AppTheme.accent.opacity(0.32) : Color.clear,
                         lineWidth: 0.75
                     )
             )
@@ -3284,7 +3428,7 @@ struct TurnDiffReviewView: View {
         } label: {
             HStack(spacing: 4) {
                 HugeIcon(name: "git-branch", size: 11)
-                    .foregroundStyle(showsBranchPicker ? Color.accentColor : Color.secondary.opacity(0.75))
+                    .foregroundStyle(showsBranchPicker ? AppTheme.accent : Color.secondary.opacity(0.75))
                 Text(verbatim: branchBaseRef.isEmpty ? L10n.string("Base") : "vs \(branchBaseRef)")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(showsBranchPicker || isHoveringBranchPill ? Color.primary : Color.secondary)
@@ -3301,14 +3445,14 @@ struct TurnDiffReviewView: View {
                 Capsule()
                     .fill(
                         showsBranchPicker
-                            ? Color.accentColor.opacity(0.10)
+                            ? AppTheme.accent.opacity(0.10)
                             : Color.primary.opacity(isHoveringBranchPill ? 0.085 : 0.05)
                     )
             )
             .overlay(
                 Capsule()
                     .stroke(
-                        showsBranchPicker ? Color.accentColor.opacity(0.32) : Color.clear,
+                        showsBranchPicker ? AppTheme.accent.opacity(0.32) : Color.clear,
                         lineWidth: 0.75
                     )
             )
@@ -3346,11 +3490,11 @@ struct TurnDiffReviewView: View {
         } label: {
             HStack(spacing: 5) {
                 HugeIcon(name: "clock-01", size: 11)
-                    .foregroundStyle(showsCommitPicker ? Color.accentColor : Color.secondary.opacity(0.75))
+                    .foregroundStyle(showsCommitPicker ? AppTheme.accent : Color.secondary.opacity(0.75))
                 if let commit = selectedCommitSummary {
                     Text(verbatim: String(commit.shortSHA.prefix(8)))
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(showsCommitPicker ? Color.accentColor : Color.primary)
+                        .foregroundStyle(showsCommitPicker ? AppTheme.accent : Color.primary)
                         .fixedSize()
                     Text(verbatim: commit.subject)
                         .font(.system(size: 11.5))
@@ -3374,14 +3518,14 @@ struct TurnDiffReviewView: View {
                 Capsule()
                     .fill(
                         showsCommitPicker
-                            ? Color.accentColor.opacity(0.10)
+                            ? AppTheme.accent.opacity(0.10)
                             : Color.primary.opacity(isHoveringCommitPill ? 0.085 : 0.05)
                     )
             )
             .overlay(
                 Capsule()
                     .stroke(
-                        showsCommitPicker ? Color.accentColor.opacity(0.32) : Color.clear,
+                        showsCommitPicker ? AppTheme.accent.opacity(0.32) : Color.clear,
                         lineWidth: 0.75
                     )
             )
@@ -3404,11 +3548,12 @@ struct TurnDiffReviewView: View {
     }
 
     private func loadWorkspaceScopeMetadataIfNeeded() async {
-        guard controller.git.isRepository else {
+        guard hasAnyGitRepository else {
             branchFileChanges = []
             commitFileChanges = []
             return
         }
+        let targetRepoRoot = controller.activeGitDirectory
         switch workspaceTab {
         case .git:
             return
@@ -3420,7 +3565,11 @@ struct TurnDiffReviewView: View {
             if sessionCheckpointFileChanges?.range == range {
                 return
             }
-            let changes = await controller.refRangeChanges(fromRef: range.fromRef, toRef: range.toRef)
+            let changes = await controller.refRangeChanges(
+                fromRef: range.fromRef,
+                toRef: range.toRef,
+                repositoryRoot: targetRepoRoot
+            )
             guard !Task.isCancelled else { return }
             if let changes {
                 sessionCheckpointFileChanges = (range: range, changes: changes)
@@ -3430,9 +3579,9 @@ struct TurnDiffReviewView: View {
         case .branch:
             isLoadingScopeMetadata = true
             defer { isLoadingScopeMetadata = false }
-            let defaultBase = await controller.resolveDefaultBaseRef()
+            let defaultBase = await controller.resolveDefaultBaseRef(in: targetRepoRoot)
             defaultBaseRef = defaultBase
-            let localBranches = await controller.branches()
+            let localBranches = await controller.branches(in: targetRepoRoot)
             var candidates: [String] = []
             if !defaultBase.isEmpty { candidates.append(defaultBase) }
             for b in localBranches where !candidates.contains(b) {
@@ -3450,11 +3599,11 @@ struct TurnDiffReviewView: View {
                 branchFileChanges = []
                 return
             }
-            branchFileChanges = await controller.branchChanges(baseRef: effectiveBase)
+            branchFileChanges = await controller.branchChanges(baseRef: effectiveBase, in: targetRepoRoot)
         case .commits:
             isLoadingScopeMetadata = true
             defer { isLoadingScopeMetadata = false }
-            let commits = await controller.recentCommits(limit: 100)
+            let commits = await controller.recentCommits(limit: 100, in: targetRepoRoot)
             recentCommits = commits
             let targetSHA: String?
             if let existing = selectedCommitSHA, commits.contains(where: { $0.sha == existing }) {
@@ -3467,7 +3616,7 @@ struct TurnDiffReviewView: View {
                 commitFileChanges = []
                 return
             }
-            commitFileChanges = await controller.commitChanges(sha: targetSHA)
+            commitFileChanges = await controller.commitChanges(sha: targetSHA, in: targetRepoRoot)
         }
     }
 
@@ -3475,23 +3624,32 @@ struct TurnDiffReviewView: View {
         let canonical = CanonicalPath.of(
             path.isAbsolutePath ? path : (controller.projectPath as NSString).appendingPathComponent(path)
         )
-        if let match = controller.git.changes.first(where: { candidate in
+        let workspaceCandidates = controller.gitWorkspace.allChanges + controller.git.changes
+        if let match = workspaceCandidates.first(where: { candidate in
+            let base = candidate.repositoryRoot ?? controller.projectPath
             let abs = candidate.path.isAbsolutePath
                 ? candidate.path
-                : (controller.projectPath as NSString).appendingPathComponent(candidate.path)
-            return candidate.path == path || CanonicalPath.of(abs) == canonical
+                : (base as NSString).appendingPathComponent(candidate.path)
+            return CanonicalPath.of(abs) == canonical
+                || (candidate.repositoryRoot == nil && candidate.path == path)
         }) {
             return match
         }
         if let sessionMatch = controller.sessionChanges.first(where: { candidate in
+            let base = candidate.repositoryRoot ?? controller.projectPath
             let abs = candidate.path.isAbsolutePath
                 ? candidate.path
-                : (controller.projectPath as NSString).appendingPathComponent(candidate.path)
+                : (base as NSString).appendingPathComponent(candidate.path)
             return candidate.path == path || CanonicalPath.of(abs) == canonical
         }) {
             return sessionMatch
         }
-        return GitFileChange(path: path, status: .modified)
+        let detectedRepo = controller.gitWorkspace.repository(
+            containingPath: canonical,
+            baseDirectory: controller.projectPath
+        )?.rootPath
+        let relative = detectedRepo.map { InspectorPathHelper.relativePath(of: canonical, from: $0) } ?? path
+        return GitFileChange(path: relative, repositoryRoot: detectedRepo, status: .modified)
     }
 }
 
@@ -3592,10 +3750,8 @@ private struct TurnAccordionFileHeaderRow: View, @MainActor Equatable {
     var isExpanded: Bool
     var isSelected: Bool
     var showsBottomDivider: Bool
-    var constrainsMaxWidth: Bool
     var matchCount: Int
     var showMatchBadge: Bool
-    var minWidth: CGFloat
     var hoverBox: ReviewRowHoverBox
     var onHoverChanged: (Bool) -> Void
     var onToggleExpand: () -> Void
@@ -3614,10 +3770,8 @@ private struct TurnAccordionFileHeaderRow: View, @MainActor Equatable {
             && lhs.isExpanded == rhs.isExpanded
             && lhs.isSelected == rhs.isSelected
             && lhs.showsBottomDivider == rhs.showsBottomDivider
-            && lhs.constrainsMaxWidth == rhs.constrainsMaxWidth
             && lhs.matchCount == rhs.matchCount
             && lhs.showMatchBadge == rhs.showMatchBadge
-            && abs(lhs.minWidth - rhs.minWidth) < 0.5
             && lhs.hoverBox === rhs.hoverBox
     }
 
@@ -3699,8 +3853,7 @@ private struct TurnAccordionFileHeaderRow: View, @MainActor Equatable {
         }
         .padding(.horizontal, 11)
         .frame(
-            minWidth: minWidth,
-            maxWidth: constrainsMaxWidth ? minWidth : nil,
+            maxWidth: .infinity,
             minHeight: Self.rowHeight,
             maxHeight: Self.rowHeight,
             alignment: .leading
@@ -3793,6 +3946,7 @@ struct InlineUnifiedDiffRows: View {
     private var needsAsyncWordHighlights = false
     @State private var computedWordHighlights: [Int: [DiffUTF16Range]]?
     @State private var showsAllRows = false
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     init(
         lines: [GitDiffLine],
@@ -3908,7 +4062,8 @@ struct InlineUnifiedDiffRows: View {
                             searchMatches: matchesByLine[line.id] ?? [],
                             activeSearchMatch: nil,
                             wrapsText: wrapsText,
-                            minWidth: 0
+                            minWidth: 0,
+                            appearanceRevision: appearanceRevision
                         )
                         .equatable()
                     }
@@ -3931,7 +4086,7 @@ struct InlineUnifiedDiffRows: View {
                 } label: {
                     Text("Show all (\(displayItems.count) lines)")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(AppTheme.accent)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                 }

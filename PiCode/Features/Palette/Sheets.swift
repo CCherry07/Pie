@@ -141,7 +141,7 @@ struct ForkSessionSheet: View {
                                 } label: {
                                     HStack(alignment: .top, spacing: 8) {
                                         HugeIcon(name: selectedId == point.entryId ? "radio-button" : "circle")
-                                            .foregroundStyle(selectedId == point.entryId ? Color.accentColor : Color.secondary)
+                                            .foregroundStyle(selectedId == point.entryId ? AppTheme.accent : Color.secondary)
                                             .padding(.top, 1)
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(point.text.oneLinePreview(limit: 200))
@@ -157,7 +157,7 @@ struct ForkSessionSheet: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .background(
                                         RoundedRectangle(cornerRadius: 6)
-                                            .fill(selectedId == point.entryId ? Color.accentColor.opacity(0.12) : .clear)
+                                            .fill(selectedId == point.entryId ? AppTheme.accent.opacity(0.12) : .clear)
                                     )
                                     .contentShape(Rectangle())
                                 }
@@ -267,8 +267,10 @@ struct DeleteProjectSheet: View {
     var body: some View {
         let _ = locale
         SheetScaffold(
-            title: "Delete Project?",
-            verbatimMessage: L10n.string("Remove “\(project.name)” from the sidebar. Your local files stay on disk unless you opt in below."),
+            title: project.isWorkspace ? "Remove Workspace?" : "Delete Project?",
+            verbatimMessage: project.isWorkspace
+                ? L10n.string("Remove “\(project.name)” from ~/.pi/agent/workspaces.json and the sidebar. Your repository folders stay untouched on disk.")
+                : L10n.string("Remove “\(project.name)” from the sidebar. Your local files stay on disk unless you opt in below."),
             primaryTitle: primaryTitle,
             primaryRole: isDestructiveAction ? .destructive : nil,
             isPrimaryDisabled: isDeleting,
@@ -278,7 +280,7 @@ struct DeleteProjectSheet: View {
                 isDeleting = true
                 let options = ProjectDeletionOptions(
                     deleteSessions: deleteSessions && hasAnySessions,
-                    moveFolderToTrash: moveFolderToTrash && trashEligibility == .allowed
+                    moveFolderToTrash: !project.isWorkspace && moveFolderToTrash && trashEligibility == .allowed
                 )
                 let didProceed = await state.delete(project: project, options: options)
                 isDeleting = false
@@ -289,13 +291,15 @@ struct DeleteProjectSheet: View {
         } content: {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
-                    HugeIcon(name: "folder-02", size: 18)
+                    HugeIcon(name: project.isWorkspace ? "package" : "folder-02", size: 18)
                         .foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: project.name)
                             .font(.callout.weight(.semibold))
                             .lineLimit(1)
-                        Text(verbatim: project.path.abbreviatingHomeDirectory)
+                        Text(verbatim: project.isMultiRoot
+                            ? L10n.string("\(project.effectiveRoots.count) folders · primary: \(project.path.abbreviatingHomeDirectory)")
+                            : project.path.abbreviatingHomeDirectory)
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
@@ -332,18 +336,20 @@ struct DeleteProjectSheet: View {
                     .toggleStyle(.checkbox)
                     .disabled(!hasAnySessions || isDeleting)
 
-                    Toggle(isOn: $moveFolderToTrash) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Move local project folder to Trash")
-                                .font(.callout.weight(.medium))
-                            Text(verbatim: trashOptionDetail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                    if !project.isWorkspace {
+                        Toggle(isOn: $moveFolderToTrash) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Move local project folder to Trash")
+                                    .font(.callout.weight(.medium))
+                                Text(verbatim: trashOptionDetail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
+                        .toggleStyle(.checkbox)
+                        .disabled(trashEligibility != .allowed || isDeleting)
                     }
-                    .toggleStyle(.checkbox)
-                    .disabled(trashEligibility != .allowed || isDeleting)
                 }
 
                 if isDestructiveAction {
@@ -472,14 +478,68 @@ struct ProjectSettingsSheet: View {
                         .textFieldStyle(.roundedBorder)
                 }
 
-                field("Folder", caption: "New chats start here. Existing sessions keep the folder they ran in.") {
-                    HStack(spacing: 8) {
-                        TextField(project.path.abbreviatingHomeDirectory, text: $directory)
-                            .textFieldStyle(.roundedBorder)
-                        Button("Choose…") {
-                            if let chosen = WorkspaceLauncher.chooseDirectory(prompt: L10n.string("Choose a folder for new chats")) {
-                                directory = chosen
+                if project.isWorkspace {
+                    field("Repositories & Folders", caption: "Synced with ~/.pi/agent/workspaces.json and shared with pi CLI / pi-daemon.") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(project.effectiveRoots) { root in
+                                HStack(spacing: 6) {
+                                    HugeIcon(name: root.isPrimary ? "package" : "folder-02", size: 12)
+                                        .foregroundStyle(root.isPrimary ? AppTheme.accent : Color.secondary)
+                                    Text(verbatim: root.name)
+                                        .font(.caption.weight(.medium))
+                                    if root.isPrimary {
+                                        Text("Primary")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(AppTheme.accent)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(AppTheme.accent.opacity(0.12), in: Capsule())
+                                    }
+                                    Spacer(minLength: 4)
+                                    Text(verbatim: root.displayPath)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
                             }
+                            HStack(spacing: 8) {
+                                Button("Edit Workspace Roots…") {
+                                    onFinish()
+                                    state.presentEditWorkspace(for: project)
+                                }
+                                .buttonStyle(.settingsPill)
+                                Button("Reveal workspaces.json") {
+                                    WorkspaceLauncher.reveal(PiPaths.workspacesFile.path)
+                                }
+                                .buttonStyle(.settingsPill)
+                            }
+                            .padding(.top, 2)
+                        }
+                        .padding(10)
+                        .background(AppTheme.settingsCard, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                } else {
+                    field("Folder", caption: "New chats start here. Existing sessions keep the folder they ran in.") {
+                        HStack(spacing: 8) {
+                            TextField(project.path.abbreviatingHomeDirectory, text: $directory)
+                                .textFieldStyle(.roundedBorder)
+                            Button("Choose…") {
+                                if let chosen = WorkspaceLauncher.chooseDirectory(prompt: L10n.string("Choose a folder for new chats")) {
+                                    directory = chosen
+                                }
+                            }
+                            .buttonStyle(.settingsPill)
+                        }
+                    }
+
+                    field("Multi-Repo Workspace", caption: "Combine multiple repositories into one workspace synced with ~/.pi/agent/workspaces.json.") {
+                        Button {
+                            onFinish()
+                            state.presentEditWorkspace(for: project)
+                        } label: {
+                            Label("Add Repositories / Save as Workspace…", huge: "package")
+                                .font(.caption)
                         }
                         .buttonStyle(.settingsPill)
                     }
@@ -632,6 +692,9 @@ struct NewWorktreeSessionSheet: View {
     @State private var baseRef = ""
     @State private var availableBranches: [String] = []
     @State private var defaultBaseRef = "HEAD"
+    @State private var discoveredRepos: [GitRepositoryEntry] = []
+    @State private var selectedRepoRoots: Set<String> = []
+    @State private var baseRefByRepoRoot: [String: String] = [:]
     @State private var setupScripts: [ProjectScriptDefinition] = []
     @State private var isProjectTrustedForScripts = false
     @State private var runSetupScripts = true
@@ -642,20 +705,93 @@ struct NewWorktreeSessionSheet: View {
 
     @Environment(\.locale) private var locale
 
+    private var isMultiRepo: Bool {
+        discoveredRepos.count > 1
+    }
+
     var body: some View {
         let _ = locale
         SheetScaffold(
-            title: "New Worktree Session",
-            message: "Creates an isolated Git worktree so this chat can edit files and run commands in parallel without touching your main checkout.",
-            primaryTitle: isCreating ? "Creating…" : "Create Worktree",
-            isPrimaryDisabled: isCreating,
+            title: isMultiRepo ? "New Multi-Repo Worktree Session" : "New Worktree Session",
+            message: isMultiRepo
+                ? "Creates isolated Git worktrees for the selected repositories while keeping unselected repositories mounted at their existing paths."
+                : "Creates an isolated Git worktree so this chat can edit files and run commands in parallel without touching your main checkout.",
+            primaryTitle: isCreating ? "Creating…" : (isMultiRepo ? "Create Worktrees" : "Create Worktree"),
+            isPrimaryDisabled: isCreating || (isMultiRepo && selectedRepoRoots.isEmpty),
             onCancel: onFinish
         ) {
             create()
         } content: {
             VStack(alignment: .leading, spacing: 12) {
+                if isMultiRepo {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Repositories to isolate (\(selectedRepoRoots.count)/\(discoveredRepos.count))")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            Button(selectedRepoRoots.count == discoveredRepos.count ? "Deselect All" : "Select All") {
+                                if selectedRepoRoots.count == discoveredRepos.count {
+                                    selectedRepoRoots.removeAll()
+                                } else {
+                                    selectedRepoRoots = Set(discoveredRepos.map(\.rootPath))
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.accent)
+                        }
+
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(discoveredRepos) { repo in
+                                    let isSelected = selectedRepoRoots.contains(repo.rootPath)
+                                    HStack(spacing: 8) {
+                                        Toggle(isOn: Binding(
+                                            get: { isSelected },
+                                            set: { checked in
+                                                if checked {
+                                                    selectedRepoRoots.insert(repo.rootPath)
+                                                } else {
+                                                    selectedRepoRoots.remove(repo.rootPath)
+                                                }
+                                            }
+                                        )) {
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                HStack(spacing: 5) {
+                                                    Text(verbatim: repo.displayName)
+                                                        .font(.callout.weight(.medium))
+                                                    if let branch = repo.branch, !branch.isEmpty {
+                                                        Text(verbatim: branch)
+                                                            .font(.system(size: 10.5, design: .monospaced))
+                                                            .foregroundStyle(.secondary)
+                                                            .padding(.horizontal, 5)
+                                                            .padding(.vertical, 1)
+                                                            .background(Color.primary.opacity(0.06), in: Capsule())
+                                                    }
+                                                }
+                                                if let base = baseRefByRepoRoot[repo.rootPath], !base.isEmpty {
+                                                    Text("Base: \(base)")
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.tertiary)
+                                                }
+                                            }
+                                        }
+                                        .toggleStyle(.checkbox)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 160)
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Branch name (optional)")
+                    Text(isMultiRepo ? "Branch name for isolated repositories (optional)" : "Branch name (optional)")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     TextField(
@@ -669,30 +805,32 @@ struct NewWorktreeSessionSheet: View {
                     .onSubmit { create() }
                 }
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Base ref")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 8) {
-                        TextField(
-                            "Base ref",
-                            text: $baseRef,
-                            prompt: Text(defaultBaseRef)
-                        )
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(.callout, design: .monospaced))
+                if !isMultiRepo {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Base ref")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            TextField(
+                                "Base ref",
+                                text: $baseRef,
+                                prompt: Text(defaultBaseRef)
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.callout, design: .monospaced))
 
-                        if !availableBranches.isEmpty {
-                            Menu {
-                                ForEach(availableBranches.prefix(20), id: \.self) { branch in
-                                    Button(branch) { baseRef = branch }
+                            if !availableBranches.isEmpty {
+                                Menu {
+                                    ForEach(availableBranches.prefix(20), id: \.self) { branch in
+                                        Button(branch) { baseRef = branch }
+                                    }
+                                } label: {
+                                    Label("Pick", huge: "git-branch")
+                                        .font(.caption)
                                 }
-                            } label: {
-                                Label("Pick", huge: "git-branch")
-                                    .font(.caption)
+                                .menuStyle(.borderlessButton)
+                                .fixedSize()
                             }
-                            .menuStyle(.borderlessButton)
-                            .fixedSize()
                         }
                     }
                 }
@@ -725,13 +863,27 @@ struct NewWorktreeSessionSheet: View {
                 isLoading = true
                 let service = state.worktreeService
                 let gitService = GitStatusService(executable: state.preferences.resolvedGitExecutableURL)
-                async let resolvedBase = service.resolveDefaultBaseRef(in: project.launchDirectory)
-                async let branches = gitService.branches(directory: project.launchDirectory)
+                let discovery = GitRepositoryDiscoveryService(gitService: gitService)
+                let workspaceState = await discovery.workspaceState(for: project.effectiveRoots)
+                discoveredRepos = workspaceState.repositories
+
+                if discoveredRepos.count > 1 {
+                    selectedRepoRoots = Set(discoveredRepos.map(\.rootPath))
+                    var resolvedBases: [String: String] = [:]
+                    for repo in discoveredRepos {
+                        resolvedBases[repo.rootPath] = await service.resolveDefaultBaseRef(in: repo.rootPath)
+                    }
+                    baseRefByRepoRoot = resolvedBases
+                }
+
+                let primaryRepoDir = discoveredRepos.first?.rootPath ?? project.launchDirectory
+                async let resolvedBase = service.resolveDefaultBaseRef(in: primaryRepoDir)
+                async let branches = gitService.branches(directory: primaryRepoDir)
                 defaultBaseRef = await resolvedBase
                 availableBranches = await branches
-                let scriptsCfg = state.projectScriptsService.loadConfiguration(projectRoot: project.path)
+                let scriptsCfg = state.projectScriptsService.loadConfiguration(projectRoot: project.launchDirectory)
                 setupScripts = scriptsCfg.worktree.autoRunSetup ? scriptsCfg.setupScripts : []
-                isProjectTrustedForScripts = state.projectScriptsService.isTrustedToRunScripts(projectRoot: project.path)
+                isProjectTrustedForScripts = state.projectScriptsService.isTrustedToRunScripts(projectRoot: project.launchDirectory)
                 runSetupScripts = isProjectTrustedForScripts && !setupScripts.isEmpty
                 if baseRef.isEmpty {
                     baseRef = defaultBaseRef
@@ -749,12 +901,45 @@ struct NewWorktreeSessionSheet: View {
         let chosenBranch = branchName.trimmingCharacters(in: .whitespacesAndNewlines)
         let chosenBase = baseRef.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
-            let ok = await state.startNewWorktreeSession(
-                projectPath: project.launchDirectory,
-                branchName: chosenBranch.isEmpty ? nil : chosenBranch,
-                baseRef: chosenBase.isEmpty ? nil : chosenBase,
-                runSetupScripts: runSetupScripts
-            )
+            let ok: Bool
+            if isMultiRepo {
+                let targets: [GitWorktreeService.MultiRepoWorktreeTarget] = discoveredRepos
+                    .filter { selectedRepoRoots.contains($0.rootPath) }
+                    .map { repo in
+                        GitWorktreeService.MultiRepoWorktreeTarget(
+                            repoDisplayName: repo.displayName,
+                            repoDirectory: repo.rootPath,
+                            branchName: chosenBranch.isEmpty ? nil : chosenBranch,
+                            baseRef: baseRefByRepoRoot[repo.rootPath]
+                        )
+                    }
+                let allRoots: [WorkspaceRootDescriptor] = project.isMultiRoot
+                    ? project.effectiveRoots
+                    : discoveredRepos.enumerated().map { idx, repo in
+                        WorkspaceRootDescriptor(
+                            id: idx == 0 ? "primary" : ProjectIdentity.sanitizeRootID(repo.displayName),
+                            name: repo.displayName,
+                            path: repo.rootPath,
+                            isPrimary: idx == 0
+                        )
+                    }
+                ok = await state.startNewMultiRepoWorktreeSession(
+                    project: project,
+                    targets: targets,
+                    allProjectRoots: allRoots,
+                    runSetupScripts: runSetupScripts
+                )
+            } else {
+                let targetDir = discoveredRepos.first?.rootPath ?? project.launchDirectory
+                ok = await state.startNewWorktreeSession(
+                    projectPath: targetDir,
+                    workspacePresetName: project.workspacePresetName,
+                    workspaceRoots: project.effectiveRoots,
+                    branchName: chosenBranch.isEmpty ? nil : chosenBranch,
+                    baseRef: chosenBase.isEmpty ? nil : chosenBase,
+                    runSetupScripts: runSetupScripts
+                )
+            }
             isCreating = false
             if ok {
                 onFinish()
@@ -771,6 +956,8 @@ struct RemoveWorktreeSheet: View {
     var onFinish: () -> Void
 
     @State private var safety: GitWorktreeRemovalSafety?
+    @State private var groupRecord: WorktreeGroupRecord?
+    @State private var groupSafeties: [WorktreeGroupMemberSafety] = []
     @State private var isAuditing = true
     @State private var deleteLocalBranch = false
     @State private var forceRemove = false
@@ -782,7 +969,14 @@ struct RemoveWorktreeSheet: View {
 
     @Environment(\.locale) private var locale
 
+    private var isMultiMemberGroup: Bool {
+        (groupRecord?.members.count ?? 0) > 1
+    }
+
     private var needsForce: Bool {
+        if isMultiMemberGroup {
+            return groupSafeties.contains { $0.safety.existsOnDisk && !$0.safety.isClean }
+        }
         guard let safety else { return false }
         return safety.existsOnDisk && !safety.isClean
     }
@@ -790,9 +984,11 @@ struct RemoveWorktreeSheet: View {
     var body: some View {
         let _ = locale
         SheetScaffold(
-            title: "Remove Worktree",
-            message: "Deletes the linked Git worktree folder on disk. The session transcript remains in the sidebar unless you also delete the chat.",
-            primaryTitle: isRemoving ? "Removing…" : "Remove Worktree",
+            title: isMultiMemberGroup ? "Remove Worktree Group" : "Remove Worktree",
+            message: isMultiMemberGroup
+                ? "Deletes all linked Git worktree folders created for this multi-repo session. The session transcript remains in the sidebar unless you also delete the chat."
+                : "Deletes the linked Git worktree folder on disk. The session transcript remains in the sidebar unless you also delete the chat.",
+            primaryTitle: isRemoving ? "Removing…" : (isMultiMemberGroup ? "Remove All Worktrees" : "Remove Worktree"),
             primaryRole: .destructive,
             isPrimaryDisabled: isAuditing || isRemoving || (needsForce && !forceRemove),
             onCancel: onFinish
@@ -800,10 +996,12 @@ struct RemoveWorktreeSheet: View {
             remove()
         } content: {
             VStack(alignment: .leading, spacing: 10) {
-                Text(session.cwd.abbreviatingHomeDirectory)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                if !isMultiMemberGroup {
+                    Text(session.cwd.abbreviatingHomeDirectory)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
 
                 if isAuditing {
                     HStack(spacing: 8) {
@@ -812,6 +1010,55 @@ struct RemoveWorktreeSheet: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
+                } else if isMultiMemberGroup {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(groupSafeties) { entry in
+                                HStack(spacing: 8) {
+                                    HugeIcon(
+                                        name: entry.safety.isClean ? "checkmark-circle-01" : "alert-01",
+                                        size: 13
+                                    )
+                                    .foregroundStyle(entry.safety.isClean ? .green : .orange)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        HStack(spacing: 5) {
+                                            Text(verbatim: entry.member.repoDisplayName)
+                                                .font(.callout.weight(.medium))
+                                            Text(verbatim: entry.member.branch)
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if !entry.safety.existsOnDisk {
+                                            Text("Missing on disk (will prune Git metadata)")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        } else if !entry.safety.isClean {
+                                            Text(verbatim: L10n.string("Uncommitted: \(entry.safety.uncommittedFileCount) · Unpushed: \(entry.safety.unpushedCommitCount)"))
+                                                .font(.caption2)
+                                                .foregroundStyle(.orange)
+                                        } else {
+                                            Text("Clean")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 160)
+
+                    if needsForce {
+                        Toggle("Force remove all worktrees and discard uncommitted work", isOn: $forceRemove)
+                            .toggleStyle(.checkbox)
+                    }
+
+                    Toggle("Also delete local worktree branches", isOn: $deleteLocalBranch)
+                        .toggleStyle(.checkbox)
                 } else if let safety {
                     if !safety.existsOnDisk {
                         Label("This worktree directory is already missing from disk. Proceeding will prune stale Git metadata.", huge: "alert-01")
@@ -867,7 +1114,13 @@ struct RemoveWorktreeSheet: View {
             }
             .task {
                 isAuditing = true
-                safety = await state.worktreeService.inspectRemovalSafety(worktreePath: session.cwd)
+                if let group = state.worktreeGroupStore.load(primaryWorktreePath: session.cwd),
+                   group.members.count > 1 {
+                    groupRecord = group
+                    groupSafeties = await state.worktreeService.inspectGroupRemovalSafety(members: group.members)
+                } else {
+                    safety = await state.worktreeService.inspectRemovalSafety(worktreePath: session.cwd)
+                }
                 let mainRoot = session.mainRepositoryRoot ?? session.cwd
                 let scriptsCfg = state.projectScriptsService.loadConfiguration(projectRoot: mainRoot)
                 cleanupScripts = scriptsCfg.worktree.autoRunCleanup ? scriptsCfg.cleanupScripts : []
@@ -989,7 +1242,7 @@ struct RestoreCheckpointSheet: View {
                                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                             .foregroundStyle(badgeColor(for: entry.kind))
                                             .frame(width: 56, alignment: .leading)
-                                        Text(verbatim: entry.path)
+                                        Text(verbatim: entry.displayPath)
                                             .font(.system(size: 12, design: .monospaced))
                                             .lineLimit(1)
                                             .truncationMode(.middle)
@@ -1048,7 +1301,7 @@ struct RestoreCheckpointSheet: View {
         }
         isLoading = true
         let concurrent = state.concurrentActiveSessions(
-            sharingDirectory: pending.checkpoint.directory,
+            sharingDirectories: pending.checkpoint.trackedDirectories,
             excluding: pending.controllerKey
         )
         do {
@@ -1078,7 +1331,7 @@ struct RestoreCheckpointSheet: View {
                     count == 1
                         ? L10n.string("Restored 1 file to checkpoint")
                         : L10n.string("Restored \(count) files to checkpoint"),
-                    actionTitle: result.undoSnapshot != nil ? L10n.string("Undo") : nil
+                    actionTitle: result.hasUndoSnapshot ? L10n.string("Undo") : nil
                 ) { [weak controller, weak state] in
                     guard let controller else { return }
                     Task {

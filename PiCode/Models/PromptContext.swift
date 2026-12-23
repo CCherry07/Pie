@@ -536,10 +536,35 @@ enum PromptContextCodec {
         return !trimmed.contains("\n")
     }
 
+    /// Strips non-printable ASCII C0 control characters (such as `U+0008` Backspace
+    /// emitted by macOS IME / key-event edge cases into `STTextView`), `U+007F` DEL,
+    /// and `U+FFFC` Object Replacement Character while preserving tabs (`\t`),
+    /// newlines (`\n`, `\r`), and all printable Unicode / CJK / emoji scalars.
+    /// Zero-allocation fast path when the string contains no control characters.
+    static func strippingNonPrintableControls(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: isDisallowedControlScalar) else {
+            return text
+        }
+        var filtered = String.UnicodeScalarView()
+        filtered.reserveCapacity(text.unicodeScalars.count)
+        for scalar in text.unicodeScalars where !isDisallowedControlScalar(scalar) {
+            filtered.append(scalar)
+        }
+        return String(filtered)
+    }
+
+    private static func isDisallowedControlScalar(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        if v <= 0x08 || v == 0x0B || v == 0x0C || (v >= 0x0E && v <= 0x1F) || v == 0x7F || v == 0xFFFC {
+            return true
+        }
+        return false
+    }
+
     /// Parses any user prompt (newly serialized `<pie-context>` tags OR historical
     /// Pie Markdown blocks) into structured contexts + clean user prompt text.
     static func parse(_ rawText: String) -> ParsedUserPrompt {
-        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = strippingNonPrintableControls(rawText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return ParsedUserPrompt(skill: nil, contexts: [], userText: "", rawContextPrefix: nil)
         }

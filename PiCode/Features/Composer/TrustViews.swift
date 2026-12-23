@@ -81,31 +81,47 @@ struct UntrustedProjectNotice: View {
 struct ComposerAccessControl: View {
     @Bindable var controller: PiSessionController
     @State private var isShowingPopover = false
+    @State private var isHovered = false
     @Environment(\.locale) private var locale
     @Environment(\.composerLayoutTier) private var layoutTier
 
     var body: some View {
         let _ = locale
         let isCompact = layoutTier != .regular
+        let isActive = isHovered || isShowingPopover
+
         return Button {
             isShowingPopover = true
         } label: {
-            HStack(spacing: 5) {
-                HugeIcon(name: controlSymbol)
-                    .font(.system(size: 13))
+            HStack(spacing: 4.5) {
+                Image(systemName: controlSFSymbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(controlIconForeground(active: isActive))
                 if !isCompact {
                     Text(accessLabel)
-                        .font(.system(size: 13.5))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(controlTextForeground(active: isActive))
                         .lineLimit(1)
                 }
             }
-            .foregroundStyle(controlForeground)
-            .frame(minWidth: isCompact ? 24 : nil)
-            .frame(height: 24)
-            .contentShape(Rectangle())
+            .padding(.horizontal, isCompact ? 0 : 8)
+            .frame(minWidth: isCompact ? 28 : nil)
+            .frame(height: 28)
+            .background(
+                Capsule()
+                    .fill(pillBackground(active: isActive))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(pillBorderStyle(active: isActive), lineWidth: hasWarningOrError ? 0.6 : 0)
+            )
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .fixedSize()
+        .onHover { isHovered = $0 }
+        .pointerStyle(.link)
+        .animation(.easeOut(duration: 0.12), value: isActive)
         .help("Access: \(shortLabel)")
         .popover(isPresented: $isShowingPopover, arrowEdge: .bottom) { popover }
     }
@@ -194,27 +210,85 @@ struct ComposerAccessControl: View {
         }
     }
 
-    private var controlSymbol: String {
-        if controller.connection.isProblem || controller.trustState == .asked || controller.trustState == .untrusted {
-            return "alert-01"
-        }
-        if case .retrying = controller.runtime {
-            return "alert-01"
-        }
-        return symbol
+    private var hasProblem: Bool {
+        controller.connection.isProblem
     }
 
-    private var controlForeground: Color {
-        if controller.connection.isProblem {
-            return .red
-        }
+    private var hasWarning: Bool {
         if controller.trustState == .asked || controller.trustState == .untrusted {
-            return .orange
+            return true
         }
         if case .retrying = controller.runtime {
-            return .orange
+            return true
         }
-        return .secondary
+        return false
+    }
+
+    private var hasWarningOrError: Bool {
+        hasProblem || hasWarning
+    }
+
+    private var controlSFSymbol: String {
+        if hasProblem {
+            return "exclamationmark.triangle"
+        }
+        if hasWarning {
+            return "exclamationmark.shield"
+        }
+        switch controller.trustState {
+        case .trusted, .notRequired: return "checkmark.shield"
+        case .unknown: return "shield"
+        case .asked, .untrusted: return "exclamationmark.shield"
+        }
+    }
+
+    private func controlIconForeground(active: Bool) -> Color {
+        if hasProblem { return .red }
+        if hasWarning { return .orange }
+        if controller.trustState == .trusted || controller.trustState == .notRequired {
+            return AppTheme.composerTrustTint
+        }
+        return active ? AppTheme.composerControlText : AppTheme.composerControlIcon
+    }
+
+    private func controlTextForeground(active: Bool) -> Color {
+        if hasProblem { return .red }
+        if hasWarning { return .orange }
+        return active ? AppTheme.composerControlText : AppTheme.composerControlTextSecondary
+    }
+
+    private func pillBackground(active: Bool) -> Color {
+        if hasProblem {
+            return AppTheme.composerPermissionBypassTint.opacity(active ? 0.17 : 0.10)
+        }
+        if hasWarning {
+            return AppTheme.composerPermissionAutoTint.opacity(active ? 0.17 : 0.10)
+        }
+        return active ? AppTheme.composerGhostHoverFill : .clear
+    }
+
+    private func pillBorderStyle(active: Bool) -> AnyShapeStyle {
+        if hasProblem {
+            let tint = AppTheme.composerPermissionBypassTint
+            return AnyShapeStyle(
+                LinearGradient(
+                    colors: [tint.opacity(active ? 0.42 : 0.28), tint.opacity(active ? 0.28 : 0.18)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        }
+        if hasWarning {
+            let tint = AppTheme.composerPermissionAutoTint
+            return AnyShapeStyle(
+                LinearGradient(
+                    colors: [tint.opacity(active ? 0.42 : 0.28), tint.opacity(active ? 0.28 : 0.18)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        }
+        return AnyShapeStyle(Color.clear)
     }
 
     private var tint: Color {

@@ -12,9 +12,11 @@ import UIKit
 
 struct IOSHostsView: View {
     @Bindable var model: IOSAppModel
+    @Environment(\.locale) private var locale
     @State private var inspectingHost: HostDescriptor?
 
     var body: some View {
+        let _ = locale
         List {
             if model.remoteHosts.hosts.isEmpty {
                 Section {
@@ -50,15 +52,28 @@ struct IOSHostsView: View {
                 }
             }
 
+            Section("Preferences") {
+                Picker("Language", selection: $model.language) {
+                    ForEach(IOSAppLanguage.allCases) { option in
+                        Text(verbatim: option.displayName).tag(option)
+                    }
+                }
+                Picker("Appearance", selection: $model.appearance) {
+                    ForEach(IOSAppAppearance.allCases) { option in
+                        Text(verbatim: option.label).tag(option)
+                    }
+                }
+            }
+
             Section("Quick CLI Guide") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("On your Mac or Linux host:")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Text("pi daemon start --remote-addr 0.0.0.0:7432")
+                    Text(verbatim: "pi daemon start --remote-addr 0.0.0.0:7432")
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
-                    Text("pi daemon pair --device --role owner")
+                    Text(verbatim: "pi daemon pair --device --role owner")
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                 }
@@ -100,7 +115,7 @@ struct IOSHostsView: View {
                             .foregroundStyle(.blue)
                     }
                 }
-                Text("\(host.hostname) · \(host.role.rawValue) · \(diagLabel(diag))")
+                Text(verbatim: "\(host.hostname) · \(IOSL10n.roleLabel(host.role)) · \(diagLabel(diag))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -126,13 +141,15 @@ struct IOSHostsView: View {
 
     private func diagLabel(_ diag: ConnectionDiagnosis) -> String {
         switch diag {
-        case .idle: return "Idle"
-        case .connecting: return "Connecting…"
-        case .live(let url): return "Live (\(url.host ?? url.absoluteString))"
-        case .probing: return "Checking link…"
-        case .reconnecting(let attempt, _): return "Reconnecting (#\(attempt))"
-        case .authRevoked: return "Revoked — re-pair"
-        case .unreachable: return "Unreachable"
+        case .idle: return IOSL10n.string("Idle")
+        case .connecting: return IOSL10n.string("Connecting…")
+        case .live(let url):
+            let endpoint = url.host ?? url.absoluteString
+            return IOSL10n.string("Live (\(endpoint))")
+        case .probing: return IOSL10n.string("Checking link…")
+        case .reconnecting(let attempt, _): return IOSL10n.string("Reconnecting (#\(attempt))")
+        case .authRevoked: return IOSL10n.string("Revoked — re-pair")
+        case .unreachable: return IOSL10n.string("Unreachable")
         }
     }
 }
@@ -141,15 +158,17 @@ struct IOSHostDetailSheet: View {
     @Bindable var model: IOSAppModel
     let host: HostDescriptor
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
 
     var body: some View {
+        let _ = locale
         let diag = model.remoteHosts.diagnosis(for: host.id)
         let dash = model.dashboard(for: host)
         return NavigationStack {
             List {
                 Section("Connection") {
                     LabeledContent("Status", value: diagnosisSummary(diag))
-                    LabeledContent("Role", value: host.role.rawValue)
+                    LabeledContent("Role", value: IOSL10n.roleLabel(host.role))
                     LabeledContent("Platform", value: "\(host.os)/\(host.arch)")
                     LabeledContent("Server", value: host.serverVersion)
                     Button("Reconnect Now") {
@@ -173,9 +192,9 @@ struct IOSHostDetailSheet: View {
                 Section("Routes (Priority Order)") {
                     ForEach(host.sortedRoutes) { route in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(route.baseURL.absoluteString)
+                            Text(verbatim: route.baseURL.absoluteString)
                                 .font(.system(.footnote, design: .monospaced))
-                            Text("\(route.kind.rawValue) · priority \(route.priority)")
+                            Text(IOSL10n.string("\(IOSL10n.routeKindLabel(route.kind)) · priority \(route.priority)"))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -187,9 +206,9 @@ struct IOSHostDetailSheet: View {
                         ForEach(dash.devices) { device in
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(device.deviceName)
+                                    Text(verbatim: device.deviceName)
                                         .font(.subheadline.weight(.medium))
-                                    Text("\(device.platform) · \(device.role.rawValue)")
+                                    Text(verbatim: "\(IOSL10n.platformLabel(device.platform)) · \(IOSL10n.roleLabel(device.role))")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -234,22 +253,36 @@ struct IOSHostDetailSheet: View {
 
     private func diagnosisSummary(_ diag: ConnectionDiagnosis) -> String {
         switch diag {
-        case .idle: return "Idle"
-        case .connecting(let url): return "Connecting \(url?.host ?? "")"
-        case .live(let url): return "Live via \(url.host ?? url.absoluteString)"
-        case .probing: return "Probing connection…"
-        case .reconnecting(let attempt, let reason): return "Reconnecting (#\(attempt)): \(reason)"
-        case .authRevoked(let message): return "Revoked: \(message)"
-        case .unreachable(_, let error): return "Unreachable: \(error)"
+        case .idle: return IOSL10n.string("Idle")
+        case .connecting(let url):
+            let hostText = url?.host ?? ""
+            return hostText.isEmpty ? IOSL10n.string("Connecting…") : IOSL10n.string("Connecting \(hostText)")
+        case .live(let url):
+            let endpoint = url.host ?? url.absoluteString
+            return IOSL10n.string("Live via \(endpoint)")
+        case .probing: return IOSL10n.string("Probing connection…")
+        case .reconnecting(let attempt, let reason):
+            return IOSL10n.string("Reconnecting (#\(attempt)): \(IOSL10n.localizeActionMessage(reason))")
+        case .authRevoked(let message):
+            return IOSL10n.string("Revoked: \(IOSL10n.localizeActionMessage(message))")
+        case .unreachable(_, let error):
+            return IOSL10n.string("Unreachable: \(IOSL10n.localizeActionMessage(error))")
         }
     }
 }
 
 struct IOSPairHostSheet: View {
     enum Mode: String, CaseIterable, Identifiable {
-        case uri = "Pairing URI / QR"
-        case manual = "URL & 6-Digit Code"
+        case uri
+        case manual
         var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .uri: return IOSL10n.string("Pairing URI / QR")
+            case .manual: return IOSL10n.string("URL & 6-Digit Code")
+            }
+        }
     }
 
     @Bindable var model: IOSAppModel
@@ -257,6 +290,7 @@ struct IOSPairHostSheet: View {
     var onPaired: (HostDescriptor) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @State private var mode: Mode = .uri
     @State private var pairingURI: String = ""
     @State private var manualURL: String = ""
@@ -270,12 +304,13 @@ struct IOSPairHostSheet: View {
     @State private var lanBrowser = RemoteBonjourBrowser()
 
     var body: some View {
+        let _ = locale
         NavigationStack {
             Form {
                 Section {
                     Picker("Pairing Method", selection: $mode) {
                         ForEach(Mode.allCases) { m in
-                            Text(m.rawValue).tag(m)
+                            Text(verbatim: m.title).tag(m)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -283,7 +318,7 @@ struct IOSPairHostSheet: View {
 
                 if mode == .uri {
                     Section("Pairing URI") {
-                        TextField("pie-pair://v1?host=...&code=...", text: $pairingURI, axis: .vertical)
+                        TextField("", text: $pairingURI, prompt: Text(verbatim: "pie-pair://v1?host=...&code=..."), axis: .vertical)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(.system(.footnote, design: .monospaced))
@@ -307,7 +342,7 @@ struct IOSPairHostSheet: View {
                     }
                 } else {
                     Section("Host & Code") {
-                        TextField("https://macbook.tailnet.ts.net:7432", text: $manualURL)
+                        TextField("", text: $manualURL, prompt: Text(verbatim: "https://macbook.tailnet.ts.net:7432"))
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -333,10 +368,10 @@ struct IOSPairHostSheet: View {
                                     Image(systemName: "bonjour")
                                         .foregroundStyle(.blue)
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(candidate.serviceName)
+                                        Text(verbatim: candidate.serviceName)
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(.primary)
-                                        Text(candidate.baseURL?.absoluteString ?? candidate.scheme)
+                                        Text(verbatim: candidate.baseURL?.absoluteString ?? candidate.scheme)
                                             .font(.caption.monospaced())
                                             .foregroundStyle(.secondary)
                                     }
@@ -357,7 +392,7 @@ struct IOSPairHostSheet: View {
 
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
+                        Text(verbatim: errorMessage)
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
@@ -370,7 +405,7 @@ struct IOSPairHostSheet: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isPairing ? "Pairing…" : "Pair") {
+                    Button(isPairing ? IOSL10n.string("Pairing…") : IOSL10n.string("Pair")) {
                         Task { await performPair() }
                     }
                     .disabled(isPairing || !canSubmit)
@@ -423,7 +458,7 @@ struct IOSPairHostSheet: View {
                 )
             } else {
                 guard let url = URL(string: manualURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                    errorMessage = "Enter a valid http:// or https:// host URL."
+                    errorMessage = IOSL10n.string("Enter a valid http:// or https:// host URL.")
                     return
                 }
                 host = try await model.remoteHosts.pair(
@@ -438,7 +473,7 @@ struct IOSPairHostSheet: View {
             onPaired(host)
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = IOSL10n.localizeError(error)
         }
     }
 }

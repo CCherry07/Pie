@@ -300,6 +300,7 @@ struct SidebarView: View {
 
     var body: some View {
         let _ = locale
+        let _ = state.preferences.appearanceRevision
         return VStack(spacing: 0) {
             SidebarHeader(state: state, onOpenPalette: onOpenPalette)
             if state.phase.isReady {
@@ -373,6 +374,7 @@ struct SidebarView: View {
     private var list: some View {
         List {
             newChatRow
+            SidebarActiveSessionsGroup(state: state)
             // Pinned projects get their own group above the rest, and only when
             // there is one: an empty "Pinned" heading would be a section that says
             // nothing. Projects keep one heading of their own either way. Each
@@ -415,6 +417,7 @@ struct SidebarView: View {
                     }
                 }
             }
+            SidebarRemoteHostsGroup(state: state)
         }
         .listStyle(.sidebar)
         // A fold forgets the expansion, so clicking a project away and back shows
@@ -552,6 +555,11 @@ struct SidebarView: View {
                     Label("New Project…", huge: "folder-add")
                 }
                 Button {
+                    state.run(.createWorkspace)
+                } label: {
+                    Label("New Multi-Repo Workspace…", huge: "package")
+                }
+                Button {
                     state.run(.addProject)
                 } label: {
                     Label("Open Project Folder…", huge: "folder-02")
@@ -600,11 +608,12 @@ struct SidebarView: View {
         if state.showsChats(of: project) {
             ProjectEphemeralRow(
                 state: state,
+                projectID: project.id,
                 projectPath: project.path,
-                hasPersistedSessions: !project.sessions.isEmpty
+                persistedSessions: project.sessions
             )
-            let tree = branchTreeCache.tree(for: project.path, sessions: project.sessions)
-            let shown = capped(tree.roots, showingAll: expandedChatLists.contains(project.path))
+            let tree = branchTreeCache.tree(for: project.id, sessions: project.sessions)
+            let shown = capped(tree.roots, showingAll: expandedChatLists.contains(project.id))
             ForEach(shown.rows.flatMap { tree.rows(from: $0) }) { entry in
                 SessionRow(
                     state: state,
@@ -615,7 +624,7 @@ struct SidebarView: View {
             }
             if shown.hidden > 0 {
                 ShowMoreRow(hiddenCount: shown.hidden, noun: .chats) {
-                    expandedChatLists.insert(project.path)
+                    expandedChatLists.insert(project.id)
                 }
             }
         }
@@ -649,52 +658,91 @@ private struct SidebarSelectionSync: View {
     }
 }
 
-/// Isolated leaf view for an in-memory new chat row (and empty-project label)
-/// so `SidebarView.body` never subscribes to `state.selectedSessionKey` or
-/// `state.activeController`.
-private struct ProjectEphemeralRow: View {
+/// Isolated dynamic "Active (N)" section surfaced at the top of the sidebar
+/// ONLY when at least one session across any project (including collapsed or
+/// capped projects) is running, waiting for approval, failed, or unread-done.
+/// Keeps `SidebarView.body` unsubscribed from `state.controllers` while making
+/// parallel Worktree/Agent sessions impossible to lose behind collapsed folders.
+private struct SidebarActiveSessionsGroup: View {
     @Bindable var state: AppState
-    var projectPath: String
-    var hasPersistedSessions: Bool
+    @AppStorage("sidebar.activeCollapsed") private var isCollapsed = false
 
     var body: some View {
-        if let ephemeral = ephemeralSession {
-            SessionRow(
-                state: state,
-                session: ephemeral,
-                isSelected: true,
-                isEphemeral: true
-            )
-        } else if !hasPersistedSessions {
+        let entries = state.activeSidebarEntries
+        if !entries.isEmpty {
+            let title = L10n.string("Active (\(entries.count))")
+            Button {
+                isCollapsed.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Text(title)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                }
+                .font(SidebarStyle.rowFont)
+                .fontWeight(.regular)
+                .foregroundStyle(.secondary)
+                .opacity(0.90)
+                .offset(x: -SidebarStyle.projectIconOffset)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityLabel(isCollapsed
+                ? L10n.string("\(title), collapsed")
+                : L10n.string("\(title), expanded"))
+            .help(isCollapsed ? "Show Active" : "Hide Active")
+            .padding(.top, SidebarStyle.sectionLabelTopPadding)
+            .padding(.bottom, SidebarStyle.sectionLabelBottomPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !isCollapsed {
+                ForEach(entries) { entry in
+                    SessionRow(
+                        state: state,
+                        session: entry.session,
+                        isSelected: entry.session.controllerKey == state.selectedSessionKey,
+                        isEphemeral: entry.isEphemeral
+                    )
+                    .id("active::\(entry.id)")
+                }
+            }
+        }
+    }
+}
+
+/// Isolated leaf view for in-memory new chat rows (and empty-project label)
+/// so `SidebarView.body` never subscribes to `state.selectedSessionKey` or
+/// `state.controllers`.
+private struct ProjectEphemeralRow: View {
+    @Bindable var state: AppState
+    var projectID: String
+    var projectPath: String
+    var persistedSessions: [SessionRef]
+
+    var body: some View {
+        let ephemerals = state.ephemeralSessions(
+            forProjectID: projectID,
+            projectPath: projectPath,
+            persistedSessions: persistedSessions
+        )
+        if !ephemerals.isEmpty {
+            ForEach(ephemerals) { ephemeral in
+                SessionRow(
+                    state: state,
+                    session: ephemeral,
+                    isSelected: ephemeral.controllerKey == state.selectedSessionKey,
+                    isEphemeral: true
+                )
+            }
+        } else if persistedSessions.isEmpty {
             Text("No sessions yet")
                 .font(SidebarStyle.rowFont)
                 .foregroundStyle(.tertiary)
                 .padding(.leading, SidebarStyle.titleIndent)
                 .padding(.bottom, 4)
         }
-    }
-
-    private var ephemeralSession: SessionRef? {
-        guard state.selectedSessionKey?.hasPrefix("new:") == true,
-              let controller = state.activeController,
-              controller.harness.id == state.preferences.defaultHarnessID,
-              controller.sessionFile == nil,
-              controller.projectPath == projectPath else { return nil }
-        return SessionRef(
-            id: controller.draftKey,
-            sessionId: controller.sessionId,
-            filePath: nil,
-            name: controller.sessionName,
-            cwd: projectPath,
-            createdAt: Date(),
-            updatedAt: Date(),
-            messageCount: 0,
-            firstUserMessage: controller.firstUserMessageText,
-            parentSession: nil,
-            isPinned: false,
-            isEphemeral: true,
-            harnessID: controller.harness.id
-        )
     }
 }
 
@@ -751,7 +799,9 @@ struct ProjectRow: View {
             state.toggleCollapsed(project: project)
         } label: {
             HStack(spacing: SidebarStyle.iconTextSpacing) {
-                HugeIcon(name: state.isCollapsed(project: project) ? "folder-02" : "folder-open")
+                HugeIcon(name: project.isWorkspace
+                    ? "package"
+                    : (state.isCollapsed(project: project) ? "folder-02" : "folder-open"))
                     .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
                     // Fixed height as well as width: a taller glyph would make the
                     // row taller than a chat row and change the rhythm below it.
@@ -766,6 +816,15 @@ struct ProjectRow: View {
                     .lineLimit(1)
                     .opacity(SidebarStyle.rowTextOpacity)
                     .accessibilityAddTraits(.isHeader)
+                if project.isMultiRoot {
+                    Text(verbatim: "\(project.effectiveRoots.count)")
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        .fixedSize()
+                }
                 if showsPin && project.isPinned {
                     HugeIcon(name: "bookmark-02")
                         .imageScale(.small)
@@ -812,7 +871,7 @@ struct ProjectRow: View {
                     .accessibilityLabel("Project actions for \(project.name)")
 
                     Button {
-                        Task { await state.startNewSession(projectPath: project.path) }
+                        Task { await state.startNewSession(projectPath: project.id) }
                     } label: {
                         HugeIcon(name: "edit-02")
                             .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
@@ -851,6 +910,10 @@ struct ProjectRow: View {
         let chats = project.sessions.count == 1
             ? L10n.string("1 chat")
             : L10n.string("\(project.sessions.count) chats")
+        if project.isMultiRoot {
+            let rootNames = project.effectiveRoots.map(\.name).joined(separator: ", ")
+            return L10n.string("\(project.effectiveRoots.count) folders (\(rootNames)) — \(chats). \(fold).")
+        }
         return L10n.string("\(project.displayPath) — \(chats). \(fold).")
     }
 }
@@ -911,7 +974,7 @@ struct SessionRow: View {
                             .accessibilityLabel("Failed")
                     } else if attention == .unreadDone {
                         Circle()
-                            .fill(Color.accentColor)
+                            .fill(AppTheme.accent)
                             .frame(width: 6, height: 6)
                             .accessibilityLabel("Completed")
                     } else {

@@ -42,6 +42,8 @@ final class ComposerCompletionPanelController {
         usesGlassEffect(reduceTransparency: reduceTransparency) ? .glass : .solidFallback
     }
 
+    var reduceTransparencyOverride: Bool = false
+
     /// Called when the panel hides itself outside an explicit `hide()` call
     /// (e.g., parent window resigns key, resizes, closes, or is not key).
     var onDidHide: (() -> Void)?
@@ -219,7 +221,7 @@ final class ComposerCompletionPanelController {
         let clampedIndex = min(max(selectedIndex, 0), suggestions.count - 1)
         let suggestionsChanged = suggestions != lastSuggestions
         let backdrop = Self.backdropKind(
-            reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency || reduceTransparencyOverride
         )
         let activeLocale = AppLocalization.effectiveLocale
         let targetWidth = min(Self.preferredWidth, max(180, parentWindow.frame.width))

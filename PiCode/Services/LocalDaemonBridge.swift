@@ -20,12 +20,68 @@ struct LocalDaemonRemoteGatewayStatus: Codable, Equatable, Sendable {
     var scheme: String
     var certSpkiFingerprint: String?
     var routes: [String]
+
+    init(
+        listenAddr: String,
+        scheme: String,
+        certSpkiFingerprint: String? = nil,
+        routes: [String] = []
+    ) {
+        self.listenAddr = listenAddr
+        self.scheme = scheme
+        self.certSpkiFingerprint = certSpkiFingerprint
+        self.routes = routes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case listenAddr
+        case scheme
+        case certSpkiFingerprint
+        case routes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.listenAddr = try c.decode(String.self, forKey: .listenAddr)
+        self.scheme = try c.decode(String.self, forKey: .scheme)
+        self.certSpkiFingerprint = try c.decodeIfPresent(String.self, forKey: .certSpkiFingerprint)
+        self.routes = try c.decodeIfPresent([String].self, forKey: .routes) ?? []
+    }
 }
 
 struct LocalDaemonStatusReport: Codable, Equatable, Sendable {
     var running: Bool
     var pid: Int?
+    var socketPath: String?
     var remoteGateway: LocalDaemonRemoteGatewayStatus?
+
+    init(
+        running: Bool,
+        pid: Int? = nil,
+        socketPath: String? = nil,
+        remoteGateway: LocalDaemonRemoteGatewayStatus? = nil
+    ) {
+        self.running = running
+        self.pid = pid
+        self.socketPath = socketPath
+        self.remoteGateway = remoteGateway
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case running
+        case pid
+        case socketPath
+        case remoteGateway
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.pid = try c.decodeIfPresent(Int.self, forKey: .pid)
+        self.socketPath = try c.decodeIfPresent(String.self, forKey: .socketPath)
+        self.remoteGateway = try c.decodeIfPresent(LocalDaemonRemoteGatewayStatus.self, forKey: .remoteGateway)
+        // `pi daemon status --json` omits `running` and returns `pid` when active.
+        self.running = try c.decodeIfPresent(Bool.self, forKey: .running) ?? (self.pid != nil)
+    }
 }
 
 struct LocalDaemonPairReport: Codable, Equatable, Sendable {
@@ -51,17 +107,44 @@ final class LocalDaemonBridge {
     var preferredPort: Int = 7432
     var useAutoTLS: Bool = true
 
+    /// Active (non-revoked) devices sorted with the most recently used device first.
+    var activeDevices: [RemoteDeviceRecord] {
+        Self.sortedActiveDevices(from: devices)
+    }
+
+    static func sortedActiveDevices(from devices: [RemoteDeviceRecord]) -> [RemoteDeviceRecord] {
+        devices
+            .filter { !$0.isRevoked }
+            .sorted { lhs, rhs in
+                let lTime = max(lhs.lastUsedAtMs, lhs.createdAtMs)
+                let rTime = max(rhs.lastUsedAtMs, rhs.createdAtMs)
+                if lTime != rTime {
+                    return lTime > rTime
+                }
+                return lhs.createdAtMs > rhs.createdAtMs
+            }
+    }
+
     func refreshStatus(installation: PiInstallation?) async {
         guard let installation else {
             status = nil
             return
         }
         lastError = nil
+        let data: Data
         do {
-            let data = try await runPi(
+            data = try await runPi(
                 installation: installation,
                 arguments: ["--no-extensions", "daemon", "status", "--json"]
             )
+        } catch {
+            // `daemon status` exits non-zero when stopped; report cleanly as not running.
+            status = LocalDaemonStatusReport(running: false, pid: nil, remoteGateway: nil)
+            devices = []
+            return
+        }
+
+        do {
             let decoded = try JSONDecoder().decode(LocalDaemonStatusReport.self, from: data)
             status = decoded
             if decoded.running {
@@ -70,9 +153,7 @@ final class LocalDaemonBridge {
                 devices = []
             }
         } catch {
-            // `daemon status` exits non-zero when stopped; report cleanly as not running.
-            status = LocalDaemonStatusReport(running: false, pid: nil, remoteGateway: nil)
-            devices = []
+            lastError = "Failed to parse `pi daemon status --json`: \(error.localizedDescription)"
         }
     }
 
@@ -97,8 +178,8 @@ final class LocalDaemonBridge {
         if useAutoTLS {
             args.append("--remote-tls-auto")
         }
-        if let lanIP = Self.primaryLANIPv4Address() {
-            args.append(contentsOf: ["--remote-route", "\(scheme)://\(lanIP):\(port)"])
+        for ip in Self.advertisedIPv4Addresses() {
+            args.append(contentsOf: ["--remote-route", "\(scheme)://\(ip):\(port)"])
         }
         args.append(contentsOf: ["--remote-route", "\(scheme)://127.0.0.1:\(port)"])
 
@@ -106,7 +187,11 @@ final class LocalDaemonBridge {
             _ = try await runPi(installation: installation, arguments: args)
             await refreshStatus(installation: installation)
         } catch {
-            lastError = error.localizedDescription
+            let message = error.localizedDescription
+            await refreshStatus(installation: installation)
+            if status?.remoteGateway == nil {
+                lastError = message
+            }
         }
     }
 
@@ -230,6 +315,32 @@ final class LocalDaemonBridge {
         }
     }
 
+    func revokeDevices(ids: [String], installation: PiInstallation?) async {
+        guard let installation, !ids.isEmpty else { return }
+        isBusy = true
+        lastError = nil
+        defer { isBusy = false }
+
+        var firstError: String?
+        for id in ids {
+            do {
+                _ = try await runPi(
+                    installation: installation,
+                    arguments: ["--no-extensions", "daemon", "devices", "revoke", id, "--json"]
+                )
+                devices.removeAll { $0.deviceId == id }
+            } catch {
+                if firstError == nil {
+                    firstError = error.localizedDescription
+                }
+            }
+        }
+        if let firstError {
+            lastError = firstError
+        }
+        await refreshDevices(installation: installation)
+    }
+
     // MARK: - Subprocess & Helpers
 
     private func runPi(installation: PiInstallation, arguments: [String]) async throws -> Data {
@@ -240,6 +351,7 @@ final class LocalDaemonBridge {
             let process = Process()
             process.executableURL = executableURL
             process.arguments = arguments
+            process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
             var env = ProcessInfo.processInfo.environment
             if let shellPath, !shellPath.isEmpty {
                 env["PATH"] = shellPath
@@ -289,11 +401,22 @@ final class LocalDaemonBridge {
     }
 
     static func primaryLANIPv4Address() -> String? {
+        advertisedIPv4Addresses().first
+    }
+
+    /// Returns active non-loopback IPv4 addresses in client reachability order:
+    /// primary Wi-Fi/Ethernet (`en0`/`en1`) first, followed by VPN/overlay tunnel
+    /// interfaces (`utun*`, e.g., Tailscale or corporate VPN) and other non-link-local NICs.
+    static func advertisedIPv4Addresses() -> [String] {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return [] }
         defer { freeifaddrs(ifaddr) }
 
-        var fallback: String?
+        var primary: [String] = []
+        var tunnels: [String] = []
+        var others: [String] = []
+        var seen: Set<String> = []
+
         var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
         while let current = ptr {
             let flags = Int32(current.pointee.ifa_flags)
@@ -312,16 +435,19 @@ final class LocalDaemonBridge {
                     NI_NUMERICHOST
                 ) == 0 {
                     let ip = String(cString: hostname)
-                    if name == "en0" || name == "en1" {
-                        return ip
-                    }
-                    if fallback == nil {
-                        fallback = ip
+                    if !ip.hasPrefix("169.254."), seen.insert(ip).inserted {
+                        if name == "en0" || name == "en1" {
+                            primary.append(ip)
+                        } else if name.hasPrefix("utun") {
+                            tunnels.append(ip)
+                        } else {
+                            others.append(ip)
+                        }
                     }
                 }
             }
             ptr = current.pointee.ifa_next
         }
-        return fallback
+        return primary + tunnels + others
     }
 }

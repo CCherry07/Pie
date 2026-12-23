@@ -394,4 +394,322 @@ struct PieCoreTests {
         await store.removeHost(id: host.id, revokeRemotely: true)
         #expect(store.hosts.isEmpty)
     }
+
+    @Test("RemoteUnifiedSessionSummary resolves explicit title, firstUserMessage fallback, and legacy payloads")
+    func sessionSummaryTitleResolution() throws {
+        let json = #"""
+        {
+          "sessions": [
+            {
+              "sessionId": "s-named",
+              "profile": "interactive",
+              "cwd": "/Users/dev/Pie",
+              "title": "Fix iOS i18n",
+              "firstUserMessage": "Initial prompt",
+              "workspacePreset": "MainWorkspace",
+              "isRunning": false,
+              "inMemory": true,
+              "activeSubscribers": 1,
+              "pendingApprovals": 0,
+              "updatedAtMs": 1700000000000
+            },
+            {
+              "sessionId": "s-prompt",
+              "profile": "interactive",
+              "cwd": "/Users/dev/Pie",
+              "firstUserMessage": "Why aren't sessions showing titles?",
+              "isRunning": false,
+              "inMemory": false,
+              "activeSubscribers": 0,
+              "pendingApprovals": 0,
+              "updatedAtMs": 1700000000000
+            },
+            {
+              "sessionId": "s-legacy",
+              "profile": "background",
+              "cwd": "/Users/dev/pi-rs",
+              "isRunning": false,
+              "inMemory": false,
+              "activeSubscribers": 0,
+              "pendingApprovals": 0,
+              "updatedAtMs": 1700000000000
+            }
+          ]
+        }
+        """#
+        let decoded = try JSONDecoder().decode(RemoteSessionsResponse.self, from: Data(json.utf8))
+        #expect(decoded.sessions.count == 3)
+        #expect(decoded.sessions[0].resolvedTitle == "Fix iOS i18n")
+        #expect(decoded.sessions[0].projectDisplayName == "MainWorkspace")
+        #expect(decoded.sessions[1].resolvedTitle == "Why aren't sessions showing titles?")
+        #expect(decoded.sessions[1].projectDisplayName == "Pie")
+        #expect(decoded.sessions[2].resolvedTitle == nil)
+        #expect(decoded.sessions[2].projectDisplayName == "pi-rs")
+
+        var transcript = RemoteTranscriptState()
+        transcript.messages = [
+            RemoteTranscriptMessage(
+                role: .user,
+                text: "<pie-context kind=\"quote\" preview=\"line 1\">quoted</pie-context>\n  Build mobile composer  "
+            )
+        ]
+        #expect(transcript.derivedTitle == "Build mobile composer")
+        transcript.sessionTitle = "Custom Session Title"
+        #expect(transcript.derivedTitle == "Custom Session Title")
+    }
+
+    @Test("RemoteTranscriptTurnBuilder folds multi-step thinking and tool calls into one process group above final prose")
+    func turnBuilderFoldsConsecutiveProcessSteps() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let messages: [RemoteTranscriptMessage] = [
+            RemoteTranscriptMessage(id: "u1", role: .user, text: "Why is ws dropping?", timestamp: t0),
+            RemoteTranscriptMessage(
+                id: "a1",
+                role: .assistant,
+                thinking: "**Inspecting WebSocket handler**\nChecking writer_task select arms.",
+                toolCalls: [RemoteToolCallRecord(id: "c1", name: "read", argumentsPreview: "ws.rs", status: .completed, durationMs: 420)],
+                timestamp: t0.addingTimeInterval(1),
+                completedAt: t0.addingTimeInterval(2.5)
+            ),
+            RemoteTranscriptMessage(
+                id: "a2",
+                role: .assistant,
+                thinking: "Now running integration tests.",
+                toolCalls: [RemoteToolCallRecord(id: "c2", name: "bash", argumentsPreview: "cargo test", status: .completed, durationMs: 1200)],
+                timestamp: t0.addingTimeInterval(2.6),
+                completedAt: t0.addingTimeInterval(4.2)
+            ),
+            RemoteTranscriptMessage(
+                id: "a3",
+                role: .assistant,
+                text: "Found and fixed the busy spin in `ws.rs`.",
+                thinking: "All 5 tests passed.",
+                timestamp: t0.addingTimeInterval(4.3),
+                completedAt: t0.addingTimeInterval(5.0)
+            ),
+        ]
+
+        let segments = RemoteTranscriptTurnBuilder.buildSegments(
+            from: messages,
+            isSessionStreaming: false,
+            thinkingDisplayMode: .summary
+        )
+
+        #expect(segments.count == 3)
+        guard case .userMessage(let user) = segments[0] else {
+            Issue.record("Expected user message first")
+            return
+        }
+        #expect(user.id == "u1")
+
+        guard case .processGroup(let group) = segments[1] else {
+            Issue.record("Expected single merged process group")
+            return
+        }
+        #expect(group.id == "turn-work-u1")
+        #expect(group.headerStyle == .turnSummary)
+        #expect(group.isLive == false)
+        #expect(group.steps.count == 5)
+        #expect(group.thinkingTexts.count == 3)
+        #expect(group.toolCalls.count == 2)
+        #expect(group.actionCount == 2)
+        #expect(group.focusHeadline == "Inspecting WebSocket handler")
+        #expect((group.durationSeconds ?? 0) >= 3.0)
+
+        guard case .assistantProse(let proseID, let text, let streaming, let isError) = segments[2] else {
+            Issue.record("Expected final assistant prose")
+            return
+        }
+        #expect(proseID == "a3")
+        #expect(text == "Found and fixed the busy spin in `ws.rs`.")
+        #expect(!streaming)
+        #expect(!isError)
+
+        // Hidden mode drops pure-thinking steps while preserving tool calls in the folded group.
+        let hiddenSegments = RemoteTranscriptTurnBuilder.buildSegments(
+            from: messages,
+            isSessionStreaming: false,
+            thinkingDisplayMode: .hidden
+        )
+        #expect(hiddenSegments.count == 3)
+        if case .processGroup(let hiddenGroup) = hiddenSegments[1] {
+            #expect(hiddenGroup.steps.count == 2)
+            #expect(hiddenGroup.thinkingTexts.isEmpty)
+            #expect(hiddenGroup.toolCalls.count == 2)
+        } else {
+            Issue.record("Expected tool-only group in hidden mode")
+        }
+    }
+
+    @Test("RemoteTranscriptTurnBuilder folds mid-turn commentary before tool calls in true chronological order")
+    func turnBuilderFoldsMidTurnCommentaryInChronologicalOrder() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let messages: [RemoteTranscriptMessage] = [
+            RemoteTranscriptMessage(id: "u1", role: .user, text: "Commit the changes", timestamp: t0),
+            RemoteTranscriptMessage(
+                id: "a1",
+                role: .assistant,
+                toolCalls: [RemoteToolCallRecord(id: "c1", name: "grep", argumentsPreview: "test", status: .completed)],
+                timestamp: t0.addingTimeInterval(1),
+                completedAt: t0.addingTimeInterval(2)
+            ),
+            RemoteTranscriptMessage(
+                id: "a2",
+                role: .assistant,
+                text: "48 tests passed. Running pre-commit hook now.",
+                toolCalls: [RemoteToolCallRecord(id: "c2", name: "bash", argumentsPreview: "git commit", status: .completed)],
+                timestamp: t0.addingTimeInterval(3),
+                completedAt: t0.addingTimeInterval(5)
+            ),
+            RemoteTranscriptMessage(
+                id: "a3",
+                role: .assistant,
+                thinking: "**Evaluating hook output**",
+                toolCalls: [RemoteToolCallRecord(id: "c3", name: "bash", argumentsPreview: "git status", status: .completed)],
+                timestamp: t0.addingTimeInterval(6),
+                completedAt: t0.addingTimeInterval(8)
+            ),
+            RemoteTranscriptMessage(
+                id: "a4",
+                role: .assistant,
+                text: "Committed `2a9d5a9c22` cleanly.",
+                timestamp: t0.addingTimeInterval(9),
+                completedAt: t0.addingTimeInterval(10)
+            ),
+        ]
+
+        let segments = RemoteTranscriptTurnBuilder.buildSegments(
+            from: messages,
+            isSessionStreaming: false,
+            thinkingDisplayMode: .summary
+        )
+
+        #expect(segments.count == 3)
+        guard case .processGroup(let folded) = segments[1] else {
+            Issue.record("Expected whole-turn folded process group")
+            return
+        }
+        #expect(folded.headerStyle == .turnSummary)
+        #expect(folded.steps.count == 5)
+        // Verify exact chronological order: c1 -> commentary("48 tests...") -> c2 -> thinking -> c3!
+        if case .toolCall(let firstTool) = folded.steps[0] { #expect(firstTool.id == "c1") } else { Issue.record("step 0 should be c1") }
+        if case .commentary(_, let note) = folded.steps[1] { #expect(note.contains("48 tests passed")) } else { Issue.record("step 1 should be commentary") }
+        if case .toolCall(let secondTool) = folded.steps[2] { #expect(secondTool.id == "c2") } else { Issue.record("step 2 should be c2") }
+        if case .thinking(_, let thought, _) = folded.steps[3] { #expect(thought.contains("Evaluating hook output")) } else { Issue.record("step 3 should be thinking") }
+        if case .toolCall(let thirdTool) = folded.steps[4] { #expect(thirdTool.id == "c3") } else { Issue.record("step 4 should be c3") }
+
+        guard case .assistantProse(let finalID, let finalText, _, _) = segments[2] else {
+            Issue.record("Expected final assistant reply after folded turn work")
+            return
+        }
+        #expect(finalID == "a4")
+        #expect(finalText == "Committed `2a9d5a9c22` cleanly.")
+    }
+
+    @Test("RemoteThinkingExtractor extracts closed and streaming <think> blocks without touching code fences")
+    func inlineThinkExtractionAndStreamingAutoFold() {
+        let streamingRaw = "<think>\n**Tracing reconnect loop**\nChecking NWPathMonitor callbacks."
+        let streamingExtracted = RemoteThinkingExtractor.extract(from: streamingRaw)
+        #expect(streamingExtracted.hasUnclosedThinking)
+        #expect(streamingExtracted.visibleText.isEmpty)
+        #expect(streamingExtracted.thinking.contains("Tracing reconnect loop"))
+
+        let completedRaw = """
+        <think>
+        **Comparing routes**
+        Picking LAN first.
+        </think>
+
+        Here is an example:
+        ```xml
+        <think>literal inside code fence</think>
+        ```
+        """
+        let completedExtracted = RemoteThinkingExtractor.extract(from: completedRaw)
+        #expect(!completedExtracted.hasUnclosedThinking)
+        #expect(completedExtracted.thinking.contains("Comparing routes"))
+        #expect(completedExtracted.visibleText.contains("<think>literal inside code fence</think>"))
+        #expect(!completedExtracted.visibleText.contains("Picking LAN first."))
+
+        // While streaming only `<think>`, group is live; once prose arrives, group settles (auto-fold).
+        let liveMsg = RemoteTranscriptMessage(id: "m1", role: .assistant, text: streamingRaw, isStreaming: true)
+        let liveSegments = RemoteTranscriptTurnBuilder.buildSegments(from: [liveMsg], isSessionStreaming: true)
+        #expect(liveSegments.count == 1)
+        if case .processGroup(let g) = liveSegments[0] {
+            #expect(g.isLive)
+            #expect(g.focusHeadline == "Tracing reconnect loop")
+        } else {
+            Issue.record("Expected live thinking process group")
+        }
+
+        let answeredMsg = RemoteTranscriptMessage(id: "m1", role: .assistant, text: completedRaw, isStreaming: true)
+        let answeredSegments = RemoteTranscriptTurnBuilder.buildSegments(from: [answeredMsg], isSessionStreaming: true)
+        #expect(answeredSegments.count == 2)
+        if case .processGroup(let g) = answeredSegments[0] {
+            #expect(g.id == "proc-m1")
+            #expect(!g.isLive)
+        } else {
+            Issue.record("Expected settled process group once visible prose begins")
+        }
+    }
+
+    @Test("RemoteDeviceRecord computes shortId, revoked state, and dates")
+    func remoteDeviceRecordMetadata() {
+        let active = RemoteDeviceRecord(
+            deviceId: "dev_9f8e7d6c5b4a",
+            deviceName: "iPhone",
+            platform: .ios,
+            role: .owner,
+            createdAtMs: 1_700_000_000_000,
+            lastUsedAtMs: 1_700_000_600_000
+        )
+        #expect(active.shortId == "9f8e7d")
+        #expect(!active.isRevoked)
+        #expect(active.createdDate != nil)
+        #expect(active.lastUsedDate != nil)
+
+        let uuidDevice = RemoteDeviceRecord(
+            deviceId: "a1b2-c3d4-e5f6",
+            deviceName: "MacBook",
+            platform: .macos,
+            role: .approver,
+            revokedAtMs: 1_700_000_900_000
+        )
+        #expect(uuidDevice.shortId == "a1b2c3")
+        #expect(uuidDevice.isRevoked)
+        #expect(uuidDevice.createdDate == nil)
+    }
+
+    @Test("RemoteHostStore renames host in place and persists to disk")
+    @MainActor
+    func remoteHostStoreRenameHost() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("piecore-rename-\(UUID().uuidString)", isDirectory: true)
+        let storeURL = tempDir.appendingPathComponent("hosts.json")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = RemoteHostStore(storageURL: storeURL, tokenStore: InMemoryTokenStore())
+        let host = HostDescriptor(
+            id: "host-devbox",
+            displayName: "devbox.local",
+            hostname: "devbox",
+            os: "linux",
+            arch: "aarch64",
+            serverVersion: "1.0.5",
+            routes: [HostRoute(kind: .lanDirect, baseURL: URL(string: "https://10.0.0.8:7432")!, priority: 10)],
+            capabilities: HostCapabilities(serverCapabilityNames: ["remote_transport"]),
+            deviceId: "dev_111111",
+            deviceName: "Studio Mac",
+            role: .owner,
+            scopes: [.sessionRead, .sessionWrite]
+        )
+        store.upsertHost(host)
+
+        #expect(!store.renameHost(id: host.id, displayName: "   "))
+        #expect(store.renameHost(id: host.id, displayName: "  Office Linux Box  "))
+        #expect(store.hosts.first?.displayName == "Office Linux Box")
+
+        let reloaded = RemoteHostStore(storageURL: storeURL, tokenStore: InMemoryTokenStore())
+        #expect(reloaded.hosts.first?.displayName == "Office Linux Box")
+    }
 }

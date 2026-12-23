@@ -16,11 +16,13 @@ enum IOSRootTab: Hashable {
 
 struct IOSRootView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.locale) private var locale
     @Bindable var model: IOSAppModel
     @State private var selectedTab: IOSRootTab = .sessions
     @State private var iPadSidebarMode: IOSRootTab = .sessions
 
     var body: some View {
+        let _ = locale
         Group {
             if horizontalSizeClass == .regular {
                 iPadLayout
@@ -36,6 +38,13 @@ struct IOSRootView: View {
                     await model.dashboard(for: pairedHost)?.refreshAll()
                 }
             }
+            .environment(\.locale, model.effectiveLocale)
+            .preferredColorScheme(model.resolvedColorScheme)
+        }
+        .sheet(isPresented: $model.isSettingsSheetPresented) {
+            IOSSettingsSheet(model: model)
+                .environment(\.locale, model.effectiveLocale)
+                .preferredColorScheme(model.resolvedColorScheme)
         }
     }
 
@@ -47,6 +56,7 @@ struct IOSRootView: View {
                 IOSSessionsView(model: model)
                     .navigationDestination(item: $model.activeSessionRoute) { route in
                         conversationDestination(for: route)
+                            .toolbarVisibility(.hidden, for: .tabBar)
                     }
             }
             .tabItem {
@@ -82,8 +92,8 @@ struct IOSRootView: View {
                     Text("Sessions").tag(IOSRootTab.sessions)
                     Text(
                         model.totalPendingApprovals > 0
-                            ? "Approvals (\(model.totalPendingApprovals))"
-                            : "Approvals"
+                            ? IOSL10n.string("Approvals (\(model.totalPendingApprovals))")
+                            : IOSL10n.string("Approvals")
                     ).tag(IOSRootTab.approvals)
                     Text("Hosts").tag(IOSRootTab.hosts)
                 }
@@ -109,11 +119,11 @@ struct IOSRootView: View {
                     ContentUnavailableView {
                         Label("Select a Session", systemImage: "bubble.left.and.bubble.right")
                     } description: {
-                        Text(
-                            model.remoteHosts.hosts.isEmpty
-                                ? "Pair a Mac or Linux host running pi-daemon to start coding from iPad."
-                                : "Choose an interactive or background session from the sidebar, or start a new one."
-                        )
+                        if model.remoteHosts.hosts.isEmpty {
+                            Text("Pair a Mac or Linux host running pi-daemon to start coding from iPad.")
+                        } else {
+                            Text("Choose an interactive or background session from the sidebar, or start a new one.")
+                        }
                     } actions: {
                         if model.remoteHosts.hosts.isEmpty {
                             Button("Pair Remote Host") {

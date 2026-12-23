@@ -30,17 +30,17 @@ struct QuickAnnotationOverlayView: View {
         case .diff(_, _, let side, _, _):
             return DiffCommentVisuals.accentColor(for: side)
         case .file:
-            return .accentColor
+            return AppTheme.accent
         case .transcript(_, let role, _):
-            return role == .assistant ? .accentColor : .secondary
+            return role == .assistant ? AppTheme.accent : .secondary
         case .toolOutput:
             return .orange
         case .terminal:
             return AppTheme.diffAddedAccent
         case .browser:
-            return .accentColor
+            return AppTheme.accent
         case .selection:
-            return .accentColor
+            return AppTheme.accent
         }
     }
 
@@ -176,13 +176,13 @@ struct QuickAnnotationOverlayView: View {
                         Text("Ask Sidecar")
                             .font(.caption.weight(.medium))
                     }
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AppTheme.accent)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .background(AppTheme.accent.opacity(0.12), in: Capsule())
                     .overlay(
                         Capsule()
-                            .stroke(Color.accentColor.opacity(0.28), lineWidth: 0.5)
+                            .stroke(AppTheme.accent.opacity(0.28), lineWidth: 0.5)
                     )
                     .contentShape(Capsule())
                 }

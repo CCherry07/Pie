@@ -61,144 +61,7 @@ struct SyntaxLanguage: Hashable, Sendable {
     static let shell = SyntaxLanguage(family: .shell, label: "Shell")
 }
 
-/// Single source of truth for RGB token colors across SwiftUI `SyntaxTheme`,
-/// `CodeEditSourceEditor`'s `EditorTheme`, and `TranscriptWebView` CSS variables.
-struct SyntaxPaletteVariant: Equatable, Sendable {
-    var text: UInt32
-    var invisibles: UInt32
-    var background: UInt32
-    var lineHighlight: UInt32
-    var selectionRGBA: (r: Double, g: Double, b: Double, a: Double)
-    var keyword: UInt32
-    var type: UInt32
-    var string: UInt32
-    var number: UInt32
-    var comment: UInt32
-    var function: UInt32
-    var attribute: UInt32
-    var variable: UInt32
-    var inserted: UInt32
-    var deleted: UInt32
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.text == rhs.text && lhs.keyword == rhs.keyword && lhs.string == rhs.string
-            && lhs.type == rhs.type && lhs.comment == rhs.comment && lhs.background == rhs.background
-    }
-
-    static func hex(_ rgb: UInt32) -> String {
-        String(format: "#%06x", rgb & 0xFFFFFF)
-    }
-}
-
-struct SyntaxPaletteSpec: Sendable {
-    var id: String
-    var dark: SyntaxPaletteVariant
-    var light: SyntaxPaletteVariant
-
-    func variant(isDark: Bool) -> SyntaxPaletteVariant { isDark ? dark : light }
-
-    static func spec(forID id: String) -> SyntaxPaletteSpec {
-        switch id {
-        case "tokyoNight": return .tokyoNight
-        case "catppuccin": return .catppuccin
-        case "ayu": return .ayu
-        case "paper": return .paper
-        default: return .standard
-        }
-    }
-
-    static let standard = SyntaxPaletteSpec(
-        id: "standard",
-        dark: SyntaxPaletteVariant(
-            text: 0xEBEBF0, invisibles: 0x505056, background: 0x171717, lineHighlight: 0x222222,
-            selectionRGBA: (0.20, 0.42, 0.68, 0.42),
-            keyword: 0xFC5FA3, type: 0x9EF1DD, string: 0xFC6A5D, number: 0xD0BF69,
-            comment: 0x7F8C98, function: 0x67B7A4, attribute: 0xA167E6, variable: 0x67B7A4,
-            inserted: 0x63B07A, deleted: 0xCC666B
-        ),
-        light: SyntaxPaletteVariant(
-            text: 0x1C1C1E, invisibles: 0xC4C4C8, background: 0xFFFFFF, lineHighlight: 0xF5F5F7,
-            selectionRGBA: (0.70, 0.84, 1.0, 0.55),
-            keyword: 0x9B2393, type: 0x0B4F79, string: 0xC41A16, number: 0x1C00CF,
-            comment: 0x6A737D, function: 0x326D74, attribute: 0x5C2699, variable: 0x326D74,
-            inserted: 0x22863A, deleted: 0xCB2431
-        )
-    )
-
-    static let tokyoNight = SyntaxPaletteSpec(
-        id: "tokyoNight",
-        dark: SyntaxPaletteVariant(
-            text: 0xC0CAF5, invisibles: 0x565F89, background: 0x171717, lineHighlight: 0x202330,
-            selectionRGBA: (0.24, 0.35, 0.62, 0.42),
-            keyword: 0xBB9AF7, type: 0x2AC3DE, string: 0x9ECE6A, number: 0xFF9E64,
-            comment: 0x7A82A8, function: 0x7AA2F7, attribute: 0xE0AF68, variable: 0xC0CAF5,
-            inserted: 0x73DACA, deleted: 0xF7768E
-        ),
-        light: SyntaxPaletteVariant(
-            text: 0x24283B, invisibles: 0xB8C0D9, background: 0xFFFFFF, lineHighlight: 0xF3F5FA,
-            selectionRGBA: (0.66, 0.77, 0.98, 0.55),
-            keyword: 0x7847BD, type: 0x0F7A94, string: 0x487A2B, number: 0xB15C00,
-            comment: 0x7A8299, function: 0x2E5BBF, attribute: 0x9A6B16, variable: 0x343B58,
-            inserted: 0x248A5A, deleted: 0xC93652
-        )
-    )
-
-    static let catppuccin = SyntaxPaletteSpec(
-        id: "catppuccin",
-        dark: SyntaxPaletteVariant(
-            text: 0xCDD6F4, invisibles: 0x585B70, background: 0x171717, lineHighlight: 0x232433,
-            selectionRGBA: (0.35, 0.36, 0.55, 0.45),
-            keyword: 0xCBA6F7, type: 0xF9E2AF, string: 0xA6E3A1, number: 0xFAB387,
-            comment: 0x7F849C, function: 0x89B4FA, attribute: 0x94E2D5, variable: 0xCDD6F4,
-            inserted: 0xA6E3A1, deleted: 0xF38BA8
-        ),
-        light: SyntaxPaletteVariant(
-            text: 0x4C4F69, invisibles: 0xBCC0CC, background: 0xFFFFFF, lineHighlight: 0xF4F5FA,
-            selectionRGBA: (0.72, 0.78, 0.96, 0.55),
-            keyword: 0x8839EF, type: 0xDF8E1D, string: 0x40A02B, number: 0xFE640B,
-            comment: 0x7C7F93, function: 0x1E66F5, attribute: 0x179299, variable: 0x4C4F69,
-            inserted: 0x40A02B, deleted: 0xD20F39
-        )
-    )
-
-    static let ayu = SyntaxPaletteSpec(
-        id: "ayu",
-        dark: SyntaxPaletteVariant(
-            text: 0xBFBDB6, invisibles: 0x4D5566, background: 0x171717, lineHighlight: 0x20242C,
-            selectionRGBA: (0.22, 0.35, 0.52, 0.45),
-            keyword: 0xFF8F40, type: 0x59C2FF, string: 0xAAD94C, number: 0xD2A6FF,
-            comment: 0x7B8494, function: 0xFFB454, attribute: 0xF29668, variable: 0xBFBDB6,
-            inserted: 0x7FD962, deleted: 0xF07178
-        ),
-        light: SyntaxPaletteVariant(
-            text: 0x3D424D, invisibles: 0xC4C8D0, background: 0xFFFFFF, lineHighlight: 0xF5F6F8,
-            selectionRGBA: (0.72, 0.84, 0.98, 0.55),
-            keyword: 0xD95C00, type: 0x2574A9, string: 0x5B8C1B, number: 0x8246BF,
-            comment: 0x828C99, function: 0xC27810, attribute: 0xB85124, variable: 0x3D424D,
-            inserted: 0x3D8B27, deleted: 0xC93B42
-        )
-    )
-
-    static let paper = SyntaxPaletteSpec(
-        id: "paper",
-        dark: SyntaxPaletteVariant(
-            text: 0xDEDAD4, invisibles: 0x585550, background: 0x171717, lineHighlight: 0x22201E,
-            selectionRGBA: (0.36, 0.34, 0.30, 0.50),
-            keyword: 0xD4B59E, type: 0x8FB7C7, string: 0x9BB88C, number: 0xC99E76,
-            comment: 0x88847D, function: 0xA6B5D9, attribute: 0xC79BB2, variable: 0xDEDAD4,
-            inserted: 0x7FB884, deleted: 0xD48080
-        ),
-        light: SyntaxPaletteVariant(
-            text: 0x292622, invisibles: 0xC9C3BA, background: 0xFFFFFF, lineHighlight: 0xF7F5F0,
-            selectionRGBA: (0.85, 0.81, 0.74, 0.55),
-            keyword: 0x7A3E1D, type: 0x1F5B73, string: 0x3B662B, number: 0x8A5218,
-            comment: 0x7A756D, function: 0x2C4C8A, attribute: 0x7D3B5E, variable: 0x292622,
-            inserted: 0x266B36, deleted: 0xA62E2E
-        )
-    )
-}
-
-/// Semantic syntax palette. Adapts cleanly across light and dark appearances.
+/// Semantic syntax palette synchronized with `AppTheme` / `ResolvedThemePalette`.
 struct SyntaxTheme: Sendable {
     var id: String
     var plain: Color
@@ -214,7 +77,10 @@ struct SyntaxTheme: Sendable {
 
     private final class ActiveStorage: @unchecked Sendable {
         let lock = NSLock()
-        var current: SyntaxTheme = .standard
+        var current: SyntaxTheme = SyntaxTheme.from(
+            light: AppTheme.resolved(isDark: false),
+            dark: AppTheme.resolved(isDark: true)
+        )
     }
 
     private static let storage = ActiveStorage()
@@ -225,65 +91,57 @@ struct SyntaxTheme: Sendable {
         return storage.current
     }
 
-    static func setActive(id: String) {
-        let resolved = theme(forID: id)
+    static func syncWithAppTheme() {
+        let resolved = from(
+            light: AppTheme.resolved(isDark: false),
+            dark: AppTheme.resolved(isDark: true)
+        )
         storage.lock.lock()
         storage.current = resolved
         storage.lock.unlock()
     }
 
-    static func theme(forID id: String) -> SyntaxTheme {
-        switch id {
-        case "tokyoNight": return .tokyoNight
-        case "catppuccin": return .catppuccin
-        case "ayu": return .ayu
-        case "paper": return .paper
-        default: return .standard
-        }
-    }
-
-    private static func adaptive(dark: UInt32, light: UInt32) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                ? NSColor(rgb: dark)
-                : NSColor(rgb: light)
+    private static func adaptive(dark: ThemeColor, light: ThemeColor) -> Color {
+        let darkNS = dark.nsColor()
+        let lightNS = light.nsColor()
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? darkNS : lightNS
         })
     }
 
-    private static func fromSpec(_ spec: SyntaxPaletteSpec) -> SyntaxTheme {
+    /// Adaptive syntax theme pairing a resolved light track and dark track.
+    static func from(light: ResolvedThemePalette, dark: ResolvedThemePalette) -> SyntaxTheme {
         SyntaxTheme(
-            id: spec.id,
-            plain: Color(nsColor: .labelColor),
-            keyword: adaptive(dark: spec.dark.keyword, light: spec.light.keyword),
-            type: adaptive(dark: spec.dark.type, light: spec.light.type),
-            string: adaptive(dark: spec.dark.string, light: spec.light.string),
-            number: adaptive(dark: spec.dark.number, light: spec.light.number),
-            comment: adaptive(dark: spec.dark.comment, light: spec.light.comment),
-            function: adaptive(dark: spec.dark.function, light: spec.light.function),
-            attribute: adaptive(dark: spec.dark.attribute, light: spec.light.attribute),
-            inserted: adaptive(dark: spec.dark.inserted, light: spec.light.inserted),
-            deleted: adaptive(dark: spec.dark.deleted, light: spec.light.deleted)
+            id: "\(light.signature)|\(dark.signature)",
+            plain: adaptive(dark: dark.foreground, light: light.foreground),
+            keyword: adaptive(dark: dark.syntax.keyword, light: light.syntax.keyword),
+            type: adaptive(dark: dark.syntax.type, light: light.syntax.type),
+            string: adaptive(dark: dark.syntax.string, light: light.syntax.string),
+            number: adaptive(dark: dark.syntax.number, light: light.syntax.number),
+            comment: adaptive(dark: dark.syntax.comment, light: light.syntax.comment),
+            function: adaptive(dark: dark.syntax.function, light: light.syntax.function),
+            attribute: adaptive(dark: dark.syntax.attribute, light: light.syntax.attribute),
+            inserted: adaptive(dark: dark.syntax.inserted, light: light.syntax.inserted),
+            deleted: adaptive(dark: dark.syntax.deleted, light: light.syntax.deleted)
         )
     }
 
-    static let standard = SyntaxTheme(
-        id: "standard",
-        plain: Color(nsColor: .labelColor),
-        keyword: Color(nsColor: .systemPink),
-        type: Color(nsColor: .systemTeal),
-        string: Color(nsColor: .systemRed).opacity(0.85),
-        number: Color(nsColor: .systemOrange),
-        comment: Color(nsColor: .secondaryLabelColor),
-        function: Color(nsColor: .systemPurple),
-        attribute: Color(nsColor: .systemBrown),
-        inserted: Color(nsColor: .systemGreen),
-        deleted: Color(nsColor: .systemRed)
-    )
-
-    static let tokyoNight = fromSpec(.tokyoNight)
-    static let catppuccin = fromSpec(.catppuccin)
-    static let ayu = fromSpec(.ayu)
-    static let paper = fromSpec(.paper)
+    /// Concrete single-track syntax theme for explicit light/dark previews.
+    static func from(palette: ResolvedThemePalette) -> SyntaxTheme {
+        SyntaxTheme(
+            id: "single:\(palette.signature)",
+            plain: palette.foreground.color(),
+            keyword: palette.syntax.keyword.color(),
+            type: palette.syntax.type.color(),
+            string: palette.syntax.string.color(),
+            number: palette.syntax.number.color(),
+            comment: palette.syntax.comment.color(),
+            function: palette.syntax.function.color(),
+            attribute: palette.syntax.attribute.color(),
+            inserted: palette.syntax.inserted.color(),
+            deleted: palette.syntax.deleted.color()
+        )
+    }
 
     func color(for kind: TokenKind) -> Color {
         switch kind {
@@ -333,6 +191,7 @@ enum SyntaxHighlighter {
     private static func highlightUncached(_ code: String, language: SyntaxLanguage, theme: SyntaxTheme) -> AttributedString {
         var attributed = AttributedString(code)
         attributed.font = .system(.body, design: .monospaced)
+        attributed.foregroundColor = theme.plain
 
         if language.family == .diff {
             applyDiff(code, to: &attributed, theme: theme)

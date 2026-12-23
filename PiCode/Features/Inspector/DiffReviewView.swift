@@ -38,6 +38,7 @@ struct DiffReviewView: View {
     @State private var loadedSourcePathKey: String?
     @State private var isLoading = true
     @State private var showsStaleComments = false
+    @State private var isTooNarrowForSplit = false
 
     @State private var isFindVisible = false
     @State private var findQuery = ""
@@ -127,11 +128,20 @@ struct DiffReviewView: View {
     }
 
     private var absolutePath: String {
-        InspectorPathHelper.absolutePath(for: path, projectPath: controller.projectPath)
+        if path.isAbsolutePath { return path }
+        let activeCandidate = (controller.activeGitDirectory as NSString).appendingPathComponent(path)
+        if FileManager.default.fileExists(atPath: activeCandidate) {
+            return activeCandidate
+        }
+        return InspectorPathHelper.absolutePath(for: path, projectPath: controller.projectPath)
     }
 
     private var normalizedPath: String {
         InspectorPathHelper.normalizedDiffPath(for: path, projectPath: controller.projectPath)
+    }
+
+    private var resolvedRepositoryRoot: String {
+        controller.repositoryRoot(forFilePath: absolutePath)
     }
 
     private var fileName: String {
@@ -182,7 +192,7 @@ struct DiffReviewView: View {
                 fileScopeToken = "wt:missing"
             }
         case .staged:
-            let gitRoot = controller.git.root ?? controller.projectPath
+            let gitRoot = resolvedRepositoryRoot
             let indexPath = (gitRoot as NSString).appendingPathComponent(".git/index")
             if let stat = SharedDocumentStore.statInfo(atPath: indexPath) {
                 fileScopeToken = "st:\(stat.signature.mtimeSec).\(stat.signature.mtimeNsec):\(stat.signature.size)"
@@ -209,72 +219,75 @@ struct DiffReviewView: View {
     var body: some View {
         let _ = locale
         let _ = state.preferences.appearanceRevision
-        GeometryReader { geometry in
-            let availableWidth = geometry.size.width
-            let effectiveLayout = effectiveLayoutMode(for: availableWidth)
-            let isSplitFallback = layoutMode == .split && availableWidth < AppState.minSplitDiffRenderWidth
-            let partition = commentPartition
-            let matches = cachedSearchMatches
-            let activeMatch = activeSearchMatch
+        let minSplitWidth = AppState.minSplitDiffRenderWidth
+        let effectiveLayout: DiffLayoutMode = (layoutMode == .split && !isTooNarrowForSplit) ? .split : .unified
+        let isSplitFallback = layoutMode == .split && isTooNarrowForSplit
+        let partition = commentPartition
+        let matches = cachedSearchMatches
+        let activeMatch = activeSearchMatch
 
-            VStack(spacing: 0) {
-                topFlatChrome(
-                    availableWidth: availableWidth,
-                    isSplitFallback: isSplitFallback,
-                    effectiveLayout: effectiveLayout,
-                    staleComments: partition.stale,
-                    matches: matches
-                )
-
-                Rectangle()
-                    .fill(AppTheme.cardStroke.opacity(0.65))
-                    .frame(height: 1)
-
-                contentArea(
-                    availableWidth: availableWidth,
-                    effectiveLayout: effectiveLayout,
-                    anchoredComments: partition.anchored,
-                    matches: matches,
-                    activeMatch: activeMatch
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                if !controller.reviewAnnotations.isEmpty {
-                    commentPoolArea(effectiveLayout: effectiveLayout)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .animation(.easeOut(duration: 0.14), value: isFindVisible)
-            .animation(.easeInOut(duration: 0.16), value: controller.reviewAnnotations.count)
-            .animation(.easeInOut(duration: 0.16), value: showsStaleComments)
-            .onChange(of: activeComposerAnchor) { _, anchor in
-                syncActiveDiffSelection(anchor: anchor)
-            }
-            .onDisappear {
-                state.annotationSurfaces.activeDiffSelection = nil
-            }
-            .onChange(of: findQuery) { _, _ in
-                currentMatchIndex = 0
-                scheduleSearchIndexRebuild(scrollToFirstInLayout: effectiveLayout)
-            }
-            .onChange(of: isFindVisible) { _, _ in
-                scheduleSearchIndexRebuild(scrollToFirstInLayout: nil)
-            }
-            .background(
-                DiffFindShortcutMonitor(
-                    isFindVisible: isFindVisible,
-                    onTriggerFind: { toggleFind() },
-                    onNextMatch: { stepSearchMatch(by: 1, layout: effectiveLayout) },
-                    onPreviousMatch: { stepSearchMatch(by: -1, layout: effectiveLayout) },
-                    onCopySelection: { copyActiveSelectionIfAvailable() },
-                    onEscape: { dismissSelectionOrEmptyComposer() }
-                )
+        VStack(spacing: 0) {
+            topFlatChrome(
+                isSplitFallback: isSplitFallback,
+                effectiveLayout: effectiveLayout,
+                staleComments: partition.stale,
+                matches: matches
             )
+
+            Rectangle()
+                .fill(AppTheme.cardStroke.opacity(0.65))
+                .frame(height: 1)
+
+            contentArea(
+                effectiveLayout: effectiveLayout,
+                anchoredComments: partition.anchored,
+                matches: matches,
+                activeMatch: activeMatch
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.width < minSplitWidth
+        } action: { narrow in
+            if isTooNarrowForSplit != narrow {
+                isTooNarrowForSplit = narrow
+            }
+        }
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            if !controller.reviewAnnotations.isEmpty {
+                commentPoolArea(effectiveLayout: effectiveLayout)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.14), value: isFindVisible)
+        .animation(.easeInOut(duration: 0.16), value: controller.reviewAnnotations.count)
+        .animation(.easeInOut(duration: 0.16), value: showsStaleComments)
+        .onChange(of: activeComposerAnchor) { _, anchor in
+            syncActiveDiffSelection(anchor: anchor)
+        }
+        .onDisappear {
+            state.annotationSurfaces.activeDiffSelection = nil
+        }
+        .onChange(of: findQuery) { _, _ in
+            currentMatchIndex = 0
+            scheduleSearchIndexRebuild(scrollToFirstInLayout: effectiveLayout)
+        }
+        .onChange(of: isFindVisible) { _, _ in
+            scheduleSearchIndexRebuild(scrollToFirstInLayout: nil)
+        }
+        .background(
+            DiffFindShortcutMonitor(
+                isFindVisible: isFindVisible,
+                onTriggerFind: { toggleFind() },
+                onNextMatch: { stepSearchMatch(by: 1, layout: effectiveLayout) },
+                onPreviousMatch: { stepSearchMatch(by: -1, layout: effectiveLayout) },
+                onCopySelection: { copyActiveSelectionIfAvailable() },
+                onEscape: { dismissSelectionOrEmptyComposer() }
+            )
+        )
         .background(AppTheme.background)
         .task(id: reloadToken) {
             await loadDiff()
@@ -316,7 +329,6 @@ struct DiffReviewView: View {
     // MARK: - Unified Flat Top Chrome (Matches TurnDiffReviewView)
 
     private func topFlatChrome(
-        availableWidth: CGFloat,
         isSplitFallback: Bool,
         effectiveLayout: DiffLayoutMode,
         staleComments: [DiffReviewComment],
@@ -546,7 +558,6 @@ struct DiffReviewView: View {
 
     @ViewBuilder
     private func contentArea(
-        availableWidth: CGFloat,
         effectiveLayout: DiffLayoutMode,
         anchoredComments: [DiffReviewComment],
         matches: [DiffSearchMatch],
@@ -568,14 +579,12 @@ struct DiffReviewView: View {
                     switch effectiveLayout {
                     case .unified:
                         unifiedDiffView(
-                            availableWidth: availableWidth,
                             anchoredComments: anchoredComments,
                             matches: matches,
                             activeMatch: activeMatch
                         )
                     case .split:
                         splitDiffView(
-                            availableWidth: availableWidth,
                             anchoredComments: anchoredComments,
                             matches: matches,
                             activeMatch: activeMatch
@@ -612,22 +621,20 @@ struct DiffReviewView: View {
     // MARK: - Unified layout
 
     private func unifiedDiffView(
-        availableWidth: CGFloat,
         anchoredComments: [DiffReviewComment],
         matches: [DiffSearchMatch],
         activeMatch: DiffSearchMatch?
     ) -> some View {
-        let viewportWidth = max(0, availableWidth)
         let language = syntaxLanguage
         let selectionSnapshot = resolvedSelectionSnapshot(for: nil)
 
-        return ScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
+        return DiffViewportScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(displayItems) { item in
                     switch item {
                     case .expandGap(let gap):
                         expandGapRow(gap, gutterWidth: DiffVisualMetrics.unifiedGutterWidth, centerInRow: wrapsText)
-                            .frame(minWidth: viewportWidth, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .id(item.id)
 
                     case .line(let line) where line.kind == .metadata:
@@ -635,18 +642,19 @@ struct DiffReviewView: View {
                             line: line,
                             attachedHunk: attachedSessionHunks[line.id],
                             gutterWidth: DiffVisualMetrics.unifiedGutterWidth,
-                            contentWidth: viewportWidth
+                            contentWidth: nil
                         )
-                        .frame(minWidth: viewportWidth, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .id(item.id)
 
                     case .line(let line) where line.kind == .hunk:
                         hunkHeaderRow(
                             for: line,
                             gutterWidth: DiffVisualMetrics.unifiedGutterWidth,
-                            contentWidth: viewportWidth
+                            contentWidth: nil
                         )
-                        .frame(minWidth: viewportWidth, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .containerRelativeFrame(.horizontal, alignment: .leading)
                         .id(item.id)
 
                     case .line(let line):
@@ -715,7 +723,7 @@ struct DiffReviewView: View {
                             }
                         )
                         .equatable()
-                        .frame(minWidth: viewportWidth, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .onGeometryChange(for: ClosedRange<CGFloat>.self) { proxy in
                             let rect = proxy.frame(in: .named(DiffInteractiveCanvas.coordinateSpaceName))
                             return rect.minY...max(rect.minY, rect.maxY)
@@ -728,7 +736,7 @@ struct DiffReviewView: View {
                             commentThreadLane(
                                 comments: lineComments,
                                 composerAnchor: showComposer ? activeComposerAnchor : nil,
-                                width: viewportWidth
+                                constrainToViewport: !wrapsText
                             )
                         }
                     }
@@ -736,7 +744,6 @@ struct DiffReviewView: View {
             }
             .coordinateSpace(name: DiffInteractiveCanvas.coordinateSpaceName)
             .padding(.bottom, contentBottomPadding)
-            .frame(minWidth: viewportWidth, alignment: .leading)
         }
         .scrollEdgeEffectStyle(.soft, for: [.bottom])
     }
@@ -744,13 +751,10 @@ struct DiffReviewView: View {
     // MARK: - Split layout
 
     private func splitDiffView(
-        availableWidth: CGFloat,
         anchoredComments: [DiffReviewComment],
         matches: [DiffSearchMatch],
         activeMatch: DiffSearchMatch?
     ) -> some View {
-        let viewportWidth = max(0, availableWidth)
-        let columnWidth = max(0, (viewportWidth - 1) / 2)
         let language = syntaxLanguage
         let oldSelectionSnapshot = resolvedSelectionSnapshot(for: .old)
         let newSelectionSnapshot = resolvedSelectionSnapshot(for: .new)
@@ -761,7 +765,7 @@ struct DiffReviewView: View {
                     switch row.kind {
                     case .expandGap(let gap):
                         expandGapRow(gap, gutterWidth: 0, centerInRow: true)
-                            .frame(width: viewportWidth, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .id(row.id)
 
                     case .metadata(let line):
@@ -769,13 +773,13 @@ struct DiffReviewView: View {
                             line: line,
                             attachedHunk: attachedSessionHunks[line.id],
                             gutterWidth: 0,
-                            contentWidth: viewportWidth
+                            contentWidth: nil
                         )
                         .id(row.id)
 
                     case .hunk(let line):
-                        hunkHeaderRow(for: line, gutterWidth: 0, contentWidth: viewportWidth)
-                            .frame(width: viewportWidth, alignment: .leading)
+                        hunkHeaderRow(for: line, gutterWidth: 0, contentWidth: nil)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .id(row.id)
 
                     case .pair(let oldLine, let newLine):
@@ -799,7 +803,7 @@ struct DiffReviewView: View {
                         let oldActiveMatch = (oldLine != nil && activeMatch?.lineID == oldLine?.id) ? activeMatch : nil
                         let newActiveMatch = (newLine != nil && activeMatch?.lineID == newLine?.id) ? activeMatch : nil
 
-                        HStack(alignment: .top, spacing: 0) {
+                        DiffSplitPairLayout {
                             splitCell(
                                 line: oldLine,
                                 language: language,
@@ -807,8 +811,7 @@ struct DiffReviewView: View {
                                 activeSearchMatch: oldActiveMatch,
                                 selectionRange: oldCharRange,
                                 isRowSelected: oldRowSelected,
-                                forcedSide: .old,
-                                columnWidth: columnWidth
+                                forcedSide: .old
                             )
                             Rectangle()
                                 .fill(AppTheme.cardStroke)
@@ -820,12 +823,10 @@ struct DiffReviewView: View {
                                 activeSearchMatch: newActiveMatch,
                                 selectionRange: newCharRange,
                                 isRowSelected: newRowSelected,
-                                forcedSide: .new,
-                                columnWidth: columnWidth
+                                forcedSide: .new
                             )
                         }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(width: viewportWidth, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .onGeometryChange(for: ClosedRange<CGFloat>.self) { proxy in
                             let rect = proxy.frame(in: .named(DiffInteractiveCanvas.coordinateSpaceName))
                             return rect.minY...max(rect.minY, rect.maxY)
@@ -839,7 +840,7 @@ struct DiffReviewView: View {
                             commentThreadLane(
                                 comments: rowComments,
                                 composerAnchor: showComposer ? activeComposerAnchor : nil,
-                                width: viewportWidth
+                                constrainToViewport: false
                             )
                         }
                     }
@@ -847,7 +848,7 @@ struct DiffReviewView: View {
             }
             .coordinateSpace(name: DiffInteractiveCanvas.coordinateSpaceName)
             .padding(.bottom, contentBottomPadding)
-            .frame(width: viewportWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollEdgeEffectStyle(.soft, for: [.bottom])
     }
@@ -1013,7 +1014,12 @@ struct DiffReviewView: View {
         guard applyingHunkID == nil, let patch = hunk.patchText else { return }
         applyingHunkID = hunk.id
         hunkError = nil
-        let error = await controller.applyDiffHunkPatch(patch, cached: cached, reverse: reverse)
+        let error = await controller.applyDiffHunkPatch(
+            patch,
+            cached: cached,
+            reverse: reverse,
+            repositoryRoot: resolvedRepositoryRoot
+        )
         applyingHunkID = nil
 
         if let error {
@@ -1043,9 +1049,9 @@ struct DiffReviewView: View {
     private func commentThreadLane(
         comments: [DiffReviewComment],
         composerAnchor: DiffCommentAnchor?,
-        width: CGFloat
+        constrainToViewport: Bool
     ) -> some View {
-        DiffCommentThreadLane(width: width) {
+        DiffCommentThreadLane(constrainToViewport: constrainToViewport) {
             ForEach(comments) { comment in
                 commentCardOrEditor(comment, isStale: false)
             }
@@ -1466,8 +1472,7 @@ struct DiffReviewView: View {
         activeSearchMatch: DiffSearchMatch?,
         selectionRange: DiffUTF16Range?,
         isRowSelected: Bool,
-        forcedSide: DiffReviewComment.Side,
-        columnWidth: CGFloat
+        forcedSide: DiffReviewComment.Side
     ) -> some View {
         let isNewSide = forcedSide == .new
         let hasAccent = isRowSelected || selectionRange != nil
@@ -1483,7 +1488,6 @@ struct DiffReviewView: View {
             hasAccentSelection: hasAccent,
             isNewSide: isNewSide,
             wrapsText: wrapsText,
-            width: columnWidth,
             appearanceRevision: state.preferences.appearanceRevision,
             onTextRectChanged: { rect in
                 guard let line else { return }
@@ -1594,25 +1598,23 @@ struct DiffReviewView: View {
 
     // MARK: - Loading & model sync
 
-    private func effectiveLayoutMode(for width: CGFloat) -> DiffLayoutMode {
-        guard layoutMode == .split, width >= AppState.minSplitDiffRenderWidth else {
-            return .unified
-        }
-        return .split
-    }
-
     private func loadDiff() async {
         let currentKey = sourcePathKey
         if loadedSourcePathKey != currentKey {
             isLoading = true
         }
         let change = resolvedChange()
+        let targetRepoRoot = change.repositoryRoot ?? resolvedRepositoryRoot
         async let diffFetch = controller.diff(
             for: change,
             source: source,
             ignoreWhitespace: ignoreWhitespace
         )
-        async let linesFetch = controller.diffFileLines(for: normalizedPath, source: source)
+        async let linesFetch = controller.diffFileLines(
+            for: change.path,
+            source: source,
+            repositoryRoot: targetRepoRoot
+        )
 
         let result = await diffFetch
         let fileLines = await linesFetch
@@ -1788,16 +1790,28 @@ struct DiffReviewView: View {
     }
 
     private func resolvedChange() -> GitFileChange {
-        let candidates = controller.git.changes + controller.sessionChanges
+        let targetCanonical = CanonicalPath.of(absolutePath)
+        let candidates = controller.gitWorkspace.allChanges + controller.git.changes + controller.sessionChanges
         if let match = candidates.first(where: { candidate in
-            let candidateAbs = InspectorPathHelper.absolutePath(for: candidate.path, projectPath: controller.projectPath)
-            return candidate.path == path || candidate.path == normalizedPath || candidateAbs == absolutePath
+            let base = candidate.repositoryRoot ?? controller.projectPath
+            let candidateAbs = InspectorPathHelper.absolutePath(for: candidate.path, projectPath: base)
+            if CanonicalPath.of(candidateAbs) == targetCanonical {
+                return true
+            }
+            return candidate.repositoryRoot == nil
+                && (candidate.path == path || candidate.path == normalizedPath)
         }) {
             return match
         }
+        let repoRoot = resolvedRepositoryRoot
+        let repoRelativePath = path.isAbsolutePath
+            ? InspectorPathHelper.relativePath(of: absolutePath, from: repoRoot)
+            : normalizedPath
+        let effectivePath = repoRelativePath.hasPrefix("~") ? normalizedPath : repoRelativePath
         return GitFileChange(
-            path: normalizedPath,
+            path: effectivePath,
             oldPath: nil,
+            repositoryRoot: repoRoot,
             status: .modified,
             isStaged: source == .staged,
             hasStagedChanges: source == .staged,

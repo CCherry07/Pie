@@ -16,6 +16,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case gitCommitPush
     case workOnPR
     case createProject
+    case createWorkspace
     case addProject
     case deleteProject
     case refreshSessions
@@ -28,6 +29,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case deleteSession
 
     case focusComposer
+    case findInConversation
+    case jumpToNextAttentionSession
     case toggleDictation
     case runProjectScript
     case interrupt
@@ -53,9 +56,11 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
 
     case openSettings
     case appearanceSettings
+    case featuresSettings
     case mcpSettings
     case skillsSettings
     case pluginsSettings
+    case projectsSettings
     case gitSettings
     case permissionsSettings
     case providersSettings
@@ -74,6 +79,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .gitCommitPush: return "Commit, Push & Pull Request…"
         case .workOnPR: return "Work on Pull Request…"
         case .createProject: return "New Project…"
+        case .createWorkspace: return "New Multi-Repo Workspace…"
         case .addProject: return "Open Project Folder…"
         case .deleteProject: return "Delete Project…"
         case .refreshSessions: return "Reload Sessions"
@@ -85,6 +91,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .exportSession: return "Export Session as HTML…"
         case .deleteSession: return "Delete Session…"
         case .focusComposer: return "Focus Composer"
+        case .findInConversation: return "Find in Conversation…"
+        case .jumpToNextAttentionSession: return "Jump to Next Attention Session"
         case .toggleDictation: return "Start / Stop Voice Dictation"
         case .runProjectScript: return "Run Project Script…"
         case .interrupt: return "Interrupt and Restore Queue"
@@ -107,9 +115,11 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .revealPiDirectory: return "Reveal Pi's Config Folder"
         case .openSettings: return "Settings…"
         case .appearanceSettings: return "Appearance Settings…"
+        case .featuresSettings: return "Features Settings…"
         case .mcpSettings: return "MCP Servers…"
         case .skillsSettings: return "Skills Settings…"
         case .pluginsSettings: return "Plugins & Packages…"
+        case .projectsSettings: return "Project & Workspace Insights…"
         case .gitSettings: return "Git Settings…"
         case .permissionsSettings: return "Permission Rules & Mode…"
         case .providersSettings: return "Providers and Credentials…"
@@ -128,6 +138,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .gitCommitPush: return L10n.string("Commit, Push & Pull Request…")
         case .workOnPR: return L10n.string("Work on Pull Request…")
         case .createProject: return L10n.string("New Project…")
+        case .createWorkspace: return L10n.string("New Multi-Repo Workspace…")
         case .addProject: return L10n.string("Open Project Folder…")
         case .deleteProject: return L10n.string("Delete Project…")
         case .refreshSessions: return L10n.string("Reload Sessions")
@@ -139,6 +150,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .exportSession: return L10n.string("Export Session as HTML…")
         case .deleteSession: return L10n.string("Delete Session…")
         case .focusComposer: return L10n.string("Focus Composer")
+        case .findInConversation: return L10n.string("Find in Conversation…")
+        case .jumpToNextAttentionSession: return L10n.string("Jump to Next Attention Session")
         case .toggleDictation: return L10n.string("Start / Stop Voice Dictation")
         case .runProjectScript: return L10n.string("Run Project Script…")
         case .interrupt: return L10n.string("Interrupt and Restore Queue")
@@ -161,9 +174,11 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .revealPiDirectory: return L10n.string("Reveal Pi's Config Folder")
         case .openSettings: return L10n.string("Settings…")
         case .appearanceSettings: return L10n.string("Appearance Settings…")
+        case .featuresSettings: return L10n.string("Features Settings…")
         case .mcpSettings: return L10n.string("MCP Servers…")
         case .skillsSettings: return L10n.string("Skills Settings…")
         case .pluginsSettings: return L10n.string("Plugins & Packages…")
+        case .projectsSettings: return L10n.string("Project & Workspace Insights…")
         case .gitSettings: return L10n.string("Git Settings…")
         case .permissionsSettings: return L10n.string("Permission Rules & Mode…")
         case .providersSettings: return L10n.string("Providers and Credentials…")
@@ -193,6 +208,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .gitCommitPush: return "git-branch"
         case .workOnPR: return "git-branch"
         case .createProject: return "folder-add"
+        case .createWorkspace: return "package"
         case .addProject: return "folder-02"
         case .deleteProject: return "delete-01"
         case .refreshSessions: return "refresh"
@@ -203,6 +219,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .exportSession: return "arrow-up-right-01"
         case .deleteSession: return "delete-01"
         case .focusComposer: return "edit-02"
+        case .findInConversation: return "search-01"
+        case .jumpToNextAttentionSession: return "notification-01"
         case .toggleDictation: return "mic-01"
         case .runProjectScript: return "terminal"
         case .interrupt: return "stop"
@@ -224,9 +242,11 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .revealPiDirectory: return "setting-3"
         case .openSettings: return "settings-02"
         case .appearanceSettings: return "magic-wand-01"
+        case .featuresSettings: return "toggle-off"
         case .mcpSettings: return "globe"
         case .skillsSettings: return "bulb"
         case .pluginsSettings: return "puzzle"
+        case .projectsSettings: return "chart-01"
         case .gitSettings: return "git-branch"
         case .permissionsSettings: return "shield-01"
         case .providersSettings: return "key-01"
@@ -240,9 +260,9 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     /// Actions that only make sense with a live session.
     var requiresSession: Bool {
         switch self {
-        case .newSession, .newWorktreeSession, .workOnPR, .runProjectScript, .toggleDictation, .createProject, .addProject, .deleteProject, .refreshSessions, .toggleInspector, .toggleSidebar,
-             .toggleTerminal, .openSettings, .appearanceSettings, .mcpSettings, .skillsSettings,
-             .pluginsSettings, .gitSettings, .permissionsSettings, .providersSettings, .usageBudgetSettings, .packages, .showPiSetup,
+        case .newSession, .newWorktreeSession, .workOnPR, .runProjectScript, .toggleDictation, .jumpToNextAttentionSession, .createProject, .createWorkspace, .addProject, .deleteProject, .refreshSessions, .toggleInspector, .toggleSidebar,
+             .toggleTerminal, .openSettings, .appearanceSettings, .featuresSettings, .mcpSettings, .skillsSettings,
+             .pluginsSettings, .projectsSettings, .gitSettings, .permissionsSettings, .providersSettings, .usageBudgetSettings, .packages, .showPiSetup,
              .checkForPiUpdates, .revealPiDirectory:
             return false
         default:
@@ -271,6 +291,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .compactContext: return "⌘K"
         case .exportSession: return "⇧⌘E"
         case .focusComposer: return "⌘L"
+        case .findInConversation: return "⌘F"
+        case .jumpToNextAttentionSession: return "⌥⌘J"
         case .toggleDictation: return "⇧⌘D"
         case .cyclePermissionMode: return "⇧⌘A"
         case .interrupt: return "esc"
@@ -289,18 +311,18 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
 
     var group: Group {
         switch self {
-        case .newSession, .newWorktreeSession, .removeWorktree, .gitCommitPush, .workOnPR, .createProject, .addProject, .deleteProject, .refreshSessions, .renameSession, .cloneSession,
+        case .newSession, .newWorktreeSession, .removeWorktree, .gitCommitPush, .workOnPR, .jumpToNextAttentionSession, .createProject, .createWorkspace, .addProject, .deleteProject, .refreshSessions, .renameSession, .cloneSession,
              .forkLatest, .compactContext, .compactWithInstructions, .exportSession, .deleteSession:
             return .session
-        case .focusComposer, .toggleDictation, .runProjectScript, .interrupt, .abortRun, .cycleModel, .cycleThinkingLevel, .cyclePermissionMode:
+        case .focusComposer, .findInConversation, .toggleDictation, .runProjectScript, .interrupt, .abortRun, .cycleModel, .cycleThinkingLevel, .cyclePermissionMode:
             return .run
         case .toggleInspector, .toggleSidebar, .toggleTerminal, .toggleBrowser, .newBrowserTab, .toggleSidecar, .askSidecar, .packages:
             return .view
         case .copyTranscript, .copyLastResponse, .openInTerminal, .openInVSCode, .revealInFinder,
              .revealPiDirectory:
             return .share
-        case .openSettings, .appearanceSettings, .mcpSettings, .skillsSettings, .pluginsSettings,
-             .gitSettings, .permissionsSettings, .providersSettings, .usageBudgetSettings, .showPiSetup, .checkForPiUpdates:
+        case .openSettings, .appearanceSettings, .featuresSettings, .mcpSettings, .skillsSettings, .pluginsSettings,
+             .projectsSettings, .gitSettings, .permissionsSettings, .providersSettings, .usageBudgetSettings, .showPiSetup, .checkForPiUpdates:
             return .app
         }
     }

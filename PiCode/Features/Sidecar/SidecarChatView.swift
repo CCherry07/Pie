@@ -84,6 +84,7 @@ struct SidecarChatView: View {
 
     var body: some View {
         let _ = locale
+        let _ = state.preferences.appearanceRevision
         VStack(spacing: 0) {
             headerBar
 
@@ -137,7 +138,7 @@ struct SidecarChatView: View {
 
                     if isResolvedBusy {
                         Circle()
-                            .fill(Color.accentColor)
+                            .fill(AppTheme.accent)
                             .frame(width: 6, height: 6)
                             .accessibilityLabel("Running")
                     }
@@ -160,7 +161,7 @@ struct SidecarChatView: View {
 
                     if isResolvedBusy {
                         Circle()
-                            .fill(Color.accentColor)
+                            .fill(AppTheme.accent)
                             .frame(width: 6, height: 6)
                             .accessibilityLabel("Running")
                     }

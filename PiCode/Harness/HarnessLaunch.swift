@@ -19,6 +19,9 @@ enum HarnessLaunch {
     static func piFamilyArguments(for descriptor: HarnessDescriptor,
                                   sessionFile: String?,
                                   sessionDirectory: String? = nil,
+                                  workspacePreset: String? = nil,
+                                  additionalDirectories: [String] = [],
+                                  workingDirectoryOverride: String? = nil,
                                   systemPrompt: String?,
                                   model: String?,
                                   trustArguments: [String],
@@ -27,8 +30,27 @@ enum HarnessLaunch {
 
         if let sessionFile, descriptor.id == .pi {
             arguments.append(contentsOf: ["--session", sessionFile])
-        } else if let sessionDirectory, !sessionDirectory.isEmpty, descriptor.id == .pi {
-            arguments.append(contentsOf: ["--session-dir", sessionDirectory])
+        } else {
+            if let sessionDirectory, !sessionDirectory.isEmpty, descriptor.id == .pi {
+                arguments.append(contentsOf: ["--session-dir", sessionDirectory])
+            }
+            // Only apply workspace preset / additional directories on brand-new sessions;
+            // resuming an existing v4 session restores its exact saved header workspace
+            // even if `workspaces.json` was later edited or renamed.
+            if descriptor.capabilities.contains(.multiRootWorkspace) {
+                if let workingDirectoryOverride, !workingDirectoryOverride.isEmpty {
+                    arguments.append(contentsOf: ["--cwd", workingDirectoryOverride])
+                }
+                if let workspacePreset {
+                    let trimmed = workspacePreset.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        arguments.append(contentsOf: ["--workspace", trimmed])
+                    }
+                }
+                for dir in additionalDirectories where !dir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    arguments.append(contentsOf: ["--add-dir", dir])
+                }
+            }
         }
 
         // Trust semantics are Pi's; a harness without the capability gets none.

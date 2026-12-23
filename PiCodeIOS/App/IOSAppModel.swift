@@ -26,16 +26,58 @@ struct ActiveRemoteSessionRoute: Identifiable, Hashable, Sendable {
 @MainActor
 final class IOSAppModel {
     let remoteHosts: RemoteHostStore
+    let speechDictation = IOSSpeechDictationController()
 
     var selectedHostID: String?
     var activeSessionRoute: ActiveRemoteSessionRoute?
     var pendingPairingURI: String?
     var isPairSheetPresented = false
+    var isSettingsSheetPresented = false
 
+    var language: IOSAppLanguage {
+        didSet {
+            IOSLocalization.saveLanguage(language, to: defaults)
+        }
+    }
+
+    var appearance: IOSAppAppearance {
+        didSet {
+            IOSLocalization.saveAppearance(appearance, to: defaults)
+        }
+    }
+
+    var thinkingDisplayMode: RemoteThinkingDisplayMode {
+        didSet {
+            IOSLocalization.saveThinkingDisplayMode(thinkingDisplayMode, to: defaults)
+        }
+    }
+
+    var dictationLocale: IOSSpeechLocaleOption {
+        didSet {
+            IOSLocalization.saveDictationLocale(dictationLocale, to: defaults)
+        }
+    }
+
+    var dictationPreferOnDevice: Bool {
+        didSet {
+            IOSLocalization.saveDictationPreferOnDevice(dictationPreferOnDevice, to: defaults)
+        }
+    }
+
+    private let defaults: UserDefaults
     private var dashboardsByHostID: [String: RemoteHostDashboardStore] = [:]
     private var sessionStoresByKey: [String: RemoteSessionStore] = [:]
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let storedLanguage = IOSLocalization.loadLanguage(from: defaults)
+        IOSLocalization.setLanguage(storedLanguage)
+        self.language = storedLanguage
+        self.appearance = IOSLocalization.loadAppearance(from: defaults)
+        self.thinkingDisplayMode = IOSLocalization.loadThinkingDisplayMode(from: defaults)
+        self.dictationLocale = IOSLocalization.loadDictationLocale(from: defaults)
+        self.dictationPreferOnDevice = IOSLocalization.loadDictationPreferOnDevice(from: defaults)
+
         let appSupport = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first
@@ -45,6 +87,15 @@ final class IOSAppModel {
             .appendingPathComponent("remote-hosts.json")
         self.remoteHosts = RemoteHostStore(storageURL: storageURL)
         self.selectedHostID = remoteHosts.hosts.first?.id
+    }
+
+    var effectiveLocale: Locale {
+        let _ = language
+        return IOSLocalization.effectiveLocale
+    }
+
+    var resolvedColorScheme: ColorScheme? {
+        appearance.colorScheme
     }
 
     var selectedHost: HostDescriptor? {
@@ -73,11 +124,11 @@ final class IOSAppModel {
     }
 
     func dashboard(for host: HostDescriptor) -> RemoteHostDashboardStore? {
-        if let existing = dashboardsByHostID[host.id] {
-            return existing
-        }
         guard let supervisor = remoteHosts.supervisor(for: host.id) else {
             return nil
+        }
+        if let existing = dashboardsByHostID[host.id], existing.supervisor === supervisor {
+            return existing
         }
         let store = RemoteHostDashboardStore(host: host, supervisor: supervisor)
         dashboardsByHostID[host.id] = store
@@ -85,12 +136,12 @@ final class IOSAppModel {
     }
 
     func sessionStore(for route: ActiveRemoteSessionRoute) -> RemoteSessionStore? {
-        if let existing = sessionStoresByKey[route.id] {
-            return existing
-        }
         guard let host = remoteHosts.hosts.first(where: { $0.id == route.hostID }),
               let supervisor = remoteHosts.supervisor(for: host.id) else {
             return nil
+        }
+        if let existing = sessionStoresByKey[route.id], existing.supervisor === supervisor {
+            return existing
         }
         let store = RemoteSessionStore(
             host: host,
@@ -111,7 +162,7 @@ final class IOSAppModel {
             sessionID: summary.sessionId,
             cwd: summary.cwd,
             profile: summary.profile,
-            title: summary.workspacePreset
+            title: summary.resolvedTitle
         )
     }
 
@@ -162,6 +213,9 @@ final class IOSAppModel {
     }
 
     func handleScenePhaseChange(_ phase: ScenePhase) {
+        if phase == .background && speechDictation.state.isListening {
+            speechDictation.stop()
+        }
         if phase == .active {
             // 1.5s foreground ping probe recycles silently dead sockets after iOS suspension.
             remoteHosts.notifyApplicationDidBecomeActive()

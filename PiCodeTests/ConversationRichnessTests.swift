@@ -672,8 +672,8 @@ final class ConversationRichnessTests: XCTestCase {
 
     func testAllEditorThemesUseRGBColorsSupportingBrightnessComponent() {
         for scheme in [ColorScheme.light, ColorScheme.dark] {
-            for palette in PreferencesStore.SyntaxPalette.allCases {
-                let theme = EditorTheme.piCode(for: scheme, palette: palette)
+            for preset in AppThemePreset.allCases {
+                let theme = EditorTheme.piCode(for: scheme, preset: preset)
                 // CodeEditSourceEditor's MinimapView reads `background.brightnessComponent`,
                 // which throws NSInvalidArgumentException on grayscale NSColors.
                 let colors: [NSColor] = [
@@ -688,7 +688,7 @@ final class ConversationRichnessTests: XCTestCase {
                 ]
                 for color in colors {
                     let brightness = color.brightnessComponent
-                    XCTAssertTrue(brightness.isFinite, "Expected RGB color for \(scheme) / \(palette)")
+                    XCTAssertTrue(brightness.isFinite, "Expected RGB color for \(scheme) / \(preset)")
                 }
             }
         }
@@ -1722,7 +1722,7 @@ final class ConversationRichnessTests: XCTestCase {
         }
 
         let prefs = PreferencesStore(defaults: defaults)
-        prefs.syntaxPalette = .tokyoNight
+        prefs.themeConfiguration.preset = .tokyoNight
         let installation = HarnessInstallation(
             harnessID: .pi,
             executableURL: URL(fileURLWithPath: "/usr/local/bin/pi"),
@@ -2936,6 +2936,366 @@ final class ConversationRichnessTests: XCTestCase {
         XCTAssertEqual(dom["pureNestedStepRows"] as? Int, 0)
     }
 
+    func testCompletedAssistantReplyNotSwallowedByLaterSubagentWakeUpAndPhaseMetadata() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let reviewerID = "01b498a9-853c-7615-9e3f-353e440083aa"
+
+        // 1. End-to-end via `PiMessage` + `TranscriptBuilder`:
+        //    Cycle 1 runs tools (with commentary + buggy-proxy `stopReason: "stop"` on a tool-calling message)
+        //    and completes with a full user-facing review (`stopReason: "stop"`).
+        //    Minutes later, background subagent `reviewer` settles (`agent_settled`) and wakes up the agent
+        //    for a short follow-up confirmation (`stopReason: "stop"`).
+        let messages: [PiMessage] = [
+            PiMessage(raw: .object([
+                "role": .string("user"),
+                "content": .string("Review MR !4425 v8"),
+                "timestamp": .number(t0.timeIntervalSince1970 * 1000)
+            ])),
+            PiMessage(raw: .object([
+                "role": .string("assistant"),
+                "stopReason": .string("stop"), // deliberately test buggy proxy returning "stop" alongside toolCall
+                "timestamp": .number(t0.addingTimeInterval(5).timeIntervalSince1970 * 1000),
+                "content": .array([
+                    .object(["type": .string("thinking"), "thinking": .string("Spawning reviewer and checking diff.")]),
+                    .object(["type": .string("text"), "text": .string("Dispatching reviewer subagent and inspecting changed files.")]),
+                    .object([
+                        "type": .string("toolCall"),
+                        "id": .string("call-spawn-1"),
+                        "name": .string("spawn_agent"),
+                        "arguments": .object(["agent": .string("reviewer"), "task": .string("Cross-check findings")])
+                    ])
+                ])
+            ])),
+            PiMessage(raw: .object([
+                "role": .string("toolResult"),
+                "toolCallId": .string("call-spawn-1"),
+                "toolName": .string("spawn_agent"),
+                "timestamp": .number(t0.addingTimeInterval(6).timeIntervalSince1970 * 1000),
+                "content": .array([.object(["type": .string("text"), "text": .string("spawned")])]),
+                "details": .object(["agentId": .string(reviewerID), "agent": .string("reviewer"), "state": .string("running")])
+            ])),
+            PiMessage(raw: .object([
+                "role": .string("assistant"),
+                "stopReason": .string("stop"),
+                "timestamp": .number(t0.addingTimeInterval(120).timeIntervalSince1970 * 1000),
+                "content": .array([
+                    .object(["type": .string("text"), "text": .string("MR !4425 v8 整单已审，发现 3 个 P1，建议修完再合。")])
+                ])
+            ])),
+            PiMessage(raw: .object([
+                "role": .string("custom_message"),
+                "customType": .string("agent_settled"),
+                "display": .bool(true),
+                "timestamp": .number(t0.addingTimeInterval(640).timeIntervalSince1970 * 1000),
+                "content": .string("Subagent reviewer completed"),
+                "details": .object([
+                    "agentId": .string(reviewerID),
+                    "agent": .string("reviewer"),
+                    "report": .object([
+                        "outcome": .string("completed"),
+                        "summary": .string("Cross-group validation complete.")
+                    ])
+                ])
+            ])),
+            PiMessage(raw: .object([
+                "role": .string("assistant"),
+                "stopReason": .string("stop"),
+                "timestamp": .number(t0.addingTimeInterval(646).timeIntervalSince1970 * 1000),
+                "content": .array([
+                    .object(["type": .string("thinking"), "thinking": .string("Integrating reviewer cross-check.")]),
+                    .object(["type": .string("text"), "text": .string("交叉复核确认，3 个 P1 均保留。")])
+                ])
+            ]))
+        ]
+
+        let builtItems = TranscriptBuilder.items(messages: messages)
+        // Verify sibling-tool-call flag distinguishes pre-tool commentary from completed final replies.
+        let preToolCommentary = try XCTUnwrap(builtItems.first(where: { $0.kind == .assistant && $0.text.contains("Dispatching reviewer") }))
+        XCTAssertTrue(preToolCommentary.hasSiblingToolCall)
+        let firstReply = try XCTUnwrap(builtItems.first(where: { $0.kind == .assistant && $0.text.contains("MR !4425 v8") }))
+        XCTAssertFalse(firstReply.hasSiblingToolCall)
+        let secondReply = try XCTUnwrap(builtItems.first(where: { $0.kind == .assistant && $0.text.contains("交叉复核确认") }))
+        XCTAssertFalse(secondReply.hasSiblingToolCall)
+
+        let controller = makePreviewController(items: builtItems)
+        let rows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+
+        // Pre-tool commentary (even with buggy proxy `stopReason: "stop"`) must fold inside Cycle 1's turnSummary.
+        XCTAssertFalse(rows.contains(where: { $0.id == preToolCommentary.id }))
+        // Both the completed first reply AND the post-subagent follow-up MUST remain surfaced top-level prose!
+        let proseIDs = rows.filter { $0.kind == "assistantProse" }.map(\.id)
+        XCTAssertEqual(proseIDs, [firstReply.id, secondReply.id])
+
+        // Each cycle gets its own independent `turnSummary` fold right above its reply, with isolated duration.
+        let turnSummaryRows = rows.compactMap(\.activityGroup).filter { $0.headerStyle == "turnSummary" }
+        XCTAssertEqual(turnSummaryRows.count, 2)
+        XCTAssertEqual(turnSummaryRows[0].groupId, "turn-work-msg-0-user")
+        XCTAssertEqual(turnSummaryRows[1].groupId, "turn-work-msg-0-user--\(secondReply.id)")
+        // Cycle 1 duration (~120s = 2m), Cycle 2 duration (6s) — Cycle 2 must NOT inherit the 10m46s whole-turn span!
+        XCTAssertEqual(
+            turnSummaryRows[0].title,
+            ProcessFocusNarrator.turnFoldSummaryTitle(isThinkingOnly: false, duration: 115, actionCount: 2)
+        )
+        XCTAssertEqual(
+            turnSummaryRows[1].title,
+            ProcessFocusNarrator.turnFoldSummaryTitle(isThinkingOnly: false, duration: 6, actionCount: 1)
+        )
+        // Verify Cycle 1 contains the pre-tool commentary, and NEVER contains the first final reply.
+        XCTAssertTrue(turnSummaryRows[0].steps.contains(where: { $0.id == preToolCommentary.id && $0.kind == "commentary" }))
+        XCTAssertFalse(turnSummaryRows[0].steps.contains(where: { $0.id == firstReply.id }))
+        XCTAssertFalse(turnSummaryRows[1].steps.contains(where: { $0.id == firstReply.id }))
+
+        // Verify deferred lazy hydration works for BOTH Cycle 0 and Cycle 1 folded slices.
+        let deferredRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: false,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil,
+            rowCache: controller.webRowCache,
+            deferCollapsedDetails: true
+        )
+        let deferredTurnSummaries = deferredRows.compactMap(\.activityGroup).filter { $0.headerStyle == "turnSummary" }
+        XCTAssertEqual(deferredTurnSummaries.map(\.groupId), [turnSummaryRows[0].groupId, turnSummaryRows[1].groupId])
+        XCTAssertTrue(deferredTurnSummaries.allSatisfy { $0.stepsDeferred == true })
+        for summary in deferredTurnSummaries {
+            let hydrated = try XCTUnwrap(
+                TranscriptWebPayloadBuilder.buildHydratedActivityGroup(
+                    groupID: summary.groupId,
+                    controller: controller,
+                    thinkingDisplayMode: .summary,
+                    rowCache: controller.webRowCache
+                )
+            )
+            XCTAssertNil(hydrated.stepsDeferred)
+            XCTAssertFalse(hydrated.steps.isEmpty)
+        }
+
+        // 2. While Cycle 2 is still live/streaming, Cycle 1 stays stably folded above firstReply
+        //    and Cycle 2 stays unfolded below it.
+        var streamingFollowUp = secondReply
+        streamingFollowUp.isStreaming = true
+        let liveSecondCycleItems = Array(builtItems.dropLast()) + [streamingFollowUp]
+        let liveSecondCycleController = makePreviewController(items: liveSecondCycleItems)
+        let liveRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: liveSecondCycleController,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: false,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        let liveTurnSummaries = liveRows.compactMap(\.activityGroup).filter { $0.headerStyle == "turnSummary" }
+        XCTAssertEqual(liveTurnSummaries.map(\.groupId), ["turn-work-msg-0-user"])
+        XCTAssertEqual(liveRows.filter { $0.kind == "assistantProse" }.map(\.id), [firstReply.id, secondReply.id])
+
+        // 3. Single non-thinking subagent callback between two replies stays as its compact 1-line row
+        //    while firstReply still stays surfaced (even on legacy transcripts with `stopReason == nil`).
+        let legacyItems: [TranscriptItem] = [
+            TranscriptItem(id: "u-legacy", kind: .user, text: "Review", timestamp: t0),
+            TranscriptItem(id: "th-leg-1", kind: .thinking, text: "Checking code", timestamp: t0.addingTimeInterval(2)),
+            TranscriptItem(id: "a-leg-1", kind: .assistant, text: "Full review complete.", timestamp: t0.addingTimeInterval(15)),
+            TranscriptItem(
+                id: "sub-leg-1",
+                kind: .subagentEvent,
+                text: "Cross-group validation complete.",
+                timestamp: t0.addingTimeInterval(80),
+                badge: "agent_settled",
+                subagentId: reviewerID,
+                subagentProfile: "reviewer",
+                subagentEventKind: .settled,
+                subagentOutcome: "completed"
+            ),
+            TranscriptItem(id: "a-leg-2", kind: .assistant, text: "Cross-check confirmed.", timestamp: t0.addingTimeInterval(84))
+        ]
+        let legacyRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: makePreviewController(items: legacyItems),
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: false,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        XCTAssertEqual(legacyRows.filter { $0.kind == "assistantProse" }.map(\.id), ["a-leg-1", "a-leg-2"])
+        let legacyGroups = legacyRows.compactMap(\.activityGroup)
+        XCTAssertEqual(legacyGroups.count, 2)
+        XCTAssertEqual(legacyGroups[0].headerStyle, "turnSummary")
+        XCTAssertNil(legacyGroups[1].headerStyle, "Single non-thinking subagent callback stays a compact 1-line row")
+
+        // 4. OpenAI Responses API `textSignature` phase (`commentary` vs `final_answer`):
+        //    `commentary` folds above `final_answer`, while `final_answer` never folds into later cycles.
+        let responsesMessages: [PiMessage] = [
+            PiMessage(raw: .object([
+                "role": .string("user"),
+                "content": .string("Summarize build"),
+                "timestamp": .number(t0.timeIntervalSince1970 * 1000)
+            ])),
+            PiMessage(raw: .object([
+                "role": .string("assistant"),
+                "stopReason": .string("stop"),
+                "timestamp": .number(t0.addingTimeInterval(10).timeIntervalSince1970 * 1000),
+                "content": .array([
+                    .object(["type": .string("thinking"), "thinking": .string("Preparing final summary.")]),
+                    .object([
+                        "type": .string("text"),
+                        "text": .string("Wrapping up the verification notes."),
+                        "textSignature": .string("{\"v\":1,\"id\":\"msg_1\",\"phase\":\"commentary\"}")
+                    ]),
+                    .object([
+                        "type": .string("text"),
+                        "text": .string("Build passed with 0 errors."),
+                        "textSignature": .string("{\"v\":1,\"id\":\"msg_2\",\"phase\":\"final_answer\"}")
+                    ])
+                ])
+            ]))
+        ]
+        let phaseItems = TranscriptBuilder.items(messages: responsesMessages)
+        let commentaryPhaseItem = try XCTUnwrap(phaseItems.first(where: { $0.text.contains("Wrapping up") }))
+        let finalPhaseItem = try XCTUnwrap(phaseItems.first(where: { $0.text.contains("Build passed") }))
+        XCTAssertEqual(commentaryPhaseItem.messagePhase, .commentary)
+        XCTAssertEqual(finalPhaseItem.messagePhase, .finalAnswer)
+
+        let phaseRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: makePreviewController(items: phaseItems),
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: false,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        XCTAssertEqual(phaseRows.filter { $0.kind == "assistantProse" }.map(\.id), [finalPhaseItem.id])
+        let phaseFold = try XCTUnwrap(phaseRows.compactMap(\.activityGroup).first(where: { $0.headerStyle == "turnSummary" }))
+        XCTAssertTrue(phaseFold.steps.contains(where: { $0.id == commentaryPhaseItem.id && $0.kind == "commentary" }))
+    }
+
+    func testV4DurableRunRecordsAndGetRunsDriveExactFoldBoundariesAndDurations() throws {
+        let t0Ms: Double = 1_700_000_000_000
+        let reviewerID = "01c598a9-853c-7615-9e3f-353e440083bb"
+
+        // 1. Construct realistic `pi-rs` v4 JSONL with `kind: "record"` (`operation_started`,
+        //    `step_attempt`, `tool_started`, `operation_finished`) spanning two runs separated
+        //    by an 8-minute idle gap inside a single user prompt turn.
+        let lines: [String] = [
+            #"{"kind":"header","version":4,"id":"sess-v4-runs","createdAt":1700000000000,"cwd":"/tmp"}"#,
+            #"{"kind":"record","lane":"main","id":"run-1","seq":1,"timestamp":1700000000000,"type":"operation_started","sourceLeafId":null,"intent":{"type":"run","originalPrompt":[],"initialMessages":[{"id":"e-user-1","type":"message","message":{"role":"user","content":"Review MR"}}],"systemPromptOverride":null,"resumeData":null}}"#,
+            #"{"kind":"entry","lane":"main","id":"e-user-1","seq":2,"parentId":null,"timestamp":1700000000000,"type":"message","message":{"role":"user","content":"Review MR","timestamp":1700000000000}}"#,
+            #"{"kind":"record","lane":"main","id":"step-1","seq":3,"timestamp":1700000001000,"type":"step_attempt","runId":"run-1","step":"assistant","attempt":1,"resultEntryId":"e-asst-1"}"#,
+            #"{"kind":"entry","lane":"main","id":"e-asst-1","seq":4,"parentId":"e-user-1","timestamp":1700000002000,"type":"message","message":{"role":"assistant","stopReason":"toolUse","timestamp":1700000002000,"content":[{"type":"thinking","thinking":"Inspecting files."},{"type":"text","text":"Starting review.","phase":"commentary"},{"type":"toolCall","id":"call-read-1","name":"read","arguments":{"path":"a.ts"}}]}}"#,
+            #"{"kind":"record","lane":"main","id":"tool-start-1","seq":5,"timestamp":1700000003000,"type":"tool_started","runId":"run-1","assistantEntryId":"e-asst-1","toolIndex":0,"toolCallId":"call-read-1","toolName":"read","effectiveArgs":{},"resultEntryId":"e-tool-1","replay":"safe"}"#,
+            #"{"kind":"entry","lane":"main","id":"e-tool-1","seq":6,"parentId":"e-asst-1","timestamp":1700000005000,"type":"message","message":{"role":"toolResult","toolCallId":"call-read-1","toolName":"read","isError":false,"timestamp":1700000005000,"content":[{"type":"text","text":"ok"}]}}"#,
+            #"{"kind":"record","lane":"main","id":"step-2","seq":7,"timestamp":1700000090000,"type":"step_attempt","runId":"run-1","step":"assistant","attempt":1,"resultEntryId":"e-asst-2"}"#,
+            #"{"kind":"entry","lane":"main","id":"e-asst-2","seq":8,"parentId":"e-tool-1","timestamp":1700000094000,"type":"message","message":{"role":"assistant","stopReason":"stop","timestamp":1700000094000,"content":[{"type":"text","text":"MR !4425 reviewed: 3 P1s found.","phase":"final_answer"}]}}"#,
+            #"{"kind":"record","lane":"main","id":"fin-1","seq":9,"timestamp":1700000095000,"type":"operation_finished","runId":"run-1","outcome":"completed"}"#,
+            // 8-minute idle gap, then background subagent wakes up run-2 (takes exactly 7s)
+            #"{"kind":"record","lane":"main","id":"run-2","seq":10,"timestamp":1700000600000,"type":"operation_started","sourceLeafId":"e-asst-2","intent":{"type":"run","originalPrompt":[],"initialMessages":[{"id":"e-sub-1","type":"custom_message","customType":"agent_settled","content":"reviewer done","display":true}]}}"#,
+            #"{"kind":"entry","lane":"main","id":"e-sub-1","seq":11,"parentId":"e-asst-2","timestamp":1700000600000,"type":"custom_message","customType":"agent_settled","content":"Subagent reviewer completed","display":true,"details":{"agentId":""# + reviewerID + #"","agent":"reviewer","report":{"outcome":"completed","summary":"Validated 3 P1s."}}}"#,
+            #"{"kind":"record","lane":"main","id":"step-3","seq":12,"timestamp":1700000601000,"type":"step_attempt","runId":"run-2","step":"assistant","attempt":1,"resultEntryId":"e-asst-3"}"#,
+            #"{"kind":"entry","lane":"main","id":"e-asst-3","seq":13,"parentId":"e-sub-1","timestamp":1700000606000,"type":"message","message":{"role":"assistant","stopReason":"stop","timestamp":1700000606000,"content":[{"type":"thinking","thinking":"Merging cross-check."},{"type":"text","text":"Cross-check confirmed all 3 P1s.","phase":"final_answer"}]}}"#,
+            #"{"kind":"record","lane":"main","id":"fin-2","seq":14,"timestamp":1700000607000,"type":"operation_finished","runId":"run-2","outcome":"completed"}"#
+        ]
+        let jsonlData = Data(lines.joined(separator: "\n").utf8)
+        let decoded = PiSessionJSONLDecoder.decodeEntriesAndRuns(from: jsonlData)
+        XCTAssertEqual(decoded.format, .v4)
+        XCTAssertEqual(decoded.runs.count, 2)
+        XCTAssertEqual(decoded.runs[0].runId, "run-1")
+        XCTAssertEqual(decoded.runs[0].outcome, .completed)
+        XCTAssertEqual(decoded.runs[0].duration ?? -1, 95.0, accuracy: 0.01)
+        XCTAssertEqual(decoded.runs[1].runId, "run-2")
+        XCTAssertEqual(decoded.runs[1].duration ?? -1, 7.0, accuracy: 0.01)
+
+        let entries = decoded.entries.map(PiSessionEntry.init(json:))
+        let indexed = PiSessionController.indexRuns(decoded.runs)
+        let activeBranch = TranscriptBuilder.activeBranchEntries(entries: entries, leafId: entries.last?.id)
+        let projected = TranscriptHistory.messagesWithEntryIDs(activeBranch: activeBranch, context: [])
+        let builtItems = TranscriptBuilder.items(
+            messages: projected.messages,
+            messageEntryIds: projected.entryIds,
+            entryRunID: indexed.entryRunID,
+            toolStartTimes: indexed.toolStartTimes
+        )
+
+        let readTool = try XCTUnwrap(builtItems.first(where: { $0.toolCallId == "call-read-1" }))
+        XCTAssertEqual(readTool.runId, "run-1")
+        XCTAssertEqual(readTool.toolStartedAt, Date(timeIntervalSince1970: (t0Ms + 3_000) / 1000.0))
+
+        let firstFinal = try XCTUnwrap(builtItems.first(where: { $0.text.contains("MR !4425 reviewed") }))
+        let secondFinal = try XCTUnwrap(builtItems.first(where: { $0.text.contains("Cross-check confirmed") }))
+        XCTAssertEqual(firstFinal.runId, "run-1")
+        XCTAssertEqual(firstFinal.messagePhase, .finalAnswer)
+        XCTAssertEqual(secondFinal.runId, "run-2")
+        XCTAssertEqual(secondFinal.messagePhase, .finalAnswer)
+
+        let controller = makePreviewController(items: builtItems)
+        controller.mergeSessionRuns(decoded.runs)
+        let rows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+
+        // Both final replies stay unfolded and each gets its own exact durable run duration (95s and 7s).
+        XCTAssertEqual(rows.filter { $0.kind == "assistantProse" }.map(\.id), [firstFinal.id, secondFinal.id])
+        let folds = rows.compactMap(\.activityGroup).filter { $0.headerStyle == "turnSummary" }
+        XCTAssertEqual(folds.count, 2)
+        XCTAssertEqual(folds[0].title, ProcessFocusNarrator.turnFoldSummaryTitle(isThinkingOnly: false, duration: 95, actionCount: 2))
+        XCTAssertEqual(folds[1].title, ProcessFocusNarrator.turnFoldSummaryTitle(isThinkingOnly: false, duration: 7, actionCount: 1))
+
+        // 2. Durable `runId` prevents cross-run swallowing even when `stopReason` and `phase` are both nil.
+        let t0 = Date(timeIntervalSince1970: t0Ms / 1000.0)
+        let bareRunItems: [TranscriptItem] = [
+            TranscriptItem(id: "u-bare", kind: .user, text: "Go", timestamp: t0, runId: "run-a"),
+            TranscriptItem(id: "th-a", kind: .thinking, text: "Thinking A", timestamp: t0.addingTimeInterval(1), runId: "run-a"),
+            TranscriptItem(id: "asst-a", kind: .assistant, text: "First run answer", timestamp: t0.addingTimeInterval(10), runId: "run-a"),
+            TranscriptItem(id: "th-b", kind: .thinking, text: "Thinking B", timestamp: t0.addingTimeInterval(300), runId: "run-b"),
+            TranscriptItem(id: "asst-b", kind: .assistant, text: "Second run answer", timestamp: t0.addingTimeInterval(305), runId: "run-b")
+        ]
+        let bareController = makePreviewController(items: bareRunItems)
+        bareController.mergeSessionRuns([
+            PiSessionRun(runId: "run-a", startedAt: t0, finishedAt: t0.addingTimeInterval(12), outcome: .completed),
+            PiSessionRun(runId: "run-b", startedAt: t0.addingTimeInterval(300), finishedAt: t0.addingTimeInterval(306), outcome: .completed)
+        ])
+        let bareRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: bareController,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: false,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil
+        )
+        XCTAssertEqual(bareRows.filter { $0.kind == "assistantProse" }.map(\.id), ["asst-a", "asst-b"])
+        let bareFolds = bareRows.compactMap(\.activityGroup).filter { $0.headerStyle == "turnSummary" }
+        XCTAssertEqual(bareFolds.count, 2)
+        XCTAssertEqual(bareFolds[0].title, ProcessFocusNarrator.turnFoldSummaryTitle(isThinkingOnly: true, duration: 12, actionCount: 0))
+        XCTAssertEqual(bareFolds[1].title, ProcessFocusNarrator.turnFoldSummaryTitle(isThinkingOnly: true, duration: 6, actionCount: 0))
+
+        // 3. Verify `get_runs` RPC command + `PiSessionRun(json:)` + `PiEvent(json:)` `runId` decoding.
+        let getRunsCmd = RPCCommand.getRuns(since: "run-1").json(id: "req-runs")
+        XCTAssertEqual(getRunsCmd.string("type"), "get_runs")
+        XCTAssertEqual(getRunsCmd.string("since"), "run-1")
+        let decodedRun = try XCTUnwrap(PiSessionRun(json: .object([
+            "runId": .string("run-9"),
+            "lane": .string("main"),
+            "kind": .string("run"),
+            "startedAt": .number(1_700_000_000_000),
+            "finishedAt": .number(1_700_000_042_000),
+            "outcome": .string("completed"),
+            "entryIds": .array([.string("e-1"), .string("e-2")]),
+            "toolStartTimes": .object(["call-1": .number(1_700_000_005_000)])
+        ])))
+        XCTAssertEqual(decodedRun.duration ?? -1, 42.0, accuracy: 0.01)
+        XCTAssertEqual(decodedRun.entryIds, ["e-1", "e-2"])
+        XCTAssertEqual(decodedRun.toolStartTimes["call-1"], Date(timeIntervalSince1970: 1_700_000_005))
+
+        let startEvent = PiEvent(json: .object(["type": .string("agent_start"), "runId": .string("run-9")]))
+        XCTAssertEqual(startEvent, .agentStart(runId: "run-9"))
+        let settledEvent = PiEvent(json: .object(["type": .string("agent_settled"), "aborted": .bool(false), "runId": .string("run-9")]))
+        XCTAssertEqual(settledEvent, .agentSettled(runId: "run-9"))
+    }
+
     func testInSessionNavigateTreeResendEditAndBranchSwitcher() async throws {
         final class FinishDelegate: NSObject, WKNavigationDelegate {
             var onFinish: (() -> Void)?
@@ -3276,5 +3636,279 @@ final class ConversationRichnessTests: XCTestCase {
         """) as? [String: Any]
         XCTAssertEqual(lightboxFlow?["opened"] as? Bool, true)
         XCTAssertEqual(lightboxFlow?["closed"] as? Bool, true)
+    }
+
+    func testJumpToLatestStaysHiddenWhenTranscriptFitsViewportAndShowsWhenScrolledUp() async throws {
+        final class BridgeCapture: NSObject, WKScriptMessageHandler {
+            var pinnedEvents: [Bool] = []
+            func userContentController(
+                _ userContentController: WKUserContentController,
+                didReceive message: WKScriptMessage
+            ) {
+                guard let dict = message.body as? [String: Any],
+                      (dict["type"] as? String) == "pinnedChanged",
+                      let pinned = dict["isPinned"] as? Bool else { return }
+                pinnedEvents.append(pinned)
+            }
+        }
+
+        final class FinishDelegate: NSObject, WKNavigationDelegate {
+            var onFinish: (() -> Void)?
+            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                onFinish?()
+            }
+        }
+
+        let bridge = BridgeCapture()
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(bridge, name: "pieBridge")
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 600), configuration: config)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = webView
+        window.orderBack(nil)
+        defer {
+            config.userContentController.removeScriptMessageHandler(forName: "pieBridge")
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+
+        let loader = FinishDelegate()
+        webView.navigationDelegate = loader
+        let loadExp = XCTestExpectation(description: "Transcript HTML loaded")
+        loader.onFinish = { loadExp.fulfill() }
+        webView.loadHTMLString(TranscriptWebTemplate.html, baseURL: nil)
+        await fulfillment(of: [loadExp], timeout: 5.0)
+
+        func flushAnimationFrames() async throws {
+            _ = try await webView.callAsyncJavaScript(
+                "await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); return true;",
+                arguments: [:],
+                in: nil,
+                contentWorld: .page
+            )
+        }
+
+        // 1. Short single-turn conversation that fits inside the viewport.
+        let preferences = PreferencesStore(defaults: UserDefaults(suiteName: "jump-to-latest-test-\(UUID().uuidString)")!)
+        let drafts = DraftStore()
+        let controller = PiSessionController(
+            projectPath: "/tmp/jump-to-latest-test",
+            sessionFile: nil,
+            isSidecar: false,
+            installation: HarnessInstallation(
+                harnessID: .pi,
+                executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+                version: "1.0.0",
+                origin: "test"
+            ),
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        controller.configureForPreview(
+            sessionName: "Short Chat",
+            sessionId: "short-1",
+            connection: .connected,
+            items: [
+                TranscriptItem(id: "msg-0-user", kind: .user, text: "Single message")
+            ]
+        )
+        let shortRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 20,
+            thinkingIndicatorStartedAt: nil
+        )
+        let shortPatch = TranscriptWebPatch(op: "full", rows: shortRows, pinToBottom: true, resetExpansion: true)
+        let shortJSON = String(data: try JSONEncoder().encode(shortPatch), encoding: .utf8)!
+        _ = try await webView.evaluateJavaScript("window.__pie.applyPatch(\(shortJSON)); true;")
+        try await flushAnimationFrames()
+
+        let shortMaxY = (try await webView.evaluateJavaScript(
+            "Math.max(0, document.documentElement.scrollHeight - window.innerHeight)"
+        ) as? NSNumber)?.doubleValue ?? -1
+        XCTAssertLessThanOrEqual(shortMaxY, 28, "Single short message should fit inside viewport")
+
+        // Upward and downward wheel gestures on non-scrollable content must NOT unpin.
+        _ = try await webView.evaluateJavaScript("""
+        (() => {
+          window.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }));
+          window.dispatchEvent(new WheelEvent('wheel', { deltaY: 40, bubbles: true }));
+          window.dispatchEvent(new Event('scroll'));
+          return true;
+        })()
+        """)
+        try await flushAnimationFrames()
+        XCTAssertTrue(
+            bridge.pinnedEvents.isEmpty,
+            "Short non-scrollable transcript must never emit unpinned state, got: \(bridge.pinnedEvents)"
+        )
+
+        // 2. Long scrollable conversation: scrolling up past threshold MUST emit isPinned == false,
+        // and jumpToLatest must restore isPinned == true.
+        let longMarkdown = (1...60).map { "Line \($0): filler content to exceed viewport height cleanly." }.joined(separator: "\n\n")
+        controller.configureForPreview(
+            sessionName: "Long Chat",
+            sessionId: "long-1",
+            connection: .connected,
+            items: [
+                TranscriptItem(id: "msg-0-assistant", kind: .assistant, text: longMarkdown)
+            ]
+        )
+        let longRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 20,
+            thinkingIndicatorStartedAt: nil
+        )
+        let longPatch = TranscriptWebPatch(op: "full", rows: longRows, pinToBottom: true, resetExpansion: true)
+        let longJSON = String(data: try JSONEncoder().encode(longPatch), encoding: .utf8)!
+        _ = try await webView.evaluateJavaScript("window.__pie.applyPatch(\(longJSON)); true;")
+        try await flushAnimationFrames()
+
+        let longMaxY = (try await webView.evaluateJavaScript("""
+        (() => {
+          window.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }));
+          window.scrollTo(0, 0);
+          window.dispatchEvent(new Event('scroll'));
+          return Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        })()
+        """) as? NSNumber)?.doubleValue ?? 0
+        try await flushAnimationFrames()
+        XCTAssertGreaterThan(longMaxY, 200, "Long conversation should meaningfully overflow viewport")
+        XCTAssertEqual(bridge.pinnedEvents.last, false, "Scrolling to top of a long transcript must show jump-to-latest")
+
+        _ = try await webView.evaluateJavaScript("window.__pie.jumpToLatest(false); true;")
+        try await flushAnimationFrames()
+        XCTAssertEqual(bridge.pinnedEvents.last, true, "jumpToLatest must immediately restore pinned state")
+    }
+
+    @MainActor
+    func testTranscriptColumnAndRowsUseFlexLayoutToPreventFullWidthSelectionBleedAndCodeBlowout() async throws {
+        final class FinishDelegate: NSObject, WKNavigationDelegate {
+            var onFinish: (() -> Void)?
+            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                onFinish?()
+            }
+        }
+
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1100, height: 600))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1100, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = webView
+        window.orderBack(nil)
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+
+        let loader = FinishDelegate()
+        webView.navigationDelegate = loader
+        let loadExp = XCTestExpectation(description: "Transcript HTML loaded")
+        loader.onFinish = { loadExp.fulfill() }
+        webView.loadHTMLString(TranscriptWebTemplate.html, baseURL: nil)
+        await fulfillment(of: [loadExp], timeout: 5.0)
+
+        let preferences = PreferencesStore(defaults: UserDefaults(suiteName: "selection-layout-test-\(UUID().uuidString)")!)
+        let drafts = DraftStore()
+        let controller = PiSessionController(
+            projectPath: "/tmp/selection-layout-test",
+            sessionFile: nil,
+            isSidecar: false,
+            installation: HarnessInstallation(
+                harnessID: .pi,
+                executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+                version: "1.0.0",
+                origin: "test"
+            ),
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        let longCode = "let unbroken = \"" + String(repeating: "x", count: 240) + "\""
+        controller.configureForPreview(
+            sessionName: "Selection Layout",
+            sessionId: "sel-layout-1",
+            connection: .connected,
+            items: [
+                TranscriptItem(id: "u1", kind: .user, text: "ok"),
+                TranscriptItem(
+                    id: "a1",
+                    kind: .assistant,
+                    text: "First paragraph.\n\n```swift\n\(longCode)\n```\n\nSecond paragraph."
+                )
+            ]
+        )
+        let rows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 20,
+            thinkingIndicatorStartedAt: nil
+        )
+        let patch = TranscriptWebPatch(op: "full", rows: rows, pinToBottom: true, resetExpansion: true)
+        let patchJSON = String(data: try JSONEncoder().encode(patch), encoding: .utf8)!
+        _ = try await webView.evaluateJavaScript("window.__pie.applyPatch(\(patchJSON)); true;")
+        _ = try await webView.callAsyncJavaScript(
+            "await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); return true;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+
+        let metrics = try await webView.evaluateJavaScript("""
+        (() => {
+          const col = document.getElementById('column');
+          const rowsEl = document.getElementById('rows');
+          const spacer = document.getElementById('bottom-spacer');
+          const firstRow = rowsEl.querySelector('.pie-row');
+          const pre = rowsEl.querySelector('.code-card pre');
+          const colStyle = getComputedStyle(col);
+          const rowsStyle = getComputedStyle(rowsEl);
+          const spacerStyle = getComputedStyle(spacer);
+          const rowStyle = firstRow ? getComputedStyle(firstRow) : null;
+          return {
+            colDisplay: colStyle.display,
+            colDirection: colStyle.flexDirection,
+            rowsDisplay: rowsStyle.display,
+            rowsDirection: rowsStyle.flexDirection,
+            rowsMinWidth: rowsStyle.minWidth,
+            rowMinWidth: rowStyle ? rowStyle.minWidth : '',
+            spacerUserSelect: spacerStyle.webkitUserSelect || spacerStyle.userSelect,
+            colWidth: col.getBoundingClientRect().width,
+            rowsWidth: rowsEl.getBoundingClientRect().width,
+            preClientWidth: pre ? pre.clientWidth : 0,
+            preScrollWidth: pre ? pre.scrollWidth : 0
+          };
+        })()
+        """) as? [String: Any]
+
+        let result = try XCTUnwrap(metrics)
+        XCTAssertEqual(result["colDisplay"] as? String, "flex")
+        XCTAssertEqual(result["colDirection"] as? String, "column")
+        XCTAssertEqual(result["rowsDisplay"] as? String, "flex")
+        XCTAssertEqual(result["rowsDirection"] as? String, "column")
+        XCTAssertEqual(result["rowsMinWidth"] as? String, "0px")
+        XCTAssertEqual(result["rowMinWidth"] as? String, "0px")
+        XCTAssertEqual(result["spacerUserSelect"] as? String, "none")
+
+        let colWidth = (result["colWidth"] as? NSNumber)?.doubleValue ?? 0
+        let rowsWidth = (result["rowsWidth"] as? NSNumber)?.doubleValue ?? 0
+        let preClientWidth = (result["preClientWidth"] as? NSNumber)?.doubleValue ?? 0
+        let preScrollWidth = (result["preScrollWidth"] as? NSNumber)?.doubleValue ?? 0
+        XCTAssertLessThanOrEqual(colWidth, 781, "Centered column must remain clamped to max-width + padding even with wide code")
+        XCTAssertLessThanOrEqual(rowsWidth, 737, "Rows flex container must not expand beyond max content width")
+        XCTAssertGreaterThan(preScrollWidth, preClientWidth + 100, "Wide code block must overflow-scroll inside its card rather than blowing out flex column width")
     }
 }

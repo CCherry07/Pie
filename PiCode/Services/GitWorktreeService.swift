@@ -341,6 +341,95 @@ struct GitWorktreeService: Sendable {
         return detail.isEmpty ? "git worktree prune failed." : detail
     }
 
+    // MARK: - Multi-Repository Worktree Groups
+
+    struct MultiRepoWorktreeTarget: Equatable, Sendable {
+        let repoDisplayName: String
+        let repoDirectory: String
+        let branchName: String?
+        let baseRef: String?
+    }
+
+    /// Creates linked worktrees across multiple repositories atomically: if any
+    /// repository fails, previously created worktrees in the batch are rolled back.
+    func createWorktreeGroup(
+        targets: [MultiRepoWorktreeTarget],
+        checkoutSubmodules: Bool = true
+    ) async throws -> [WorktreeGroupMember] {
+        var created: [WorktreeGroupMember] = []
+        do {
+            for target in targets {
+                let result = try await createWorktree(
+                    repoDirectory: target.repoDirectory,
+                    branchName: target.branchName,
+                    baseRef: target.baseRef,
+                    checkoutSubmodules: checkoutSubmodules
+                )
+                created.append(WorktreeGroupMember(
+                    repoDisplayName: target.repoDisplayName,
+                    mainRepositoryRoot: result.mainRepositoryRoot,
+                    worktreePath: result.worktreePath,
+                    branch: result.branch,
+                    baseRef: result.baseRef
+                ))
+            }
+            return created
+        } catch {
+            // Roll back partially created worktrees so failures leave no orphans.
+            for member in created.reversed() {
+                try? await removeWorktree(
+                    worktreePath: member.worktreePath,
+                    mainRepositoryRoot: member.mainRepositoryRoot,
+                    force: true,
+                    deleteBranch: true
+                )
+            }
+            throw error
+        }
+    }
+
+    func inspectGroupRemovalSafety(members: [WorktreeGroupMember]) async -> [WorktreeGroupMemberSafety] {
+        var results: [WorktreeGroupMemberSafety] = []
+        results.reserveCapacity(members.count)
+        for member in members {
+            let safety = await inspectRemovalSafety(worktreePath: member.worktreePath)
+            results.append(WorktreeGroupMemberSafety(member: member, safety: safety))
+        }
+        return results
+    }
+
+    func removeWorktreeGroup(
+        members: [WorktreeGroupMember],
+        force: Bool = false,
+        deleteBranch: Bool = false
+    ) async throws {
+        if !force {
+            let audits = await inspectGroupRemovalSafety(members: members)
+            let dirtyUncommitted = audits.reduce(0) { $0 + ($1.safety.existsOnDisk ? $1.safety.uncommittedFileCount : 0) }
+            let dirtyUnpushed = audits.reduce(0) { $0 + ($1.safety.existsOnDisk ? $1.safety.unpushedCommitCount : 0) }
+            if dirtyUncommitted > 0 || dirtyUnpushed > 0 {
+                throw GitWorktreeError.dirtyWorktree(uncommitted: dirtyUncommitted, unpushed: dirtyUnpushed)
+            }
+        }
+
+        var errors: [String] = []
+        for member in members {
+            do {
+                try await removeWorktree(
+                    worktreePath: member.worktreePath,
+                    mainRepositoryRoot: member.mainRepositoryRoot,
+                    force: force,
+                    deleteBranch: deleteBranch
+                )
+            } catch {
+                errors.append("\(member.repoDisplayName): \(error.localizedDescription)")
+            }
+        }
+        if !errors.isEmpty {
+            throw GitWorktreeError.removalFailed(errors.joined(separator: "; "))
+        }
+    }
+
     // MARK: - Process
 
     private func git(_ arguments: [String], timeout: TimeInterval = 30) async -> HarnessDiscoveryService.CommandResult {

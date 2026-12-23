@@ -30,9 +30,11 @@ struct InspectorView: View {
 
     var body: some View {
         let _ = locale
-        return Group {
+        let _ = state.preferences.appearanceRevision
+        return ZStack {
             if state.isNotificationsVisible {
                 NotificationsPanel(state: state)
+                    .transition(standardTabContentTransition)
             } else if let controller = state.activeController {
                 let workspace = state.activeInspectorWorkspace
                 VStack(spacing: 0) {
@@ -56,20 +58,24 @@ struct InspectorView: View {
                 }
                 .inspectorOriginContainer(in: state.annotationSurfaces)
                 .background(
-                    InspectorCloseShortcutMonitor(
+                    InspectorShortcutMonitor(
                         isEnabled: !state.isNotificationsVisible,
-                        onCloseTab: { state.closeActiveDynamicInspectorTab() }
+                        onCloseTab: { state.closeActiveDynamicInspectorTab() },
+                        onSelectTabIndex: { index in state.selectDynamicInspectorTab(at: index) },
+                        onCycleTab: { delta in state.selectAdjacentDynamicInspectorTab(delta: delta) }
                     )
                 )
+                .transition(standardTabContentTransition)
             } else {
                 EmptyStateView(
                     systemImage: "layout-align-right",
                     title: "Nothing selected",
                     message: "Click a change, a file, a command, or a tool result in the conversation to open it here."
                 )
+                .transition(standardTabContentTransition)
             }
         }
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppTheme.background)
     }
 
@@ -80,9 +86,15 @@ struct InspectorView: View {
         return true
     }
 
+    private var standardTabContentTransition: AnyTransition {
+        .opacity
+    }
+
     private var sidecarTabTransition: AnyTransition {
-        if reduceMotion { return .opacity }
         let transition = state.sidecarPresentationTransition
+        if reduceMotion || transition.isInspectorTabOnly {
+            return standardTabContentTransition
+        }
         let insertion: AnyTransition
         if transition.fromInspectorTabOverlay {
             insertion = .offset(y: 12)
@@ -96,10 +108,8 @@ struct InspectorView: View {
                 insertion = .offset(y: -14)
                     .combined(with: .scale(scale: 0.97, anchor: .top))
                     .combined(with: .opacity)
-            case .hidden:
-                insertion = .offset(x: 14).combined(with: .opacity)
-            case .inspectorTab:
-                insertion = .identity
+            case .hidden, .inspectorTab:
+                insertion = .opacity
             }
         }
         return .asymmetric(insertion: insertion, removal: .opacity)
@@ -107,173 +117,193 @@ struct InspectorView: View {
 
     @ViewBuilder
     private func tabContent(workspace: InspectorWorkspace, controller: PiSessionController) -> some View {
-        if let activeTab = workspace.activeTab {
-            switch activeTab {
-            case .changes:
-                ChangesPane(state: state, controller: controller)
-            case .files:
-                RepoFilesPane(state: state, controller: controller)
-            case .terminal(let tabID):
-                InspectorTerminalTabView(tabID: tabID, state: state, controller: controller)
-                    .id(tabID)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .sidecar(let threadID):
-                SidecarChatView(
-                    state: state,
-                    mode: .inspectorTab,
-                    threadID: threadID,
-                    initialPaneWidth: state.inspectorWidth
-                )
-                    .id(threadID)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .zIndex(1)
-                    .transition(sidecarTabTransition)
-            case .subagent(let agentID):
-                SubagentSessionView(state: state, agentID: agentID)
-                    .id(agentID)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .file(let path):
-                CodeEditorTabView(
-                    path: path,
-                    line: workspace.pendingHighlightLine,
-                    jumpToken: state.fileJumpRevision,
-                    controller: controller,
-                    state: state,
-                    wrapsText: wrapsTextBinding
-                )
-                .id("\(ObjectIdentifier(controller))::\(CanonicalPath.of(path))")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .diff(let path, let source):
-                DiffReviewView(
-                    path: path,
-                    source: source,
-                    controller: controller,
-                    state: state,
-                    wrapsText: wrapsTextBinding
-                )
-                .id("\(ObjectIdentifier(controller))::\(path)::\(source.rawValue)")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .turnReview(let paths, let prompt):
-                TurnDiffReviewView(
-                    paths: paths,
-                    turnPrompt: prompt,
-                    controller: controller,
-                    state: state,
-                    wrapsText: wrapsTextBinding
-                )
-                .id("\(ObjectIdentifier(controller))::turnReview::\(paths.joined(separator: "|"))")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .tool(let itemId):
-                VStack(spacing: 0) {
-                    ArtifactSubHeader(
-                        tab: activeTab,
+        ZStack {
+            if let activeTab = workspace.activeTab {
+                switch activeTab {
+                case .changes:
+                    ChangesPane(state: state, controller: controller)
+                        .transition(standardTabContentTransition)
+                case .files:
+                    RepoFilesPane(state: state, controller: controller)
+                        .transition(standardTabContentTransition)
+                case .terminal(let tabID):
+                    InspectorTerminalTabView(tabID: tabID, state: state, controller: controller)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(standardTabContentTransition)
+                        .id(tabID)
+                case .sidecar(let threadID):
+                    let isCrossSurfaceMorph = !reduceMotion && !state.sidecarPresentationTransition.isInspectorTabOnly
+                    SidecarChatView(
+                        state: state,
+                        mode: .inspectorTab,
+                        threadID: threadID,
+                        initialPaneWidth: state.inspectorWidth
+                    )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(sidecarTabTransition)
+                        .id(threadID)
+                        .zIndex(isCrossSurfaceMorph ? 1 : 0)
+                case .subagent(let agentID):
+                    SubagentSessionView(state: state, agentID: agentID)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(standardTabContentTransition)
+                        .id(agentID)
+                case .file(let path):
+                    CodeEditorTabView(
+                        path: path,
+                        line: workspace.pendingHighlightLine,
+                        jumpToken: state.fileJumpRevision,
                         controller: controller,
                         state: state,
                         wrapsText: wrapsTextBinding
                     )
-                    if let item = state.resolveToolItem(id: itemId, in: controller) {
-                        let toolName = item.toolName ?? L10n.string("Tool")
-                        InspectorToolArtifactView(
-                            item: item,
-                            wrapsText: state.preferences.inspectorTextWrap,
-                            onOpenNestedDiff: { nestedCallId in
-                                state.openToolDiff(itemId: item.id, nestedCallId: nestedCallId)
-                            }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(standardTabContentTransition)
+                    .id("\(ObjectIdentifier(controller))::\(CanonicalPath.of(path))")
+                case .diff(let path, let source):
+                    DiffReviewView(
+                        path: path,
+                        source: source,
+                        controller: controller,
+                        state: state,
+                        wrapsText: wrapsTextBinding
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(standardTabContentTransition)
+                    .id("\(ObjectIdentifier(controller))::\(path)::\(source.rawValue)")
+                case .turnReview(let paths, let prompt):
+                    TurnDiffReviewView(
+                        paths: paths,
+                        turnPrompt: prompt,
+                        controller: controller,
+                        state: state,
+                        wrapsText: wrapsTextBinding
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(standardTabContentTransition)
+                    .id("\(ObjectIdentifier(controller))::turnReview::\(paths.joined(separator: "|"))")
+                case .tool(let itemId):
+                    VStack(spacing: 0) {
+                        ArtifactSubHeader(
+                            tab: activeTab,
+                            controller: controller,
+                            state: state,
+                            wrapsText: wrapsTextBinding
                         )
-                            .annotationSurface(
-                                .toolOutput(itemID: item.id, toolName: toolName),
-                                in: state.annotationSurfaces
+                        if let item = state.resolveToolItem(id: itemId, in: controller) {
+                            let toolName = item.toolName ?? L10n.string("Tool")
+                            InspectorToolArtifactView(
+                                item: item,
+                                wrapsText: state.preferences.inspectorTextWrap,
+                                onOpenNestedDiff: { nestedCallId in
+                                    state.openToolDiff(itemId: item.id, nestedCallId: nestedCallId)
+                                }
                             )
-                            .contextMenu {
-                                Button("Annotate Selection…") {
-                                    if let snap = state.captureActiveSelection() {
-                                        state.presentQuickAnnotation(for: snap)
-                                    } else if let fallback = item.toolOutput ?? item.commandText, !fallback.isEmpty {
-                                        let snap = TextSelectionSnapshot(
-                                            source: .toolOutput(itemID: item.id, toolName: toolName),
-                                            selectedText: fallback,
-                                            screenRect: .zero,
-                                            windowNumber: NSApp.keyWindow?.windowNumber ?? 0
-                                        )
-                                        state.presentQuickAnnotation(for: snap)
+                                .annotationSurface(
+                                    .toolOutput(itemID: item.id, toolName: toolName),
+                                    in: state.annotationSurfaces
+                                )
+                                .contextMenu {
+                                    Button("Annotate Selection…") {
+                                        if let snap = state.captureActiveSelection() {
+                                            state.presentQuickAnnotation(for: snap)
+                                        } else if let fallback = item.toolOutput ?? item.commandText, !fallback.isEmpty {
+                                            let snap = TextSelectionSnapshot(
+                                                source: .toolOutput(itemID: item.id, toolName: toolName),
+                                                selectedText: fallback,
+                                                screenRect: .zero,
+                                                windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+                                            )
+                                            state.presentQuickAnnotation(for: snap)
+                                        }
+                                    }
+                                    Button("Ask Sidecar") {
+                                        if let snap = state.captureActiveSelection() {
+                                            Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
+                                        } else if let fallback = item.toolOutput ?? item.commandText, !fallback.isEmpty {
+                                            let snap = TextSelectionSnapshot(
+                                                source: .toolOutput(itemID: item.id, toolName: toolName),
+                                                selectedText: fallback,
+                                                screenRect: .zero,
+                                                windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+                                            )
+                                            Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
+                                        }
+                                    }
+                                    Button("Quote in Main Chat") {
+                                        if let snap = state.captureActiveSelection() {
+                                            Task { await state.sendSelection(snap, note: nil, to: .main) }
+                                        } else if let fallback = item.toolOutput ?? item.commandText, !fallback.isEmpty {
+                                            let snap = TextSelectionSnapshot(
+                                                source: .toolOutput(itemID: item.id, toolName: toolName),
+                                                selectedText: fallback,
+                                                screenRect: .zero,
+                                                windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+                                            )
+                                            Task { await state.sendSelection(snap, note: nil, to: .main) }
+                                        }
                                     }
                                 }
-                                Button("Ask Sidecar") {
-                                    if let snap = state.captureActiveSelection() {
-                                        Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
-                                    } else if let fallback = item.toolOutput ?? item.commandText, !fallback.isEmpty {
-                                        let snap = TextSelectionSnapshot(
-                                            source: .toolOutput(itemID: item.id, toolName: toolName),
-                                            selectedText: fallback,
-                                            screenRect: .zero,
-                                            windowNumber: NSApp.keyWindow?.windowNumber ?? 0
-                                        )
-                                        Task { await state.sendSelection(snap, note: nil, to: .sidecar) }
-                                    }
-                                }
-                                Button("Quote in Main Chat") {
-                                    if let snap = state.captureActiveSelection() {
-                                        Task { await state.sendSelection(snap, note: nil, to: .main) }
-                                    } else if let fallback = item.toolOutput ?? item.commandText, !fallback.isEmpty {
-                                        let snap = TextSelectionSnapshot(
-                                            source: .toolOutput(itemID: item.id, toolName: toolName),
-                                            selectedText: fallback,
-                                            screenRect: .zero,
-                                            windowNumber: NSApp.keyWindow?.windowNumber ?? 0
-                                        )
-                                        Task { await state.sendSelection(snap, note: nil, to: .main) }
-                                    }
-                                }
+                        } else {
+                            EmptyStateView(
+                                systemImage: "folder-open",
+                                title: "Not available",
+                                message: "This call is no longer part of the conversation."
+                            )
+                        }
+                    }
+                    .transition(standardTabContentTransition)
+                    .id("\(ObjectIdentifier(controller))::tool::\(itemId)")
+                case .toolDiff(let itemId, let nestedCallId):
+                    ToolDiffReviewView(
+                        itemId: itemId,
+                        nestedCallId: nestedCallId,
+                        controller: controller,
+                        state: state,
+                        wrapsText: wrapsTextBinding
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(standardTabContentTransition)
+                    .id("\(ObjectIdentifier(controller))::toolDiff::\(itemId)::\(nestedCallId ?? "")")
+                case .browser(let id):
+                    Group {
+                        if let tab = state.browserSessions.tab(id: id) {
+                            if state.poppedOutBrowserTabID == id {
+                                browserPoppedOutPlaceholder(tab: tab)
+                            } else {
+                                BrowserTabView(tab: tab, state: state, isPoppedOutWindow: false)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                             }
-                    } else {
-                        EmptyStateView(
-                            systemImage: "folder-open",
-                            title: "Not available",
-                            message: "This call is no longer part of the conversation."
-                        )
+                        } else {
+                            EmptyStateView(
+                                systemImage: "globe",
+                                title: "Browser",
+                                message: "This browser tab is no longer available."
+                            )
+                        }
                     }
-                }
-            case .toolDiff(let itemId, let nestedCallId):
-                ToolDiffReviewView(
-                    itemId: itemId,
-                    nestedCallId: nestedCallId,
-                    controller: controller,
-                    state: state,
-                    wrapsText: wrapsTextBinding
-                )
-                .id("\(ObjectIdentifier(controller))::toolDiff::\(itemId)::\(nestedCallId ?? "")")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .browser(let id):
-                if let tab = state.browserSessions.tab(id: id) {
-                    if state.poppedOutBrowserTabID == id {
-                        browserPoppedOutPlaceholder(tab: tab)
-                    } else {
-                        BrowserTabView(tab: tab, state: state, isPoppedOutWindow: false)
-                            .id(tab.id)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(standardTabContentTransition)
+                    .id("browser::\(id.uuidString)::\(state.poppedOutBrowserTabID == id)")
+                case .visualPreview(let id):
+                    Group {
+                        if let artifact = state.visualArtifact(for: id) {
+                            VisualPreviewInspectorView(artifact: artifact, state: state)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            EmptyStateView(
+                                systemImage: "magic-wand-01",
+                                title: "Visual Preview",
+                                message: "This visual preview is no longer available."
+                            )
+                        }
                     }
-                } else {
-                    EmptyStateView(
-                        systemImage: "globe",
-                        title: "Browser",
-                        message: "This browser tab is no longer available."
-                    )
+                    .transition(standardTabContentTransition)
+                    .id("visual::\(id)")
                 }
-            case .visualPreview(let id):
-                if let artifact = state.visualArtifact(for: id) {
-                    VisualPreviewInspectorView(artifact: artifact, state: state)
-                        .id(artifact.id)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    EmptyStateView(
-                        systemImage: "magic-wand-01",
-                        title: "Visual Preview",
-                        message: "This visual preview is no longer available."
-                    )
-                }
+            } else {
+                emptyWorkspaceView
+                    .transition(standardTabContentTransition)
             }
-        } else {
-            emptyWorkspaceView
         }
     }
 
@@ -400,9 +430,11 @@ struct InspectorView: View {
 /// Intercepts `⌘W` only when keyboard focus or the last pointer interaction is
 /// inside the inspector panel so pressing `⌘W` closes the active dynamic tab
 /// without swallowing window-close elsewhere.
-private struct InspectorCloseShortcutMonitor: View {
+private struct InspectorShortcutMonitor: View {
     var isEnabled: Bool
     var onCloseTab: () -> Void
+    var onSelectTabIndex: (Int) -> Bool
+    var onCycleTab: (Int) -> Bool
 
     var body: some View {
         ScopedWindowKeyMonitor { event, inside in
@@ -410,11 +442,27 @@ private struct InspectorCloseShortcutMonitor: View {
             let flags = event.modifierFlags
                 .intersection(.deviceIndependentFlagsMask)
                 .subtracting([.capsLock, .numericPad, .function])
-            guard flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" else {
-                return false
+            let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+            if flags == .command {
+                if key == "w" {
+                    onCloseTab()
+                    return true
+                }
+                if let digit = Int(key), (1...9).contains(digit) {
+                    return onSelectTabIndex(digit - 1)
+                }
             }
-            onCloseTab()
-            return true
+
+            if flags == [.command, .shift] {
+                if key == "[" || key == "{" {
+                    return onCycleTab(-1)
+                }
+                if key == "]" || key == "}" {
+                    return onCycleTab(1)
+                }
+            }
+            return false
         }
     }
 }
@@ -431,113 +479,114 @@ struct InspectorTabBar: View {
     @State private var isAddMenuHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var tabChipTransition: AnyTransition {
+        reduceMotion
+            ? .opacity
+            : .scale(scale: 0.88).combined(with: .opacity)
+    }
+
     var body: some View {
         let dynamicTabs = workspace.dynamicTabs
         HStack(spacing: 0) {
-            if !dynamicTabs.isEmpty {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 2) {
-                            ForEach(dynamicTabs) { tab in
-                                let hasOtherTabs = dynamicTabs.count > 1
-                                let hasTabsToRight = !workspace.dynamicTabsToRight(of: tab).isEmpty
-                                InspectorDynamicTabChip(
-                                    tab: tab,
-                                    isActive: workspace.activeTab == tab,
-                                    isDirty: isDirty(tab),
-                                    isLoading: isLoading(tab),
-                                    badgeCount: badgeCount(for: tab),
-                                    errorBadgeCount: errorBadgeCount(tab),
-                                    statusDotColor: statusDotColor(for: tab),
-                                    isBeingDragged: draggingTab == tab,
-                                    hasOtherDynamicTabs: hasOtherTabs,
-                                    hasTabsToRight: hasTabsToRight,
-                                    title: tabTitle(tab),
-                                    subtitleTag: tabSubtitleTag(tab),
-                                    tooltip: tabTooltip(tab),
-                                    systemImage: tabIcon(tab),
-                                    fileIconPath: tabFileIconPath(tab),
-                                    canReveal: absolutePath(for: tab) != nil,
-                                    browserTabID: browserTabID(tab),
-                                    onSelect: { state.openInspectorTab(tab, line: nil) },
-                                    onClose: { state.closeInspectorTab(tab) },
-                                    onCloseOthers: { state.closeOtherInspectorTabs(except: tab) },
-                                    onCloseToRight: { state.closeInspectorTabsToRight(of: tab) },
-                                    onCloseAll: { state.closeAllDynamicInspectorTabs() },
-                                    onFloatSidecar: tab.sidecarThreadID.map { id in { state.dockSidecar(threadID: id) } },
-                                    onMinimizeSidecar: tab.sidecarThreadID != nil ? { state.minimizeSidecar() } : nil,
-                                    onPopOutSidecar: tab.sidecarThreadID.map { id in { state.popOutSidecar(threadID: id) } },
-                                    onReveal: {
-                                        if let path = absolutePath(for: tab) {
-                                            WorkspaceLauncher.reveal(path)
-                                        }
-                                    },
-                                    onCopyRelativePath: {
-                                        if let path = absolutePath(for: tab) {
-                                            state.copyToPasteboard(
-                                                InspectorPathHelper.relativePath(of: path, from: controller.projectPath)
-                                            )
-                                        }
-                                    },
-                                    onPopOutBrowser: { id in
-                                        state.popOutBrowserTab(id)
-                                    },
-                                    onDuplicateBrowser: { id in
-                                        if let source = state.browserSessions.tab(id: id) {
-                                            _ = state.openBrowserTab(url: source.currentURL, profileMode: source.profileMode)
-                                        }
-                                    },
-                                    onCopyBrowserURL: { id in
-                                        if let url = state.browserSessions.tab(id: id)?.currentURL {
-                                            state.copyToPasteboard(url.absoluteString)
-                                        }
-                                    },
-                                    onOpenBrowserExternal: { id in
-                                        if let url = state.browserSessions.tab(id: id)?.currentURL {
-                                            WorkspaceLauncher.openWebURL(url.absoluteString)
-                                        }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 2) {
+                        ForEach(dynamicTabs) { tab in
+                            let hasOtherTabs = dynamicTabs.count > 1
+                            let hasTabsToRight = !workspace.dynamicTabsToRight(of: tab).isEmpty
+                            InspectorDynamicTabChip(
+                                tab: tab,
+                                isActive: workspace.activeTab == tab,
+                                isDirty: isDirty(tab),
+                                isLoading: isLoading(tab),
+                                badgeCount: badgeCount(for: tab),
+                                errorBadgeCount: errorBadgeCount(tab),
+                                statusDotColor: statusDotColor(for: tab),
+                                isBeingDragged: draggingTab == tab,
+                                hasOtherDynamicTabs: hasOtherTabs,
+                                hasTabsToRight: hasTabsToRight,
+                                title: tabTitle(tab),
+                                subtitleTag: tabSubtitleTag(tab),
+                                tooltip: tabTooltip(tab),
+                                systemImage: tabIcon(tab),
+                                fileIconPath: tabFileIconPath(tab),
+                                canReveal: absolutePath(for: tab) != nil,
+                                browserTabID: browserTabID(tab),
+                                onSelect: { state.openInspectorTab(tab, line: nil) },
+                                onClose: { state.closeInspectorTab(tab) },
+                                onCloseOthers: { state.closeOtherInspectorTabs(except: tab) },
+                                onCloseToRight: { state.closeInspectorTabsToRight(of: tab) },
+                                onCloseAll: { state.closeAllDynamicInspectorTabs() },
+                                onFloatSidecar: tab.sidecarThreadID.map { id in { state.dockSidecar(threadID: id) } },
+                                onMinimizeSidecar: tab.sidecarThreadID != nil ? { state.minimizeSidecar() } : nil,
+                                onPopOutSidecar: tab.sidecarThreadID.map { id in { state.popOutSidecar(threadID: id) } },
+                                onReveal: {
+                                    if let path = absolutePath(for: tab) {
+                                        WorkspaceLauncher.reveal(path)
+                                    }
+                                },
+                                onCopyRelativePath: {
+                                    if let path = absolutePath(for: tab) {
+                                        state.copyToPasteboard(
+                                            InspectorPathHelper.relativePath(of: path, from: controller.projectPath)
+                                        )
+                                    }
+                                },
+                                onPopOutBrowser: { id in
+                                    state.popOutBrowserTab(id)
+                                },
+                                onDuplicateBrowser: { id in
+                                    if let source = state.browserSessions.tab(id: id) {
+                                        _ = state.openBrowserTab(url: source.currentURL, profileMode: source.profileMode)
+                                    }
+                                },
+                                onCopyBrowserURL: { id in
+                                    if let url = state.browserSessions.tab(id: id)?.currentURL {
+                                        state.copyToPasteboard(url.absoluteString)
+                                    }
+                                },
+                                onOpenBrowserExternal: { id in
+                                    if let url = state.browserSessions.tab(id: id)?.currentURL {
+                                        WorkspaceLauncher.openWebURL(url.absoluteString)
+                                    }
+                                }
+                            )
+                            .id(tab.id)
+                            .transition(tabChipTransition)
+                            .onDrag {
+                                draggingTab = tab
+                                return NSItemProvider(object: tab.id as NSString)
+                            }
+                            .onDrop(
+                                of: [.plainText],
+                                delegate: InspectorTabDropDelegate(
+                                    targetTab: tab,
+                                    draggingTab: $draggingTab,
+                                    onMove: { source, target in
+                                        state.moveInspectorTab(source, to: target)
                                     }
                                 )
-                                .id(tab.id)
-                                .transition(
-                                    tab.sidecarThreadID != nil
-                                        ? (reduceMotion ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
-                                        : .identity
-                                )
-                                .onDrag {
-                                    draggingTab = tab
-                                    return NSItemProvider(object: tab.id as NSString)
-                                }
-                                .onDrop(
-                                    of: [.plainText],
-                                    delegate: InspectorTabDropDelegate(
-                                        targetTab: tab,
-                                        draggingTab: $draggingTab,
-                                        onMove: { source, target in
-                                            state.moveInspectorTab(source, to: target)
-                                        }
-                                    )
-                                )
-                            }
+                            )
                         }
-                        .padding(.leading, 8)
-                        .padding(.trailing, 4)
                     }
-                    .onChange(of: workspace.activeTab) { _, active in
-                        guard let active else { return }
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            proxy.scrollTo(active.id, anchor: .center)
-                        }
+                    .padding(.leading, 8)
+                    .padding(.trailing, 4)
+                    .frame(minHeight: 38, alignment: .center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .onChange(of: workspace.activeTab) { _, active in
+                    guard let active else { return }
+                    withAnimation(InspectorCoordinator.tabChromeAnimation(reduceMotion: reduceMotion)) {
+                        proxy.scrollTo(active.id, anchor: .center)
                     }
                 }
-            } else {
-                Spacer(minLength: 0)
             }
 
             HStack(spacing: 4) {
                 addTabMenu
                 if !dynamicTabs.isEmpty {
                     tabOverflowMenu(dynamicTabs: dynamicTabs)
+                        .transition(tabChipTransition)
                 }
             }
             .padding(.leading, 4)
@@ -609,7 +658,7 @@ struct InspectorTabBar: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .onHover { isAddMenuHovered = $0 }
-        .animation(.easeOut(duration: 0.12), value: isAddMenuHovered)
+        .animation(InspectorCoordinator.tabChromeAnimation(reduceMotion: reduceMotion), value: isAddMenuHovered)
         .help("New tab (Sidecar, Terminal, Review, Browser)")
         .accessibilityLabel("New tab")
     }
@@ -656,7 +705,7 @@ struct InspectorTabBar: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .onHover { isTabMenuHovered = $0 }
-        .animation(.easeOut(duration: 0.12), value: isTabMenuHovered)
+        .animation(InspectorCoordinator.tabChromeAnimation(reduceMotion: reduceMotion), value: isTabMenuHovered)
         .help("Tab actions")
         .accessibilityLabel("Tab actions")
     }
@@ -690,7 +739,7 @@ struct InspectorTabBar: View {
         switch tab {
         case .sidecar(let threadID):
             switch state.sidecarPillStatus(for: threadID) {
-            case .thinking: return Color.accentColor
+            case .thinking: return AppTheme.accent
             case .replyReady: return AppTheme.diffAddedAccent
             case .needsInput: return Color.orange
             case .failed: return AppTheme.diffRemovedAccent
@@ -698,13 +747,13 @@ struct InspectorTabBar: View {
             }
         case .subagent(let agentID):
             guard let summary = state.subagentSummary(for: agentID, in: controller) else { return nil }
-            if summary.isLive { return Color.accentColor }
+            if summary.isLive { return AppTheme.accent }
             if summary.state.isFailure { return AppTheme.diffRemovedAccent }
             return AppTheme.diffAddedAccent
         default:
             guard let overlay = state.sidecarTabOverlay(for: tab.id) else { return nil }
             switch state.sidecarPillStatus(for: overlay.activeThreadID) {
-            case .thinking: return Color.accentColor
+            case .thinking: return AppTheme.accent
             case .replyReady: return AppTheme.diffAddedAccent
             case .needsInput: return Color.orange
             case .failed: return AppTheme.diffRemovedAccent
@@ -875,7 +924,7 @@ private struct InspectorTabDropDelegate: DropDelegate {
 
     func dropEntered(info: DropInfo) {
         guard let source = draggingTab, source != targetTab else { return }
-        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+        withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
             onMove(source, targetTab)
         }
     }
@@ -924,6 +973,7 @@ private struct InspectorDynamicTabChip: View {
     var onOpenBrowserExternal: ((UUID) -> Void)? = nil
 
     @State private var isHovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 5) {
@@ -980,15 +1030,18 @@ private struct InspectorDynamicTabChip: View {
                     .buttonStyle(.plain)
                     .help("Close tab")
                     .accessibilityLabel("Close tab")
+                    .transition(.opacity)
                 } else if isDirty {
                     Circle()
                         .fill(Color.primary.opacity(0.8))
                         .frame(width: 6, height: 6)
                         .accessibilityLabel("Unsaved changes")
+                        .transition(.opacity)
                 } else if let statusDotColor {
                     Circle()
                         .fill(statusDotColor)
                         .frame(width: 6, height: 6)
+                        .transition(.opacity)
                 }
             }
             .frame(width: 14, height: 14)
@@ -1006,14 +1059,18 @@ private struct InspectorDynamicTabChip: View {
                             .stroke(AppTheme.cardStroke.opacity(0.8), lineWidth: 0.5)
                     )
                     .shadow(color: Color.black.opacity(0.06), radius: 1.5, y: 0.5)
+                    .transition(.opacity)
             } else if isHovering {
                 Capsule()
                     .fill(AppTheme.sidebarRowHighlight.opacity(0.55))
+                    .transition(.opacity)
             }
         }
         .contentShape(Capsule())
         .opacity(isBeingDragged ? 0.55 : 1)
         .onHover { isHovering = $0 }
+        .animation(InspectorCoordinator.tabChromeAnimation(reduceMotion: reduceMotion), value: isHovering)
+        .animation(InspectorCoordinator.tabChromeAnimation(reduceMotion: reduceMotion), value: isActive)
         .help(tooltip)
         .contextMenu {
             Button("Close", action: onClose)
@@ -1251,7 +1308,7 @@ struct NotificationsPanel: View {
 
     private func tint(_ level: ExtensionNotification.Level) -> Color {
         switch level {
-        case .info: return .accentColor
+        case .info: return AppTheme.accent
         case .warning: return .orange
         case .error: return .red
         }
@@ -1282,16 +1339,37 @@ struct RepoFilesPane: View {
     }
 
     @State private var cachedRepoRoot: String?
+    @State private var selectedRootID: String?
     @State private var cachedBadges: [String: RepoFileChangeBadge] = [:]
     @State private var cachedModifiedDirs: Set<String> = []
     @State private var hasResolvedRepo = false
 
+    private var workspaceRoots: [WorkspaceRootDescriptor] {
+        controller.effectiveWorkspaceRoots
+    }
+
+    private var activeWorkspaceRoot: WorkspaceRootDescriptor {
+        if let selectedRootID,
+           let match = workspaceRoots.first(where: { $0.id == selectedRootID }) {
+            return match
+        }
+        return workspaceRoots.first(where: \.isPrimary) ?? workspaceRoots[0]
+    }
+
     private var repoSnapshotKey: String {
-        "\(controller.projectPath)::\(controller.git.isRepository)::\(controller.git.root ?? "")::\(controller.git.changes.count)::\(controller.git.lastUpdated?.timeIntervalSinceReferenceDate ?? 0)::\(controller.sessionChanges.count)::\(refreshRevision)"
+        let rootsKey = workspaceRoots.map(\.path).joined(separator: "|")
+        let ws = controller.gitWorkspace
+        return "\(controller.projectPath)::\(activeWorkspaceRoot.id)::\(rootsKey)::\(ws.repositories.count)::\(ws.totalChangedFiles)::\(ws.lastUpdated?.timeIntervalSinceReferenceDate ?? 0)::\(controller.sessionChanges.count)::\(refreshRevision)"
     }
 
     var body: some View {
         VStack(spacing: 0) {
+            if workspaceRoots.count > 1 {
+                rootSwitcherStrip
+                Rectangle()
+                    .fill(AppTheme.cardStroke)
+                    .frame(height: 1)
+            }
             if let repoRoot = cachedRepoRoot {
                 toolbar
 
@@ -1328,23 +1406,31 @@ struct RepoFilesPane: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppTheme.background)
         .task(id: repoSnapshotKey) {
-            let projectPath = controller.projectPath
-            let gitState = controller.git
+            let activeRoot = activeWorkspaceRoot
+            let projectPath = activeRoot.path
+            let gitWorkspace = controller.gitWorkspace
             let sessionChanges = controller.sessionChanges
-            let gitChanges = controller.git.changes
             let computed = await Task.detached(priority: .userInitiated) {
                 () -> (repoRoot: String?, badges: [String: RepoFileChangeBadge], modifiedDirs: Set<String>) in
+                let matchedRepo = gitWorkspace.repository(containingPath: projectPath)
+                let effectiveGitState = matchedRepo?.state ?? GitRepositoryState(isRepository: false)
                 guard let repoRoot = RepoFileTreePolicy.eligibleRepositoryRoot(
                     projectPath: projectPath,
-                    gitState: gitState
+                    gitState: effectiveGitState
                 ) else {
                     return (nil, [:], [])
                 }
+                // Include git changes from the matched repo plus any child repos living inside `repoRoot`
+                // (for non-Git parent folders like `pi-rs-community/`).
+                let repoPrefix = repoRoot.hasSuffix("/") ? repoRoot : repoRoot + "/"
+                let scopedGitChanges: [(repoRoot: String, changes: [GitFileChange])] = gitWorkspace.repositories
+                    .filter { $0.rootPath == repoRoot || $0.rootPath.hasPrefix(repoPrefix) || repoRoot.hasPrefix($0.rootPath + "/") }
+                    .map { ($0.rootPath, $0.changes) }
                 let badges = Self.buildRepoChangeBadges(
-                    repoRoot: repoRoot,
+                    treeRoot: repoRoot,
                     projectPath: projectPath,
                     sessionChanges: sessionChanges,
-                    gitChanges: gitChanges
+                    scopedGitChanges: scopedGitChanges
                 )
                 let modifiedDirs = ChangesFileTreeBuilder.modifiedDirectoryPaths(
                     for: badges.keys,
@@ -1359,11 +1445,52 @@ struct RepoFilesPane: View {
             hasResolvedRepo = true
         }
         .onChange(of: controller.projectPath) { _, _ in
+            selectedRootID = nil
             expandedDirectories.removeAll()
             searchQuery = ""
             selectedPreviewFilePath = nil
             refreshRevision += 1
         }
+    }
+
+    private var rootSwitcherStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(workspaceRoots) { root in
+                    let isSelected = root.id == activeWorkspaceRoot.id
+                    Button {
+                        guard selectedRootID != root.id else { return }
+                        selectedRootID = root.id
+                        expandedDirectories.removeAll()
+                        selectedPreviewFilePath = nil
+                    } label: {
+                        HStack(spacing: 4) {
+                            HugeIcon(name: root.isPrimary ? "package" : "folder-02", size: 10.5)
+                                .foregroundStyle(isSelected ? AppTheme.accent : Color.secondary)
+                            Text(verbatim: root.name)
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? .primary : .secondary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule()
+                                .fill(isSelected ? AppTheme.accent.opacity(0.14) : Color.primary.opacity(0.05))
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(isSelected ? AppTheme.accent.opacity(0.35) : .clear, lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(root.displayPath)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+        }
+        .background(AppTheme.elevated)
     }
 
     private var toolbar: some View {
@@ -1437,22 +1564,26 @@ struct RepoFilesPane: View {
     }
 
     private nonisolated static func buildRepoChangeBadges(
-        repoRoot: String,
+        treeRoot: String,
         projectPath: String,
         sessionChanges: [GitFileChange],
-        gitChanges: [GitFileChange]
+        scopedGitChanges: [(repoRoot: String, changes: [GitFileChange])]
     ) -> [String: RepoFileChangeBadge] {
         var map: [String: RepoFileChangeBadge] = [:]
-        let canonicalRoot = RepoFileTreePolicy.canonicalRootNormalized(repoRoot)
+        let canonicalTreeRoot = RepoFileTreePolicy.canonicalRootNormalized(treeRoot)
         let canonicalProject = RepoFileTreePolicy.canonicalRootNormalized(projectPath)
 
-        func insert(_ changes: [GitFileChange], sourceResolver: (GitFileChange) -> DiffSource) {
+        func insert(
+            _ changes: [GitFileChange],
+            baseDirectory: String,
+            sourceResolver: (GitFileChange) -> DiffSource
+        ) {
             for change in changes {
                 guard let eligible = RepoFileTreePolicy.resolveEligibleFilePrecomputed(
                     path: change.path,
                     status: change.status,
-                    canonicalRoot: canonicalRoot,
-                    canonicalProject: canonicalProject
+                    canonicalRoot: canonicalTreeRoot,
+                    canonicalProject: baseDirectory
                 ) else { continue }
                 map[eligible.canonicalPath] = RepoFileChangeBadge(
                     change: change,
@@ -1465,8 +1596,11 @@ struct RepoFilesPane: View {
             (change.hasStagedChanges && !change.hasUnstagedChanges) ? .staged : .workingTree
         }
 
-        insert(gitChanges, sourceResolver: gitSource)
-        insert(sessionChanges, sourceResolver: { _ in .sessionWrite })
+        for entry in scopedGitChanges {
+            let canonicalRepo = RepoFileTreePolicy.canonicalRootNormalized(entry.repoRoot)
+            insert(entry.changes, baseDirectory: canonicalRepo, sourceResolver: gitSource)
+        }
+        insert(sessionChanges, baseDirectory: canonicalProject, sourceResolver: { _ in .sessionWrite })
         return map
     }
 }

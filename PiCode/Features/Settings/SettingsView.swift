@@ -14,6 +14,7 @@ struct SettingsView: View {
     @Bindable var state: AppState
     @Environment(\.locale) private var locale
     @Environment(\.openWindow) private var openWindow
+    @State private var detailLayoutTier: SettingsLayoutTier = .regular
 
     private var sidebarSelection: Binding<SettingsTab?> {
         Binding(
@@ -26,6 +27,7 @@ struct SettingsView: View {
 
     var body: some View {
         let _ = locale
+        let _ = state.preferences.appearanceRevision
         NavigationSplitView {
             List(selection: sidebarSelection) {
                 ForEach(SettingsTab.Group.allCases) { group in
@@ -41,18 +43,59 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
+            .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 248)
         } detail: {
             detailContent
-                .frame(maxWidth: 780, alignment: .topLeading)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(AppTheme.background)
-                .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+                .environment(\.settingsLayoutTier, detailLayoutTier)
+                .environment(\.settingsMaxContentWidth, state.settingsTab.maxContentWidth)
+                .onGeometryChange(for: SettingsLayoutTier.self) { proxy in
+                    SettingsLayoutTier(detailWidth: proxy.size.width)
+                } action: { newTier in
+                    detailLayoutTier = newTier
+                }
                 .navigationTitle(state.settingsTab.title)
+                .navigationSubtitle(state.settingsTab.subtitle)
                 .toolbar {
                     if state.settingsTab == .pi && state.harnesses.descriptors.count > 1 {
                         ToolbarItem(placement: .primaryAction) {
                             UpdateAllHarnessesButton(state: state)
+                        }
+                    } else if state.settingsTab == .appearance {
+                        ToolbarItemGroup(placement: .primaryAction) {
+                            Menu {
+                                ForEach(PreferencesStore.Appearance.allCases) { option in
+                                    Button {
+                                        state.preferences.appearance = option
+                                        state.preferences.persistAppearanceSettings()
+                                    } label: {
+                                        if state.preferences.appearance == option {
+                                            Label(option.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(verbatim: option.label)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    state.preferences.appearance.label,
+                                    systemImage: state.preferences.appearance == .dark
+                                        ? "moon.fill"
+                                        : (state.preferences.appearance == .light ? "sun.max.fill" : "circle.lefthalf.filled")
+                                )
+                            }
+                            .help(L10n.string("Appearance"))
+
+                            if state.preferences.themeConfiguration.hasAnyOverrides {
+                                Button {
+                                    state.preferences.resetThemeOverrides(isDark: false)
+                                    state.preferences.resetThemeOverrides(isDark: true)
+                                } label: {
+                                    Label(L10n.string("Reset Colors"), systemImage: "arrow.counterclockwise")
+                                }
+                                .help(L10n.string("Reset custom color overrides"))
+                            }
                         }
                     }
                 }
@@ -69,6 +112,7 @@ struct SettingsView: View {
         case .appearance: AppearanceSettingsView(state: state)
         case .composer: ComposerSettings(state: state)
         case .shortcuts: ShortcutsSettingsView()
+        case .features: FeaturesSettingsView(state: state)
         case .mcp: MCPSettingsView(state: state)
         case .skills: SkillsSettingsView(state: state)
         case .plugins: PluginsSettingsView(state: state)
@@ -76,6 +120,7 @@ struct SettingsView: View {
         case .remoteHosts: RemoteHostsSettingsView(state: state)
         case .providers: ProvidersSettingsView(state: state)
         case .usageBudget: UsageBudgetSettingsView(state: state)
+        case .projects: ProjectsSettingsView(state: state)
         case .git: GitSettingsView(state: state)
         case .permissions: PermissionsSettingsView(state: state)
         case .sessions: SessionSettings(state: state)
@@ -90,6 +135,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case appearance
     case composer
     case shortcuts
+    case features
     case mcp
     case skills
     case plugins
@@ -97,11 +143,25 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case remoteHosts
     case providers
     case usageBudget
+    case projects
     case git
     case permissions
     case sessions
 
     var id: String { rawValue }
+
+    /// Maximum comfortable content width for this tab on wide screens.
+    /// Data-rich dashboards and catalogs expand wider than form-style preference sheets.
+    var maxContentWidth: CGFloat {
+        switch self {
+        case .projects, .usageBudget, .skills, .mcp, .plugins:
+            return 1080
+        case .features, .remoteHosts:
+            return 900
+        case .general, .appearance, .composer, .shortcuts, .pi, .providers, .git, .permissions, .sessions:
+            return 820
+        }
+    }
 
     /// The labelled clusters in the settings menu.
     enum Group: String, CaseIterable, Identifiable {
@@ -121,9 +181,9 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var group: Group {
         switch self {
         case .general, .appearance, .composer, .shortcuts: return .personal
-        case .mcp, .skills, .plugins: return .extensions
+        case .features, .mcp, .skills, .plugins: return .extensions
         case .pi, .remoteHosts, .providers, .usageBudget: return .integrations
-        case .git, .permissions, .sessions: return .coding
+        case .projects, .git, .permissions, .sessions: return .coding
         }
     }
 
@@ -133,16 +193,39 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .appearance: return L10n.string("Appearance")
         case .composer: return L10n.string("Composer")
         case .shortcuts: return L10n.string("Shortcuts")
+        case .features: return L10n.string("Features")
         case .mcp: return L10n.string("MCP")
         case .skills: return L10n.string("Skills")
         case .plugins: return L10n.string("Plugins")
         case .pi: return L10n.string("Pi")
-        case .remoteHosts: return L10n.string("Remote Hosts")
+        case .remoteHosts: return L10n.string("Devices & Remote")
         case .providers: return L10n.string("Providers")
         case .usageBudget: return L10n.string("Usage & Budget")
+        case .projects: return L10n.string("Projects")
         case .git: return L10n.string("Git")
         case .permissions: return L10n.string("Permissions")
         case .sessions: return L10n.string("Sessions")
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .general: return L10n.string("Language, notifications, menu bar & workspace defaults")
+        case .appearance: return L10n.string("Themes, custom palette, typography & Liquid Glass materials")
+        case .composer: return L10n.string("Input behavior, models, speech & visual replies")
+        case .shortcuts: return L10n.string("Global and window keyboard bindings")
+        case .features: return L10n.string("Runtime capabilities & experimental switches")
+        case .mcp: return L10n.string("Model Context Protocol servers & tools")
+        case .skills: return L10n.string("Reusable prompts, workflows & local skill folders")
+        case .plugins: return L10n.string("Installed extensions, providers & hooks")
+        case .pi: return L10n.string("Agent harnesses, versions & binary paths")
+        case .remoteHosts: return L10n.string("Share this Mac with mobile & desktop devices, and connect to remote pi-daemon hosts")
+        case .providers: return L10n.string("API keys, endpoints & custom model providers")
+        case .usageBudget: return L10n.string("Token spend tracking, limits & billing cycles")
+        case .projects: return L10n.string("Tracked repositories, workspaces & project rules")
+        case .git: return L10n.string("Worktrees, diff viewer, safety & repository identity")
+        case .permissions: return L10n.string("Tool approval policy & declarative allow/deny rules")
+        case .sessions: return L10n.string("History retention, storage & transcript defaults")
         }
     }
 
@@ -152,6 +235,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .appearance: return "magic-wand-01"
         case .composer: return "edit-02"
         case .shortcuts: return "command"
+        case .features: return "toggle-off"
         case .mcp: return "globe"
         case .skills: return "bulb"
         case .plugins: return "puzzle"
@@ -159,6 +243,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .remoteHosts: return "globe"
         case .providers: return "key-01"
         case .usageBudget: return "chart-01"
+        case .projects: return "folder-02"
         case .git: return "git-branch"
         case .permissions: return "shield-01"
         case .sessions: return "message-multiple-01"
@@ -403,7 +488,7 @@ struct GeneralSettings: View {
                 SettingsRow("Show inspector", detail: "The panel with Review, Terminal, Sidecar, Browser, and open files.") {
                     Toggle("", isOn: Binding(
                         get: { state.isInspectorVisible },
-                        set: { state.isInspectorVisible = $0 }
+                        set: { state.setInspectorVisible($0) }
                     ))
                     .labelsHidden()
                     .toggleStyle(.switch)
@@ -847,22 +932,20 @@ struct PiSettingsTab: View {
                             verbatim: (entry.path as NSString).lastPathComponent,
                             verbatimDetail: entry.path.abbreviatingHomeDirectory
                         ) {
-                            PiGlassMorphContainer(spacing: 8) {
-                                HStack(spacing: 8) {
-                                    StatusPill(
-                                        text: entry.trusted ? "Trusted" : "Untrusted",
-                                        systemImage: entry.trusted ? "checkmark-circle-01" : "lock",
-                                        tint: entry.trusted ? .green : .orange
-                                    )
-                                    Button(entry.trusted ? "Untrust" : "Trust") {
-                                        updateTrust(path: entry.path, decision: !entry.trusted)
-                                    }
-                                    .buttonStyle(.settingsPill)
-                                    Button("Forget") {
-                                        updateTrust(path: entry.path, decision: nil)
-                                    }
-                                    .buttonStyle(.settingsPill)
+                            HStack(spacing: 8) {
+                                StatusPill(
+                                    text: entry.trusted ? "Trusted" : "Untrusted",
+                                    systemImage: entry.trusted ? "checkmark-circle-01" : "lock",
+                                    tint: entry.trusted ? .green : .orange
+                                )
+                                Button(entry.trusted ? "Untrust" : "Trust") {
+                                    updateTrust(path: entry.path, decision: !entry.trusted)
                                 }
+                                .buttonStyle(.settingsPill)
+                                Button("Forget") {
+                                    updateTrust(path: entry.path, decision: nil)
+                                }
+                                .buttonStyle(.settingsPill)
                             }
                         }
                     }
@@ -895,13 +978,11 @@ struct PiSettingsTab: View {
 
             SettingsSection("Diagnostics") {
                 SettingsRow("Recorded payloads", detail: "\(PiDiagnosticsLog.shared.count) recorded") {
-                    PiGlassMorphContainer(spacing: 8) {
-                        HStack(spacing: 8) {
-                            Button("View Payload Log") { showsPayloadLog = true }
-                                .buttonStyle(.settingsPill)
-                            Button("Clear") { PiDiagnosticsLog.shared.clear() }
-                                .buttonStyle(.settingsPill)
-                        }
+                    HStack(spacing: 8) {
+                        Button("View Payload Log") { showsPayloadLog = true }
+                            .buttonStyle(.settingsPill)
+                        Button("Clear") { PiDiagnosticsLog.shared.clear() }
+                            .buttonStyle(.settingsPill)
                     }
                 }
             }

@@ -56,7 +56,10 @@ extension EnvironmentValues {
 /// errors, stray tool results, banners: the same light, borderless band as the
 /// strip behind the composer, so every agent message reads as one family.
 struct NoticeSurface: ViewModifier {
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
+
     func body(content: Content) -> some View {
+        let _ = appearanceRevision
         content
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -89,7 +92,7 @@ struct BannerView: View {
 
         var tint: Color {
             switch self {
-            case .info: return .accentColor
+            case .info: return AppTheme.accent
             case .warning: return .orange
             case .error: return .red
             case .success: return .green
@@ -556,7 +559,7 @@ struct CollapsibleText: View {
                         huge: isExpanded ? "arrow-up-01" : "arrow-down-01"
                     )
                     .font(Typography.body)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AppTheme.accent)
                 }
                 .buttonStyle(.light)
             }
@@ -580,10 +583,12 @@ struct SyntaxText: View {
     /// smaller one instead — `Typography.codeBlock`, or `codeBlockCompact` in the
     /// inspector.
     var font: Font = Typography.code
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     private static let highlightLimit = 60_000
 
     var body: some View {
+        let _ = appearanceRevision
         Text(attributed)
             .font(font)
             .textSelection(.enabled)

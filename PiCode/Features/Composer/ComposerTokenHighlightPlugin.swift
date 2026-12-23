@@ -45,6 +45,10 @@ final class ComposerTokenHighlightPlugin: STPlugin {
         coordinator = nil
     }
 
+    func refreshForThemeChange() {
+        coordinator?.refreshHighlights(force: true)
+    }
+
     @MainActor
     final class HighlightCoordinator {
         private weak var textView: STTextView?
@@ -52,6 +56,7 @@ final class ComposerTokenHighlightPlugin: STPlugin {
         private var lastAppliedText: String?
         private var lastAppliedMatches: [ComposerTokenMatch] = []
         private var lastAppliedAppearance: NSAppearance.Name?
+        private var lastAppliedThemeRevision: UInt64 = 0
         private var isApplying = false
 
         func attach(to textView: STTextView) {
@@ -90,9 +95,13 @@ final class ComposerTokenHighlightPlugin: STPlugin {
 
             let appearance = textView.effectiveAppearance
             let appearanceName = appearance.bestMatch(from: [.aqua, .darkAqua]) ?? .aqua
+            let themeRevision = AppTheme.revision
             let text = textView.text ?? ""
 
-            if !force && text == lastAppliedText && appearanceName == lastAppliedAppearance {
+            if !force
+                && text == lastAppliedText
+                && appearanceName == lastAppliedAppearance
+                && themeRevision == lastAppliedThemeRevision {
                 return
             }
 
@@ -103,10 +112,14 @@ final class ComposerTokenHighlightPlugin: STPlugin {
             if matches.isEmpty && lastAppliedMatches.isEmpty {
                 lastAppliedText = text
                 lastAppliedAppearance = appearanceName
+                lastAppliedThemeRevision = themeRevision
                 return
             }
 
-            if !force && matches == lastAppliedMatches && appearanceName == lastAppliedAppearance {
+            if !force
+                && matches == lastAppliedMatches
+                && appearanceName == lastAppliedAppearance
+                && themeRevision == lastAppliedThemeRevision {
                 lastAppliedText = text
                 return
             }
@@ -118,6 +131,7 @@ final class ComposerTokenHighlightPlugin: STPlugin {
             lastAppliedText = text
             lastAppliedMatches = matches
             lastAppliedAppearance = appearanceName
+            lastAppliedThemeRevision = themeRevision
 
             let tlm = textView.textLayoutManager
             let tcm = textView.textContentManager
@@ -176,10 +190,7 @@ private struct TokenPalette {
     /// Materializes concrete sRGB colors for `appearance` so CoreText/TextKit 2
     /// never holds stale dynamic colors across light/dark mode switches.
     static func resolve(for appearance: NSAppearance, isDark: Bool) -> TokenPalette {
-        var resolvedAccent = NSColor.systemBlue
-        appearance.performAsCurrentDrawingAppearance {
-            resolvedAccent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? NSColor.systemBlue
-        }
+        let resolvedAccent = AppTheme.resolved(isDark: isDark).accent.nsColor()
 
         let commandForeground: NSColor
         let commandBackground: NSColor

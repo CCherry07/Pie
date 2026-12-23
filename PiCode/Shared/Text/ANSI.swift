@@ -56,7 +56,8 @@ enum ANSIParser {
         baseFont: Font = .system(.body, design: .monospaced),
         defaultForeground: Color? = nil
     ) -> AttributedString {
-        let keyPrefix = "\(scheme == .dark ? "d" : "l"):\(defaultForeground != nil ? "1" : "0"):\(Int(Typography.baseSize * 10))"
+        let resolvedSig = AppTheme.resolved(for: scheme).signature
+        let keyPrefix = "\(resolvedSig):\(defaultForeground != nil ? "1" : "0"):\(Int(Typography.baseSize * 10))"
         let cacheKey = RenderCache<AttributedString>.compactKey(prefix: keyPrefix, content: text)
         return attributedCache.value(forKey: cacheKey, cost: max(16, text.utf8.count)) {
             buildAttributedUncached(
@@ -289,49 +290,11 @@ enum ANSIParser {
     }
 }
 
-/// Standard ANSI palette, tuned per appearance so dim colors stay readable on
-/// both light and dark backgrounds.
+/// Standard ANSI palette, shared with `ResolvedThemePalette` / `PiTerminalView`
+/// so bash outputs and the interactive PTY stay visually identical.
 enum ANSIPalette {
     static func color(index: Int, scheme: ColorScheme) -> Color {
-        let table = scheme == .dark ? dark : light
-        return table[((index % 16) + 16) % 16]
+        let table = AppTheme.resolved(for: scheme).terminalANSI16
+        return table[((index % 16) + 16) % 16].color()
     }
-
-    private static let dark: [Color] = [
-        Color(.sRGB, red: 0.35, green: 0.35, blue: 0.38),   // black -> gray
-        Color(.sRGB, red: 0.94, green: 0.42, blue: 0.42),   // red
-        Color(.sRGB, red: 0.48, green: 0.82, blue: 0.48),   // green
-        Color(.sRGB, red: 0.94, green: 0.78, blue: 0.42),   // yellow
-        Color(.sRGB, red: 0.45, green: 0.65, blue: 0.96),   // blue
-        Color(.sRGB, red: 0.80, green: 0.55, blue: 0.95),   // magenta
-        Color(.sRGB, red: 0.42, green: 0.82, blue: 0.86),   // cyan
-        Color(.sRGB, red: 0.88, green: 0.88, blue: 0.90),   // white
-        Color(.sRGB, red: 0.50, green: 0.50, blue: 0.54),   // bright black
-        Color(.sRGB, red: 1.00, green: 0.55, blue: 0.55),
-        Color(.sRGB, red: 0.60, green: 0.92, blue: 0.60),
-        Color(.sRGB, red: 1.00, green: 0.88, blue: 0.55),
-        Color(.sRGB, red: 0.58, green: 0.75, blue: 1.00),
-        Color(.sRGB, red: 0.88, green: 0.65, blue: 1.00),
-        Color(.sRGB, red: 0.55, green: 0.92, blue: 0.95),
-        Color(.sRGB, red: 1.00, green: 1.00, blue: 1.00)
-    ]
-
-    private static let light: [Color] = [
-        Color(.sRGB, red: 0.20, green: 0.20, blue: 0.22),
-        Color(.sRGB, red: 0.75, green: 0.16, blue: 0.16),
-        Color(.sRGB, red: 0.12, green: 0.52, blue: 0.18),
-        Color(.sRGB, red: 0.62, green: 0.45, blue: 0.02),
-        Color(.sRGB, red: 0.13, green: 0.33, blue: 0.78),
-        Color(.sRGB, red: 0.58, green: 0.20, blue: 0.72),
-        Color(.sRGB, red: 0.06, green: 0.48, blue: 0.52),
-        Color(.sRGB, red: 0.35, green: 0.35, blue: 0.38),
-        Color(.sRGB, red: 0.45, green: 0.45, blue: 0.48),
-        Color(.sRGB, red: 0.88, green: 0.22, blue: 0.22),
-        Color(.sRGB, red: 0.16, green: 0.60, blue: 0.22),
-        Color(.sRGB, red: 0.72, green: 0.53, blue: 0.02),
-        Color(.sRGB, red: 0.15, green: 0.40, blue: 0.88),
-        Color(.sRGB, red: 0.68, green: 0.25, blue: 0.82),
-        Color(.sRGB, red: 0.05, green: 0.55, blue: 0.60),
-        Color(.sRGB, red: 0.15, green: 0.15, blue: 0.17)
-    ]
 }

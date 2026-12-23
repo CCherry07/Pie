@@ -2,10 +2,11 @@
 //  IOSConversationView.swift
 //  PiCodeIOS
 //
-//  Live streaming conversation view for a remote `pi-daemon` session:
-//  sticky connectivity pill, Markdown + collapsible thinking/tool-call cards,
-//  inline permission & extension UI prompts, PhotosPicker blob attachments,
-//  streaming-aware Send/Steer/Queue/Stop composer, and Workspace Inspector.
+//  Live streaming conversation view for a remote `pi-daemon` session styled to
+//  match desktop Pie: `#FFFFFF`/`#171717` canvas, `BuildPromptHero` landing,
+//  desktop user bubbles, block-level Markdown with copyable fenced code cards,
+//  soft-tinted tool-call badges, understated collapsible thinking rails, floating
+//  double-bezel composer with tucked approval/queue tray, and jump-to-latest pill.
 //
 
 import PhotosUI
@@ -18,44 +19,43 @@ struct IOSConversationView: View {
     @Bindable var sessionStore: RemoteSessionStore
     var dashboard: RemoteHostDashboardStore?
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.locale) private var locale
+
     @State private var draftText = ""
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
-    @State private var pendingAttachments: [PendingImageAttachment] = []
+    @State private var pendingAttachments: [IOSPendingImageAttachment] = []
     @State private var isInspectorPresented = false
     @State private var isControlsSheetPresented = false
-    @State private var extensionInputText = ""
     @State private var autoScrollPinned = true
+    @State private var isComposerFocused = false
+    @State private var hasPerformedInitialScroll = false
+    @State private var scrollToBottomTick = 0
+    @State private var keyboardScrollToken = 0
+    @State private var keyboardAnimationDuration: Double = 0.25
 
-    struct PendingImageAttachment: Identifiable {
-        let id = UUID()
-        let data: Data
-        let mimeType: String
-        let previewImage: UIImage?
+    private var horizontalColumnPadding: CGFloat {
+        horizontalSizeClass == .regular ? 22 : 14
+    }
+
+    private var composerHorizontalPadding: CGFloat {
+        horizontalSizeClass == .regular ? 22 : 12
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            statusHeaderBar
+        let _ = locale
+        ZStack {
+            IOSTheme.background
+                .ignoresSafeArea()
 
-            if sessionStore.transcript.profile == .background {
-                backgroundTakeoverBanner
+            VStack(spacing: 0) {
+                statusHeaderBar
+                transcriptScrollArea
             }
-
-            transcriptScrollArea
-
-            if let permission = sessionStore.transcript.pendingPermissions.first {
-                Divider()
-                inlinePermissionCard(permission)
-            } else if let extUI = sessionStore.transcript.pendingExtensionUI.first {
-                Divider()
-                inlineExtensionUICard(extUI)
-            }
-
-            Divider()
-            composerArea
         }
         .navigationTitle(sessionTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarVisibility(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
@@ -87,12 +87,17 @@ struct IOSConversationView: View {
                     }
                 }
             )
+            .environment(\.locale, model.effectiveLocale)
+            .preferredColorScheme(model.resolvedColorScheme)
         }
         .sheet(isPresented: $isControlsSheetPresented) {
             IOSSessionControlsSheet(
+                model: model,
                 sessionStore: sessionStore,
                 models: dashboard?.models ?? []
             )
+            .environment(\.locale, model.effectiveLocale)
+            .preferredColorScheme(model.resolvedColorScheme)
         }
         .onChange(of: selectedPhotoItems) { _, newItems in
             Task { await loadPickedPhotos(newItems) }
@@ -100,52 +105,80 @@ struct IOSConversationView: View {
         .task {
             await sessionStore.connect()
         }
+        .onDisappear {
+            if model.speechDictation.isListening(for: composerDictationTargetID) {
+                model.speechDictation.stop()
+            }
+        }
+    }
+
+    private var composerDictationTargetID: String {
+        "ios-composer-\(sessionStore.host.id)-\(sessionStore.sessionID)"
     }
 
     private var sessionTitle: String {
-        if let title = sessionStore.transcript.sessionTitle, !title.isEmpty {
-            return title
+        if let derived = sessionStore.transcript.derivedTitle, !derived.isEmpty {
+            return derived
         }
         let cwd = sessionStore.transcript.cwd
         if !cwd.isEmpty {
             return URL(fileURLWithPath: cwd).lastPathComponent
         }
-        return "Remote Session"
+        return IOSL10n.string("Remote Session")
     }
 
-    // MARK: - Status Bar & Background Banner
-
-    private var statusHeaderBar: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(connectionColor)
-                .frame(width: 8, height: 8)
-            Text(connectionLabel)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            Spacer()
-
-            if let modelLabel = sessionStore.transcript.modelLabel {
-                Text(modelLabel.split(separator: "/").last.map(String.init) ?? modelLabel)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            if case .reconnecting = sessionStore.connectionState {
-                Button("Retry") {
-                    Task { await sessionStore.retryConnection() }
-                }
-                .font(.caption2.weight(.semibold))
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
+    private var projectDisplayName: String? {
+        let cwd = sessionStore.transcript.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cwd.isEmpty {
+            let name = URL(fileURLWithPath: cwd).lastPathComponent
+            if !name.isEmpty, name != "/" {
+                return name
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(.bar)
+        return sessionStore.host.displayName.isEmpty ? nil : sessionStore.host.displayName
+    }
+
+    // MARK: - Subtle Status Header Bar
+
+    private var statusHeaderBar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(connectionColor)
+                    .frame(width: 7.5, height: 7.5)
+
+                Text(verbatim: connectionLabel)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(IOSTheme.secondaryForeground)
+                    .lineLimit(1)
+
+                Spacer()
+
+                if case .reconnecting = sessionStore.connectionState {
+                    Button("Retry") {
+                        Task { await sessionStore.retryConnection() }
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                } else if case .disconnected = sessionStore.connectionState {
+                    Button("Retry") {
+                        Task { await sessionStore.retryConnection() }
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+            .padding(.horizontal, horizontalColumnPadding)
+            .padding(.vertical, 6)
+            .frame(maxWidth: IOSComposerMetrics.maxContentWidth + horizontalColumnPadding * 2)
+
+            Rectangle()
+                .fill(IOSTheme.cardStroke.opacity(0.65))
+                .frame(height: 0.5)
+        }
+        .background(IOSTheme.background)
     }
 
     private var connectionColor: Color {
@@ -159,345 +192,275 @@ struct IOSConversationView: View {
     private var connectionLabel: String {
         switch sessionStore.connectionState {
         case .live(_, let seq):
-            return "\(sessionStore.host.displayName) · Live (#\(seq))"
+            return IOSL10n.string("\(sessionStore.host.displayName) · Live (#\(seq))")
         case .connecting:
-            return "Connecting to \(sessionStore.host.displayName)…"
+            return IOSL10n.string("Connecting to \(sessionStore.host.displayName)…")
         case .syncingSnapshot:
-            return "Syncing transcript…"
+            return IOSL10n.string("Syncing transcript…")
         case .reconnecting(let attempt, _):
-            return "Reconnecting (#\(attempt))…"
+            return IOSL10n.string("Reconnecting (#\(attempt))…")
         case .disconnected:
-            return "Disconnected"
+            return IOSL10n.string("Disconnected")
         }
     }
 
-    private var backgroundTakeoverBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "clock.arrow.trianglehead.counterclockwise.rotate.90")
-                .foregroundStyle(.purple)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Background Daemon Session")
-                    .font(.caption.weight(.semibold))
-                Text("Take over to switch into full interactive RPC control.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Take Over") {
-                Task { await sessionStore.takeoverBackgroundSession() }
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.purple)
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(.purple.opacity(0.08))
+    // MARK: - Transcript Timeline & Floating Composer
+
+    private var transcriptSegments: [RemoteTranscriptSegment] {
+        RemoteTranscriptTurnBuilder.buildSegments(
+            from: sessionStore.transcript.messages,
+            isSessionStreaming: sessionStore.transcript.isStreaming,
+            thinkingDisplayMode: model.thinkingDisplayMode
+        )
     }
 
-    // MARK: - Transcript Timeline
+    private var streamingScrollSignature: Int {
+        guard let last = sessionStore.transcript.messages.last else { return 0 }
+        var hasher = Hasher()
+        hasher.combine(sessionStore.transcript.messages.count)
+        hasher.combine(last.text.count)
+        hasher.combine(last.thinking.count)
+        hasher.combine(last.toolCalls.count)
+        return hasher.finalize()
+    }
+
+    private struct TranscriptScrollMetrics: Equatable {
+        var isNearBottom: Bool
+        var visibleHeight: CGFloat
+    }
 
     private var transcriptScrollArea: some View {
-        ScrollViewReader { proxy in
+        let segments = transcriptSegments
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if sessionStore.transcript.messages.isEmpty {
-                        ContentUnavailableView {
-                            Label("Ready to Code", systemImage: "sparkles")
-                        } description: {
-                            Text("Connected to \(sessionStore.transcript.cwd.isEmpty ? sessionStore.host.displayName : sessionStore.transcript.cwd). Send a prompt below.")
-                        }
-                        .padding(.top, 48)
+                    if segments.isEmpty {
+                        IOSBuildPromptHero(
+                            projectName: projectDisplayName,
+                            hostName: sessionStore.host.displayName,
+                            cwd: sessionStore.transcript.cwd
+                        )
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 96)
+                        .padding(.bottom, 32)
                     } else {
-                        ForEach(sessionStore.transcript.messages) { msg in
-                            IOSMessageBubble(message: msg)
-                                .id(msg.id)
+                        ForEach(segments) { segment in
+                            IOSTranscriptSegmentView(
+                                segment: segment,
+                                thinkingDisplayMode: model.thinkingDisplayMode
+                            )
+                            .id(segment.id)
                         }
                     }
 
                     if let error = sessionStore.actionError ?? sessionStore.transcript.lastError {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(IOSTheme.errorForeground)
+                                .padding(.top, 1)
+                            Text(verbatim: IOSL10n.localizeActionMessage(error))
+                                .font(.footnote)
+                                .foregroundStyle(IOSTheme.errorForeground)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            IOSTheme.errorBackground,
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
                     }
 
                     Color.clear
-                        .frame(height: 1)
+                        .frame(height: 6)
                         .id("transcript-bottom-anchor")
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(.horizontal, horizontalColumnPadding)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
+                .frame(maxWidth: IOSComposerMetrics.maxContentWidth + horizontalColumnPadding * 2)
+                .frame(maxWidth: .infinity)
             }
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: sessionStore.transcript.messages.count) { _, _ in
-                if autoScrollPinned {
-                    withAnimation(.easeOut(duration: 0.2)) {
+            .onScrollGeometryChange(for: TranscriptScrollMetrics.self) { geo in
+                let visibleHeight = geo.visibleRect.height
+                let distanceFromBottom = geo.contentSize.height - geo.visibleRect.maxY
+                let fitsInViewport = geo.contentSize.height <= visibleHeight + 4
+                return TranscriptScrollMetrics(
+                    isNearBottom: fitsInViewport || distanceFromBottom <= 80,
+                    visibleHeight: (visibleHeight * 2).rounded() / 2
+                )
+            } action: { oldMetrics, newMetrics in
+                let viewportShrank = oldMetrics.visibleHeight > 0
+                    && newMetrics.visibleHeight < oldMetrics.visibleHeight - 2
+                if viewportShrank && (autoScrollPinned || isComposerFocused) && !segments.isEmpty {
+                    // Keyboard rose or multiline composer grew: keep chat pinned above the composer
+                    // instead of letting the reduced viewport flip `autoScrollPinned` to false.
+                    autoScrollPinned = true
+                    withAnimation(.easeOut(duration: keyboardAnimationDuration)) {
+                        proxy.scrollTo("transcript-bottom-anchor", anchor: .bottom)
+                    }
+                    return
+                }
+                if autoScrollPinned != newMetrics.isNearBottom {
+                    autoScrollPinned = newMetrics.isNearBottom
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                floatingComposerContainer
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+                if let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double,
+                   duration > 0 {
+                    keyboardAnimationDuration = duration
+                }
+                guard !segments.isEmpty, autoScrollPinned || isComposerFocused else { return }
+                autoScrollPinned = true
+                keyboardScrollToken &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                guard !segments.isEmpty, autoScrollPinned || isComposerFocused else { return }
+                withAnimation(.easeOut(duration: 0.18)) {
+                    proxy.scrollTo("transcript-bottom-anchor", anchor: .bottom)
+                }
+            }
+            .onChange(of: keyboardScrollToken) { _, _ in
+                guard !segments.isEmpty else { return }
+                withAnimation(.easeOut(duration: keyboardAnimationDuration)) {
+                    proxy.scrollTo("transcript-bottom-anchor", anchor: .bottom)
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(80))
+                    guard autoScrollPinned || isComposerFocused else { return }
+                    withAnimation(.easeOut(duration: keyboardAnimationDuration)) {
                         proxy.scrollTo("transcript-bottom-anchor", anchor: .bottom)
                     }
                 }
             }
-            .onChange(of: sessionStore.transcript.messages.last?.text.count) { _, _ in
-                if autoScrollPinned {
+            .onChange(of: streamingScrollSignature) { _, _ in
+                if !hasPerformedInitialScroll && !segments.isEmpty {
+                    hasPerformedInitialScroll = true
+                    autoScrollPinned = true
+                    proxy.scrollTo("transcript-bottom-anchor", anchor: .bottom)
+                } else if autoScrollPinned {
+                    proxy.scrollTo("transcript-bottom-anchor", anchor: .bottom)
+                }
+            }
+            .onChange(of: scrollToBottomTick) { _, _ in
+                autoScrollPinned = true
+                withAnimation(.easeOut(duration: 0.22)) {
+                    proxy.scrollTo("transcript-bottom-anchor", anchor: .bottom)
+                }
+            }
+            .onAppear {
+                if !hasPerformedInitialScroll && !segments.isEmpty {
+                    hasPerformedInitialScroll = true
                     proxy.scrollTo("transcript-bottom-anchor", anchor: .bottom)
                 }
             }
         }
     }
 
-    // MARK: - Inline Sticky Permission & Extension UI Cards
-
-    private func inlinePermissionCard(_ prompt: RemotePermissionPrompt) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.shield.fill")
-                    .foregroundStyle(prompt.risk == "high" ? .red : .orange)
-                Text("Approve \(prompt.toolName)?")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(prompt.risk.capitalized)
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background((prompt.risk == "high" ? Color.red : Color.orange).opacity(0.15), in: Capsule())
-                    .foregroundStyle(prompt.risk == "high" ? .red : .orange)
-            }
-
-            Text(prompt.summary)
-                .font(.footnote)
-
-            if let detail = prompt.primaryDetail {
-                Text(detail)
-                    .font(.system(.caption, design: .monospaced))
-                    .lineLimit(3)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-            }
-
-            HStack(spacing: 8) {
-                Button("Allow Once") {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    Task { await sessionStore.respondToPermission(id: prompt.id, decision: .allowOnce) }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .controlSize(.small)
-
-                Button("Allow Session") {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    Task { await sessionStore.respondToPermission(id: prompt.id, decision: .allowSession) }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Spacer()
-
-                Button("Deny", role: .destructive) {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    Task { await sessionStore.respondToPermission(id: prompt.id, decision: .reject(reason: "Denied from iOS")) }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        }
-        .padding(12)
-        .background(.orange.opacity(0.08))
-    }
-
-    private func inlineExtensionUICard(_ prompt: RemoteExtensionUIPrompt) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(prompt.title)
-                .font(.subheadline.weight(.semibold))
-            if let message = prompt.message, !message.isEmpty {
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-
-            switch prompt.method {
-            case "confirm":
-                HStack {
-                    Button("Confirm") {
-                        Task { await sessionStore.respondToExtensionUI(id: prompt.id, confirmed: true) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    Button("Cancel", role: .cancel) {
-                        Task { await sessionStore.respondToExtensionUI(id: prompt.id, cancelled: true) }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-
-            case "select":
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(prompt.options, id: \.self) { option in
-                            Button(option) {
-                                Task { await sessionStore.respondToExtensionUI(id: prompt.id, value: option) }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                        Button("Cancel", role: .cancel) {
-                            Task { await sessionStore.respondToExtensionUI(id: prompt.id, cancelled: true) }
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(.red)
-                        .controlSize(.small)
-                    }
-                }
-
-            default:
-                HStack(spacing: 8) {
-                    TextField(prompt.placeholder ?? "Enter response…", text: $extensionInputText)
-                        .textFieldStyle(.roundedBorder)
-                    Button("Submit") {
-                        let val = extensionInputText
-                        extensionInputText = ""
-                        Task { await sessionStore.respondToExtensionUI(id: prompt.id, value: val) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    Button("Cancel") {
-                        extensionInputText = ""
-                        Task { await sessionStore.respondToExtensionUI(id: prompt.id, cancelled: true) }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-            }
-        }
-        .padding(12)
-        .background(.blue.opacity(0.08))
-    }
-
-    // MARK: - Composer
-
-    private var composerArea: some View {
+    private var floatingComposerContainer: some View {
         VStack(spacing: 8) {
-            if !pendingAttachments.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(pendingAttachments) { item in
-                            ZStack(alignment: .topTrailing) {
-                                if let uiImage = item.previewImage {
-                                    Image(uiImage: uiImage)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 52, height: 52)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                } else {
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .fill(.secondary.opacity(0.2))
-                                        .frame(width: 52, height: 52)
-                                        .overlay(Image(systemName: "photo"))
-                                }
-                                Button {
-                                    pendingAttachments.removeAll { $0.id == item.id }
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(.white, .black.opacity(0.75))
-                                }
-                                .offset(x: 4, y: -4)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 12)
+            if !sessionStore.transcript.messages.isEmpty && !autoScrollPinned {
+                Button {
+                    scrollToBottomTick &+= 1
+                } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(IOSTheme.foreground)
+                        .frame(width: 34, height: 34)
+                        .background(IOSTheme.composerFill, in: Circle())
+                        .overlay(
+                            Circle()
+                                .strokeBorder(IOSTheme.cardStroke, lineWidth: 0.85)
+                        )
+                        .shadow(color: IOSTheme.composerShadow, radius: 8, y: 3)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Jump to latest")
+                .transition(.opacity.combined(with: .scale(scale: 0.92)))
             }
 
-            HStack(alignment: .bottom, spacing: 8) {
-                PhotosPicker(selection: $selectedPhotoItems, maxSelectionCount: 4, matching: .images) {
-                    Image(systemName: "photo.badge.plus")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .padding(.bottom, 6)
-                }
-                .disabled(!sessionStore.canWriteSession)
-
-                TextField(
-                    sessionStore.transcript.isStreaming
-                        ? "Steer or queue follow-up…"
-                        : "Message \(sessionStore.host.displayName)…",
-                    text: $draftText,
-                    axis: .vertical
-                )
-                .lineLimit(1...5)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .disabled(!sessionStore.canWriteSession)
-
-                if sessionStore.transcript.isStreaming {
-                    HStack(spacing: 6) {
-                        if !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Menu {
-                                Button("Steer Now") {
-                                    let text = draftText
-                                    draftText = ""
-                                    Task { await sessionStore.sendSteer(text: text) }
-                                }
-                                Button("Queue Follow-Up") {
-                                    let text = draftText
-                                    draftText = ""
-                                    Task { await sessionStore.sendFollowUp(text: text) }
-                                }
-                            } label: {
-                                Image(systemName: "arrow.up.circle.fill")
-                                    .font(.title2)
-                            }
-                        }
-                        Button {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            Task { await sessionStore.abort() }
-                        } label: {
-                            Image(systemName: "stop.circle.fill")
-                                .font(.title2)
-                                .foregroundStyle(.red)
-                        }
-                        .keyboardShortcut(".", modifiers: .command)
+            IOSComposerView(
+                sessionStore: sessionStore,
+                models: dashboard?.models ?? [],
+                speechDictation: model.speechDictation,
+                dictationTargetID: composerDictationTargetID,
+                dictationLocale: model.dictationLocale,
+                dictationPreferOnDevice: model.dictationPreferOnDevice,
+                draftText: $draftText,
+                selectedPhotoItems: $selectedPhotoItems,
+                pendingAttachments: $pendingAttachments,
+                onSend: sendCurrentDraft,
+                onSteer: { text in
+                    model.speechDictation.stop()
+                    Task { await sessionStore.sendSteer(text: text) }
+                },
+                onFollowUp: { text in
+                    model.speechDictation.stop()
+                    Task { await sessionStore.sendFollowUp(text: text) }
+                },
+                onAbort: {
+                    model.speechDictation.stop()
+                    Task { await sessionStore.abort() }
+                },
+                onFocusChange: { focused in
+                    isComposerFocused = focused
+                    if focused && !sessionStore.transcript.messages.isEmpty {
+                        autoScrollPinned = true
                     }
-                    .padding(.bottom, 3)
-                } else {
-                    Button {
-                        let text = draftText
-                        let attachments = pendingAttachments.map { (data: $0.data, mimeType: $0.mimeType) }
-                        draftText = ""
-                        pendingAttachments = []
-                        selectedPhotoItems = []
-                        Task { await sessionStore.sendPrompt(text: text, attachments: attachments) }
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.title2)
-                    }
-                    .disabled(
-                        !sessionStore.canWriteSession
-                            || sessionStore.isSending
-                            || (draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty)
-                    )
-                    .padding(.bottom, 3)
                 }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            )
+            .frame(maxWidth: IOSComposerMetrics.maxContentWidth)
+            .padding(.horizontal, composerHorizontalPadding)
+            .padding(.bottom, 8)
         }
-        .background(.bar)
+        .padding(.top, 10)
+        .frame(maxWidth: .infinity)
+        .background {
+            LinearGradient(
+                stops: [
+                    .init(color: IOSTheme.background.opacity(0), location: 0),
+                    .init(color: IOSTheme.background.opacity(0.86), location: 0.34),
+                    .init(color: IOSTheme.background, location: 0.72),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+        }
+        .animation(.easeOut(duration: 0.16), value: autoScrollPinned)
+    }
+
+    private func sendCurrentDraft() {
+        if model.speechDictation.isListening(for: composerDictationTargetID) {
+            model.speechDictation.stop()
+        }
+        let text = draftText
+        let attachments = pendingAttachments.map { (data: $0.data, mimeType: $0.mimeType) }
+        draftText = ""
+        pendingAttachments = []
+        selectedPhotoItems = []
+        autoScrollPinned = true
+        Task { await sessionStore.sendPrompt(text: text, attachments: attachments) }
     }
 
     private func loadPickedPhotos(_ items: [PhotosPickerItem]) async {
-        var loaded: [PendingImageAttachment] = []
-        for item in items {
+        var loaded: [IOSPendingImageAttachment] = []
+        for (index, item) in items.enumerated() {
             if let data = try? await item.loadTransferable(type: Data.self) {
                 let image = UIImage(data: data)
                 // Re-encode large images as JPEG for mobile bandwidth efficiency.
                 let jpegData = image?.jpegData(compressionQuality: 0.82) ?? data
+                let fileName = IOSL10n.string("Image \(index + 1)")
                 loaded.append(
-                    PendingImageAttachment(
+                    IOSPendingImageAttachment(
+                        fileName: fileName,
                         data: jpegData,
                         mimeType: image != nil ? "image/jpeg" : "application/octet-stream",
                         previewImage: image
@@ -509,214 +472,716 @@ struct IOSConversationView: View {
     }
 }
 
-// MARK: - Message Bubble & Tool Cards
+// MARK: - Empty Chat Hero (Matched to Desktop BuildPromptHero)
 
-private struct IOSMessageBubble: View {
-    let message: RemoteTranscriptMessage
-    @State private var isThinkingExpanded = false
+private struct IOSBuildPromptHero: View {
+    var projectName: String?
+    var hostName: String
+    var cwd: String
 
     var body: some View {
-        switch message.role {
-        case .user:
+        VStack(spacing: 10) {
+            heroTitle
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(IOSTheme.foreground)
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+                .minimumScaleFactor(0.8)
+
+            if !cwd.isEmpty {
+                Text(verbatim: "\(hostName) · \(cwd)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(IOSTheme.tertiaryForeground)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private var heroTitle: Text {
+        guard let projectName, !projectName.isEmpty else {
+            return Text("What should we build?")
+        }
+        let styledProject = Text(verbatim: projectName)
+            .underline(true, pattern: .dot, color: IOSTheme.secondaryForeground)
+        return Text("What should we build in \(styledProject)?")
+    }
+}
+
+// MARK: - Turn-Folded Transcript Segments & Collapsible Process Rail (Desktop Parity)
+
+private struct IOSTranscriptSegmentView: View {
+    let segment: RemoteTranscriptSegment
+    let thinkingDisplayMode: RemoteThinkingDisplayMode
+
+    var body: some View {
+        switch segment {
+        case .userMessage(let message):
             HStack {
                 Spacer(minLength: 42)
-                Text(message.text)
-                    .font(.body)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                Text(verbatim: message.text)
+                    .font(.system(size: 15))
+                    .lineSpacing(4)
+                    .foregroundStyle(IOSTheme.foreground)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(
+                        IOSTheme.userBubble,
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .frame(maxWidth: 520, alignment: .trailing)
                     .textSelection(.enabled)
             }
+            .padding(.top, 4)
 
-        case .system:
+        case .systemNotice(let message):
             HStack {
                 Spacer()
-                Text(message.text)
+                Text(verbatim: IOSL10n.localizeSystemMessage(message.text))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
+                    .foregroundStyle(IOSTheme.secondaryForeground)
+                    .padding(.horizontal, 11)
                     .padding(.vertical, 4)
-                    .background(.secondary.opacity(0.12), in: Capsule())
+                    .background(IOSTheme.composerContextFill, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(IOSTheme.cardStroke.opacity(0.6), lineWidth: 0.5)
+                    )
                 Spacer()
             }
 
-        case .assistant:
-            VStack(alignment: .leading, spacing: 8) {
-                if !message.thinking.isEmpty {
-                    DisclosureGroup(isExpanded: $isThinkingExpanded) {
-                        Text(message.thinking)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.top, 4)
-                    } label: {
-                        Label("Thinking", systemImage: "brain")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(10)
-                    .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-                }
+        case .processGroup(let group):
+            IOSProcessGroupView(
+                group: group,
+                thinkingDisplayMode: thinkingDisplayMode
+            )
 
-                if !message.toolCalls.isEmpty {
-                    VStack(spacing: 6) {
-                        ForEach(message.toolCalls) { call in
-                            IOSToolCallRow(call: call)
+        case .assistantProse(_, let text, let isStreaming, let isError):
+            VStack(alignment: .leading, spacing: 10) {
+                if !text.isEmpty {
+                    IOSMarkdownContentView(
+                        raw: text,
+                        isError: isError
+                    )
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string = text
+                        } label: {
+                            Label("Copy Response", systemImage: "doc.on.doc")
                         }
                     }
                 }
 
-                if !message.text.isEmpty {
-                    markdownTextView(message.text)
-                        .foregroundStyle(message.isError ? .red : .primary)
-                        .textSelection(.enabled)
-                        .contextMenu {
-                            Button {
-                                UIPasteboard.general.string = message.text
-                            } label: {
-                                Label("Copy Response", systemImage: "doc.on.doc")
-                            }
-                        }
-                }
-
-                if message.isStreaming {
+                if isStreaming {
                     HStack(spacing: 6) {
                         ProgressView()
                             .controlSize(.mini)
                         Text("Streaming…")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                            .foregroundStyle(IOSTheme.secondaryForeground)
                     }
+                    .padding(.top, 2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+}
 
-    @ViewBuilder
-    private func markdownTextView(_ raw: String) -> some View {
-        if let attributed = try? AttributedString(
-            markdown: raw,
-            options: AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace
-            )
-        ) {
-            Text(attributed)
-                .font(.body)
-        } else {
-            Text(raw)
-                .font(.body)
+private struct IOSCollapsibleLayout: Layout {
+    var progress: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let full = child.sizeThatFits(proposal)
+        return CGSize(width: full.width, height: max(0, full.height * progress))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let full = child.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        child.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: full.height)
+        )
+    }
+}
+
+private nonisolated struct IOSCollapsibleModifier: ViewModifier, Animatable {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    @MainActor
+    func body(content: Content) -> some View {
+        IOSCollapsibleLayout(progress: progress) {
+            content
+        }
+        .opacity(Double(min(1, progress * 1.35)))
+        .clipped()
+    }
+}
+
+/// Zero-ghosting accordion container for `LazyVStack` rows: animates true
+/// layout height `0 <-> fullHeight` while clipping content flush at the bottom
+/// edge (eliminating SwiftUI `.transition` text overlap / smearing), and
+/// unmounts collapsed content once closed.
+private struct IOSCollapsibleSection<Content: View>: View {
+    let isExpanded: Bool
+    @ViewBuilder var content: () -> Content
+
+    @State private var isMounted: Bool
+    @State private var progress: CGFloat
+    @State private var transitionTask: Task<Void, Never>?
+
+    init(isExpanded: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.isExpanded = isExpanded
+        self.content = content
+        _isMounted = State(initialValue: isExpanded)
+        _progress = State(initialValue: isExpanded ? 1 : 0)
+    }
+
+    var body: some View {
+        Group {
+            if isMounted {
+                content()
+                    .modifier(IOSCollapsibleModifier(progress: progress))
+            }
+        }
+        .onChange(of: isExpanded) { _, expanded in
+            transitionTask?.cancel()
+            if expanded {
+                if !isMounted {
+                    progress = 0
+                    isMounted = true
+                    transitionTask = Task { @MainActor in
+                        await Task.yield()
+                        guard !Task.isCancelled, isExpanded else { return }
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            progress = 1
+                        }
+                    }
+                } else {
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        progress = 1
+                    }
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    progress = 0
+                }
+                transitionTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(210))
+                    guard !Task.isCancelled, !isExpanded else { return }
+                    isMounted = false
+                }
+            }
         }
     }
 }
+
+private struct IOSProcessGroupView: View {
+    let group: RemoteProcessGroup
+    let thinkingDisplayMode: RemoteThinkingDisplayMode
+
+    /// Explicit user disclosure override; `nil` follows automatic desktop-parity
+    /// behavior (minimalist collapsed rail on settled turns; live preview while thinking).
+    @State private var userExpandedOverride: Bool?
+
+    private var isTurnSummary: Bool {
+        group.headerStyle == .turnSummary
+    }
+
+    private var isExpanded: Bool {
+        if let override = userExpandedOverride {
+            return override
+        }
+        return thinkingDisplayMode == .expanded && group.hasThinking
+    }
+
+    private var shouldShowLivePreview: Bool {
+        !isExpanded
+            && group.isLive
+            && group.liveThinkingPreview != nil
+            && group.runningToolCall == nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            headerButton
+
+            IOSCollapsibleSection(isExpanded: isExpanded) {
+                expandedBody
+                    .padding(.top, 6)
+            }
+
+            IOSCollapsibleSection(isExpanded: shouldShowLivePreview) {
+                if let preview = group.liveThinkingPreview {
+                    liveThinkingPreviewView(preview)
+                        .padding(.top, 6)
+                }
+            }
+        }
+    }
+
+    /// Understated, borderless header matching desktop Pie's `.group-header`
+    /// (`background: none; border: none; padding: 2px 0`).
+    private var headerButton: some View {
+        Button {
+            userExpandedOverride = !isExpanded
+        } label: {
+            HStack(spacing: isTurnSummary ? 5 : 8) {
+                if !isTurnSummary {
+                    leadingBadge
+                }
+
+                Text(verbatim: primaryHeadline)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(
+                        !isTurnSummary && group.failedToolCount > 0 && !group.isLive
+                            ? IOSTheme.errorForeground
+                            : IOSTheme.secondaryForeground
+                    )
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                if let subtitle = inlineSubtitle {
+                    Text(verbatim: subtitle)
+                        .font(
+                            group.singleDirectToolCall != nil
+                                ? .system(size: 12, design: .monospaced)
+                                : .system(size: 12.5)
+                        )
+                        .foregroundStyle(IOSTheme.tertiaryForeground)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                if !isTurnSummary {
+                    if group.isLive, let startedAt = group.startedAt {
+                        TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                            let elapsed = context.date.timeIntervalSince(startedAt)
+                            if elapsed >= 0.5 {
+                                Text(verbatim: IOSL10n.processDuration(elapsed))
+                                    .font(.system(size: 11.5).monospacedDigit())
+                                    .foregroundStyle(IOSTheme.tertiaryForeground)
+                            }
+                        }
+                    } else if let duration = group.durationSeconds {
+                        Text(verbatim: IOSL10n.processDuration(duration))
+                            .font(.system(size: 11.5).monospacedDigit())
+                            .foregroundStyle(IOSTheme.tertiaryForeground)
+                    }
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(IOSTheme.tertiaryForeground)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .animation(.easeOut(duration: 0.18), value: isExpanded)
+
+                if !isTurnSummary && group.failedToolCount > 0 && !group.isLive {
+                    HStack(spacing: 3) {
+                        Image(systemName: "xmark.circle")
+                            .font(.system(size: 10.5))
+                        Text(verbatim: IOSL10n.string("\(group.failedToolCount) failed"))
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(IOSTheme.errorForeground)
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var leadingBadge: some View {
+        let visual: (symbol: String, tint: Color) = {
+            if let direct = group.singleDirectToolCall {
+                return IOSTheme.toolVisuals(for: direct.name, isError: direct.status == .failed)
+            }
+            if let running = group.runningToolCall {
+                return IOSTheme.toolVisuals(for: running.name, isError: false)
+            }
+            if group.failedToolCount > 0 {
+                return ("exclamationmark.circle", IOSTheme.errorForeground)
+            }
+            if group.isThinkingOnly {
+                return ("lightbulb", IOSTheme.secondaryForeground)
+            }
+            if let firstTool = group.toolCalls.first {
+                return IOSTheme.toolVisuals(for: firstTool.name, isError: false)
+            }
+            return ("sparkles", IOSTheme.secondaryForeground)
+        }()
+
+        ZStack {
+            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                .fill(visual.tint.opacity(0.13))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                        .strokeBorder(visual.tint.opacity(0.24), lineWidth: 0.75)
+                )
+
+            if group.isLive {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(visual.tint)
+            } else {
+                Image(systemName: visual.symbol)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(visual.tint)
+            }
+        }
+        .frame(width: 22, height: 22)
+    }
+
+    private var primaryHeadline: String {
+        if isTurnSummary {
+            return IOSL10n.turnFoldSummaryTitle(
+                isThinkingOnly: group.isThinkingOnly,
+                duration: group.durationSeconds,
+                actionCount: group.actionCount
+            )
+        }
+
+        if group.isLive {
+            if let running = group.runningToolCall {
+                return IOSL10n.runningToolVerb(for: running.name)
+            }
+            if let focus = group.focusHeadline {
+                return focus
+            }
+            return IOSL10n.string("Thinking…")
+        }
+
+        if let direct = group.singleDirectToolCall {
+            return direct.name
+        }
+
+        if group.isThinkingOnly {
+            if let focus = group.focusHeadline {
+                return focus
+            }
+            return IOSL10n.string("Thought")
+        }
+
+        if let focus = group.focusHeadline {
+            return focus
+        }
+
+        let toolSummary = IOSL10n.toolFamilySummary(group.toolFamilyCounts)
+        if !toolSummary.isEmpty {
+            return toolSummary
+        }
+        return IOSL10n.string("Worked")
+    }
+
+    private var inlineSubtitle: String? {
+        guard !isTurnSummary else { return nil }
+        if group.isLive, let running = group.runningToolCall, !running.argumentsPreview.isEmpty {
+            return running.argumentsPreview
+        }
+        if let direct = group.singleDirectToolCall, !direct.argumentsPreview.isEmpty {
+            return direct.argumentsPreview
+        }
+        if !group.isThinkingOnly, group.focusHeadline != nil {
+            let summary = IOSL10n.toolFamilySummary(group.toolFamilyCounts)
+            if !summary.isEmpty {
+                return "· \(summary)"
+            }
+        }
+        return nil
+    }
+
+    private func liveThinkingPreviewView(_ preview: String) -> some View {
+        Text(verbatim: preview)
+            .font(.system(size: 12.5))
+            .lineSpacing(2.5)
+            .foregroundStyle(IOSTheme.tertiaryForeground)
+            .lineLimit(3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 12)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(IOSTheme.cardStroke.opacity(0.9))
+                    .frame(width: 2)
+                    .padding(.vertical, 2)
+            }
+            .padding(.leading, 10)
+            .onTapGesture {
+                userExpandedOverride = true
+            }
+    }
+
+    @ViewBuilder
+    private var expandedBody: some View {
+        // Direct single-step expansion (no redundant nested header row),
+        // matching desktop `groupHasDirectToolDetail` / `groupHasDirectThinkingDetail`.
+        if let directTool = group.singleDirectToolCall {
+            toolDetailBody(for: directTool)
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(IOSTheme.cardStroke.opacity(0.85))
+                        .frame(width: 2)
+                        .padding(.vertical, 2)
+                }
+                .padding(.leading, 10)
+        } else if let directThought = group.singleDirectThinkingText {
+            IOSMarkdownContentView(
+                raw: directThought,
+                isError: false,
+                baseFontSize: 13,
+                foreground: IOSTheme.secondaryForeground
+            )
+            .padding(.leading, 12)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(IOSTheme.cardStroke.opacity(0.85))
+                    .frame(width: 2)
+                    .padding(.vertical, 2)
+            }
+            .padding(.leading, isTurnSummary ? 4 : 10)
+        } else {
+            let showThinkingLabel = !group.isThinkingOnly
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(group.steps) { step in
+                    switch step {
+                    case .thinking(_, let text, let isStreaming):
+                        VStack(alignment: .leading, spacing: 4) {
+                            if showThinkingLabel {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "lightbulb")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                    Text(verbatim: isStreaming ? IOSL10n.string("Thinking") : IOSL10n.string("Thought"))
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                .foregroundStyle(IOSTheme.tertiaryForeground)
+                            }
+                            IOSMarkdownContentView(
+                                raw: text,
+                                isError: false,
+                                baseFontSize: 13,
+                                foreground: IOSTheme.secondaryForeground
+                            )
+                        }
+
+                    case .commentary(_, let text):
+                        IOSMarkdownContentView(raw: text, isError: false)
+                            .opacity(0.88)
+
+                    case .toolCall(let call):
+                        IOSToolCallRow(call: call)
+                    }
+                }
+            }
+            .padding(.leading, 12)
+            .padding(.vertical, 2)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(IOSTheme.cardStroke.opacity(0.85))
+                    .frame(width: 2)
+                    .padding(.vertical, 2)
+            }
+            .padding(.leading, isTurnSummary ? 4 : 10)
+        }
+    }
+
+    @ViewBuilder
+    private func toolDetailBody(for call: RemoteToolCallRecord) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !call.argumentsPreview.isEmpty {
+                Text(verbatim: call.argumentsPreview)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(IOSTheme.secondaryForeground)
+                    .textSelection(.enabled)
+            }
+            if !call.outputText.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(verbatim: String(call.outputText.prefix(2000)))
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(call.status == .failed ? IOSTheme.errorForeground : IOSTheme.foreground)
+                        .textSelection(.enabled)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    IOSTheme.codeBlockBackground,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(IOSTheme.cardStroke.opacity(0.75), lineWidth: 0.75)
+                )
+            }
+        }
+    }
+}
+
+// MARK: - Tool Call Row (Matched to Desktop Hybrid Tool Badge Hierarchy)
 
 private struct IOSToolCallRow: View {
     let call: RemoteToolCallRecord
     @State private var isExpanded = false
 
-    var body: some View {
-        DisclosureGroup(isExpanded: $isExpanded) {
-            VStack(alignment: .leading, spacing: 6) {
-                if !call.argumentsPreview.isEmpty {
-                    Text(call.argumentsPreview)
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-                if !call.outputText.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        Text(String(call.outputText.prefix(2000)))
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundStyle(call.status == .failed ? .red : .primary)
-                            .textSelection(.enabled)
-                    }
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.black.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
-                }
-            }
-            .padding(.top, 4)
-        } label: {
-            HStack(spacing: 8) {
-                statusIndicator
-                Text(call.name)
-                    .font(.caption.monospaced().weight(.semibold))
-                if !call.argumentsPreview.isEmpty {
-                    Text(call.argumentsPreview)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                if let ms = call.durationMs {
-                    Text(String(format: "%.1fs", ms / 1000.0))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+    private var visuals: (symbol: String, tint: Color) {
+        IOSTheme.toolVisuals(for: call.name, isError: call.status == .failed)
     }
 
-    @ViewBuilder
-    private var statusIndicator: some View {
-        switch call.status {
-        case .running:
-            ProgressView()
-                .controlSize(.mini)
-        case .completed:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(.green)
-        case .failed:
-            Image(systemName: "xmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(.red)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                isExpanded.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    toolBadge
+
+                    Text(verbatim: call.name)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(call.status == .failed ? IOSTheme.errorForeground : IOSTheme.secondaryForeground)
+                        .lineLimit(1)
+
+                    if !call.argumentsPreview.isEmpty {
+                        Text(verbatim: call.argumentsPreview)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(IOSTheme.tertiaryForeground)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if let ms = call.durationMs {
+                        Text(verbatim: String(format: "%.1fs", ms / 1000.0))
+                            .font(.system(size: 11.5).monospacedDigit())
+                            .foregroundStyle(IOSTheme.tertiaryForeground)
+                    }
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(IOSTheme.tertiaryForeground)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .animation(.easeOut(duration: 0.18), value: isExpanded)
+                }
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            IOSCollapsibleSection(isExpanded: isExpanded) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !call.argumentsPreview.isEmpty {
+                        Text(verbatim: call.argumentsPreview)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(IOSTheme.secondaryForeground)
+                            .textSelection(.enabled)
+                    }
+                    if !call.outputText.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            Text(verbatim: String(call.outputText.prefix(2000)))
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(call.status == .failed ? IOSTheme.errorForeground : IOSTheme.foreground)
+                                .textSelection(.enabled)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            IOSTheme.codeBlockBackground,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(IOSTheme.cardStroke.opacity(0.75), lineWidth: 0.75)
+                        )
+                    }
+                }
+                .padding(.leading, 30)
+                .padding(.top, 6)
+            }
         }
+    }
+
+    private var toolBadge: some View {
+        let tint = visuals.tint
+        return ZStack {
+            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                .fill(tint.opacity(0.14))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                        .strokeBorder(tint.opacity(0.28), lineWidth: 0.75)
+                )
+
+            if call.status == .running {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(tint)
+            } else {
+                Image(systemName: visuals.symbol)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(tint)
+            }
+        }
+        .frame(width: 22, height: 22)
     }
 }
 
 // MARK: - Session Controls Sheet
 
 private struct IOSSessionControlsSheet: View {
+    @Bindable var model: IOSAppModel
     @Bindable var sessionStore: RemoteSessionStore
     let models: [RemoteModelOption]
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
 
-    private let thinkingLevels = ["off", "minimal", "low", "medium", "high"]
-    private let permissionModes = ["default", "accept-edits", "auto", "plan", "dont-ask"]
+    private let thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh"]
 
     var body: some View {
+        let _ = locale
         NavigationStack {
             Form {
                 Section("Session Info") {
                     LabeledContent("Host", value: sessionStore.host.displayName)
                     LabeledContent("Directory", value: sessionStore.transcript.cwd)
-                    LabeledContent("Profile", value: sessionStore.transcript.profile.rawValue)
+                    LabeledContent("Profile", value: IOSL10n.profileLabel(sessionStore.transcript.profile))
                 }
 
-                Section("Thinking Level") {
+                Section("Reasoning effort") {
                     Picker("Thinking", selection: Binding(
                         get: { sessionStore.transcript.thinkingLevel },
                         set: { next in Task { await sessionStore.setThinkingLevel(next) } }
                     )) {
                         ForEach(thinkingLevels, id: \.self) { level in
-                            Text(level.capitalized).tag(level)
+                            Text(verbatim: level.iosLocalizedReasoningEffort).tag(level)
                         }
                     }
                     .pickerStyle(.segmented)
+
+                    Picker("Thinking Process", selection: $model.thinkingDisplayMode) {
+                        ForEach(RemoteThinkingDisplayMode.allCases) { mode in
+                            Text(verbatim: mode.iosLabel).tag(mode)
+                        }
+                    }
                 }
 
                 if sessionStore.canChangePermissionMode {
                     Section("Permission Mode") {
                         Picker("Mode", selection: Binding(
-                            get: { sessionStore.transcript.permissionMode },
-                            set: { next in Task { await sessionStore.setPermissionMode(next) } }
+                            get: { IOSPermissionMode(wireValue: sessionStore.transcript.permissionMode) },
+                            set: { next in Task { await sessionStore.setPermissionMode(next.rawValue) } }
                         )) {
-                            ForEach(permissionModes, id: \.self) { mode in
-                                Text(mode).tag(mode)
+                            ForEach(IOSPermissionMode.popoverRiskOrder) { mode in
+                                Text(verbatim: mode.title).tag(mode)
                             }
                         }
                     }
@@ -733,16 +1198,16 @@ private struct IOSSessionControlsSheet: View {
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading) {
-                                        Text(option.name)
+                                        Text(verbatim: option.name)
                                             .foregroundStyle(.primary)
-                                        Text(option.provider)
+                                        Text(verbatim: option.provider.iosPickerCapitalized)
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
                                     }
                                     Spacer()
                                     if sessionStore.transcript.modelLabel == option.id {
                                         Image(systemName: "checkmark")
-                                            .foregroundStyle(.blue)
+                                            .foregroundStyle(IOSTheme.accent)
                                     }
                                 }
                             }

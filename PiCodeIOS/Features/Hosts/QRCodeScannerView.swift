@@ -13,9 +13,11 @@ import UIKit
 struct QRCodeScannerView: View {
     var onScanned: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @State private var cameraError: String?
 
     var body: some View {
+        let _ = locale
         NavigationStack {
             ZStack {
                 if let cameraError {
@@ -145,7 +147,7 @@ private final class QRScannerViewController: UIViewController {
 
     private func configureCaptureSession() {
         #if targetEnvironment(simulator)
-        onFailure?("Camera scanning requires a physical iPhone or iPad. Paste a `pie-pair://v1` URI or enter the host URL and 6-digit code instead.")
+        onFailure?(IOSL10n.string("Camera scanning requires a physical iPhone or iPad. Paste a `pie-pair://v1` URI or enter the host URL and 6-digit code instead."))
         return
         #else
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -157,33 +159,33 @@ private final class QRScannerViewController: UIViewController {
                     if granted {
                         self?.startSession()
                     } else {
-                        self?.onFailure?("Camera permission was denied. Enable camera access in Settings or paste the pairing URI manually.")
+                        self?.onFailure?(IOSL10n.string("Camera permission was denied. Enable camera access in Settings or paste the pairing URI manually."))
                     }
                 }
             }
         default:
-            onFailure?("Camera permission is disabled in Settings. Paste the `pie-pair://v1` URI or enter the 6-digit code manually.")
+            onFailure?(IOSL10n.string("Camera permission is disabled in Settings. Paste the `pie-pair://v1` URI or enter the 6-digit code manually."))
         }
         #endif
     }
 
     private func startSession() {
         guard let device = AVCaptureDevice.default(for: .video) else {
-            onFailure?("No camera is available on this device.")
+            onFailure?(IOSL10n.string("No camera is available on this device."))
             return
         }
         do {
             let session = sessionBox.session
             let input = try AVCaptureDeviceInput(device: device)
             guard session.canAddInput(input) else {
-                onFailure?("Unable to initialize camera input.")
+                onFailure?(IOSL10n.string("Unable to initialize camera input."))
                 return
             }
             session.addInput(input)
 
             let output = AVCaptureMetadataOutput()
             guard session.canAddOutput(output) else {
-                onFailure?("Unable to attach QR metadata output.")
+                onFailure?(IOSL10n.string("Unable to attach QR metadata output."))
                 return
             }
             session.addOutput(output)

@@ -12,18 +12,29 @@ import SwiftUI
 
 struct IOSSessionsView: View {
     @Bindable var model: IOSAppModel
+    @Environment(\.locale) private var locale
     @State private var searchText = ""
     @State private var selectedProfileFilter: ProfileFilter = .all
+    @State private var groupingMode: IOSSessionGroupingMode = .status
     @State private var isNewSessionSheetPresented = false
 
     enum ProfileFilter: String, CaseIterable, Identifiable {
-        case all = "All"
-        case interactive = "Interactive"
-        case background = "Background"
+        case all
+        case interactive
+        case background
         var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .all: return IOSL10n.string("All")
+            case .interactive: return IOSL10n.string("Interactive")
+            case .background: return IOSL10n.string("Background")
+            }
+        }
     }
 
     var body: some View {
+        let _ = locale
         Group {
             if let host = model.selectedHost, let dash = model.dashboard(for: host) {
                 sessionsList(host: host, dashboard: dash)
@@ -40,7 +51,7 @@ struct IOSSessionsView: View {
                 }
             }
         }
-        .navigationTitle(model.selectedHost?.displayName ?? "Sessions")
+        .navigationTitle(model.selectedHost?.displayName ?? IOSL10n.string("Sessions"))
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 if model.remoteHosts.hosts.count > 1 {
@@ -61,7 +72,12 @@ struct IOSSessionsView: View {
                     }
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    model.isSettingsSheetPresented = true
+                } label: {
+                    Label("Settings", systemImage: "gearshape")
+                }
                 if model.selectedHost != nil {
                     Button {
                         isNewSessionSheetPresented = true
@@ -82,6 +98,7 @@ struct IOSSessionsView: View {
     private func sessionsList(host: HostDescriptor, dashboard: RemoteHostDashboardStore) -> some View {
         let diag = model.remoteHosts.diagnosis(for: host.id)
         let filtered = filteredSessions(dashboard.sessions)
+        let groups = IOSSessionGrouper.groups(filtered, by: groupingMode)
 
         return List {
             Section {
@@ -98,19 +115,38 @@ struct IOSSessionsView: View {
             }
 
             Section {
-                Picker("Profile", selection: $selectedProfileFilter) {
-                    ForEach(ProfileFilter.allCases) { f in
-                        Text(f.rawValue).tag(f)
+                HStack(spacing: 8) {
+                    Picker("Profile", selection: $selectedProfileFilter) {
+                        ForEach(ProfileFilter.allCases) { f in
+                            Text(verbatim: f.title).tag(f)
+                        }
                     }
+                    .pickerStyle(.segmented)
+
+                    Menu {
+                        Picker("Group by", selection: $groupingMode) {
+                            ForEach(IOSSessionGroupingMode.allCases) { mode in
+                                Label(mode.title, systemImage: mode.systemImage).tag(mode)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: groupingMode.systemImage)
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 30, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel(IOSL10n.string("Group sessions"))
                 }
-                .pickerStyle(.segmented)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
             }
 
             if let err = dashboard.lastError {
                 Section {
-                    Label(err, systemImage: "exclamationmark.triangle.fill")
+                    Label(IOSL10n.localizeActionMessage(err), systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote)
                         .foregroundStyle(.orange)
                 }
@@ -120,7 +156,7 @@ struct IOSSessionsView: View {
                 Section {
                     ContentUnavailableView {
                         Label(
-                            dashboard.isRefreshing ? "Loading Sessions…" : "No Sessions",
+                            dashboard.isRefreshing ? IOSL10n.string("Loading Sessions…") : IOSL10n.string("No Sessions"),
                             systemImage: "bubble.left.and.bubble.right"
                         )
                     } description: {
@@ -129,38 +165,22 @@ struct IOSSessionsView: View {
                     .listRowBackground(Color.clear)
                 }
             } else {
-                Section("Sessions (\(filtered.count))") {
-                    ForEach(filtered) { session in
-                        Button {
-                            model.openSession(session, on: host)
-                        } label: {
-                            sessionRow(session)
+                ForEach(groups) { group in
+                    Section {
+                        ForEach(group.sessions) { session in
+                            sessionButton(session, host: host, dashboard: dashboard)
                         }
-                        .tint(.primary)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                Task { await dashboard.deleteSession(id: session.sessionId) }
-                            } label: {
-                                Label("Delete", systemImage: "trash")
+                    } header: {
+                        HStack(spacing: 6) {
+                            if let icon = group.systemImage {
+                                Image(systemName: icon)
+                                    .font(.caption2.weight(.semibold))
                             }
-                            if session.profile == .background {
-                                Button {
-                                    Task {
-                                        if let opened = try? await dashboard.takeoverSession(id: session.sessionId) {
-                                            model.activeSessionRoute = ActiveRemoteSessionRoute(
-                                                hostID: host.id,
-                                                sessionID: opened.sessionId,
-                                                cwd: opened.snapshot.cwd,
-                                                profile: opened.snapshot.profile,
-                                                title: session.workspacePreset
-                                            )
-                                        }
-                                    }
-                                } label: {
-                                    Label("Take Over", systemImage: "hand.raised.fill")
-                                }
-                                .tint(.indigo)
-                            }
+                            Text(verbatim: group.title)
+                            Spacer(minLength: 6)
+                            Text(verbatim: "\(group.sessions.count)")
+                                .font(.caption2.weight(.medium).monospacedDigit())
+                                .foregroundStyle(.tertiary)
                         }
                     }
                 }
@@ -184,25 +204,68 @@ struct IOSSessionsView: View {
             }
             let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             if query.isEmpty { return true }
-            return (item.workspacePreset ?? "").localizedCaseInsensitiveContains(query)
+            return (item.title ?? "").localizedCaseInsensitiveContains(query)
+                || (item.firstUserMessage ?? "").localizedCaseInsensitiveContains(query)
+                || (item.workspacePreset ?? "").localizedCaseInsensitiveContains(query)
                 || (item.branch ?? "").localizedCaseInsensitiveContains(query)
                 || item.cwd.localizedCaseInsensitiveContains(query)
                 || item.sessionId.localizedCaseInsensitiveContains(query)
         }
     }
 
+    @ViewBuilder
+    private func sessionButton(
+        _ session: RemoteUnifiedSessionSummary,
+        host: HostDescriptor,
+        dashboard: RemoteHostDashboardStore
+    ) -> some View {
+        Button {
+            model.openSession(session, on: host)
+        } label: {
+            sessionRow(session)
+        }
+        .tint(.primary)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                Task { await dashboard.deleteSession(id: session.sessionId) }
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            if session.profile == .background {
+                Button {
+                    Task {
+                        if let opened = try? await dashboard.takeoverSession(id: session.sessionId) {
+                            model.activeSessionRoute = ActiveRemoteSessionRoute(
+                                hostID: host.id,
+                                sessionID: opened.sessionId,
+                                cwd: opened.snapshot.cwd,
+                                profile: opened.snapshot.profile,
+                                title: session.resolvedTitle
+                            )
+                        }
+                    }
+                } label: {
+                    Label("Take Over", systemImage: "hand.raised.fill")
+                }
+                .tint(.indigo)
+            }
+        }
+    }
+
     private func sessionRow(_ item: RemoteUnifiedSessionSummary) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let resolvedTitle = item.resolvedTitle
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 if item.isRunning {
                     ProgressView()
                         .controlSize(.mini)
                 }
-                Text(item.workspacePreset?.isEmpty == false ? item.workspacePreset! : URL(fileURLWithPath: item.cwd).lastPathComponent)
+                Text(verbatim: resolvedTitle ?? IOSL10n.string("New Session"))
                     .font(.headline)
+                    .foregroundStyle(resolvedTitle == nil ? .secondary : .primary)
                     .lineLimit(1)
                 Spacer()
-                Text(item.profile == .interactive ? "Interactive" : "Daemon")
+                Text(verbatim: IOSL10n.profileLabel(item.profile))
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
@@ -213,15 +276,32 @@ struct IOSSessionsView: View {
                     .foregroundStyle(item.profile == .interactive ? .blue : .purple)
             }
 
-            Text(item.cwd)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Label(item.projectDisplayName, systemImage: "folder")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                if let branch = item.branch, !branch.isEmpty {
+                    Text(verbatim: "·")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Label(branch, systemImage: "arrow.triangle.branch")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Text(verbatim: item.cwd)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
             HStack(spacing: 10) {
                 if item.pendingApprovals > 0 {
-                    Label("\(item.pendingApprovals) approval", systemImage: "exclamationmark.shield.fill")
+                    Label(IOSL10n.string("\(item.pendingApprovals) pending approval(s)"), systemImage: "exclamationmark.shield.fill")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.orange)
                 }
@@ -245,22 +325,22 @@ struct IOSNewSessionSheet: View {
     let host: HostDescriptor
     let dashboard: RemoteHostDashboardStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
 
     @State private var selectedCwd: String = ""
-    @State private var permissionMode: String = "default"
+    @State private var permissionMode: IOSPermissionMode = .default
     @State private var isCreating = false
     @State private var errorMessage: String?
 
-    private let permissionModes = ["default", "accept-edits", "auto", "plan", "dont-ask"]
-
     var body: some View {
+        let _ = locale
         NavigationStack {
             Form {
                 if !dashboard.projects.isEmpty {
                     Section("Workspace") {
                         Picker("Project", selection: $selectedCwd) {
                             ForEach(dashboard.projects) { project in
-                                Text("\(project.name) (\(project.rootPath))").tag(project.rootPath)
+                                Text(verbatim: "\(project.name) (\(project.rootPath))").tag(project.rootPath)
                             }
                         }
                         .pickerStyle(.inline)
@@ -269,7 +349,7 @@ struct IOSNewSessionSheet: View {
                 }
 
                 Section("Working Directory") {
-                    TextField("/path/on/host", text: $selectedCwd)
+                    TextField(IOSL10n.string("/path/on/host"), text: $selectedCwd)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(.footnote, design: .monospaced))
@@ -277,15 +357,15 @@ struct IOSNewSessionSheet: View {
 
                 Section("Permission Mode") {
                     Picker("Mode", selection: $permissionMode) {
-                        ForEach(permissionModes, id: \.self) { m in
-                            Text(m).tag(m)
+                        ForEach(IOSPermissionMode.popoverRiskOrder) { mode in
+                            Text(verbatim: mode.title).tag(mode)
                         }
                     }
                 }
 
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
+                        Text(verbatim: errorMessage)
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
@@ -298,7 +378,7 @@ struct IOSNewSessionSheet: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isCreating ? "Starting…" : "Start") {
+                    Button(isCreating ? IOSL10n.string("Starting…") : IOSL10n.string("Start")) {
                         Task { await create() }
                     }
                     .disabled(isCreating || selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -320,11 +400,11 @@ struct IOSNewSessionSheet: View {
             try await model.createAndOpenSession(
                 on: host,
                 cwd: selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines),
-                permissionMode: permissionMode
+                permissionMode: permissionMode.rawValue
             )
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = IOSL10n.localizeError(error)
         }
     }
 }
@@ -332,18 +412,20 @@ struct IOSNewSessionSheet: View {
 struct IOSConnectionStatusBanner: View {
     let diagnosis: ConnectionDiagnosis
     var onRetry: () -> Void
+    @Environment(\.locale) private var locale
 
     var body: some View {
+        let _ = locale
         HStack(spacing: 10) {
             Circle()
                 .fill(statusColor)
                 .frame(width: 9, height: 9)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
+                Text(verbatim: title)
                     .font(.caption.weight(.semibold))
                 if let detail {
-                    Text(detail)
+                    Text(verbatim: IOSL10n.localizeActionMessage(detail))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -371,13 +453,15 @@ struct IOSConnectionStatusBanner: View {
 
     private var title: String {
         switch diagnosis {
-        case .idle: return "Disconnected"
-        case .connecting: return "Connecting to Host…"
-        case .live(let url): return "Connected · \(url.host ?? url.absoluteString)"
-        case .probing: return "Verifying Connection…"
-        case .reconnecting(let attempt, _): return "Reconnecting (Attempt \(attempt))…"
-        case .authRevoked: return "Device Revoked"
-        case .unreachable: return "Host Unreachable"
+        case .idle: return IOSL10n.string("Disconnected")
+        case .connecting: return IOSL10n.string("Connecting to Host…")
+        case .live(let url):
+            let endpoint = url.host ?? url.absoluteString
+            return IOSL10n.string("Connected · \(endpoint)")
+        case .probing: return IOSL10n.string("Verifying Connection…")
+        case .reconnecting(let attempt, _): return IOSL10n.string("Reconnecting (Attempt \(attempt))…")
+        case .authRevoked: return IOSL10n.string("Device Revoked")
+        case .unreachable: return IOSL10n.string("Host Unreachable")
         }
     }
 

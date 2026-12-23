@@ -16,6 +16,7 @@ struct SidecarWindowView: View {
     @State private var isRevealed = false
 
     var body: some View {
+        let _ = state.preferences.appearanceRevision
         SidecarChatView(
             state: state,
             mode: .poppedOutWindow,
@@ -38,10 +39,7 @@ struct SidecarWindowView: View {
                 if let id = state.sidecarOverlayThreadID(for: .mainPane) {
                     state.sidecarController(for: id)?.markAttentionRead()
                 }
-                let revealAnimation: Animation = reduceMotion
-                    ? .easeOut(duration: 0.14)
-                    : .spring(duration: 0.30, bounce: 0.03)
-                withAnimation(revealAnimation) {
+                withAnimation(InspectorCoordinator.standaloneWindowRevealAnimation(reduceMotion: reduceMotion)) {
                     isRevealed = true
                 }
             }

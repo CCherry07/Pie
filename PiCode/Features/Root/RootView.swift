@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import QuartzCore
 import SwiftUI
 
 struct RootView: View {
@@ -19,9 +20,11 @@ struct RootView: View {
 
     @Environment(\.locale) private var locale
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let _ = locale
+        let _ = state.preferences.appearanceRevision
         NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(
                 state: state,
@@ -31,9 +34,7 @@ struct RootView: View {
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.width
             } action: { newWidth in
-                if newWidth > 0, abs(newWidth - state.sidebarWidth) > 0.5 {
-                    state.sidebarWidth = newWidth
-                }
+                state.updateSidebarWidth(newWidth)
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 268, max: 380)
         } detail: {
@@ -89,6 +90,7 @@ struct RootView: View {
                 }
                 .background(
                     InspectorSplitWidthSync(
+                        inspector: state.inspector,
                         expandRevision: state.splitDiffExpandRevision,
                         targetWidth: state.inspectorExpandTargetWidth
                     )
@@ -114,7 +116,9 @@ struct RootView: View {
         .onChange(of: state.isSidebarVisible) { _, visible in
             let desired: NavigationSplitViewVisibility = visible ? .all : .detailOnly
             if columnVisibility != desired {
-                columnVisibility = desired
+                withAnimation(InspectorCoordinator.tabTransitionAnimation(reduceMotion: reduceMotion)) {
+                    columnVisibility = desired
+                }
             }
         }
         .onChange(of: columnVisibility) { _, visibility in
@@ -200,6 +204,8 @@ struct RootView: View {
                 DeleteProjectSheet(state: state, project: project) { self.sheet = nil }
             case .createProject:
                 CreateProjectSheet(state: state) { self.sheet = nil }
+            case .workspaceEditor(let request):
+                WorkspaceEditorSheet(state: state, request: request) { self.sheet = nil }
             case .newWorktree(let project):
                 NewWorktreeSessionSheet(state: state, project: project) { self.sheet = nil }
             case .removeWorktree(let session):
@@ -245,6 +251,11 @@ struct RootView: View {
             guard let project else { return }
             state.pendingProjectSettings = nil
             sheet = .projectSettings(project)
+        }
+        .onChange(of: state.pendingWorkspaceEditor) { _, request in
+            guard let request else { return }
+            state.pendingWorkspaceEditor = nil
+            sheet = .workspaceEditor(request)
         }
         .onChange(of: state.pendingProjectDeletion) { _, project in
             guard let project else { return }
@@ -362,12 +373,7 @@ struct RootView: View {
             get: { state.isInspectorPresentedInDetail },
             set: { newValue in
                 guard state.phase == .ready else { return }
-                state.isInspectorVisible = newValue
-                if !newValue {
-                    state.isNotificationsVisible = false
-                } else {
-                    state.checkActiveInspectorFileForExternalChange()
-                }
+                state.setInspectorVisible(newValue)
             }
         )
     }
@@ -455,7 +461,7 @@ struct RootView: View {
                     state.toggleBrowser()
                 } label: {
                     HugeIcon(name: "globe", size: 15)
-                        .foregroundStyle((state.isBrowserTabActiveInInspector || state.poppedOutBrowserTabID != nil) ? Color.accentColor : Color.primary)
+                        .foregroundStyle((state.isBrowserTabActiveInInspector || state.poppedOutBrowserTabID != nil) ? AppTheme.accent : Color.primary)
                 }
                 .help(LocalizedStringKey("Toggle Browser (⌥⌘B)"))
                 .accessibilityLabel(LocalizedStringKey("Toggle Browser (⌥⌘B)"))
@@ -464,11 +470,11 @@ struct RootView: View {
                     state.toggleSidecar()
                 } label: {
                     HugeIcon(name: "message-multiple-01", size: 15)
-                        .foregroundStyle(state.isActiveSidecarDisplayedOnScreen ? Color.accentColor : Color.primary)
+                        .foregroundStyle(state.isActiveSidecarDisplayedOnScreen ? AppTheme.accent : Color.primary)
                         .overlay(alignment: .topTrailing) {
                             if state.anySidecarBusyForActiveSession {
                                 Circle()
-                                    .fill(Color.accentColor)
+                                    .fill(AppTheme.accent)
                                     .frame(width: 6, height: 6)
                                     .offset(x: 2, y: -2)
                             } else if state.anySidecarAttentionForActiveSession {
@@ -531,16 +537,24 @@ struct RootView: View {
                     SessionView(state: state, controller: controller, composerFocusTick: composerFocusTick)
                     if state.isTerminalVisible {
                         TerminalPanel(state: state, controller: controller)
+                            .transition(terminalPanelTransition)
                     }
                 }
+                .clipped()
             } else {
                 WelcomeView(state: state)
             }
         }
     }
 
+    private var terminalPanelTransition: AnyTransition {
+        reduceMotion
+            ? .opacity
+            : .move(edge: .bottom).combined(with: .opacity)
+    }
+
     private func toggleSidebar() {
-        withAnimation(.easeInOut(duration: 0.2)) {
+        withAnimation(InspectorCoordinator.tabTransitionAnimation(reduceMotion: reduceMotion)) {
             state.isSidebarVisible.toggle()
             state.clampInspectorWidth()
         }
@@ -562,7 +576,7 @@ struct RootView: View {
                     }
                     .buttonStyle(.borderless)
                     .font(.callout.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AppTheme.accent)
                 }
             }
             .padding(.horizontal, 14)
@@ -627,6 +641,8 @@ struct RootView: View {
 
         case .createProject:
             sheet = .createProject
+        case .createWorkspace:
+            sheet = .workspaceEditor(PendingWorkspaceEditor(openAfterSave: true))
 
         case .addProject:
             Task { await state.addProject() }
@@ -674,6 +690,12 @@ struct RootView: View {
             } else {
                 composerFocusTick += 1
             }
+
+        case .findInConversation:
+            state.requestTranscriptFind()
+
+        case .jumpToNextAttentionSession:
+            Task { await state.jumpToNextAttentionSession() }
 
         case .toggleDictation:
             state.toggleSpeechDictation()
@@ -775,6 +797,9 @@ struct RootView: View {
         case .appearanceSettings:
             state.openSettings(tab: .appearance)
 
+        case .featuresSettings:
+            state.openSettings(tab: .features)
+
         case .mcpSettings:
             state.openSettings(tab: .mcp)
 
@@ -783,6 +808,9 @@ struct RootView: View {
 
         case .pluginsSettings:
             state.openSettings(tab: .plugins)
+
+        case .projectsSettings:
+            state.openSettings(tab: .projects)
 
         case .gitSettings:
             state.openSettings(tab: .git)
@@ -838,12 +866,57 @@ struct RootView: View {
 /// `targetWidth` when Split Diff requests extra width, using standard public
 /// `NSSplitView` divider positioning so users remain free to drag narrower later.
 private struct InspectorSplitWidthSync: NSViewRepresentable {
+    var inspector: InspectorCoordinator
     var expandRevision: Int
     var targetWidth: CGFloat
 
+    @MainActor
     final class Coordinator {
         var lastHandledRevision = 0
         var didConfigureHoldingPriority = false
+        weak var inspector: InspectorCoordinator?
+        weak var hostView: NSView?
+        weak var cachedInspectorItem: NSSplitViewItem?
+        weak var cachedSplitView: NSSplitView?
+
+        func resolveSplitViewItemIfNeeded(from view: NSView) -> NSSplitViewItem? {
+            if let cached = cachedInspectorItem {
+                return cached
+            }
+            var responder: NSResponder? = view
+            while let current = responder {
+                if let splitVC = current as? NSSplitViewController,
+                   let inspectorItem = splitVC.splitViewItems.last,
+                   view.isDescendant(of: inspectorItem.viewController.view) {
+                    cachedInspectorItem = inspectorItem
+                    cachedSplitView = splitVC.splitView
+                    return inspectorItem
+                }
+                responder = current.nextResponder
+            }
+            return nil
+        }
+
+        func configureInspectorItem(from view: NSView, maxWidthCap: CGFloat) -> Bool {
+            guard let inspectorItem = resolveSplitViewItemIfNeeded(from: view) else {
+                return false
+            }
+            let targetPriority = NSLayoutConstraint.Priority(260)
+            if inspectorItem.holdingPriority < targetPriority {
+                inspectorItem.holdingPriority = targetPriority
+            }
+            applyMaxThickness(maxWidthCap, to: inspectorItem)
+            return true
+        }
+
+        func applyMaxThickness(_ maxWidthCap: CGFloat, to explicitItem: NSSplitViewItem? = nil) {
+            let item = explicitItem ?? hostView.flatMap { resolveSplitViewItemIfNeeded(from: $0) }
+            guard let item else { return }
+            let clampedMax = max(AppState.minInspectorWidth, maxWidthCap)
+            if abs(item.maximumThickness - clampedMax) > 0.5 {
+                item.maximumThickness = clampedMax
+            }
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -851,18 +924,28 @@ private struct InspectorSplitWidthSync: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         view.isHidden = true
+        context.coordinator.hostView = view
+        bindMaxThicknessCallback(context: context)
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.hostView = nsView
+        bindMaxThicknessCallback(context: context)
+
         if !context.coordinator.didConfigureHoldingPriority {
-            DispatchQueue.main.async { [weak nsView] in
-                guard let nsView else { return }
-                if Self.ensureInspectorHoldingPriority(from: nsView) {
-                    context.coordinator.didConfigureHoldingPriority = true
+            let coordinator = context.coordinator
+            let inspector = self.inspector
+            DispatchQueue.main.async { [weak nsView, weak coordinator, weak inspector] in
+                guard let nsView, let coordinator, let inspector else { return }
+                if coordinator.configureInspectorItem(from: nsView, maxWidthCap: inspector.currentMaxWidthCap) {
+                    coordinator.didConfigureHoldingPriority = true
                 }
             }
+        } else {
+            context.coordinator.applyMaxThickness(inspector.currentMaxWidthCap)
         }
+
         guard expandRevision != context.coordinator.lastHandledRevision else { return }
         context.coordinator.lastHandledRevision = expandRevision
         DispatchQueue.main.async { [weak nsView] in
@@ -876,26 +959,23 @@ private struct InspectorSplitWidthSync: NSViewRepresentable {
         }
     }
 
-    /// Raises the inspector `NSSplitViewItem`'s holding priority above the center
-    /// detail column so toggling the left sidebar expands/contracts only the center
-    /// workspace while keeping the right inspector width steady.
-    @MainActor
-    @discardableResult
-    private static func ensureInspectorHoldingPriority(from view: NSView) -> Bool {
-        var responder: NSResponder? = view
-        while let current = responder {
-            if let splitVC = current as? NSSplitViewController,
-               let inspectorItem = splitVC.splitViewItems.last,
-               view.isDescendant(of: inspectorItem.viewController.view) {
-                let targetPriority = NSLayoutConstraint.Priority(260)
-                if inspectorItem.holdingPriority < targetPriority {
-                    inspectorItem.holdingPriority = targetPriority
-                }
-                return true
-            }
-            responder = current.nextResponder
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.inspector?.onSyncMaxWidthCap = nil
+        coordinator.inspector = nil
+        coordinator.hostView = nil
+        coordinator.cachedInspectorItem = nil
+        coordinator.cachedSplitView = nil
+    }
+
+    private func bindMaxThicknessCallback(context: Context) {
+        let coordinator = context.coordinator
+        if coordinator.inspector !== inspector {
+            coordinator.inspector?.onSyncMaxWidthCap = nil
+            coordinator.inspector = inspector
         }
-        return false
+        inspector.onSyncMaxWidthCap = { [weak coordinator] maxWidthCap in
+            coordinator?.applyMaxThickness(maxWidthCap)
+        }
     }
 
     @MainActor
@@ -907,10 +987,20 @@ private struct InspectorSplitWidthSync: NSViewRepresentable {
                splitView.arrangedSubviews.count >= 2,
                let trailing = splitView.arrangedSubviews.last,
                view.isDescendant(of: trailing) {
-                if trailing.frame.width < targetWidth - 0.5 {
+                if trailing.frame.width > 1, trailing.frame.width < targetWidth - 0.5 {
                     let dividerIndex = splitView.arrangedSubviews.count - 2
                     let desiredDividerPos = max(0, splitView.bounds.width - targetWidth - splitView.dividerThickness)
-                    splitView.setPosition(desiredDividerPos, ofDividerAt: dividerIndex)
+                    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                        splitView.setPosition(desiredDividerPos, ofDividerAt: dividerIndex)
+                    } else {
+                        NSAnimationContext.runAnimationGroup { context in
+                            context.duration = 0.24
+                            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                            context.allowsImplicitAnimation = true
+                            splitView.setPosition(desiredDividerPos, ofDividerAt: dividerIndex)
+                            splitView.layoutSubtreeIfNeeded()
+                        }
+                    }
                 }
                 return
             }
@@ -930,6 +1020,7 @@ enum RootSheet: Identifiable {
     case projectSettings(ProjectGroup)
     case deleteProject(ProjectGroup)
     case createProject
+    case workspaceEditor(PendingWorkspaceEditor)
     case newWorktree(ProjectGroup)
     case removeWorktree(SessionRef)
     case restoreCheckpoint(AppState.PendingCheckpointRestore)
@@ -948,6 +1039,7 @@ enum RootSheet: Identifiable {
         case .projectSettings(let project): return "project-settings-\(project.id)"
         case .deleteProject(let project): return "delete-project-\(project.id)"
         case .createProject: return "create-project"
+        case .workspaceEditor(let req): return "workspace-editor-\(req.id.uuidString)"
         case .newWorktree(let project): return "new-worktree-\(project.id)"
         case .removeWorktree(let session): return "remove-worktree-\(session.id)"
         case .restoreCheckpoint(let pending): return "restore-checkpoint-\(pending.id.uuidString)"

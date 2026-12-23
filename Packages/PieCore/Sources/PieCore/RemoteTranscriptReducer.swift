@@ -155,6 +155,7 @@ public struct RemoteTranscriptMessage: Identifiable, Equatable, Sendable {
     public var isStreaming: Bool
     public var isError: Bool
     public var timestamp: Date
+    public var completedAt: Date?
 
     public init(
         id: String = UUID().uuidString,
@@ -164,7 +165,8 @@ public struct RemoteTranscriptMessage: Identifiable, Equatable, Sendable {
         toolCalls: [RemoteToolCallRecord] = [],
         isStreaming: Bool = false,
         isError: Bool = false,
-        timestamp: Date = Date()
+        timestamp: Date = Date(),
+        completedAt: Date? = nil
     ) {
         self.id = id
         self.role = role
@@ -174,6 +176,7 @@ public struct RemoteTranscriptMessage: Identifiable, Equatable, Sendable {
         self.isStreaming = isStreaming
         self.isError = isError
         self.timestamp = timestamp
+        self.completedAt = completedAt
     }
 }
 
@@ -196,6 +199,20 @@ public struct RemoteTranscriptState: Equatable, Sendable {
     public var lastSeq: UInt64 = 0
 
     public init() {}
+
+    /// Display title matching desktop Pie: explicit session name if set, otherwise
+    /// a cleaned single-line preview of the first user message.
+    public var derivedTitle: String? {
+        if let explicit = sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        for message in messages where message.role == .user {
+            if let preview = RemoteTranscriptReducer.cleanPromptPreview(message.text, limit: 80) {
+                return preview
+            }
+        }
+        return nil
+    }
 }
 
 /// Pure, side-effect-free reducer converting `pi-daemon` snapshots and streaming
@@ -294,10 +311,11 @@ public enum RemoteTranscriptReducer {
                 if let content = delta.string("content"), state.messages[idx].text.isEmpty {
                     state.messages[idx].text = content
                 }
-            case "thinking_delta":
+            case "thinking_delta", "reasoning_delta":
                 state.messages[idx].thinking += delta.string("delta") ?? ""
-            case "thinking_end":
-                if let content = delta.string("content"), state.messages[idx].thinking.isEmpty {
+            case "thinking_end", "reasoning_end":
+                if let content = delta.string("content") ?? delta.string("thinking"),
+                   state.messages[idx].thinking.isEmpty {
                     state.messages[idx].thinking = content
                 }
             case "toolcall_start":
@@ -339,9 +357,15 @@ public enum RemoteTranscriptReducer {
             if role == "assistant" {
                 let parsed = parseAssistantMessage(msg, streaming: false)
                 if let idx = state.messages.lastIndex(where: { $0.role == .assistant && $0.isStreaming }) {
-                    let existingTools = state.messages[idx].toolCalls
+                    let existing = state.messages[idx]
+                    let existingTools = existing.toolCalls
                     var merged = parsed
-                    merged.id = state.messages[idx].id
+                    merged.id = existing.id
+                    merged.timestamp = existing.timestamp
+                    merged.completedAt = Date()
+                    if merged.thinking.isEmpty && !existing.thinking.isEmpty {
+                        merged.thinking = existing.thinking
+                    }
                     if merged.toolCalls.isEmpty {
                         merged.toolCalls = existingTools
                     } else {
@@ -513,8 +537,12 @@ public enum RemoteTranscriptReducer {
     }
 
     private static func finalizeStreamingAssistant(state: inout RemoteTranscriptState) {
+        let now = Date()
         for idx in state.messages.indices where state.messages[idx].isStreaming {
             state.messages[idx].isStreaming = false
+            if state.messages[idx].completedAt == nil {
+                state.messages[idx].completedAt = now
+            }
         }
     }
 
@@ -522,11 +550,18 @@ public enum RemoteTranscriptReducer {
         var result: [RemoteTranscriptMessage] = []
         for raw in rawMessages {
             let role = raw.string("role") ?? ""
+            let msgDate = parseTimestamp(from: raw)
             switch role {
             case "user":
                 let text = extractTextContent(from: raw)
                 if !text.isEmpty {
-                    result.append(RemoteTranscriptMessage(role: .user, text: text))
+                    result.append(
+                        RemoteTranscriptMessage(
+                            role: .user,
+                            text: text,
+                            timestamp: msgDate ?? Date()
+                        )
+                    )
                 }
             case "assistant":
                 let parsed = parseAssistantMessage(raw, streaming: false)
@@ -563,8 +598,8 @@ public enum RemoteTranscriptReducer {
                     if let t = block.string("text"), !t.isEmpty {
                         textParts.append(t)
                     }
-                case "thinking":
-                    if let t = block.string("thinking") ?? block.string("text"), !t.isEmpty {
+                case "thinking", "reasoning", "thought":
+                    if let t = block.string("thinking") ?? block.string("reasoning") ?? block.string("text"), !t.isEmpty {
                         thinkingParts.append(t)
                     }
                 case "toolCall", "tool_use":
@@ -594,6 +629,7 @@ public enum RemoteTranscriptReducer {
         if text.isEmpty, let errorMessage, !errorMessage.isEmpty {
             text = errorMessage
         }
+        let parsedDate = parseTimestamp(from: raw)
 
         return RemoteTranscriptMessage(
             role: .assistant,
@@ -601,8 +637,25 @@ public enum RemoteTranscriptReducer {
             thinking: thinkingParts.joined(separator: "\n"),
             toolCalls: toolCalls,
             isStreaming: streaming,
-            isError: isError
+            isError: isError,
+            timestamp: parsedDate ?? Date(),
+            completedAt: streaming ? nil : parsedDate
         )
+    }
+
+    private static func parseTimestamp(from raw: RemoteJSONValue) -> Date? {
+        if let ms = raw.double("timestamp"), ms > 1_000_000_000 {
+            let seconds = ms > 100_000_000_000 ? (ms / 1000.0) : ms
+            return Date(timeIntervalSince1970: seconds)
+        }
+        if let iso = raw.string("timestamp"), !iso.isEmpty {
+            let fmt = ISO8601DateFormatter()
+            fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = fmt.date(from: iso) { return d }
+            fmt.formatOptions = [.withInternetDateTime]
+            return fmt.date(from: iso)
+        }
+        return nil
     }
 
     private static func attachToolResult(state: inout RemoteTranscriptState, message: RemoteJSONValue) {
@@ -699,5 +752,80 @@ public enum RemoteTranscriptReducer {
             return String(raw.prefix(160))
         }
         return ""
+    }
+
+    /// Strips leading `<pie-context ...>...</pie-context>` tags and collapses whitespace
+    /// to a single-line title preview matching desktop Pie's `PromptContextCodec.cleanPromptSummary`.
+    public static func cleanPromptPreview(_ raw: String, limit: Int = 120) -> String? {
+        var rest = raw[raw.startIndex...]
+        while let first = rest.first, first.isWhitespace {
+            rest = rest.dropFirst()
+        }
+        var fallbackPreview: String?
+
+        while rest.hasPrefix("<pie-context") {
+            guard let openEnd = rest.firstIndex(of: ">") else { break }
+            let openTag = rest[..<openEnd]
+            if let attr = extractXMLAttr(in: openTag, name: "preview"), !attr.isEmpty {
+                fallbackPreview = attr
+            }
+            let afterOpen = rest[rest.index(after: openEnd)...]
+            guard let closeRange = afterOpen.range(of: "</pie-context>") else { break }
+            rest = afterOpen[closeRange.upperBound...]
+            while let first = rest.first, first.isWhitespace {
+                rest = rest.dropFirst()
+            }
+        }
+
+        let candidate: String
+        if !rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            candidate = String(rest)
+        } else if let fallbackPreview {
+            candidate = fallbackPreview
+        } else {
+            candidate = raw
+        }
+
+        var out = ""
+        var count = 0
+        var pendingSpace = false
+        for ch in candidate {
+            if ch.isWhitespace {
+                if !out.isEmpty {
+                    pendingSpace = true
+                }
+                continue
+            }
+            if pendingSpace {
+                if count + 1 >= limit {
+                    out.append("…")
+                    return out
+                }
+                out.append(" ")
+                count += 1
+                pendingSpace = false
+            }
+            if count >= limit {
+                out.append("…")
+                return out
+            }
+            out.append(ch)
+            count += 1
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    private static func extractXMLAttr(in tag: Substring, name: String) -> String? {
+        let needle = "\(name)=\""
+        guard let startRange = tag.range(of: needle) else { return nil }
+        let afterNeedle = tag[startRange.upperBound...]
+        guard let endQuote = afterNeedle.firstIndex(of: "\"") else { return nil }
+        return String(afterNeedle[..<endQuote])
+            .replacingOccurrences(of: "&#10;", with: " ")
+            .replacingOccurrences(of: "&#13;", with: " ")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&amp;", with: "&")
     }
 }

@@ -1265,7 +1265,10 @@ enum FileHTMLPreviewDocument {
     }
 
     /// Wraps raw HTML with a strict static CSP meta tag and strips `<script>` tags.
-    static func staticHTMLDocument(rawHTML: String) -> String {
+    static func staticHTMLDocument(
+        rawHTML: String,
+        palette: ResolvedThemePalette? = nil
+    ) -> String {
         let safeHTML = stripScriptTags(from: rawHTML)
         let cspTag = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(staticCSP)\">"
         let fullNSRange = NSRange(safeHTML.startIndex..., in: safeHTML)
@@ -1282,6 +1285,8 @@ enum FileHTMLPreviewDocument {
             result.insert(contentsOf: "\n<head>\(cspTag)</head>\n", at: htmlRange.upperBound)
             return result
         }
+        let resolved = palette ?? AppTheme.resolved(isDark: false)
+        let scheme = resolved.isDark ? "dark" : "light"
         return """
         <!doctype html>
         <html>
@@ -1289,12 +1294,14 @@ enum FileHTMLPreviewDocument {
         <meta charset="utf-8">
         \(cspTag)
         <style>
+          :root { color-scheme: \(scheme); }
           body {
             font-family: -apple-system, BlinkMacSystemFont, sans-serif;
             margin: 16px;
-            color: #111827;
-            background: #ffffff;
+            color: \(resolved.foreground.hexString);
+            background: \(resolved.background.hexString);
           }
+          a { color: \(resolved.accent.hexString); }
         </style>
         </head>
         <body>\(safeHTML)</body>
@@ -1303,13 +1310,48 @@ enum FileHTMLPreviewDocument {
     }
 
     struct MarkdownPreviewOptions: Equatable, Sendable {
-        var isDark: Bool
+        var palette: ResolvedThemePalette
         var baseFontSize: Double = 14
         var codeFontFamily: String? = nil
-        var syntaxPaletteID: String = "standard"
         var isCompact: Bool = false
         var copyLabel: String = "Copy"
         var copiedLabel: String = "Copied"
+
+        init(
+            palette: ResolvedThemePalette,
+            baseFontSize: Double = 14,
+            codeFontFamily: String? = nil,
+            isCompact: Bool = false,
+            copyLabel: String = "Copy",
+            copiedLabel: String = "Copied"
+        ) {
+            self.palette = palette
+            self.baseFontSize = baseFontSize
+            self.codeFontFamily = codeFontFamily
+            self.isCompact = isCompact
+            self.copyLabel = copyLabel
+            self.copiedLabel = copiedLabel
+        }
+
+        init(
+            isDark: Bool,
+            preset: AppThemePreset = .default,
+            baseFontSize: Double = 14,
+            codeFontFamily: String? = nil,
+            isCompact: Bool = false,
+            copyLabel: String = "Copy",
+            copiedLabel: String = "Copied"
+        ) {
+            self.palette = ResolvedThemePalette.resolve(
+                configuration: AppThemeConfiguration(preset: preset),
+                isDark: isDark
+            )
+            self.baseFontSize = baseFontSize
+            self.codeFontFamily = codeFontFamily
+            self.isCompact = isCompact
+            self.copyLabel = copyLabel
+            self.copiedLabel = copiedLabel
+        }
     }
 
     private struct MarkdownPreviewPayload: Encodable {
@@ -1320,13 +1362,14 @@ enum FileHTMLPreviewDocument {
 
     /// Builds a self-contained, nonce-locked HTML document for static `.md`
     /// file previews reusing `TranscriptWebTemplate`'s GFM Markdown & syntax
-    /// highlighting core and `SyntaxPaletteSpec` colors.
+    /// highlighting core and the resolved `ThemePalette` colors.
     static func markdownDocument(
         markdown: String,
         options: MarkdownPreviewOptions
     ) -> String {
         let preprocessed = MarkdownBlockSplitter.cachedPreprocess(markdown)
-        let palette = SyntaxPaletteSpec.spec(forID: options.syntaxPaletteID).variant(isDark: options.isDark)
+        let palette = options.palette
+        let syntax = palette.syntax
         let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-\(nonce)'; img-src data: blob:; font-src data:;"
 
@@ -1360,7 +1403,8 @@ enum FileHTMLPreviewDocument {
         let noticeSize = max(11, baseSize - 1)
         let padX = options.isCompact ? 14 : 22
         let padY = options.isCompact ? 12 : 18
-        let darkClass = options.isDark ? " class=\"dark\"" : ""
+        let darkClass = palette.isDark ? " class=\"dark\"" : ""
+        let colorScheme = palette.isDark ? "dark" : "light"
 
         return """
         <!doctype html>
@@ -1370,49 +1414,44 @@ enum FileHTMLPreviewDocument {
         <meta http-equiv="Content-Security-Policy" content="\(csp)">
         <style>
         :root {
-          color-scheme: light;
-          --bg: #ffffff;
-          --fg: rgba(0, 0, 0, 0.88);
-          --fg-2: rgba(0, 0, 0, 0.56);
-          --fg-3: rgba(0, 0, 0, 0.36);
-          --border: rgba(0, 0, 0, 0.09);
-          --border-subtle: rgba(0, 0, 0, 0.06);
-          --hover-bg: rgba(0, 0, 0, 0.055);
-          --code-bg: #f6f7f9;
-          --code-header-bg: rgba(0, 0, 0, 0.032);
-          --inline-code-bg: rgba(0, 0, 0, 0.055);
-          --accent: #007aff;
-          --accent-soft: rgba(0, 122, 255, 0.12);
-          --added: #268547;
-          --removed: #b83338;
-          --syn-kw: \(SyntaxPaletteVariant.hex(palette.keyword));
-          --syn-str: \(SyntaxPaletteVariant.hex(palette.string));
-          --syn-num: \(SyntaxPaletteVariant.hex(palette.number));
-          --syn-com: \(SyntaxPaletteVariant.hex(palette.comment));
-          --syn-type: \(SyntaxPaletteVariant.hex(palette.type));
-          --syn-fn: \(SyntaxPaletteVariant.hex(palette.function));
-          --syn-prop: \(SyntaxPaletteVariant.hex(palette.attribute));
+          color-scheme: \(colorScheme);
+          --bg: \(palette.background.hexString);
+          --fg: \(palette.isDark ? palette.foreground.cssRGBA(alpha: 0.92) : palette.foreground.hexString);
+          --fg-2: \(palette.secondaryForegroundCSS);
+          --fg-3: \(palette.tertiaryForegroundCSS);
+          --border: \(palette.borderCSS);
+          --border-subtle: \(palette.borderSubtleCSS);
+          --hover-bg: \(palette.hoverBgCSS);
+          --code-bg: \(palette.codeBg.hexString);
+          --code-header-bg: \(palette.codeHeaderBgCSS);
+          --inline-code-bg: \(palette.inlineCodeBgCSS);
+          --accent: \(palette.accent.hexString);
+          --accent-fg: \(palette.accentForeground.hexString);
+          --accent-soft: \(palette.accentSoftCSS);
+          --selection-bg: \(palette.selectionCSS);
+          --md-heading: \(palette.markdown.heading.hexString);
+          --md-link: \(palette.markdown.link.hexString);
+          --md-link-soft: \(palette.mdLinkSoftCSS);
+          --md-code-fg: \(palette.markdown.inlineCode.hexString);
+          --md-quote: \(palette.markdown.quote.hexString);
+          --md-quote-border: \(palette.markdown.quoteBorder.hexString);
+          --md-hr: \(palette.markdown.hr.hexString);
+          --md-list-bullet: \(palette.markdown.listBullet.hexString);
+          --added: \(palette.diffAdded.hexString);
+          --added-bg: \(palette.diffAddedBgCSS);
+          --removed: \(palette.diffRemoved.hexString);
+          --removed-bg: \(palette.diffRemovedBgCSS);
+          --syn-kw: \(syntax.keyword.hexString);
+          --syn-str: \(syntax.string.hexString);
+          --syn-num: \(syntax.number.hexString);
+          --syn-com: \(syntax.comment.hexString);
+          --syn-type: \(syntax.type.hexString);
+          --syn-fn: \(syntax.function.hexString);
+          --syn-prop: \(syntax.attribute.hexString);
           --font-size: \(baseSize)px;
           --code-size: \(codeSize)px;
           --notice-size: \(noticeSize)px;
           --code-font: \(codeFontCSS);
-        }
-        html.dark {
-          color-scheme: dark;
-          --bg: #171717;
-          --fg: rgba(255, 255, 255, 0.90);
-          --fg-2: rgba(255, 255, 255, 0.58);
-          --fg-3: rgba(255, 255, 255, 0.36);
-          --border: rgba(255, 255, 255, 0.10);
-          --border-subtle: rgba(255, 255, 255, 0.06);
-          --hover-bg: rgba(255, 255, 255, 0.08);
-          --code-bg: #1e1e1e;
-          --code-header-bg: rgba(255, 255, 255, 0.04);
-          --inline-code-bg: rgba(255, 255, 255, 0.08);
-          --accent: #3b9eff;
-          --accent-soft: rgba(59, 158, 255, 0.16);
-          --added: #63b07a;
-          --removed: #cc666b;
         }
         *, *::before, *::after { box-sizing: border-box; }
         html, body {
@@ -1425,7 +1464,7 @@ enum FileHTMLPreviewDocument {
           font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
           font-size: var(--font-size);
           line-height: 1.62;
-          -webkit-font-smoothing: antialiased;
+          -webkit-font-smoothing: \(palette.isDark ? "antialiased" : "auto");
         }
         .ico {
           display: inline-flex;

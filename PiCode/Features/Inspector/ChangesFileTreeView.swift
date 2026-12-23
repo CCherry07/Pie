@@ -15,7 +15,7 @@ import SwiftUI
 // MARK: - Compact Review Right File-Tree Sidebar
 
 struct ReviewFileTreeItem: Identifiable, Equatable {
-    var id: String { path }
+    var id: String { change.id }
     var path: String
     var change: GitFileChange
     var source: DiffSource
@@ -28,6 +28,7 @@ struct ReviewFileTreeSidebar: View {
         case directory(id: String, relativePath: String, displayName: String, depth: Int)
         case file(
             id: String,
+            itemKey: String,
             path: String,
             displayName: String,
             iconName: String,
@@ -40,18 +41,20 @@ struct ReviewFileTreeSidebar: View {
         var id: String {
             switch self {
             case .directory(let id, _, _, _): return id
-            case .file(let id, _, _, _, _, _, _, _): return id
+            case .file(let id, _, _, _, _, _, _, _, _): return id
             }
         }
     }
 
     private struct BuildTaskKey: Equatable {
         var projectPath: String
+        var activeGitDir: String
         var gitRoot: String
         var isRepository: Bool
+        var repoCount: Int
         var itemCount: Int
-        var firstPath: String?
-        var lastPath: String?
+        var firstID: String?
+        var lastID: String?
         var itemsDigest: Int
     }
 
@@ -70,23 +73,36 @@ struct ReviewFileTreeSidebar: View {
     private var buildTaskKey: BuildTaskKey {
         var hasher = Hasher()
         for item in items {
-            hasher.combine(item.path)
+            hasher.combine(item.id)
             hasher.combine(item.change.status.rawValue)
             hasher.combine(item.source.rawValue)
         }
         return BuildTaskKey(
             projectPath: controller.projectPath,
+            activeGitDir: controller.activeGitDirectory,
             gitRoot: controller.git.root ?? "",
-            isRepository: controller.git.isRepository,
+            isRepository: controller.gitWorkspace.hasAnyRepository || controller.git.isRepository,
+            repoCount: controller.gitWorkspace.repositories.count,
             itemCount: items.count,
-            firstPath: items.first?.path,
-            lastPath: items.last?.path,
+            firstID: items.first?.id,
+            lastID: items.last?.id,
             itemsDigest: hasher.finalize()
         )
     }
 
-    private var sourceByPath: [String: DiffSource] {
-        Dictionary(items.map { ($0.path, $0.source) }, uniquingKeysWith: { first, _ in first })
+    private var sourceByItemID: [String: DiffSource] {
+        Dictionary(items.map { ($0.id, $0.source) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func standaloneDiffPath(for change: GitFileChange, canonicalPath: String? = nil) -> String {
+        if let repoRoot = change.repositoryRoot,
+           CanonicalPath.of(repoRoot) != CanonicalPath.of(controller.projectPath) {
+            if let canonicalPath, !canonicalPath.isEmpty {
+                return canonicalPath
+            }
+            return InspectorPathHelper.absolutePath(for: change.path, projectPath: repoRoot)
+        }
+        return change.path
     }
 
     private func rebuildFlattenedRows(from built: ChangesFileTreeBuildResult?) {
@@ -94,7 +110,7 @@ struct ReviewFileTreeSidebar: View {
             flattenedRows = []
             return
         }
-        let sources = sourceByPath
+        let sources = sourceByItemID
         let collapsed = collapsedDirectoryIDs
         var rows: [FlattenedRow] = []
         rows.reserveCapacity(built.eligibleCount + built.directoryIDs.count)
@@ -108,9 +124,10 @@ struct ReviewFileTreeSidebar: View {
                         walk(children, depth: depth + 1)
                     }
                 case .file(let change, let eligibleFile, let fallbackSource):
-                    let resolvedSource = sources[change.path] ?? fallbackSource
+                    let resolvedSource = sources[change.id] ?? fallbackSource
                     rows.append(.file(
                         id: node.id,
+                        itemKey: change.id,
                         path: change.path,
                         displayName: (eligibleFile.relativePath as NSString).lastPathComponent,
                         iconName: FileIconResolver.iconName(for: eligibleFile.relativePath),
@@ -189,18 +206,20 @@ struct ReviewFileTreeSidebar: View {
                                     }
                                 )
                                 .equatable()
-                            case .file(let id, let path, let displayName, let iconName, let canonicalPath, let change, let source, let depth):
+                            case .file(let id, let itemKey, let path, let displayName, let iconName, let canonicalPath, let change, let source, let depth):
                                 ReviewSidebarFileRow(
                                     path: path,
                                     displayName: displayName,
                                     iconName: iconName,
                                     status: change.status,
                                     depth: depth,
-                                    isSelected: selectedPath == path,
+                                    isSelected: selectedPath == itemKey,
                                     hoverBox: hoverCoordinator.box(for: id),
                                     onHoverChanged: { hoverCoordinator.setHovering(id, hovering: $0) },
-                                    onSelect: { onSelectFile(path) },
-                                    onOpenStandaloneDiff: { onOpenStandaloneDiff(path, source) }
+                                    onSelect: { onSelectFile(itemKey) },
+                                    onOpenStandaloneDiff: {
+                                        onOpenStandaloneDiff(standaloneDiffPath(for: change, canonicalPath: canonicalPath), source)
+                                    }
                                 )
                                 .equatable()
                                 .contextMenu {
@@ -220,8 +239,8 @@ struct ReviewFileTreeSidebar: View {
                     // Show external/non-repo or flat fallback items so every left-pane diff stays navigable.
                     let flatRemainder: [ReviewFileTreeItem] = {
                         guard let built else { return items }
-                        let excludedPaths = Set(built.excludedChanges.map(\.path))
-                        return items.filter { excludedPaths.contains($0.path) }
+                        let excludedIDs = Set(built.excludedChanges.map(\.id))
+                        return items.filter { excludedIDs.contains($0.id) }
                     }()
 
                     if !flatRemainder.isEmpty {
@@ -237,18 +256,20 @@ struct ReviewFileTreeSidebar: View {
                             .padding(.bottom, 2)
                         }
                         ForEach(flatRemainder) { item in
-                            let rowID = "flat::\(item.path)"
+                            let rowID = "flat::\(item.id)"
                             ReviewSidebarFileRow(
                                 path: item.path,
                                 displayName: TurnDiffReviewView.FileDiffEntry.splitDisplayPath(item.path).fileName,
                                 iconName: FileIconResolver.iconName(for: item.path),
                                 status: item.change.status,
                                 depth: 0,
-                                isSelected: selectedPath == item.path,
+                                isSelected: selectedPath == item.id,
                                 hoverBox: hoverCoordinator.box(for: rowID),
                                 onHoverChanged: { hoverCoordinator.setHovering(rowID, hovering: $0) },
-                                onSelect: { onSelectFile(item.path) },
-                                onOpenStandaloneDiff: { onOpenStandaloneDiff(item.path, item.source) }
+                                onSelect: { onSelectFile(item.id) },
+                                onOpenStandaloneDiff: {
+                                    onOpenStandaloneDiff(standaloneDiffPath(for: item.change), item.source)
+                                }
                             )
                             .equatable()
                             .contextMenu {
@@ -274,9 +295,97 @@ struct ReviewFileTreeSidebar: View {
         .task(id: buildTaskKey) {
             let projectPath = controller.projectPath
             let gitState = controller.git
+            let workspace = controller.gitWorkspace
             let changes = items.map(\.change)
             let primarySource = items.first?.source ?? .workingTree
             let result = await Task.detached(priority: .userInitiated) { () -> ChangesFileTreeBuildResult? in
+                var orderedRepoRoots: [String] = []
+                var seenRepoRoots: Set<String> = []
+                for change in changes {
+                    if let root = change.repositoryRoot, !root.isEmpty, seenRepoRoots.insert(root).inserted {
+                        orderedRepoRoots.append(root)
+                    }
+                }
+
+                if orderedRepoRoots.count > 1 {
+                    var combinedRoots: [ChangesFileTreeNode] = []
+                    var totalEligible = 0
+                    var combinedExcluded = changes.filter { ($0.repositoryRoot ?? "").isEmpty }
+                    var combinedDirIDs: Set<String> = []
+
+                    func prefixNodeIDs(_ nodes: [ChangesFileTreeNode], prefix: String, dirIDs: inout Set<String>) -> [ChangesFileTreeNode] {
+                        nodes.map { node in
+                            let newID = "\(prefix)::\(node.id)"
+                            switch node.kind {
+                            case .directory(let rel, let display, let children, let count, let add, let del):
+                                dirIDs.insert(newID)
+                                let prefixedChildren = prefixNodeIDs(children, prefix: prefix, dirIDs: &dirIDs)
+                                return ChangesFileTreeNode(
+                                    id: newID,
+                                    kind: .directory(
+                                        relativePath: rel,
+                                        displayName: display,
+                                        children: prefixedChildren,
+                                        fileCount: count,
+                                        totalAdditions: add,
+                                        totalDeletions: del
+                                    )
+                                )
+                            case .file:
+                                return ChangesFileTreeNode(id: newID, kind: node.kind)
+                            }
+                        }
+                    }
+
+                    for repoRoot in orderedRepoRoots {
+                        let repoChanges = changes.filter { $0.repositoryRoot == repoRoot }
+                        let sub = ChangesFileTreeBuilder.build(
+                            changes: repoChanges,
+                            source: primarySource,
+                            repoRoot: repoRoot,
+                            projectPath: repoRoot
+                        )
+                        totalEligible += sub.eligibleCount
+                        combinedExcluded.append(contentsOf: sub.excludedChanges)
+                        guard !sub.roots.isEmpty else { continue }
+
+                        let groupID = "repo-root:\(repoRoot)"
+                        combinedDirIDs.insert(groupID)
+                        let children = prefixNodeIDs(sub.roots, prefix: groupID, dirIDs: &combinedDirIDs)
+                        let displayName = workspace.repository(forRoot: repoRoot)?.displayName
+                            ?? URL(fileURLWithPath: repoRoot).lastPathComponent
+                        combinedRoots.append(
+                            ChangesFileTreeNode(
+                                id: groupID,
+                                kind: .directory(
+                                    relativePath: repoRoot,
+                                    displayName: displayName,
+                                    children: children,
+                                    fileCount: sub.eligibleCount,
+                                    totalAdditions: nil,
+                                    totalDeletions: nil
+                                )
+                            )
+                        )
+                    }
+
+                    return ChangesFileTreeBuildResult(
+                        roots: combinedRoots,
+                        eligibleCount: totalEligible,
+                        excludedChanges: combinedExcluded,
+                        directoryIDs: combinedDirIDs
+                    )
+                }
+
+                if let singleRepoRoot = orderedRepoRoots.first {
+                    return ChangesFileTreeBuilder.build(
+                        changes: changes,
+                        source: primarySource,
+                        repoRoot: singleRepoRoot,
+                        projectPath: singleRepoRoot
+                    )
+                }
+
                 guard let repoRoot = RepoFileTreePolicy.eligibleRepositoryRoot(
                     projectPath: projectPath,
                     gitState: gitState
@@ -331,7 +440,7 @@ private struct ReviewSidebarDirectoryRow: View, @MainActor Equatable {
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
                 Circle()
-                    .fill(Color.accentColor.opacity(0.55))
+                    .fill(AppTheme.accent.opacity(0.55))
                     .frame(width: 5, height: 5)
             }
             .padding(.leading, CGFloat(depth) * 12 + 10)
@@ -389,7 +498,7 @@ private struct ReviewSidebarFileRow: View, @MainActor Equatable {
         case .added, .untracked: return AppTheme.diffAddedAccent
         case .modified: return Color(nsColor: .systemTeal)
         case .deleted: return AppTheme.diffRemovedAccent
-        case .renamed, .copied, .typeChanged: return Color.accentColor
+        case .renamed, .copied, .typeChanged: return AppTheme.accent
         case .conflicted: return .orange
         }
     }
@@ -437,21 +546,178 @@ private struct ReviewSidebarFileRow: View, @MainActor Equatable {
     }
 }
 
+/// Native SwiftUI `Layout` pairing the left diff accordion, a 1px hairline
+/// resize handle (with 7pt hit area), and the right changed-file tree sidebar.
+/// Clamps the trailing width purely inside the layout pass so resizing the
+/// inspector or dragging the splitter never forces parent `View.body` rebuilds.
+private struct ReviewSplitPaneLayout: Layout {
+    var trailingPreferredWidth: CGFloat
+    var minTrailingWidth: CGFloat
+    var maxTrailingWidth: CGFloat
+    var maxTrailingFraction: CGFloat
+
+    static func resolvedTrailingWidth(
+        preferred: CGFloat,
+        totalWidth: CGFloat,
+        minWidth: CGFloat,
+        maxWidth: CGFloat,
+        maxFraction: CGFloat
+    ) -> CGFloat {
+        let fractionCap = max(minWidth, totalWidth * maxFraction)
+        let upper = min(maxWidth, fractionCap)
+        return min(max(preferred, minWidth), upper)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let trailingWidth = Self.resolvedTrailingWidth(
+            preferred: trailingPreferredWidth,
+            totalWidth: bounds.width,
+            minWidth: minTrailingWidth,
+            maxWidth: maxTrailingWidth,
+            maxFraction: maxTrailingFraction
+        )
+        let dividerVisualWidth: CGFloat = 1
+        let leadingWidth = max(0, bounds.width - trailingWidth - dividerVisualWidth)
+        let handleHitWidth: CGFloat = 7
+
+        subviews[0].place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: leadingWidth, height: bounds.height)
+        )
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX + leadingWidth - (handleHitWidth - dividerVisualWidth) * 0.5, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: handleHitWidth, height: bounds.height)
+        )
+        subviews[2].place(
+            at: CGPoint(x: bounds.minX + leadingWidth + dividerVisualWidth, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: trailingWidth, height: bounds.height)
+        )
+    }
+}
+
+@MainActor
+private final class ReviewSplitContainerWidthBox {
+    var width: CGFloat = 0
+}
+
+/// Resizable split container that keeps live drag width local (`@State`) and
+/// commits to `committedTrailingWidth` (e.g. `@AppStorage`) only once on drag end.
+/// Because `leading` and `trailing` are stored generic `View` properties, dragging
+/// the splitter never re-evaluates `TurnDiffReviewView.body`, the diff `ForEach`,
+/// or `ReviewFileTreeSidebar.body`.
+struct ReviewResizableSplitView<Leading: View, Trailing: View>: View {
+    var showsTrailing: Bool
+    @Binding var committedTrailingWidth: Double
+    var minTrailingWidth: Double = 160
+    var maxTrailingWidth: Double = 340
+    var maxTrailingFraction: Double = 0.44
+    var leading: Leading
+    var trailing: Trailing
+
+    @State private var liveTrailingWidth: Double?
+    @State private var containerWidthBox = ReviewSplitContainerWidthBox()
+
+    init(
+        showsTrailing: Bool,
+        committedTrailingWidth: Binding<Double>,
+        minTrailingWidth: Double = 160,
+        maxTrailingWidth: Double = 340,
+        maxTrailingFraction: Double = 0.44,
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.showsTrailing = showsTrailing
+        self._committedTrailingWidth = committedTrailingWidth
+        self.minTrailingWidth = minTrailingWidth
+        self.maxTrailingWidth = maxTrailingWidth
+        self.maxTrailingFraction = maxTrailingFraction
+        self.leading = leading()
+        self.trailing = trailing()
+    }
+
+    private var effectiveTrailingWidth: Double {
+        liveTrailingWidth ?? committedTrailingWidth
+    }
+
+    private func resolvedMaxWidth() -> Double {
+        let total = containerWidthBox.width
+        guard total > 0 else { return maxTrailingWidth }
+        let fractionCap = max(minTrailingWidth, Double(total) * maxTrailingFraction)
+        return min(maxTrailingWidth, fractionCap)
+    }
+
+    var body: some View {
+        Group {
+            if showsTrailing {
+                ReviewSplitPaneLayout(
+                    trailingPreferredWidth: CGFloat(effectiveTrailingWidth),
+                    minTrailingWidth: CGFloat(minTrailingWidth),
+                    maxTrailingWidth: CGFloat(maxTrailingWidth),
+                    maxTrailingFraction: CGFloat(maxTrailingFraction)
+                ) {
+                    leading
+                    ReviewPaneResizeHandle(
+                        trailingWidth: Binding(
+                            get: { effectiveTrailingWidth },
+                            set: { next in
+                                liveTrailingWidth = next
+                            }
+                        ),
+                        minWidth: minTrailingWidth,
+                        maxWidth: maxTrailingWidth,
+                        maxWidthProvider: { resolvedMaxWidth() },
+                        onCommit: { finalWidth in
+                            committedTrailingWidth = finalWidth
+                            liveTrailingWidth = nil
+                        }
+                    )
+                    .zIndex(2)
+                    trailing
+                }
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.width
+                } action: { newWidth in
+                    if newWidth.isFinite, newWidth > 0 {
+                        containerWidthBox.width = newWidth
+                    }
+                }
+            } else {
+                leading
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+}
+
 /// Sleek 1px hairline vertical resize splitter between the left diff accordion
 /// and the right changed-file tree sidebar.
 struct ReviewPaneResizeHandle: View {
     @Binding var trailingWidth: Double
     var minWidth: Double = 160
     var maxWidth: Double = 340
+    var maxWidthProvider: (() -> Double)? = nil
+    var onCommit: ((Double) -> Void)? = nil
 
     @State private var dragStartWidth: Double?
     @State private var isHovering = false
     @State private var didPushCursor = false
 
+    private var resolvedMaxWidth: Double {
+        maxWidthProvider?() ?? maxWidth
+    }
+
     var body: some View {
         ZStack {
             Rectangle()
-                .fill(isHovering || dragStartWidth != nil ? Color.accentColor.opacity(0.45) : AppTheme.cardStroke)
+                .fill(isHovering || dragStartWidth != nil ? AppTheme.accent.opacity(0.45) : AppTheme.cardStroke)
                 .frame(width: 1)
         }
         .frame(width: 7)
@@ -480,14 +746,23 @@ struct ReviewPaneResizeHandle: View {
                         dragStartWidth = trailingWidth
                     }
                     let start = dragStartWidth ?? trailingWidth
+                    let upper = resolvedMaxWidth
                     let proposed = start - value.translation.width
-                    trailingWidth = min(max(proposed, minWidth), maxWidth)
+                    trailingWidth = min(max(proposed, minWidth), upper)
                 }
-                .onEnded { _ in
+                .onEnded { value in
+                    let upper = resolvedMaxWidth
+                    let finalWidth: Double
+                    if let start = dragStartWidth {
+                        finalWidth = min(max(start - value.translation.width, minWidth), upper)
+                    } else {
+                        finalWidth = min(max(trailingWidth, minWidth), upper)
+                    }
                     dragStartWidth = nil
+                    trailingWidth = finalWidth
+                    onCommit?(finalWidth)
                 }
         )
-        .padding(.horizontal, -3)
         .zIndex(2)
     }
 }
@@ -522,42 +797,64 @@ struct ChangedFileContextMenu: View {
         if let canonicalPath, !canonicalPath.isEmpty {
             return canonicalPath
         }
-        let absPath = InspectorPathHelper.absolutePath(for: relativePath, projectPath: controller.projectPath)
+        let base = change.repositoryRoot ?? controller.projectPath
+        let absPath = InspectorPathHelper.absolutePath(for: relativePath, projectPath: base)
         return CanonicalPath.of(absPath)
+    }
+
+    private var standaloneDiffPath: String {
+        if let repoRoot = change.repositoryRoot,
+           CanonicalPath.of(repoRoot) != CanonicalPath.of(controller.projectPath) {
+            return resolveCanonicalPath()
+        }
+        return change.path
+    }
+
+    private var composerReferencePath: String {
+        if let repoRoot = change.repositoryRoot,
+           CanonicalPath.of(repoRoot) != CanonicalPath.of(controller.projectPath) {
+            return resolveCanonicalPath()
+        }
+        return relativePath
     }
 
     private var resolvedGitMatch: GitFileChange? {
         if let gitMatch { return gitMatch }
         guard source == .sessionWrite else { return nil }
-        return controller.git.changes.first(where: { $0.path == relativePath })
+        let targetCanonical = resolveCanonicalPath()
+        return controller.gitWorkspace.allChanges.first(where: { candidate in
+            let base = candidate.repositoryRoot ?? controller.projectPath
+            let abs = InspectorPathHelper.absolutePath(for: candidate.path, projectPath: base)
+            return CanonicalPath.of(abs) == targetCanonical
+        }) ?? controller.git.changes.first(where: { $0.path == relativePath })
     }
 
     var body: some View {
         if source == .sessionWrite {
             Button("View Session Diff") {
-                state.openInspectorTab(.diff(path: change.path, source: .sessionWrite), line: nil)
+                state.openInspectorTab(.diff(path: standaloneDiffPath, source: .sessionWrite), line: nil)
             }
             if let resolvedGitMatch {
                 if resolvedGitMatch.hasUnstagedChanges || resolvedGitMatch.status == .untracked {
                     Button("View Working Tree Diff") {
-                        state.openInspectorTab(.diff(path: change.path, source: .workingTree), line: nil)
+                        state.openInspectorTab(.diff(path: standaloneDiffPath, source: .workingTree), line: nil)
                     }
                 }
                 if resolvedGitMatch.hasStagedChanges {
                     Button("View Staged Diff") {
-                        state.openInspectorTab(.diff(path: change.path, source: .staged), line: nil)
+                        state.openInspectorTab(.diff(path: standaloneDiffPath, source: .staged), line: nil)
                     }
                 }
             }
         } else {
             if change.hasUnstagedChanges || change.status == .untracked {
                 Button("View Working Tree Diff") {
-                    state.openInspectorTab(.diff(path: change.path, source: .workingTree), line: nil)
+                    state.openInspectorTab(.diff(path: standaloneDiffPath, source: .workingTree), line: nil)
                 }
             }
             if change.hasStagedChanges {
                 Button("View Staged Diff") {
-                    state.openInspectorTab(.diff(path: change.path, source: .staged), line: nil)
+                    state.openInspectorTab(.diff(path: standaloneDiffPath, source: .staged), line: nil)
                 }
             }
         }
@@ -566,7 +863,7 @@ struct ChangedFileContextMenu: View {
                 state.openInspectorTab(.file(path: resolveCanonicalPath()), line: nil)
             }
             Button("Reference in Composer") {
-                controller.composerInsertion = "@" + relativePath + " "
+                controller.composerInsertion = "@" + composerReferencePath + " "
             }
         }
         Divider()
@@ -801,7 +1098,7 @@ private struct RepoDirectoryTreeRow: View {
                             .foregroundStyle(.tertiary)
                             .frame(width: 12)
                         HugeIcon(name: isExpanded ? "folder-open" : "folder-02", size: 14)
-                            .foregroundStyle(Color.accentColor.opacity(0.85))
+                            .foregroundStyle(AppTheme.accent.opacity(0.85))
                             .frame(width: 15)
                         Text(verbatim: node.name)
                             .font(.callout)
@@ -811,7 +1108,7 @@ private struct RepoDirectoryTreeRow: View {
                         Spacer(minLength: 4)
                         if hasModifiedDescendants {
                             Circle()
-                                .fill(Color.accentColor.opacity(0.85))
+                                .fill(AppTheme.accent.opacity(0.85))
                                 .frame(width: 5, height: 5)
                                 .help("Contains modified files")
                         }
@@ -897,7 +1194,7 @@ private struct RepoDirectoryTreeRow: View {
                         FileTypeIcon(path: node.path, size: 14)
                         Text(verbatim: node.name)
                             .font(.callout)
-                            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                            .foregroundStyle(isSelected ? AppTheme.accent : Color.primary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: 4)
@@ -930,7 +1227,7 @@ private struct RepoDirectoryTreeRow: View {
             .padding(.vertical, 4)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isSelected ? Color.accentColor.opacity(0.14)
+                    .fill(isSelected ? AppTheme.accent.opacity(0.14)
                           : (isActiveFile ? AppTheme.sidebarRowHighlight
                              : (isHovering ? AppTheme.sidebarRowHighlight.opacity(0.55) : .clear)))
                     .padding(.horizontal, 6)
@@ -1022,7 +1319,7 @@ private struct RepoSearchFileRow: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(verbatim: node.name)
                             .font(.callout)
-                            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                            .foregroundStyle(isSelected ? AppTheme.accent : Color.primary)
                             .lineLimit(1)
                         if !parentDirectory.isEmpty {
                             Text(verbatim: parentDirectory)
@@ -1061,7 +1358,7 @@ private struct RepoSearchFileRow: View {
         .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.14)
+                .fill(isSelected ? AppTheme.accent.opacity(0.14)
                       : (isActiveFile ? AppTheme.sidebarRowHighlight
                          : (isHovering ? AppTheme.sidebarRowHighlight.opacity(0.55) : .clear)))
                 .padding(.horizontal, 6)
@@ -1293,7 +1590,7 @@ private struct RepoReadOnlyFilePreviewPane: View {
                         }
                         .buttonStyle(.borderless)
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(AppTheme.accent)
                     }
                 }
 

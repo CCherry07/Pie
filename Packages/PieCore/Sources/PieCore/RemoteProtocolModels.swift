@@ -39,6 +39,53 @@ public struct RemoteDeviceRecord: Identifiable, Codable, Equatable, Sendable {
     public var revokedAtMs: Int64?
 
     public var id: String { deviceId }
+
+    public init(
+        deviceId: String,
+        deviceName: String,
+        platform: RemoteDevicePlatform,
+        role: RemoteDeviceRole,
+        scopes: [RemoteScope] = [],
+        createdAtMs: Int64 = 0,
+        lastUsedAtMs: Int64 = 0,
+        expiresAtMs: Int64 = 0,
+        revokedAtMs: Int64? = nil
+    ) {
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.platform = platform
+        self.role = role
+        self.scopes = scopes
+        self.createdAtMs = createdAtMs
+        self.lastUsedAtMs = lastUsedAtMs
+        self.expiresAtMs = expiresAtMs
+        self.revokedAtMs = revokedAtMs
+    }
+
+    /// Short 6-character identifier useful for distinguishing devices with the same name (e.g. multiple "iPhone" entries).
+    public var shortId: String {
+        var trimmed = deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["dev_", "dev-", "device_", "device-"] {
+            if trimmed.hasPrefix(prefix) {
+                trimmed.removeFirst(prefix.count)
+                break
+            }
+        }
+        let compact = trimmed.replacingOccurrences(of: "-", with: "")
+        return String(compact.prefix(6))
+    }
+
+    public var isRevoked: Bool {
+        revokedAtMs != nil
+    }
+
+    public var createdDate: Date? {
+        createdAtMs > 0 ? Date(timeIntervalSince1970: Double(createdAtMs) / 1000.0) : nil
+    }
+
+    public var lastUsedDate: Date? {
+        lastUsedAtMs > 0 ? Date(timeIntervalSince1970: Double(lastUsedAtMs) / 1000.0) : nil
+    }
 }
 
 public struct RedeemPairRequest: Codable, Sendable {
@@ -94,6 +141,8 @@ public struct RemoteUnifiedSessionSummary: Identifiable, Codable, Equatable, Has
     public var sessionId: String
     public var profile: RemoteSessionProfile
     public var cwd: String
+    public var title: String?
+    public var firstUserMessage: String?
     public var workspacePreset: String?
     public var branch: String?
     public var jsonlPath: String?
@@ -104,6 +153,56 @@ public struct RemoteUnifiedSessionSummary: Identifiable, Codable, Equatable, Has
     public var updatedAtMs: Int64
 
     public var id: String { sessionId }
+
+    public init(
+        sessionId: String,
+        profile: RemoteSessionProfile,
+        cwd: String,
+        title: String? = nil,
+        firstUserMessage: String? = nil,
+        workspacePreset: String? = nil,
+        branch: String? = nil,
+        jsonlPath: String? = nil,
+        isRunning: Bool,
+        inMemory: Bool,
+        activeSubscribers: Int,
+        pendingApprovals: Int,
+        updatedAtMs: Int64
+    ) {
+        self.sessionId = sessionId
+        self.profile = profile
+        self.cwd = cwd
+        self.title = title
+        self.firstUserMessage = firstUserMessage
+        self.workspacePreset = workspacePreset
+        self.branch = branch
+        self.jsonlPath = jsonlPath
+        self.isRunning = isRunning
+        self.inMemory = inMemory
+        self.activeSubscribers = activeSubscribers
+        self.pendingApprovals = pendingApprovals
+        self.updatedAtMs = updatedAtMs
+    }
+
+    /// Explicit session title if named, otherwise the cleaned first user prompt preview.
+    public var resolvedTitle: String? {
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            return title
+        }
+        if let first = firstUserMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !first.isEmpty {
+            return first
+        }
+        return nil
+    }
+
+    /// Project or workspace display label derived from `workspacePreset` or `cwd`.
+    public var projectDisplayName: String {
+        if let preset = workspacePreset?.trimmingCharacters(in: .whitespacesAndNewlines), !preset.isEmpty {
+            return preset
+        }
+        let name = URL(fileURLWithPath: cwd).lastPathComponent
+        return name.isEmpty || name == "/" ? cwd : name
+    }
 }
 
 public struct RemoteSessionsResponse: Codable, Equatable, Sendable {

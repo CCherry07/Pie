@@ -43,7 +43,7 @@ enum ComposerMetrics {
     /// Vertical gap between the detached glass tray above the composer and
     /// `composerBox`, plus the horizontal inset of the tray relative to the box.
     static let contextStripHeight: CGFloat = 36
-    static let traySpacing: CGFloat = 6
+    static let traySpacing: CGFloat = 8
     static let contextStripInset: CGFloat = 14
 
     /// What one control row takes. Not a guess: the harness measures the drawn
@@ -78,7 +78,7 @@ struct ComposerView: View {
 
     @State private var text = ""
     @State private var attachments: [Attachment] = []
-    @State private var fileMatches: [FileNode] = []
+    @State private var fileMatches: [ProjectFileIndex.MultiRootFileMatch] = []
     @State private var fileSearchTask: Task<Void, Never>?
     @State private var gitHubReferences: [GitHubReferenceItem] = []
     @State private var gitHubRefsLoadedForPath: String?
@@ -95,15 +95,15 @@ struct ComposerView: View {
     @State private var isSending = false
     @State private var attachmentError: String?
     @State private var isDropTargeted = false
+    @State private var isEditorFocused = false
     @State private var isModelPickerPresented = false
-    @State private var isHoveringModelPicker = false
     @State private var previewingSnippetID: UUID?
     @State private var previewingImageID: UUID?
     @State private var decodedImages: [UUID: ComposerDecodedImage] = [:]
     @State private var decodedImageTasks: [UUID: Task<Void, Never>] = [:]
     @State private var pasteImageCounter = 0
     @State private var pasteSnippetCounter = 0
-    @State private var measuredWidth: CGFloat = 0
+    @State private var measuredLayoutTier: ComposerLayoutTier?
     @State private var localFocusTick = 0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.piReduceTransparencyOverride) private var reduceTransparencyOverride
@@ -111,10 +111,7 @@ struct ComposerView: View {
     @Environment(\.locale) private var locale
 
     private var layoutTier: ComposerLayoutTier {
-        if measuredWidth > 0 {
-            return ComposerLayoutTier.resolve(availableWidth: measuredWidth, isSidecar: role == .sidecar)
-        }
-        return inheritedLayoutTier
+        measuredLayoutTier ?? inheritedLayoutTier
     }
 
     private struct DismissedTriggerSignature: Equatable {
@@ -123,7 +120,7 @@ struct ComposerView: View {
     }
 
     private struct FileQueryKey: Equatable {
-        var projectPath: String
+        var rootPaths: [String]
         var query: String
     }
 
@@ -135,6 +132,7 @@ struct ComposerView: View {
     }
 
     var body: some View {
+        let _ = state.preferences.appearanceRevision
         VStack(alignment: .leading, spacing: 8) {
             if let attachmentError {
                 BannerView(level: .warning, title: "Attachment not added", verbatimMessage: attachmentError, onDismiss: { self.attachmentError = nil })
@@ -164,11 +162,13 @@ struct ComposerView: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.width
-        } action: { newWidth in
-            if newWidth.isFinite, newWidth > 0, abs(newWidth - measuredWidth) > 0.5 {
-                measuredWidth = newWidth
+        .onGeometryChange(for: ComposerLayoutTier?.self) { proxy in
+            let width = proxy.size.width
+            guard width.isFinite, width > 0 else { return nil }
+            return ComposerLayoutTier.resolve(availableWidth: width, isSidecar: role == .sidecar)
+        } action: { newTier in
+            if let newTier, measuredLayoutTier != newTier {
+                measuredLayoutTier = newTier
             }
         }
         .onAppear {
@@ -280,12 +280,13 @@ struct ComposerView: View {
                 onAcceptSuggestion: acceptCurrentSuggestion,
                 onCaretContextChange: { caretContext = $0 },
                 onPastePayload: handlePastePayload,
+                onFocusChange: { isEditorFocused = $0 },
                 pendingReplacement: $pendingReplacement,
                 plugins: [tokenHighlightPlugin]
             )
             .frame(minWidth: 0, maxWidth: .infinity)
             .frame(minHeight: ComposerMetrics.editorMinHeight, maxHeight: ComposerMetrics.editorMaxHeight)
-            .padding(.top, hasDisplayedContexts ? 4 : 8)
+            .padding(.top, hasDisplayedContexts ? 5 : 10)
             
             // `.frame(minHeight:maxHeight:)` is flexible: the composer floats in
             // an overlay, so the stack that holds the box is proposed the whole
@@ -316,6 +317,8 @@ struct ComposerView: View {
         }
         .modifier(
             ComposerGlassBoxChrome(
+                isFocused: isEditorFocused,
+                isStreaming: isStreamingRun,
                 isDropTargeted: isDropTargeted,
                 reduceTransparency: reduceTransparency || reduceTransparencyOverride
             )
@@ -334,7 +337,8 @@ struct ComposerView: View {
     private var placeholder: String {
         if !controller.connection.isConnected { return L10n.string("Pi is not running…") }
         if controller.runtime.isBusy { return L10n.string("Steer Pi, or queue a follow-up…") }
-        return L10n.string("Do anything")
+        if layoutTier == .tight { return L10n.string("Do anything") }
+        return L10n.string("Ask anything, @ to mention, / for actions")
     }
 
     private var attachmentRow: some View {
@@ -381,6 +385,7 @@ struct ComposerView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .pointerStyle(.link)
                 .help("Preview pasted text")
                 .popover(isPresented: snippetPopoverBinding(for: attachment.id), arrowEdge: .top) {
                     pastedSnippetPopover(for: attachment, title: title)
@@ -394,11 +399,16 @@ struct ComposerView: View {
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.borderless)
+                .pointerStyle(.link)
                 .accessibilityLabel("Remove \(title)")
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
+            .background(AppTheme.composerControlFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(AppTheme.composerControlStroke, lineWidth: 0.5)
+            )
         } else if attachment.kind == .image {
             let decoded = decodedImages[attachment.id]
             HStack(spacing: 6) {
@@ -438,6 +448,7 @@ struct ComposerView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .pointerStyle(.link)
                 .help("Preview image")
                 .popover(isPresented: imagePopoverBinding(for: attachment.id), arrowEdge: .top) {
                     ComposerImagePreviewPopover(
@@ -455,12 +466,17 @@ struct ComposerView: View {
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.borderless)
+                .pointerStyle(.link)
                 .accessibilityLabel("Remove \(attachment.fileName)")
             }
             .padding(.leading, 5)
             .padding(.trailing, 8)
             .padding(.vertical, 4)
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
+            .background(AppTheme.composerControlFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(AppTheme.composerControlStroke, lineWidth: 0.5)
+            )
         } else {
             HStack(spacing: 6) {
                 FileTypeIcon(path: attachment.fileName, size: 15)
@@ -480,11 +496,16 @@ struct ComposerView: View {
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.borderless)
+                .pointerStyle(.link)
                 .accessibilityLabel("Remove \(attachment.fileName)")
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
+            .background(AppTheme.composerControlFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(AppTheme.composerControlStroke, lineWidth: 0.5)
+            )
         }
     }
 
@@ -638,27 +659,23 @@ struct ComposerView: View {
     /// no more: everything that used to sit here (a queue counter, a separate
     /// interrupt, a steering/follow-up dropdown) is either redundant with Return
     /// or lives on the stop button's own shortcut.
+    /// Left: attach + model & reasoning intensity (flowing right under the prompt
+    /// reading origin). Right: compact context ring, risk-calibrated permission
+    /// selector, voice dictation, and high-contrast primary send/stop anchor.
     private var controlRow: some View {
-        let outerSpacing: CGFloat = layoutTier == .regular ? 10 : (layoutTier == .compact ? 6 : 4)
-        let trailingSpacing: CGFloat = layoutTier == .regular ? 12 : (layoutTier == .compact ? 8 : 6)
+        let leadingSpacing: CGFloat = layoutTier == .regular ? 4 : 2
+        let trailingSpacing: CGFloat = layoutTier == .regular ? 4 : 3
 
-        return HStack(spacing: outerSpacing) {
-            iconButton("add-01", size: 16, help: "Attach images or text files — drag and drop works too") {
+        return HStack(spacing: leadingSpacing) {
+            iconButton("add-01", size: 15, help: "Attach images or text files — drag and drop works too") {
                 chooseAttachments()
             }
             .fixedSize()
 
-            ComposerAccessControl(controller: controller)
-            ComposerPermissionControl(
-                controller: controller,
-                onOpenPermissionsSettings: { state.openSettings(tab: .permissions) }
-            )
+            modelThinkingMenu
 
-            Spacer(minLength: layoutTier == .regular ? 8 : 4)
+            Spacer(minLength: layoutTier == .regular ? 12 : 6)
 
-            // The model/reasoning control and the send button are the two ends of
-            // one action — choose how, then do it — so they sit apart from the
-            // attachment controls and with a clear gap between them.
             HStack(spacing: trailingSpacing) {
                 if let budgetSnapshot = controller.contextBudgetSnapshot {
                     ComposerContextBudgetChip(
@@ -669,7 +686,13 @@ struct ComposerView: View {
                         onOpenBudgetSettings: { state.openSettings(tab: .usageBudget) }
                     )
                 }
-                modelThinkingMenu
+                if shouldShowAccessControlInRow {
+                    ComposerAccessControl(controller: controller)
+                }
+                ComposerPermissionControl(
+                    controller: controller,
+                    onOpenPermissionsSettings: { state.openSettings(tab: .permissions) }
+                )
                 if layoutTier != .tight || state.speechDictation.isActive(for: composerDictationTargetID) {
                     DictationMicButton(
                         targetID: composerDictationTargetID,
@@ -681,9 +704,10 @@ struct ComposerView: View {
                         },
                         preferOnDevice: state.preferences.speechDictationPreferOnDevice,
                         localeIdentifier: state.preferences.speechDictationLocale,
-                        iconSize: 15,
-                        controlSize: 24,
+                        iconSize: 14.5,
+                        controlSize: 28,
                         compactPill: layoutTier != .regular,
+                        showsChrome: false,
                         registerShortcut: role == .main,
                         onError: { message in
                             state.showToast(message, duration: 3.5)
@@ -693,36 +717,53 @@ struct ComposerView: View {
                 }
                 primaryActionButton
                     .fixedSize()
+                    .padding(.leading, layoutTier == .regular ? 2 : 1)
             }
-            .frame(minWidth: 0)
+            .fixedSize(horizontal: true, vertical: false)
         }
         .frame(minWidth: 0, maxWidth: .infinity)
         .frame(height: ComposerMetrics.controlRowHeight)
         .font(.system(size: 13))
     }
 
+    /// Project trust stays tucked inside the Permission Mode popover when healthy
+    /// on Pi runtimes that support permissions, surfacing directly in the toolbar
+    /// only when action/attention is needed or on legacy Pi without permission modes.
+    private var shouldShowAccessControlInRow: Bool {
+        if !controller.supportsPermissions {
+            return true
+        }
+        if controller.connection.isProblem
+            || controller.trustState == .asked
+            || controller.trustState == .untrusted {
+            return true
+        }
+        if case .retrying = controller.runtime {
+            return true
+        }
+        return false
+    }
+
     private var composerDictationTargetID: String {
         "composer-\(role == .main ? "main" : "sidecar")-\(controller.draftKey)"
     }
 
-    private func iconButton(_ systemImage: String, size: CGFloat = 12.5, help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HugeIcon(name: systemImage)
-                .font(.system(size: size, weight: .regular))
-                .foregroundStyle(.secondary)
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(help)
+    private func iconButton(_ systemImage: String, size: CGFloat = 15, help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        ComposerIconCircleButton(
+            systemImage: systemImage,
+            size: size,
+            help: help,
+            action: action
+        )
     }
 
     /// Idle it sends; working it stops. Both are one button, in the place the
     /// hand already is.
-    @ViewBuilder
     private var primaryActionButton: some View {
-        if isStreamingRun {
-            Button {
+        ComposerPrimaryActionButton(
+            isStreaming: isStreamingRun,
+            canSend: canSend,
+            onStop: {
                 Task {
                     // The documented Stop: clear the queue, put what was queued
                     // back in the box, then abort. `⌘.` in the menu is the
@@ -730,76 +771,27 @@ struct ComposerView: View {
                     await controller.interrupt()
                     text = controller.drafts.text(for: controller.draftKey)
                 }
-            } label: {
-                HugeIcon(name: "stop")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(Color.accentColor))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Stop Pi and put anything queued back in the box (esc; ⌘. aborts without restoring)")
-        } else {
-            Button {
+            },
+            onSend: {
                 send(delivery: .automatic)
-            } label: {
-                HugeIcon(name: "arrow-up-01")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(canSend ? Color.white : Color.primary)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(canSend ? Color.accentColor : AppTheme.composerSendDisabledFill))
-                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .help("Send (⏎)")
-        }
+        )
     }
 
     /// Model and reasoning effort remain one control, but the catalog opens in a
     /// popover rather than a native menu so provider and model names are
     /// searchable. The popover also names the harness that supplied the catalog.
     private var modelThinkingMenu: some View {
-        let isActive = isHoveringModelPicker || isModelPickerPresented
-        return Button {
-            isModelPickerPresented.toggle()
-        } label: {
-            HStack(spacing: 4) {
-                Text(verbatim: controller.model?.displayName ?? L10n.string("Model"))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .layoutPriority(0)
-                if let effort {
-                    Text(verbatim: effort.localizedReasoningEffort)
-                        .foregroundStyle(isActive ? .primary : .secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
-                }
-                HugeIcon(name: "arrow-down-01")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(isActive ? .primary : .secondary)
-                    .padding(.leading, 1)
-                    .fixedSize()
-                    .layoutPriority(1)
-            }
-            .font(.system(size: layoutTier == .regular ? 13 : 12.5))
-            .padding(.horizontal, layoutTier == .regular ? 7 : 4)
-            .frame(height: 24)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(isActive ? AppTheme.sidebarRowHighlight : .clear)
-            )
-            .contentShape(Capsule(style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .frame(minWidth: 0, alignment: .trailing)
+        ComposerModelPickerTrigger(
+            modelName: controller.model?.displayName ?? L10n.string("Model"),
+            effortRaw: effort,
+            effortLabel: effort?.localizedReasoningEffort,
+            layoutTier: layoutTier,
+            isPresented: isModelPickerPresented,
+            onToggle: { isModelPickerPresented.toggle() }
+        )
+        .frame(minWidth: 0, alignment: .leading)
         .layoutPriority(-1)
-        .foregroundStyle(.secondary)
-        .onHover { isHoveringModelPicker = $0 }
-        .animation(.easeOut(duration: 0.12), value: isActive)
         .help("Model and reasoning effort used for new prompts")
         .popover(isPresented: $isModelPickerPresented, arrowEdge: .bottom) {
             ComposerModelPicker(
@@ -825,7 +817,8 @@ struct ComposerView: View {
     private var isStreamingRun: Bool { controller.runtime.isBusy }
 
     private var canSend: Bool {
-        let hasContent = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let sanitized = PromptContextCodec.strippingNonPrintableControls(text)
+        let hasContent = !sanitized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !controller.composerContexts.isEmpty
             || attachments.contains { $0.imagePayload != nil || $0.kind == .text }
         return hasContent && controller.connection.isConnected && !isSending
@@ -833,7 +826,7 @@ struct ComposerView: View {
 
     private func send(delivery: PiSessionController.PromptDelivery = .automatic) {
         guard canSend else { return }
-        let outgoing = text
+        let outgoing = PromptContextCodec.strippingNonPrintableControls(text)
         let outgoingAttachments = attachments
         let outgoingContexts = controller.composerContexts
         isSending = true
@@ -856,12 +849,26 @@ struct ComposerView: View {
         completionPanel.hide()
         isCompletionPanelVisible = false
         Task {
-            let delivered = await controller.send(
-                text: outgoing,
-                attachments: outgoingAttachments,
-                contexts: outgoingContexts,
-                delivery: delivery
-            )
+            let delivered: Bool
+            if role == .main,
+               controller.items.isEmpty,
+               !controller.isWorktreeSession,
+               controller.prefersWorktreeOnFirstSend {
+                delivered = await state.promoteEmptySessionToWorktreeAndSend(
+                    from: controller,
+                    text: outgoing,
+                    attachments: outgoingAttachments,
+                    contexts: outgoingContexts,
+                    delivery: delivery
+                )
+            } else {
+                delivered = await controller.send(
+                    text: outgoing,
+                    attachments: outgoingAttachments,
+                    contexts: outgoingContexts,
+                    delivery: delivery
+                )
+            }
             isSending = false
             if !delivered, text.isEmpty, attachments.isEmpty {
                 text = outgoing
@@ -915,7 +922,7 @@ struct ComposerView: View {
 
     private func loadDraft() {
         let key = controller.draftKey
-        let nextText = controller.drafts.text(for: key)
+        let nextText = PromptContextCodec.strippingNonPrintableControls(controller.drafts.text(for: key))
         loadedDraftKey = key
 
         fileSearchTask?.cancel()
@@ -1044,8 +1051,9 @@ struct ComposerView: View {
         case .command(let query, _):
             return ComposerSuggestion.commandSuggestions(from: controller.commands, query: query)
         case .file:
-            return fileMatches.prefix(40).compactMap { node in
-                ComposerSuggestion(node: node, root: controller.projectPath)
+            let isMultiRoot = controller.isMultiRootWorkspace
+            return fileMatches.prefix(40).compactMap { match in
+                ComposerSuggestion(node: match.node, root: match.root, isMultiRoot: isMultiRoot)
             }
         case .gitHubReference(let query, _):
             return gitHubReferences
@@ -1106,9 +1114,10 @@ struct ComposerView: View {
     }
 
     private func refreshFileMatchesIfNeeded() {
+        let roots = controller.effectiveWorkspaceRoots
         let currentFileQuery: FileQueryKey?
         if let trigger = activeTrigger, case .file(let query, _) = trigger {
-            currentFileQuery = FileQueryKey(projectPath: controller.projectPath, query: query)
+            currentFileQuery = FileQueryKey(rootPaths: roots.map(\.path), query: query)
         } else {
             currentFileQuery = nil
         }
@@ -1122,13 +1131,12 @@ struct ComposerView: View {
             return
         }
 
-        let root = fileQuery.projectPath
         let query = fileQuery.query
         fileSearchTask?.cancel()
         fileSearchTask = Task {
             try? await Task.sleep(nanoseconds: 70_000_000)
             guard !Task.isCancelled else { return }
-            let matches = await ProjectFileIndex.shared.search(root: root, query: query, limit: 60)
+            let matches = await ProjectFileIndex.shared.search(roots: roots, query: query, limit: 60)
             guard !Task.isCancelled else { return }
             fileMatches = matches
         }
@@ -1150,6 +1158,7 @@ struct ComposerView: View {
         let clampedIndex = min(max(desiredIndex, 0), currentSuggestions.count - 1)
         let panel = completionPanel
 
+        completionPanel.reduceTransparencyOverride = state.preferences.reduceTransparencyOverride
         completionPanel.update(
             suggestions: currentSuggestions,
             selectedIndex: clampedIndex,
@@ -1302,16 +1311,43 @@ struct ComposerSuggestion: Identifiable, Equatable {
     }
 
     init?(node: FileNode, root: String) {
+        let label = URL(fileURLWithPath: root).lastPathComponent
+        self.init(
+            node: node,
+            root: WorkspaceRootDescriptor(
+                id: "primary",
+                name: label.isEmpty ? "primary" : label,
+                path: CanonicalPath.of(root),
+                isPrimary: true
+            ),
+            isMultiRoot: false
+        )
+    }
+
+    init?(node: FileNode, root: WorkspaceRootDescriptor, isMultiRoot: Bool) {
         guard !node.isDirectory else { return nil }
-        let relative = ProjectFileTree.relativePath(of: node.path, from: root)
+        let relative = ProjectFileTree.relativePath(of: node.path, from: root.path)
         id = "file-\(node.path)"
         kind = .file
         group = nil
-        title = relative
-        displayPrefix = nil
-        displayName = relative
-        subtitle = node.byteSize > 0 ? ByteCountFormatter.string(fromByteCount: Int64(node.byteSize), countStyle: .file) : nil
-        insertion = "@" + relative + " "
+        let sizeText = node.byteSize > 0
+            ? ByteCountFormatter.string(fromByteCount: Int64(node.byteSize), countStyle: .file)
+            : nil
+        if isMultiRoot {
+            title = "\(root.name)/\(relative)"
+            displayPrefix = "\(root.name) · "
+            displayName = relative
+            subtitle = sizeText
+            // Primary-root files keep cwd-relative mentions; supplemental roots use
+            // absolute paths matching pi-rs's multi-root path resolution rule.
+            insertion = "@" + (root.isPrimary ? relative : node.path) + " "
+        } else {
+            title = relative
+            displayPrefix = nil
+            displayName = relative
+            subtitle = sizeText
+            insertion = "@" + relative + " "
+        }
         systemImage = "note-01"
         filePath = node.path
         gitHubReference = nil
@@ -1595,7 +1631,7 @@ private struct ComposerSuggestionRow: View {
             .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isSelected ? Color.accentColor.opacity(0.16) : .clear)
+                    .fill(isSelected ? AppTheme.accent.opacity(0.16) : .clear)
             )
             .contentShape(Rectangle())
         }
@@ -1620,47 +1656,303 @@ private struct ComposerSuggestionRow: View {
     }
 }
 
-/// Applies macOS 27 interactive Liquid Glass to `composerBox` while falling back
-/// to the high-contrast solid composer tokens when Reduce Transparency is on.
+/// Borderless-at-rest circular icon button with a ghost hover disc and local
+/// hover state so hovering never invalidates `ComposerView.body`.
+private struct ComposerIconCircleButton: View {
+    var systemImage: String
+    var size: CGFloat
+    var help: LocalizedStringKey
+    var action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HugeIcon(name: systemImage, size: size)
+                .foregroundStyle(isHovered ? AppTheme.composerControlText : AppTheme.composerControlIcon)
+                .frame(width: 28, height: 28)
+                .background(
+                    Circle()
+                        .fill(isHovered ? AppTheme.composerGhostHoverFill : .clear)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .pointerStyle(.link)
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+        .help(help)
+    }
+}
+
+/// Airy, borderless-at-rest model & reasoning trigger anchored on the leading
+/// side of the composer control row, pairing a subtle intensity-tinted model
+/// glyph, crisp model title, and the 4-bar reasoning effort badge.
+private struct ComposerModelPickerTrigger: View {
+    var modelName: String
+    var effortRaw: String?
+    var effortLabel: String?
+    var layoutTier: ComposerLayoutTier
+    var isPresented: Bool
+    var onToggle: () -> Void
+
+    @State private var isHovered = false
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
+
+    private var isActive: Bool { isHovered || isPresented }
+
+    private var effortStyle: ReasoningEffortVisualStyle {
+        ReasoningEffortVisualStyle.resolve(for: effortRaw)
+    }
+
+    var body: some View {
+        let _ = appearanceRevision
+        Button(action: onToggle) {
+            HStack(spacing: layoutTier == .regular ? 6 : 4.5) {
+                if layoutTier != .tight {
+                    HugeIcon(name: "cpu", size: 13.5)
+                        .foregroundStyle(
+                            effortStyle.isPeak
+                                ? AnyShapeStyle(effortStyle.gradient)
+                                : (effortStyle.isActive
+                                    ? AnyShapeStyle(effortStyle.primaryTint)
+                                    : AnyShapeStyle(isActive ? AppTheme.composerControlText : AppTheme.composerControlIcon))
+                        )
+                        .fixedSize()
+                }
+
+                Text(verbatim: modelName)
+                    .font(.system(size: layoutTier == .regular ? 13 : 12, weight: .medium))
+                    .foregroundStyle(AppTheme.composerControlText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(0)
+
+                if let effortLabel, !effortLabel.isEmpty {
+                    ReasoningEffortBadge(
+                        rawLevel: effortRaw,
+                        label: effortLabel,
+                        showBars: layoutTier != .tight,
+                        isActive: isActive,
+                        size: .compact
+                    )
+                    .layoutPriority(1)
+                }
+
+                HugeIcon(name: "arrow-down-01", size: 10.5)
+                    .foregroundStyle(isActive ? AppTheme.composerControlText : AppTheme.composerControlIconMuted)
+                    .rotationEffect(.degrees(isPresented ? 180 : 0))
+                    .fixedSize()
+                    .layoutPriority(1)
+            }
+            .padding(.horizontal, layoutTier == .regular ? 7.5 : 5)
+            .frame(height: 28)
+            .background(
+                Capsule()
+                    .fill(isActive ? AppTheme.composerGhostHoverFill : .clear)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .pointerStyle(.link)
+        .animation(.easeOut(duration: 0.14), value: isActive)
+        .animation(.easeOut(duration: 0.16), value: isPresented)
+    }
+}
+
+/// High-contrast circular send / stop anchor button: obsidian ink on light,
+/// crisp luminous ivory on dark, with a calm neutral resting well when empty.
+private struct ComposerPrimaryActionButton: View {
+    var isStreaming: Bool
+    var canSend: Bool
+    var onStop: () -> Void
+    var onSend: () -> Void
+
+    @State private var isHovered = false
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var activeFillColor: Color {
+        let _ = appearanceRevision
+        return isHovered ? AppTheme.composerSendActiveHoverFill : AppTheme.composerSendActiveFill
+    }
+
+    private var activeForegroundColor: Color {
+        let _ = appearanceRevision
+        return AppTheme.composerSendActiveForeground
+    }
+
+    var body: some View {
+        if isStreaming {
+            Button(action: onStop) {
+                ZStack {
+                    Circle()
+                        .fill(activeFillColor)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    AppTheme.composerControlHoverStroke,
+                                    lineWidth: 0.75
+                                )
+                        )
+
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .fill(activeForegroundColor)
+                        .frame(width: 9, height: 9)
+                }
+                .frame(width: 28, height: 28)
+                .shadow(color: AppTheme.composerShadow, radius: 4, y: 1.5)
+                .scaleEffect(!reduceMotion && isHovered ? 1.04 : 1.0)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isHovered = $0 }
+            .pointerStyle(.link)
+            .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHovered)
+            .help("Stop Pi and put anything queued back in the box (esc; ⌘. aborts without restoring)")
+        } else {
+            Button(action: onSend) {
+                ZStack {
+                    if canSend {
+                        Circle()
+                            .fill(activeFillColor)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(
+                                        LinearGradient(
+                                            colors: [Color.white.opacity(0.22), Color.clear],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        ),
+                                        lineWidth: 0.75
+                                    )
+                            )
+                    } else {
+                        Circle()
+                            .fill(AppTheme.composerSendDisabledFill)
+                    }
+
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 12.5, weight: canSend ? .bold : .semibold))
+                        .foregroundStyle(canSend ? activeForegroundColor : AppTheme.composerSendDisabledForeground)
+                }
+                .frame(width: 28, height: 28)
+                .shadow(
+                    color: canSend ? AppTheme.composerShadow.opacity(isHovered ? 1.0 : 0.7) : .clear,
+                    radius: canSend ? (isHovered ? 6 : 4) : 0,
+                    y: canSend ? 1.5 : 0
+                )
+                .scaleEffect(!reduceMotion && canSend && isHovered ? 1.045 : 1.0)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .onHover { isHovered = $0 }
+            .pointerStyle(canSend ? .link : .default)
+            .animation(.spring(response: 0.24, dampingFraction: 0.78), value: canSend)
+            .animation(.spring(response: 0.20, dampingFraction: 0.78), value: isHovered)
+            .help("Send (⏎)")
+        }
+    }
+}
+
+/// Double-bezel composer card: a crisp porcelain/graphite inner writing card
+/// cradled inside a whisper-delicate 5pt matte outer frame that softly blooms
+/// with accent light when focused — clean, legible, and free of Liquid Glass
+/// bubble distortion or vibrancy washout.
 private struct ComposerGlassBoxChrome: ViewModifier {
+    var isFocused: Bool
+    var isStreaming: Bool
     var isDropTargeted: Bool
     var reduceTransparency: Bool
 
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
+
+    private static let outerBezelInset: CGFloat = 4
+
     func body(content: Content) -> some View {
+        let _ = appearanceRevision
         let shape = RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous)
-        if reduceTransparency {
-            content
-                .background(AppTheme.composerFill, in: RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous))
-                .overlay {
-                    if !isDropTargeted {
-                        shape
-                            .strokeBorder(
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: AppTheme.composerTopHighlight, location: 0),
-                                        .init(color: AppTheme.composerTopHighlight.opacity(0.35), location: 0.12),
-                                        .init(color: .clear, location: 0.32)
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                ),
-                                lineWidth: 1
-                            )
-                            .allowsHitTesting(false)
-                    }
+        let outerShape = RoundedRectangle(
+            cornerRadius: ComposerMetrics.cornerRadius + Self.outerBezelInset,
+            style: .continuous
+        )
+
+        content
+            .background(
+                AppTheme.composerFill,
+                in: RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous)
+            )
+            .overlay {
+                if isDropTargeted {
+                    shape
+                        .fill(AppTheme.composerOuterCradleFocusedFill)
+                        .allowsHitTesting(false)
                 }
-                .overlay(
-                    shape.stroke(isDropTargeted ? Color.accentColor : AppTheme.composerStroke, lineWidth: isDropTargeted ? 2 : 1)
-                )
-                .shadow(color: AppTheme.composerShadow, radius: 10, y: 4)
+            }
+            .overlay {
+                if !isDropTargeted {
+                    shape
+                        .strokeBorder(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: AppTheme.composerTopHighlight, location: 0),
+                                    .init(color: AppTheme.composerTopHighlight.opacity(0.28), location: 0.14),
+                                    .init(color: .clear, location: 0.34)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 1
+                        )
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                innerCardBorder(in: shape)
+                    .allowsHitTesting(false)
+            }
+            .padding(Self.outerBezelInset)
+            .background(outerCradleFill, in: outerShape)
+            .overlay {
+                outerShape
+                    .strokeBorder(outerCradleStroke, lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: AppTheme.composerShadow.opacity(0.55), radius: 2, y: 1)
+            .shadow(
+                color: isFocused ? AppTheme.composerFocusedShadow : AppTheme.composerShadow,
+                radius: isFocused ? 16 : 12,
+                y: isFocused ? 5 : 4
+            )
+            .animation(.easeOut(duration: 0.18), value: isFocused)
+            .animation(.easeOut(duration: 0.18), value: isStreaming)
+            .animation(.easeOut(duration: 0.15), value: isDropTargeted)
+    }
+
+    private var outerCradleFill: Color {
+        if isDropTargeted || isFocused {
+            return AppTheme.composerOuterCradleFocusedFill
+        }
+        return AppTheme.composerOuterCradleFill
+    }
+
+    private var outerCradleStroke: Color {
+        if isDropTargeted || isFocused {
+            return AppTheme.composerOuterCradleFocusedStroke
+        }
+        return AppTheme.composerOuterCradleStroke
+    }
+
+    @ViewBuilder
+    private func innerCardBorder(in shape: RoundedRectangle) -> some View {
+        if isDropTargeted {
+            shape.strokeBorder(AppTheme.composerFocusedStroke, lineWidth: 1.5)
+        } else if isFocused {
+            shape.strokeBorder(AppTheme.composerFocusedStroke, lineWidth: 1)
         } else {
-            content
-                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius, style: .continuous))
-                .overlay {
-                    if isDropTargeted {
-                        shape.stroke(Color.accentColor, lineWidth: 2)
-                    }
-                }
+            shape.strokeBorder(AppTheme.composerStroke, lineWidth: 0.85)
         }
     }
 }

@@ -21,7 +21,7 @@ struct BrowserElementPickerBar: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 HugeIcon(name: "magic-wand-01", size: 12)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AppTheme.accent)
 
                 Text(verbatim: element.compactLabel)
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
@@ -50,7 +50,7 @@ struct BrowserElementPickerBar: View {
             if let hint = element.frameworkHint, !hint.isEmpty {
                 HStack(spacing: 5) {
                     HugeIcon(name: "code", size: 11)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(AppTheme.accent)
                     Text(verbatim: hint)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.secondary)

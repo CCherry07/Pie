@@ -10,6 +10,7 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 
 @Observable
 @MainActor
@@ -28,37 +29,56 @@ final class BrowserCoordinator {
         guard let app else { return }
         sessions.onTabRequestedOpenInInspector = { [weak self] tab in
             guard let self, let app = self.app else { return }
-            app.inspector.openRawTab(.browser(id: tab.id), in: tab.sessionKey)
             if self.poppedOutTabID != nil {
-                self.poppedOutTabID = tab.id
+                withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+                    app.inspector.openRawTab(.browser(id: tab.id), in: tab.sessionKey, animated: false)
+                    self.poppedOutTabID = tab.id
+                }
                 app.sceneRouter.openBrowserWindow()
             } else if tab.sessionKey == app.currentWorkspaceKey {
-                app.inspector.isNotificationsVisible = false
-                app.inspector.isVisible = true
                 app.inspector.requestBrowserRoom()
+                withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+                    app.inspector.openRawTab(.browser(id: tab.id), in: tab.sessionKey, animated: false)
+                    app.inspector.isNotificationsVisible = false
+                    app.inspector.isVisible = true
+                }
+            } else {
+                app.inspector.openRawTab(.browser(id: tab.id), in: tab.sessionKey)
             }
         }
         sessions.onAgentRequestedBrowserVisible = { [weak self] tabID, sessionKey in
             guard let self, let app = self.app else { return }
-            app.inspector.openRawTab(.browser(id: tabID), in: sessionKey)
             if self.poppedOutTabID == tabID {
+                app.inspector.openRawTab(.browser(id: tabID), in: sessionKey)
                 app.sceneRouter.openBrowserWindow()
             } else if sessionKey == app.currentWorkspaceKey {
-                app.inspector.isNotificationsVisible = false
-                app.inspector.isVisible = true
                 app.inspector.requestBrowserRoom()
+                withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+                    app.inspector.openRawTab(.browser(id: tabID), in: sessionKey, animated: false)
+                    app.inspector.isNotificationsVisible = false
+                    app.inspector.isVisible = true
+                }
+            } else {
+                app.inspector.openRawTab(.browser(id: tabID), in: sessionKey)
             }
         }
         sessions.onTabClosedByPage = { [weak self] tabID, sessionKey in
             guard let self, let app = self.app else { return }
-            app.inspector.closeRawTab(.browser(id: tabID), in: sessionKey)
-            if self.poppedOutTabID == tabID {
-                if let fallback = self.sessions.tabs(forSessionKey: sessionKey).last {
-                    self.poppedOutTabID = fallback.id
-                } else {
-                    self.poppedOutTabID = nil
-                    app.sceneRouter.closeBrowserWindow()
+            let shouldCloseWindow: Bool = withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+                app.inspector.closeRawTab(.browser(id: tabID), in: sessionKey, animated: false)
+                if self.poppedOutTabID == tabID {
+                    if let fallback = self.sessions.tabs(forSessionKey: sessionKey).last {
+                        self.poppedOutTabID = fallback.id
+                        return false
+                    } else {
+                        self.poppedOutTabID = nil
+                        return true
+                    }
                 }
+                return false
+            }
+            if shouldCloseWindow {
+                app.sceneRouter.closeBrowserWindow()
             }
         }
         sessions.onContextMenuAction = { [weak self] tabID, action in
@@ -87,18 +107,22 @@ final class BrowserCoordinator {
         let projectPath = app.activeController?.projectPath ?? app.selectedProjectPath ?? NSHomeDirectory()
         let resolvedProfile = profileMode ?? app.preferences.browserDefaultProfileMode
 
-        let tab = sessions.createTab(
-            forSessionKey: key,
-            projectPath: projectPath,
-            initialURL: url,
-            profileMode: resolvedProfile
-        )
-        app.inspector.openRawTab(.browser(id: tab.id), in: key)
-
         if activateInInspector {
-            app.inspector.isNotificationsVisible = false
-            app.inspector.isVisible = true
             app.inspector.requestBrowserRoom()
+        }
+        let tab = withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+            let created = sessions.createTab(
+                forSessionKey: key,
+                projectPath: projectPath,
+                initialURL: url,
+                profileMode: resolvedProfile
+            )
+            app.inspector.openRawTab(.browser(id: created.id), in: key, animated: false)
+            if activateInInspector {
+                app.inspector.isNotificationsVisible = false
+                app.inspector.isVisible = true
+            }
+            return created
         }
         return tab
     }
@@ -115,12 +139,11 @@ final class BrowserCoordinator {
             return
         }
         if app.inspector.isBrowserTabActive {
-            app.inspector.isVisible = false
+            app.inspector.setVisible(false)
             return
         }
         if let existing = sessions.tabs(forSessionKey: key).last {
             app.inspector.openTab(.browser(id: existing.id), line: nil)
-            app.inspector.requestBrowserRoom()
         } else {
             _ = openTab()
         }
@@ -130,7 +153,9 @@ final class BrowserCoordinator {
     /// without reloading or recreating its underlying `PiWebView`.
     func popOutTab(_ tabID: UUID) {
         guard let app, sessions.tab(id: tabID) != nil else { return }
-        poppedOutTabID = tabID
+        withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+            poppedOutTabID = tabID
+        }
         app.sceneRouter.openBrowserWindow()
     }
 
@@ -138,12 +163,18 @@ final class BrowserCoordinator {
     func dockBackTab() {
         guard let app else { return }
         let returningID = poppedOutTabID
-        poppedOutTabID = nil
         app.sceneRouter.closeBrowserWindow()
         if let returningID, sessions.tab(id: returningID) != nil {
-            app.inspector.openTab(.browser(id: returningID), line: nil)
             app.inspector.requestBrowserRoom()
+            withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+                poppedOutTabID = nil
+                app.inspector.openTab(.browser(id: returningID), line: nil, animated: false)
+            }
             app.sceneRouter.showMainWindow()
+        } else {
+            withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+                poppedOutTabID = nil
+            }
         }
     }
 
@@ -151,7 +182,9 @@ final class BrowserCoordinator {
     /// Docks the tab back cleanly without tearing down the live `WKWebView`.
     func handleWindowDidClose() {
         guard poppedOutTabID != nil else { return }
-        poppedOutTabID = nil
+        withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+            poppedOutTabID = nil
+        }
     }
 
     func setAlwaysOnTop(_ enabled: Bool) {
@@ -162,16 +195,23 @@ final class BrowserCoordinator {
 
     func handleClosedInspectorTab(_ tabID: UUID, in sessionKey: String) {
         guard let app else { return }
-        if poppedOutTabID == tabID {
-            let remaining = sessions.tabs(forSessionKey: sessionKey).filter { $0.id != tabID }
-            if let nextTab = remaining.last {
-                poppedOutTabID = nextTab.id
-            } else {
-                poppedOutTabID = nil
-                app.sceneRouter.closeBrowserWindow()
+        let shouldCloseWindow: Bool = withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+            var closeWindow = false
+            if poppedOutTabID == tabID {
+                let remaining = sessions.tabs(forSessionKey: sessionKey).filter { $0.id != tabID }
+                if let nextTab = remaining.last {
+                    poppedOutTabID = nextTab.id
+                } else {
+                    poppedOutTabID = nil
+                    closeWindow = true
+                }
             }
+            sessions.closeTab(id: tabID)
+            return closeWindow
         }
-        sessions.closeTab(id: tabID)
+        if shouldCloseWindow {
+            app.sceneRouter.closeBrowserWindow()
+        }
     }
 
     func closeTabs(forSessionKey key: String) {
@@ -213,7 +253,9 @@ final class BrowserCoordinator {
         }
         if let created = openTab(url: url, activateInInspector: poppedOutTabID == nil) {
             if poppedOutTabID != nil {
-                poppedOutTabID = created.id
+                withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+                    poppedOutTabID = created.id
+                }
                 app.sceneRouter.openBrowserWindow()
             }
         }
@@ -222,11 +264,12 @@ final class BrowserCoordinator {
     private func focusTab(_ tab: ManagedBrowserTab) {
         guard let app else { return }
         if poppedOutTabID != nil {
-            poppedOutTabID = tab.id
+            withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+                poppedOutTabID = tab.id
+            }
             app.sceneRouter.openBrowserWindow()
         } else {
             app.inspector.openTab(.browser(id: tab.id), line: nil)
-            app.inspector.requestBrowserRoom()
         }
     }
 

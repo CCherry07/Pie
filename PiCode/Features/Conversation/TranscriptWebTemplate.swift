@@ -23,6 +23,10 @@ enum TranscriptWebTemplate {
     /// Shared Markdown prose, code card, syntax token, and GFM table CSS used by
     /// both the conversation transcript WebView and the Inspector `.md` preview.
     static let markdownCSS: String = #"""
+::selection {
+  background: var(--selection-bg);
+}
+
 .md-block + .md-block { margin-top: 10px; }
 .md-block > :first-child { margin-top: 0; }
 .md-block > :last-child { margin-bottom: 0; }
@@ -35,7 +39,7 @@ enum TranscriptWebTemplate {
   font-weight: 650;
   line-height: 1.45;
   margin: 14px 0 6px 0;
-  color: var(--fg);
+  color: var(--md-heading);
 }
 .md-block h1 { font-weight: 700; }
 
@@ -44,6 +48,7 @@ enum TranscriptWebTemplate {
   padding-left: 22px;
 }
 .md-block li { margin: 3px 0; }
+.md-block li::marker { color: var(--md-list-bullet); }
 .md-block li > p { margin: 0 0 4px 0; }
 .md-block li.task-item { list-style: none; margin-left: -18px; }
 .md-block .task-box {
@@ -61,32 +66,32 @@ enum TranscriptWebTemplate {
 .md-block .task-box.checked {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg);
 }
 
 .md-block blockquote {
   margin: 8px 0 10px 0;
   padding: 2px 0 2px 12px;
-  border-left: 2.5px solid var(--border);
-  color: var(--fg-2);
+  border-left: 2.5px solid var(--md-quote-border);
+  color: var(--md-quote);
 }
 
 .md-block hr {
   border: none;
   height: 1px;
-  background: var(--border);
+  background: var(--md-hr);
   margin: 14px 0;
 }
 
 .md-block a {
-  color: var(--accent);
+  color: var(--md-link);
   text-decoration: underline;
   text-underline-offset: 2px;
-  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  text-decoration-color: color-mix(in srgb, var(--md-link) 45%, transparent);
   cursor: pointer;
 }
 .md-block a:hover {
-  text-decoration-color: var(--accent);
+  text-decoration-color: var(--md-link);
 }
 .md-block a.file-ref {
   font-family: var(--code-font);
@@ -97,14 +102,14 @@ enum TranscriptWebTemplate {
   text-decoration: none;
 }
 .md-block a.file-ref:hover {
-  background: var(--accent-soft);
+  background: var(--md-link-soft);
 }
 
 .md-block code.inline-code {
   font-family: var(--code-font);
   font-size: var(--code-size);
   background: var(--inline-code-bg);
-  color: var(--fg);
+  color: var(--md-code-fg);
   padding: 1px 5px;
   border-radius: 5px;
 }
@@ -168,8 +173,8 @@ enum TranscriptWebTemplate {
 .tok-type { color: var(--syn-type); }
 .tok-fn { color: var(--syn-fn); }
 .tok-prop { color: var(--syn-prop); }
-.tok-diff-add { display: inline-block; width: 100%; background: rgba(38, 133, 71, 0.14); color: var(--added); }
-.tok-diff-del { display: inline-block; width: 100%; background: rgba(184, 51, 56, 0.14); color: var(--removed); }
+.tok-diff-add { display: inline-block; width: 100%; background: var(--added-bg); color: var(--added); }
+.tok-diff-del { display: inline-block; width: 100%; background: var(--removed-bg); color: var(--removed); }
 .tok-diff-hdr { color: var(--accent); }
 
 /* GFM Table */
@@ -527,15 +532,27 @@ enum TranscriptWebTemplate {
   --hover-bg: rgba(0, 0, 0, 0.055);
   --code-bg: #f6f7f9;
   --code-header-bg: rgba(0, 0, 0, 0.032);
-  --inline-code-bg: rgba(0, 0, 0, 0.055);
+  --inline-code-bg: #f1f1f1;
   --accent: #007aff;
+  --accent-fg: #ffffff;
   --accent-soft: rgba(0, 122, 255, 0.12);
+  --selection-bg: rgba(179, 214, 255, 0.78);
+  --md-heading: #1c1c1e;
+  --md-link: #007aff;
+  --md-link-soft: rgba(0, 122, 255, 0.12);
+  --md-code-fg: #1c1c1e;
+  --md-quote: #707070;
+  --md-quote-border: #e8e8e8;
+  --md-hr: #e8e8e8;
+  --md-list-bullet: #1c1c1e;
   --ctx-pill-bg: rgba(0, 0, 0, 0.052);
   --ctx-pill-hover: rgba(0, 0, 0, 0.088);
   --ctx-quote-fg: #1c599e;
   --ctx-detail-bg: rgba(255, 255, 255, 0.72);
-  --added: #268547;
-  --removed: #b83338;
+  --added: #22863a;
+  --added-bg: rgba(34, 134, 58, 0.11);
+  --removed: #cb2431;
+  --removed-bg: rgba(203, 36, 49, 0.11);
   --error-fg: #c9302c;
   --error-bg: rgba(201, 48, 44, 0.10);
   --warn-fg: #c97310;
@@ -590,15 +607,27 @@ html.dark {
   --hover-bg: rgba(255, 255, 255, 0.08);
   --code-bg: #1e1e1e;
   --code-header-bg: rgba(255, 255, 255, 0.04);
-  --inline-code-bg: rgba(255, 255, 255, 0.08);
+  --inline-code-bg: #2a2a2a;
   --accent: #3b9eff;
+  --accent-fg: #ffffff;
   --accent-soft: rgba(59, 158, 255, 0.16);
+  --selection-bg: rgba(38, 67, 99, 0.72);
+  --md-heading: #e8e8ec;
+  --md-link: #3b9eff;
+  --md-link-soft: rgba(59, 158, 255, 0.18);
+  --md-code-fg: #e8e8ec;
+  --md-quote: #9e9e9e;
+  --md-quote-border: #2e2e2e;
+  --md-hr: #2e2e2e;
+  --md-list-bullet: #e8e8ec;
   --ctx-pill-bg: rgba(255, 255, 255, 0.095);
   --ctx-pill-hover: rgba(255, 255, 255, 0.145);
   --ctx-quote-fg: #7abdff;
   --ctx-detail-bg: rgba(0, 0, 0, 0.24);
   --added: #63b07a;
+  --added-bg: rgba(99, 176, 122, 0.15);
   --removed: #cc666b;
+  --removed-bg: rgba(204, 102, 107, 0.15);
   --error-fg: #f16b68;
   --error-bg: rgba(241, 107, 104, 0.14);
   --warn-fg: #f0a444;
@@ -642,6 +671,9 @@ html, body {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
   font-size: var(--font-size);
   line-height: 1.6;
+  -webkit-font-smoothing: auto;
+}
+:root.dark, :root.dark body {
   -webkit-font-smoothing: antialiased;
 }
 
@@ -653,19 +685,36 @@ html {
 }
 
 #column {
+  /* Flex columns prevent WebKit's RenderBlockFlow selection gap painting from
+     bleeding full-viewport-width highlight rectangles across #column's auto
+     margins and inter-row gaps when dragging across rows or into the footer. */
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-width: calc(var(--col-max) + var(--col-pad) * 2);
   margin: 0 auto;
   padding: 12px var(--col-pad) 0 var(--col-pad);
 }
 
+#rows {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
 #bottom-spacer {
+  flex-shrink: 0;
   height: calc(8px + var(--bottom-inset));
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .pie-row {
   position: relative;
+  width: 100%;
+  min-width: 0;
   contain: layout style;
 }
 
@@ -2386,6 +2435,29 @@ html.reduce-motion .tool-badge.active::after {
   border-radius: 10px;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
 }
+
+/* In-transcript find highlights (Cmd+F) */
+mark.pie-find-hit {
+  background: rgba(250, 204, 21, 0.34);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+  box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.30);
+}
+mark.pie-find-hit.pie-find-current {
+  background: rgba(249, 115, 22, 0.65);
+  color: #fff;
+  box-shadow: 0 0 0 1.5px rgba(249, 115, 22, 0.85);
+}
+:root.dark mark.pie-find-hit {
+  background: rgba(250, 204, 21, 0.28);
+  box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.36);
+}
+:root.dark mark.pie-find-hit.pie-find-current {
+  background: rgba(249, 115, 22, 0.78);
+  color: #fff;
+  box-shadow: 0 0 0 1.5px rgba(251, 146, 60, 0.92);
+}
 </style>
 </head>
 <body>
@@ -2442,6 +2514,7 @@ html.reduce-motion .tool-badge.active::after {
     hasEarlierTranscript: false,
     scrollRaf: 0,
     followRaf: 0,
+    resizeRaf: 0,
     timerInterval: 0,
     timerRows: new Set(),
     activeSelection: null,
@@ -2592,7 +2665,8 @@ html.reduce-motion .tool-badge.active::after {
 
   function fileIconHtml(iconStem) {
     if (!iconStem) return toolGlyphHtml('file-01', '');
-    return '<span class="file-ico"><img src="pie-asset://file-icon/' + encodeURIComponent(iconStem) + '" width="15" height="15" decoding="async" alt=""></span>';
+    const mode = (state.theme && state.theme.isDark) ? 'dark' : 'light';
+    return '<span class="file-ico"><img data-file-icon-stem="' + escapeAttr(iconStem) + '" src="pie-asset://file-icon/' + mode + '/' + encodeURIComponent(iconStem) + '" width="15" height="15" decoding="async" alt=""></span>';
   }
 
   // MARK: - Escaping, Syntax Highlighting & Markdown
@@ -2693,7 +2767,7 @@ html.reduce-motion .tool-badge.active::after {
       '  --pie-border: ' + theme.vars['--pie-border'] + ';\n' +
       '  --pie-accent: ' + theme.vars['--pie-accent'] + ';\n' +
       '}\n' +
-      'html, body { margin: 0; padding: 0; background: var(--pie-bg); color: var(--pie-fg); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }\n' +
+      'html, body { margin: 0; padding: 0; background: var(--pie-bg); color: var(--pie-fg); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif; -webkit-font-smoothing: ' + (theme.isDark ? 'antialiased' : 'auto') + '; }\n' +
       'body { padding: 14px 16px; overflow-x: auto; }\n' +
       '.pie-svg-stage { display: flex; align-items: center; justify-content: center; width: 100%; }\n' +
       '.pie-svg-stage svg { max-width: 100%; height: auto; }\n' +
@@ -3537,14 +3611,14 @@ html.reduce-motion .tool-badge.active::after {
   }
 
   function syncPinnedAfterLayoutChange() {
+    const maxY = maxScrollY();
     const dist = distanceFromBottom();
-    if (state.isPinned && dist > 28) {
-      state.isPinned = false;
-      reportPinnedIfChanged();
-    } else if (!state.isPinned && dist <= 10) {
+    if (maxY <= UNPIN_DISTANCE || dist <= REPIN_DISTANCE) {
       state.isPinned = true;
-      reportPinnedIfChanged();
+    } else if (state.isPinned && dist > UNPIN_DISTANCE) {
+      state.isPinned = false;
     }
+    reportPinnedIfChanged();
     scheduleDomWindowing();
   }
 
@@ -4623,18 +4697,36 @@ html.reduce-motion .tool-badge.active::after {
 
   // MARK: - Native Root-Document Scroll & Pin-to-Bottom Engine (Tiled CA Layer)
 
+  const UNPIN_DISTANCE = 28;
+  const REPIN_DISTANCE = 10;
+
   function maxScrollY() {
     return Math.max(0, docEl.scrollHeight - window.innerHeight);
   }
 
   function distanceFromBottom() {
-    return Math.max(0, docEl.scrollHeight - window.scrollY - window.innerHeight);
+    const maxY = maxScrollY();
+    if (maxY <= 0) return 0;
+    const clampedY = Math.max(0, Math.min(maxY, window.scrollY));
+    return maxY - clampedY;
+  }
+
+  function nextReportedPinned() {
+    if (state.isPinned) return true;
+    const maxY = maxScrollY();
+    if (maxY <= UNPIN_DISTANCE) return true;
+    const dist = distanceFromBottom();
+    if (state.lastReportedPinned) {
+      return dist <= UNPIN_DISTANCE;
+    }
+    return dist <= REPIN_DISTANCE;
   }
 
   function reportPinnedIfChanged() {
-    if (state.isPinned !== state.lastReportedPinned) {
-      state.lastReportedPinned = state.isPinned;
-      post('pinnedChanged', { isPinned: state.isPinned });
+    const reported = nextReportedPinned();
+    if (reported !== state.lastReportedPinned) {
+      state.lastReportedPinned = reported;
+      post('pinnedChanged', { isPinned: reported });
     }
   }
 
@@ -4650,7 +4742,8 @@ html.reduce-motion .tool-badge.active::after {
     });
   }
 
-  // Instant upward-wheel unpinning so auto-scroll NEVER fights user scrolling!
+  // Instant upward-wheel unpinning so auto-scroll NEVER fights user scrolling,
+  // while ignoring rubber-band/overscroll gestures when the transcript fits in the viewport.
   window.addEventListener('wheel', (e) => {
     if (state.isProgrammaticScroll) {
       state.isProgrammaticScroll = false;
@@ -4659,10 +4752,24 @@ html.reduce-motion .tool-badge.active::after {
         state.programmaticScrollTimer = 0;
       }
     }
-    if (e.deltaY < -1 && state.isPinned) {
+    if (e.deltaY < -1 && state.isPinned && maxScrollY() > UNPIN_DISTANCE && window.scrollY > 0) {
       state.isPinned = false;
       reportPinnedIfChanged();
     }
+  }, { passive: true });
+
+  window.addEventListener('resize', () => {
+    if (state.resizeRaf) return;
+    state.resizeRaf = requestAnimationFrame(() => {
+      state.resizeRaf = 0;
+      if (state.isPinned) {
+        scheduleFollowBottom();
+      } else if (maxScrollY() <= UNPIN_DISTANCE || distanceFromBottom() <= REPIN_DISTANCE) {
+        state.isPinned = true;
+      }
+      reportPinnedIfChanged();
+      scheduleDomWindowing();
+    });
   }, { passive: true });
 
   // MARK: - Height-Measured DOM Windowing & Tail-First Progressive Hydration
@@ -4885,22 +4992,22 @@ html.reduce-motion .tool-badge.active::after {
       const scrollHeight = docEl.scrollHeight;
       const innerH = window.innerHeight;
       const sy = window.scrollY;
-      const dist = Math.max(0, scrollHeight - sy - innerH);
+      const maxY = Math.max(0, scrollHeight - innerH);
+      const dist = maxY <= 0 ? 0 : (maxY - Math.max(0, Math.min(maxY, sy)));
       if (state.isProgrammaticScroll) {
-        if (dist <= 10) {
+        if (dist <= REPIN_DISTANCE) {
           state.isProgrammaticScroll = false;
           if (state.programmaticScrollTimer) {
             clearTimeout(state.programmaticScrollTimer);
             state.programmaticScrollTimer = 0;
           }
         }
-      } else if (state.isPinned && dist > 28) {
-        state.isPinned = false;
-        reportPinnedIfChanged();
-      } else if (!state.isPinned && dist <= 10) {
+      } else if (maxY <= UNPIN_DISTANCE || dist <= REPIN_DISTANCE) {
         state.isPinned = true;
-        reportPinnedIfChanged();
+      } else if (state.isPinned && dist > UNPIN_DISTANCE) {
+        state.isPinned = false;
       }
+      reportPinnedIfChanged();
       if (state.hasEarlierTranscript && sy < 320 && scrollHeight > innerH + 20) {
         post('requestEarlierHistory');
       }
@@ -5717,12 +5824,17 @@ html.reduce-motion .tool-badge.active::after {
   window.__pie = {
     applyTheme(theme) {
       const prevTheme = state.theme;
+      const prevIsDark = !!(prevTheme && prevTheme.isDark);
+      const nextIsDark = !!theme.isDark;
       const stringsChanged = JSON.stringify(prevTheme && prevTheme.strings) !== JSON.stringify(theme && theme.strings);
       const modeChanged = !prevTheme || prevTheme.isSidecar !== theme.isSidecar || prevTheme.isReadOnly !== theme.isReadOnly;
       state.theme = theme;
       const root = document.documentElement;
-      root.classList.toggle('dark', !!theme.isDark);
+      root.classList.toggle('dark', nextIsDark);
       root.classList.toggle('reduce-motion', !!theme.reduceMotion);
+      if (theme.locale) {
+        root.lang = theme.locale;
+      }
       root.style.setProperty('--font-size', theme.baseFontSize + 'px');
       root.style.setProperty('--code-size', Math.max(10, theme.baseFontSize - 1) + 'px');
       root.style.setProperty('--compact-code-size', Math.max(10, theme.baseFontSize - 2) + 'px');
@@ -5736,6 +5848,47 @@ html.reduce-motion .tool-badge.active::after {
       root.style.setProperty('--col-pad', theme.horizontalPadding + 'px');
       root.style.setProperty('--row-gap', theme.rowSpacing + 'px');
       root.style.setProperty('--bottom-inset', theme.bottomInset + 'px');
+      if (theme.colors) {
+        const c = theme.colors;
+        root.style.setProperty('--bg', c.bg);
+        root.style.setProperty('--fg', c.fg);
+        root.style.setProperty('--fg-2', c.fg2);
+        root.style.setProperty('--fg-3', c.fg3);
+        root.style.setProperty('--surface', c.surface);
+        root.style.setProperty('--elevated', c.elevated);
+        root.style.setProperty('--bubble', c.bubble);
+        root.style.setProperty('--border', c.border);
+        root.style.setProperty('--border-subtle', c.borderSubtle);
+        root.style.setProperty('--hover-bg', c.hoverBg);
+        root.style.setProperty('--code-bg', c.codeBg);
+        root.style.setProperty('--code-header-bg', c.codeHeaderBg);
+        root.style.setProperty('--inline-code-bg', c.inlineCodeBg);
+        root.style.setProperty('--accent', c.accent);
+        root.style.setProperty('--accent-fg', c.accentFg);
+        root.style.setProperty('--accent-soft', c.accentSoft);
+        root.style.setProperty('--selection-bg', c.selectionBg);
+        root.style.setProperty('--md-heading', c.mdHeading);
+        root.style.setProperty('--md-link', c.mdLink);
+        root.style.setProperty('--md-link-soft', c.mdLinkSoft);
+        root.style.setProperty('--md-code-fg', c.mdCodeFg);
+        root.style.setProperty('--md-quote', c.mdQuote);
+        root.style.setProperty('--md-quote-border', c.mdQuoteBorder);
+        root.style.setProperty('--md-hr', c.mdHr);
+        root.style.setProperty('--md-list-bullet', c.mdListBullet);
+        root.style.setProperty('--ctx-pill-bg', c.ctxPillBg);
+        root.style.setProperty('--ctx-pill-hover', c.ctxPillHover);
+        root.style.setProperty('--ctx-quote-fg', c.ctxQuoteFg);
+        root.style.setProperty('--ctx-detail-bg', c.ctxDetailBg);
+        root.style.setProperty('--added', c.added);
+        root.style.setProperty('--added-bg', c.addedBg);
+        root.style.setProperty('--removed', c.removed);
+        root.style.setProperty('--removed-bg', c.removedBg);
+        root.style.setProperty('--tooltip-bg', c.tooltipBg);
+        root.style.setProperty('--tooltip-fg', c.tooltipFg);
+        root.style.setProperty('--tooltip-border', c.tooltipBorder);
+        root.style.setProperty('--shimmer-hi', c.shimmerHi);
+        root.style.setProperty('--shimmer-lo', c.shimmerLo);
+      }
       if (theme.syntax) {
         root.style.setProperty('--syn-kw', theme.syntax.kw);
         root.style.setProperty('--syn-str', theme.syntax.str);
@@ -5744,6 +5897,15 @@ html.reduce-motion .tool-badge.active::after {
         root.style.setProperty('--syn-type', theme.syntax.type);
         root.style.setProperty('--syn-fn', theme.syntax.fn);
         root.style.setProperty('--syn-prop', theme.syntax.prop);
+      }
+      if (!prevTheme || prevIsDark !== nextIsDark) {
+        const iconMode = nextIsDark ? 'dark' : 'light';
+        for (const img of rowsHost.querySelectorAll('img[data-file-icon-stem]')) {
+          const stem = img.dataset.fileIconStem;
+          if (stem) {
+            img.src = 'pie-asset://file-icon/' + iconMode + '/' + encodeURIComponent(stem);
+          }
+        }
       }
       if ((stringsChanged || modeChanged) && state.rows.length > 0) {
         for (let i = 0; i < state.rowEls.length; i++) {
@@ -5767,7 +5929,12 @@ html.reduce-motion .tool-badge.active::after {
     setBottomInset(px) {
       state.theme.bottomInset = px;
       document.documentElement.style.setProperty('--bottom-inset', px + 'px');
-      if (state.isPinned) scheduleFollowBottom();
+      if (state.isPinned) {
+        scheduleFollowBottom();
+      } else if (maxScrollY() <= UNPIN_DISTANCE || distanceFromBottom() <= REPIN_DISTANCE) {
+        state.isPinned = true;
+      }
+      reportPinnedIfChanged();
     },
 
     applyPatch(patch) {
@@ -5927,6 +6094,11 @@ html.reduce-motion .tool-badge.active::after {
         }
         if (state.isPinned) {
           scheduleFollowBottom();
+        } else {
+          if (maxScrollY() <= UNPIN_DISTANCE || distanceFromBottom() <= REPIN_DISTANCE) {
+            state.isPinned = true;
+          }
+          reportPinnedIfChanged();
         }
       }
     },
@@ -6010,8 +6182,173 @@ html.reduce-motion .tool-badge.active::after {
         state.pendingEditCallbacks.delete(requestId);
         cb(!!ok, errorMessage || null);
       }
+    },
+
+    findText(query) {
+      const q = (query || '').trim();
+      clearFindHighlights();
+      state.findQuery = q;
+      if (!q) {
+        post('findResults', { total: 0, currentIndex: 0 });
+        return;
+      }
+
+      const needle = q.toLowerCase();
+      // Unvirtualize any virtualized row whose payload text mentions the query so
+      // long transcripts with DOM windowing still find every off-screen match.
+      for (let i = 0; i < state.rows.length; i++) {
+        const el = state.rowEls[i];
+        if (!el || el.dataset.virtualized !== '1') continue;
+        const row = state.rows[i];
+        let hay = '';
+        try {
+          hay = JSON.stringify(row).toLowerCase();
+        } catch (_) {
+          hay = '';
+        }
+        if (hay.includes(needle)) {
+          unvirtualizeRowAt(i);
+        }
+      }
+
+      const hits = collectAndHighlightFindHits(needle);
+      state.findHits = hits;
+      state.findIndex = hits.length > 0 ? 0 : -1;
+      if (hits.length > 0) {
+        focusFindHit(0);
+      }
+      post('findResults', {
+        total: hits.length,
+        currentIndex: hits.length > 0 ? 1 : 0
+      });
+    },
+
+    findNext(delta) {
+      const hits = state.findHits || [];
+      if (!hits.length) {
+        post('findResults', { total: 0, currentIndex: 0 });
+        return;
+      }
+      const step = delta < 0 ? -1 : 1;
+      const next = (state.findIndex + step + hits.length) % hits.length;
+      state.findIndex = next;
+      focusFindHit(next);
+      post('findResults', {
+        total: hits.length,
+        currentIndex: next + 1
+      });
+    },
+
+    clearFind() {
+      clearFindHighlights();
+      state.findQuery = '';
+      post('findResults', { total: 0, currentIndex: 0 });
     }
   };
+
+  function clearFindHighlights() {
+    const existing = rowsEl ? rowsEl.querySelectorAll('mark.pie-find-hit') : [];
+    const parents = new Set();
+    for (let i = 0; i < existing.length; i++) {
+      const mark = existing[i];
+      const parent = mark.parentNode;
+      if (!parent) continue;
+      parents.add(parent);
+      parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
+    }
+    parents.forEach((p) => {
+      try { p.normalize(); } catch (_) {}
+    });
+    state.findHits = [];
+    state.findIndex = -1;
+  }
+
+  function collectAndHighlightFindHits(needle) {
+    if (!rowsEl || !needle) return [];
+    const textNodes = [];
+    const walker = document.createTreeWalker(
+      rowsEl,
+      NodeFilter.SHOW_TEXT,
+      {
+        acceptNode(node) {
+          if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+          const parent = node.parentElement;
+          if (!parent) return NodeFilter.FILTER_REJECT;
+          const tag = parent.tagName;
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA') {
+            return NodeFilter.FILTER_REJECT;
+          }
+          if (parent.closest('.visual-host, .row-actions, .turn-actions, button, svg')) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      }
+    );
+    let current;
+    while ((current = walker.nextNode())) {
+      if (current.nodeValue.toLowerCase().includes(needle)) {
+        textNodes.push(current);
+      }
+    }
+
+    const marks = [];
+    const maxHits = 500;
+    for (let n = 0; n < textNodes.length && marks.length < maxHits; n++) {
+      const node = textNodes[n];
+      const text = node.nodeValue || '';
+      const lower = text.toLowerCase();
+      let pos = 0;
+      let idx = lower.indexOf(needle, pos);
+      if (idx < 0) continue;
+
+      const frag = document.createDocumentFragment();
+      while (idx >= 0 && marks.length < maxHits) {
+        if (idx > pos) {
+          frag.appendChild(document.createTextNode(text.slice(pos, idx)));
+        }
+        const mark = document.createElement('mark');
+        mark.className = 'pie-find-hit';
+        mark.textContent = text.slice(idx, idx + needle.length);
+        frag.appendChild(mark);
+        marks.push(mark);
+        pos = idx + needle.length;
+        idx = lower.indexOf(needle, pos);
+      }
+      if (pos < text.length) {
+        frag.appendChild(document.createTextNode(text.slice(pos)));
+      }
+      if (node.parentNode) {
+        node.parentNode.replaceChild(frag, node);
+      }
+    }
+    return marks;
+  }
+
+  function focusFindHit(index) {
+    const hits = state.findHits || [];
+    for (let i = 0; i < hits.length; i++) {
+      hits[i].classList.toggle('pie-find-current', i === index);
+    }
+    const target = hits[index];
+    if (!target || !target.isConnected) return;
+
+    // Auto-expand any closed `<details>` ancestor so the match is visible.
+    let ancestor = target.parentElement;
+    while (ancestor && ancestor !== rowsEl) {
+      if (ancestor.tagName === 'DETAILS' && !ancestor.open) {
+        ancestor.open = true;
+      }
+      ancestor = ancestor.parentElement;
+    }
+
+    state.isPinned = false;
+    reportPinnedIfChanged();
+    target.scrollIntoView({
+      behavior: state.theme.reduceMotion ? 'auto' : 'smooth',
+      block: 'center'
+    });
+  }
 
   post('ready');
 })();

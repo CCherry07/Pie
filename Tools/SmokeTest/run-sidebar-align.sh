@@ -194,6 +194,7 @@ echo
 echo "== measure what macOS actually renders =="
 SDK="$(xcrun --show-sdk-path --sdk macosx)"
 swiftc -sdk "$SDK" -target "$(uname -m)-apple-macos27.0" -swift-version 6 \
+    "$ROOT/PiCode/Shared/UI/ThemePalette.swift" \
     "$ROOT/PiCode/Shared/UI/AppTheme.swift" \
     "$WORK/SidebarStyle.swift" "$ROOT/Tools/SmokeTest/WindowPixels.swift" \
     "$ROOT/Tools/SmokeTest/SidebarAlignTest.swift" \

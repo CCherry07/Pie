@@ -12,10 +12,12 @@ import UIKit
 
 struct IOSApprovalsView: View {
     @Bindable var model: IOSAppModel
+    @Environment(\.locale) private var locale
     @State private var revisingItem: RemoteUnifiedApprovalItem?
     @State private var revisionNote = ""
 
     var body: some View {
+        let _ = locale
         Group {
             if let host = model.selectedHost, let dash = model.dashboard(for: host) {
                 approvalsList(host: host, dashboard: dash)
@@ -47,7 +49,7 @@ struct IOSApprovalsView: View {
 
             if let err = dashboard.lastError {
                 Section {
-                    Label(err, systemImage: "exclamationmark.triangle.fill")
+                    Label(IOSL10n.localizeActionMessage(err), systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote)
                         .foregroundStyle(.orange)
                 }
@@ -63,7 +65,7 @@ struct IOSApprovalsView: View {
                     .listRowBackground(Color.clear)
                 }
             } else {
-                Section("Pending (\(dashboard.approvals.count))") {
+                Section(IOSL10n.string("Pending (\(dashboard.approvals.count))")) {
                     ForEach(dashboard.approvals) { item in
                         approvalCard(item, host: host, dashboard: dashboard, canApprove: canApprove)
                     }
@@ -129,12 +131,12 @@ struct IOSApprovalsView: View {
                 Text(toolName)
                     .font(.headline)
                 Spacer()
-                Text(item.profile == .interactive ? "Interactive" : "Daemon")
+                Text(verbatim: IOSL10n.profileLabel(item.profile))
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(.secondary.opacity(0.14), in: Capsule())
-                Text(risk.capitalized)
+                Text(verbatim: IOSL10n.riskLabel(risk))
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
@@ -142,12 +144,12 @@ struct IOSApprovalsView: View {
                     .foregroundStyle(riskColor(risk))
             }
 
-            Text(summary)
+            Text(verbatim: summary)
                 .font(.subheadline)
                 .foregroundStyle(.primary)
 
             if let detail = primaryDetail(from: item.payload) {
-                Text(detail)
+                Text(verbatim: detail)
                     .font(.system(.caption, design: .monospaced))
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)

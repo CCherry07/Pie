@@ -173,10 +173,10 @@ struct ProjectScriptsSheet: View {
                     if script.runOnWorktreeCreate {
                         Text("Worktree setup")
                             .font(.caption2.weight(.medium))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(AppTheme.accent)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
-                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                            .background(AppTheme.accent.opacity(0.12), in: Capsule())
                     }
                     if script.runOnWorktreeRemove {
                         Text("Worktree cleanup")

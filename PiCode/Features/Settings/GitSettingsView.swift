@@ -18,6 +18,8 @@ struct GitSettingsView: View {
     @State private var ghEnvInfo: GitHubEnvironmentInfo?
     @State private var isCheckingGH = false
     @State private var repoIdentity: GitRepositoryIdentity?
+    @State private var discoveredRepos: [GitRepositoryDiscoveryService.CandidateCheckout] = []
+    @State private var selectedRepoRoot: String = ""
     @State private var isLoadingRepo = false
     @State private var isEditingIdentity = false
     @State private var statusMessage: String?
@@ -58,13 +60,22 @@ struct GitSettingsView: View {
             await refreshGitHubEnvironment()
             await refreshRepositoryIdentity()
         }
-        .onChange(of: state.selectedProjectPath) { _, _ in
+        .onChange(of: state.selectedProjectID) { _, _ in
+            selectedRepoRoot = ""
             Task { await refreshRepositoryIdentity() }
         }
+        .onChange(of: state.selectedProjectPath) { _, _ in
+            selectedRepoRoot = ""
+            Task { await refreshRepositoryIdentity() }
+        }
+        .onChange(of: selectedRepoRoot) { _, newValue in
+            guard !newValue.isEmpty else { return }
+            Task { await loadIdentity(for: newValue) }
+        }
         .sheet(isPresented: $isEditingIdentity) {
-            if let path = state.selectedProjectPath, let identity = repoIdentity {
+            if let identity = repoIdentity {
                 EditLocalGitIdentitySheet(
-                    projectPath: path,
+                    projectPath: identity.root,
                     identity: identity,
                     gitService: activeGitService
                 ) { error in
@@ -74,7 +85,7 @@ struct GitSettingsView: View {
                     } else {
                         errorMessage = nil
                         statusMessage = L10n.string("Updated local Git identity.")
-                        Task { await refreshRepositoryIdentity() }
+                        Task { await loadIdentity(for: identity.root) }
                     }
                 }
             }
@@ -297,24 +308,22 @@ struct GitSettingsView: View {
                             }
                         }
 
-                        PiGlassMorphContainer(spacing: 8) {
-                            HStack(spacing: 8) {
-                                Button("Browse…") {
-                                    chooseGitExecutable()
+                        HStack(spacing: 8) {
+                            Button("Browse…") {
+                                chooseGitExecutable()
+                            }
+                            .buttonStyle(.settingsPill)
+
+                            if !state.preferences.gitExecutablePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Button("Auto") {
+                                    state.preferences.gitExecutablePath = ""
+                                    state.preferences.persist()
+                                    Task {
+                                        await refreshGitEnvironment()
+                                        await refreshRepositoryIdentity()
+                                    }
                                 }
                                 .buttonStyle(.settingsPill)
-
-                                if !state.preferences.gitExecutablePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    Button("Auto") {
-                                        state.preferences.gitExecutablePath = ""
-                                        state.preferences.persist()
-                                        Task {
-                                            await refreshGitEnvironment()
-                                            await refreshRepositoryIdentity()
-                                        }
-                                    }
-                                    .buttonStyle(.settingsPill)
-                                }
                             }
                         }
                     }
@@ -381,7 +390,19 @@ struct GitSettingsView: View {
     }
 
     private var currentRepositorySection: some View {
-        SettingsSection("Current Repository") {
+        SettingsSection(discoveredRepos.count > 1 ? "Workspace Repositories" : "Current Repository") {
+            if discoveredRepos.count > 1 {
+                SettingsRow("Repository", detail: "Inspect branch, origin remote, and local commit identity for each repository.") {
+                    Dropdown(
+                        selection: $selectedRepoRoot,
+                        options: discoveredRepos.map { candidate in
+                            let label = URL(fileURLWithPath: candidate.rootPath).lastPathComponent
+                            return .init(label: label, value: candidate.rootPath)
+                        }
+                    )
+                }
+            }
+
             if state.selectedProjectPath == nil {
                 SettingsRow(
                     "No project selected",
@@ -393,12 +414,10 @@ struct GitSettingsView: View {
                 }
             } else if let identity = repoIdentity {
                 SettingsRow("Repository root", verbatimDetail: identity.root.abbreviatingHomeDirectory) {
-                    PiGlassMorphContainer(spacing: 8) {
-                        HStack(spacing: 8) {
-                            CopyButton(text: identity.root, help: "Copy repository path")
-                            Button("Reveal") { WorkspaceLauncher.reveal(identity.root) }
-                                .buttonStyle(.settingsPill)
-                        }
+                    HStack(spacing: 8) {
+                        CopyButton(text: identity.root, help: "Copy repository path")
+                        Button("Reveal") { WorkspaceLauncher.reveal(identity.root) }
+                            .buttonStyle(.settingsPill)
                     }
                 }
 
@@ -442,12 +461,35 @@ struct GitSettingsView: View {
 
     private func refreshRepositoryIdentity() async {
         guard let projectPath = state.selectedProjectPath else {
+            discoveredRepos = []
             repoIdentity = nil
             return
         }
         isLoadingRepo = true
         defer { isLoadingRepo = false }
-        repoIdentity = await activeGitService.repositoryIdentity(for: projectPath)
+        let roots = state.selectedProject?.effectiveRoots ?? [
+            WorkspaceRootDescriptor(
+                id: "primary",
+                name: URL(fileURLWithPath: projectPath).lastPathComponent,
+                path: CanonicalPath.of(projectPath),
+                isPrimary: true
+            )
+        ]
+        let candidates = await Task.detached(priority: .userInitiated) {
+            GitRepositoryDiscoveryService().discoverCandidates(for: roots).candidates
+        }.value
+        discoveredRepos = candidates
+        let target = (!selectedRepoRoot.isEmpty && candidates.contains(where: { $0.rootPath == selectedRepoRoot }))
+            ? selectedRepoRoot
+            : (candidates.first?.rootPath ?? projectPath)
+        selectedRepoRoot = target
+        repoIdentity = await activeGitService.repositoryIdentity(for: target)
+    }
+
+    private func loadIdentity(for repoPath: String) async {
+        isLoadingRepo = true
+        defer { isLoadingRepo = false }
+        repoIdentity = await activeGitService.repositoryIdentity(for: repoPath)
     }
 
     private func chooseGitExecutable() {

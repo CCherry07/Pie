@@ -195,7 +195,7 @@ struct CommandPaletteView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(index == selectedIndex ? Color.accentColor.opacity(0.16) : .clear)
+            .background(index == selectedIndex ? AppTheme.accent.opacity(0.16) : .clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -557,6 +557,11 @@ enum TranscriptRows {
 
         for item in items {
             if isFoldable(item) {
+                if let currentRun = run.last(where: { $0.runId != nil })?.runId,
+                   let nextRun = item.runId,
+                   currentRun != nextRun {
+                    flush(isTrailing: false)
+                }
                 run.append(item)
             } else {
                 flush(isTrailing: false)

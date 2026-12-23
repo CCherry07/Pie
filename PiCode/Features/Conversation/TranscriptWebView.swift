@@ -23,10 +23,29 @@ final class TranscriptCanvasStatus {
     var isOpeningSession = true
     var showsLoadingIndicator = false
     var isPinnedToBottom = true
+    var findMatchCount = 0
+    var findCurrentIndex = 0
     @ObservationIgnored var jumpToLatestHandler: (() -> Void)?
+    @ObservationIgnored var findQueryHandler: ((String) -> Void)?
+    @ObservationIgnored var findNavigateHandler: ((Int) -> Void)?
+    @ObservationIgnored var clearFindHandler: (() -> Void)?
 
     func jumpToLatest() {
         jumpToLatestHandler?()
+    }
+
+    func updateFindQuery(_ query: String) {
+        findQueryHandler?(query)
+    }
+
+    func navigateFind(delta: Int) {
+        findNavigateHandler?(delta)
+    }
+
+    func clearFind() {
+        findMatchCount = 0
+        findCurrentIndex = 0
+        clearFindHandler?()
     }
 }
 
@@ -170,6 +189,15 @@ struct TranscriptWebView: NSViewRepresentable {
 
             status.jumpToLatestHandler = { [weak self] in
                 self?.jumpToLatest(animated: true)
+            }
+            status.findQueryHandler = { [weak self] query in
+                self?.findText(query)
+            }
+            status.findNavigateHandler = { [weak self] delta in
+                self?.findNext(delta: delta)
+            }
+            status.clearFindHandler = { [weak self] in
+                self?.clearFind()
             }
         }
 
@@ -355,6 +383,15 @@ struct TranscriptWebView: NSViewRepresentable {
 
             status.jumpToLatestHandler = { [weak self] in
                 self?.jumpToLatest(animated: true)
+            }
+            status.findQueryHandler = { [weak self] query in
+                self?.findText(query)
+            }
+            status.findNavigateHandler = { [weak self] delta in
+                self?.findNext(delta: delta)
+            }
+            status.clearFindHandler = { [weak self] in
+                self?.clearFind()
             }
 
             if controllerChanged || stateChanged {
@@ -652,6 +689,12 @@ struct TranscriptWebView: NSViewRepresentable {
         }
 
         private func pushThemeIfNeeded(force: Bool = false) {
+            if let webView {
+                let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+                if webView.appearance?.name != targetAppearance?.name {
+                    webView.appearance = targetAppearance
+                }
+            }
             guard isWebReady else { return }
             let theme = TranscriptWebPayloadBuilder.buildTheme(
                 isDark: isDark,
@@ -803,6 +846,25 @@ struct TranscriptWebView: NSViewRepresentable {
             evaluate("window.__pie.scrollToMessage(\(json));")
         }
 
+        private func findText(_ query: String) {
+            guard isWebReady, let json = encodeJSJSON(query) else {
+                status.findMatchCount = 0
+                status.findCurrentIndex = 0
+                return
+            }
+            evaluate("window.__pie.findText(\(json));")
+        }
+
+        private func findNext(delta: Int) {
+            guard isWebReady else { return }
+            evaluate("window.__pie.findNext(\(delta < 0 ? -1 : 1));")
+        }
+
+        private func clearFind() {
+            guard isWebReady else { return }
+            evaluate("window.__pie.clearFind();")
+        }
+
         // MARK: - Web → Swift Message Handling
 
         func handleWebMessage(_ body: Any) {
@@ -938,6 +1000,12 @@ struct TranscriptWebView: NSViewRepresentable {
 
             case "annotate":
                 handleAnnotateMessage(dict)
+
+            case "findResults":
+                let total = (dict["total"] as? NSNumber)?.intValue ?? 0
+                let current = (dict["currentIndex"] as? NSNumber)?.intValue ?? 0
+                status.findMatchCount = total
+                status.findCurrentIndex = current
 
             default:
                 break
@@ -1421,17 +1489,18 @@ final class TranscriptFileIconAssetStore {
 
     private var cache: [String: Data] = [:]
 
-    func pngData(forStem rawStem: String) -> Data? {
+    func pngData(forStem rawStem: String, isDark: Bool = false) -> Data? {
         let stem = Self.sanitizeStem(rawStem)
-        if let cached = cache[stem] {
+        let cacheKey = "\(isDark ? "dark" : "light"):\(stem)"
+        if let cached = cache[cacheKey] {
             return cached
         }
         let image = NSImage(named: "FileIcons/\(stem)")
             ?? NSImage(named: "FileIcons/\(FileIconResolver.fallbackIcon)")
-        guard let image, let png = Self.rasterizePNG(image, pixelSize: 48) else {
+        guard let image, let png = Self.rasterizePNG(image, pixelSize: 48, isDark: isDark) else {
             return nil
         }
-        cache[stem] = png
+        cache[cacheKey] = png
         return png
     }
 
@@ -1444,7 +1513,7 @@ final class TranscriptFileIconAssetStore {
         return cleaned
     }
 
-    private static func rasterizePNG(_ image: NSImage, pixelSize: Int) -> Data? {
+    private static func rasterizePNG(_ image: NSImage, pixelSize: Int, isDark: Bool) -> Data? {
         guard let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: pixelSize,
@@ -1482,7 +1551,14 @@ final class TranscriptFileIconAssetStore {
             drawRect = NSRect(x: 0, y: 0, width: pixelSize, height: pixelSize)
         }
 
-        image.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        if let targetAppearance {
+            targetAppearance.performAsCurrentDrawingAppearance {
+                image.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            }
+        } else {
+            image.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        }
         ctx.flushGraphics()
         return rep.representation(using: .png, properties: [:])
     }
@@ -1531,7 +1607,15 @@ final class TranscriptAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 
         case "file-icon":
             let png = MainActor.assumeIsolated {
-                TranscriptFileIconAssetStore.shared.pngData(forStem: key)
+                let parts = key.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+                if parts.count == 2, (parts[0] == "dark" || parts[0] == "light") {
+                    return TranscriptFileIconAssetStore.shared.pngData(
+                        forStem: String(parts[1]),
+                        isDark: parts[0] == "dark"
+                    )
+                }
+                let fallbackDark = webView.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                return TranscriptFileIconAssetStore.shared.pngData(forStem: key, isDark: fallbackDark)
             }
             guard let png else {
                 urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))

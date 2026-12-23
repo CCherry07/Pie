@@ -350,6 +350,98 @@ actor ProjectFileIndex {
         return nameMatches
     }
 
+    struct MultiRootFileMatch: Sendable, Equatable {
+        let root: WorkspaceRootDescriptor
+        let node: FileNode
+    }
+
+    /// Searches across all workspace roots in parallel, prioritizing filename hits
+    /// over deeper path-only hits across roots.
+    func search(
+        roots: [WorkspaceRootDescriptor],
+        query: String,
+        limit: Int = 60
+    ) async -> [MultiRootFileMatch] {
+        guard !roots.isEmpty, limit > 0 else { return [] }
+        if roots.count == 1, let only = roots.first {
+            let nodes = await search(root: only.path, query: query, limit: limit)
+            return nodes.map { MultiRootFileMatch(root: only, node: $0) }
+        }
+
+        let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
+        var uniqueRoots: [WorkspaceRootDescriptor] = []
+        var seenCanonical: Set<String> = []
+        for root in roots {
+            let canonical = CanonicalPath.of(root.path)
+            if seenCanonical.insert(canonical).inserted {
+                var copy = root
+                copy.path = canonical
+                uniqueRoots.append(copy)
+            }
+        }
+
+        var indexedByRoot: [(WorkspaceRootDescriptor, [IndexedFile])] = []
+        indexedByRoot.reserveCapacity(uniqueRoots.count)
+        for root in uniqueRoots {
+            guard !Task.isCancelled else { return [] }
+            let files = await indexedFiles(for: root.path)
+            indexedByRoot.append((root, files))
+        }
+        guard !Task.isCancelled else { return [] }
+
+        if needle.isEmpty {
+            let perRoot = max(1, (limit + indexedByRoot.count - 1) / indexedByRoot.count)
+            var out: [MultiRootFileMatch] = []
+            for (root, files) in indexedByRoot {
+                for entry in files.prefix(perRoot) {
+                    out.append(MultiRootFileMatch(
+                        root: root,
+                        node: FileNode(path: entry.path, name: entry.name, isDirectory: false, byteSize: 0, children: nil)
+                    ))
+                    if out.count >= limit { return out }
+                }
+            }
+            return out
+        }
+
+        var nameMatches: [MultiRootFileMatch] = []
+        var pathMatches: [MultiRootFileMatch] = []
+        nameMatches.reserveCapacity(min(limit, 32))
+        pathMatches.reserveCapacity(min(limit, 32))
+
+        for (root, files) in indexedByRoot {
+            let lowerRootName = root.name.lowercased()
+            let rootPrefixMatches = lowerRootName.contains(needle)
+            for entry in files {
+                if entry.lowerName.contains(needle) {
+                    nameMatches.append(MultiRootFileMatch(
+                        root: root,
+                        node: FileNode(path: entry.path, name: entry.name, isDirectory: false, byteSize: 0, children: nil)
+                    ))
+                    if nameMatches.count >= limit { break }
+                } else if nameMatches.count + pathMatches.count < limit,
+                          entry.lowerRelativePath.contains(needle)
+                              || "\(lowerRootName)/\(entry.lowerRelativePath)".contains(needle)
+                              || rootPrefixMatches {
+                    pathMatches.append(MultiRootFileMatch(
+                        root: root,
+                        node: FileNode(path: entry.path, name: entry.name, isDirectory: false, byteSize: 0, children: nil)
+                    ))
+                }
+            }
+            if nameMatches.count >= limit { break }
+        }
+
+        if nameMatches.count >= limit {
+            return Array(nameMatches.prefix(limit))
+        }
+        let remaining = limit - nameMatches.count
+        if remaining > 0, !pathMatches.isEmpty {
+            nameMatches.append(contentsOf: pathMatches.prefix(remaining))
+        }
+        return nameMatches
+    }
+
     func invalidate(root: String) {
         let canonicalRoot = CanonicalPath.of(root)
         cache.removeValue(forKey: canonicalRoot)

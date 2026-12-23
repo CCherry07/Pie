@@ -345,38 +345,36 @@ struct PluginsSettingsView: View {
             caption: "Managed by `pi plugin` with integrity verification and lockfiles."
         ) {
             SettingsBlock {
-                PiGlassMorphContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Button("Refresh") {
-                            Task {
-                                await nativeModel.reload(
-                                    projectPath: state.selectedProjectPath,
-                                    installation: state.installation
-                                )
-                            }
+                HStack(spacing: 8) {
+                    Button("Refresh") {
+                        Task {
+                            await nativeModel.reload(
+                                projectPath: state.selectedProjectPath,
+                                installation: state.installation
+                            )
                         }
-                        .buttonStyle(.settingsPill)
-                        .disabled(nativeModel.isLoading)
-
-                        Button(nativeModel.isSyncing ? "Syncing…" : "Sync") {
-                            Task {
-                                await nativeModel.sync(
-                                    scope: .global,
-                                    projectPath: state.selectedProjectPath,
-                                    installation: state.installation
-                                )
-                            }
-                        }
-                        .buttonStyle(.settingsPill)
-                        .disabled(nativeModel.isSyncing)
-
-                        Spacer(minLength: 8)
-
-                        Button("Install Plugin…") {
-                            isInstallingNative = true
-                        }
-                        .buttonStyle(.settingsPillProminent)
                     }
+                    .buttonStyle(.settingsPill)
+                    .disabled(nativeModel.isLoading)
+
+                    Button(nativeModel.isSyncing ? "Syncing…" : "Sync") {
+                        Task {
+                            await nativeModel.sync(
+                                scope: .global,
+                                projectPath: state.selectedProjectPath,
+                                installation: state.installation
+                            )
+                        }
+                    }
+                    .buttonStyle(.settingsPill)
+                    .disabled(nativeModel.isSyncing)
+
+                    Spacer(minLength: 8)
+
+                    Button("Install Plugin…") {
+                        isInstallingNative = true
+                    }
+                    .buttonStyle(.settingsPillProminent)
                 }
             }
 
@@ -445,32 +443,30 @@ struct PluginsSettingsView: View {
             caption: "Packages listed in ~/.pi/agent/settings.json and the project's .pi/settings.json."
         ) {
             SettingsBlock {
-                PiGlassMorphContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Button("Refresh") {
-                            packagesModel.reloadInstalled(projectPath: state.selectedProjectPath)
-                        }
-                        .buttonStyle(.settingsPill)
-
-                        Button(packagesModel.isUpdatingAll ? "Updating…" : "Update All") {
-                            Task {
-                                await packagesModel.updateAll(
-                                    projectPath: state.selectedProjectPath,
-                                    installation: state.installation
-                                )
-                                nativeModel.needsSessionReload = true
-                            }
-                        }
-                        .buttonStyle(.settingsPill)
-                        .disabled(packagesModel.installed.isEmpty || packagesModel.isUpdatingAll)
-
-                        Spacer(minLength: 8)
-
-                        Button("Install from Source…") {
-                            isInstallingCustomPackage = true
-                        }
-                        .buttonStyle(.settingsPillProminent)
+                HStack(spacing: 8) {
+                    Button("Refresh") {
+                        packagesModel.reloadInstalled(projectPath: state.selectedProjectPath)
                     }
+                    .buttonStyle(.settingsPill)
+
+                    Button(packagesModel.isUpdatingAll ? "Updating…" : "Update All") {
+                        Task {
+                            await packagesModel.updateAll(
+                                projectPath: state.selectedProjectPath,
+                                installation: state.installation
+                            )
+                            nativeModel.needsSessionReload = true
+                        }
+                    }
+                    .buttonStyle(.settingsPill)
+                    .disabled(packagesModel.installed.isEmpty || packagesModel.isUpdatingAll)
+
+                    Spacer(minLength: 8)
+
+                    Button("Install from Source…") {
+                        isInstallingCustomPackage = true
+                    }
+                    .buttonStyle(.settingsPillProminent)
                 }
             }
 

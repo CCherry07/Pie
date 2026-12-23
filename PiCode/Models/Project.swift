@@ -11,12 +11,19 @@ import Foundation
 
 /// A working directory that Pi sessions were created in.
 struct ProjectGroup: Identifiable, Equatable, Sendable {
+    /// Canonical project key: canonical folder path for `.folder` projects,
+    /// or `"workspace:<presetName>"` for named multi-root workspaces backed by
+    /// `<agent_dir>/workspaces.json`.
     var id: String
-    /// Canonical (symlink-resolved) working directory. This is also the key the
-    /// sidebar groups sessions by, and the key project settings are stored under.
+    /// Canonical (symlink-resolved) primary directory for this project or workspace.
     var path: String
     var name: String
     var sessions: [SessionRef]
+    /// Folder project vs named `workspaces.json` multi-root workspace.
+    var kind: ProjectKind = .folder
+    /// Resolved directory roots (empty for plain single-folder projects; primary +
+    /// supplemental roots for multi-root workspaces).
+    var roots: [WorkspaceRootDescriptor] = []
     /// PiCode-only pin, stored in app preferences.
     var isPinned: Bool = false
     var trustState: ProjectTrustState = .unknown
@@ -30,8 +37,34 @@ struct ProjectGroup: Identifiable, Equatable, Sendable {
     /// sidebar instead of sinking to `.distantPast`.
     var addedAt: Date? = nil
 
+    /// Stable key used in `PreferencesStore` (`pinnedProjects`, `expandedProjects`,
+    /// `projectSettingsByPath`, etc.). Equal to `path` for folder projects and
+    /// `"workspace:<presetName>"` for named workspaces.
+    var settingsKey: String { id }
+
+    var workspacePresetName: String? { kind.workspacePresetName }
+    var isWorkspace: Bool { kind.isWorkspace }
+
     /// The folder a *new* chat in this project runs in.
     var launchDirectory: String { workingDirectory ?? path }
+
+    /// Normalized roots for file browsing, `@` search, and Git inventory.
+    var effectiveRoots: [WorkspaceRootDescriptor] {
+        if !roots.isEmpty { return roots }
+        let dir = CanonicalPath.of(launchDirectory)
+        let label = URL(fileURLWithPath: dir).lastPathComponent
+        return [
+            WorkspaceRootDescriptor(
+                id: "primary",
+                name: label.isEmpty ? name : label,
+                path: dir,
+                description: nil,
+                isPrimary: true
+            )
+        ]
+    }
+
+    var isMultiRoot: Bool { effectiveRoots.count > 1 }
 
     var displayPath: String { launchDirectory.abbreviatingHomeDirectory }
 
@@ -106,9 +139,28 @@ struct SessionRef: Identifiable, Equatable, Sendable {
     var mainRepositoryRoot: String? = nil
     /// Checked-out branch name read from `<gitdir>/HEAD` during indexing.
     var worktreeBranch: String? = nil
+    /// Named workspace preset recorded in v4 header `metadata["pi-rs.workspace-preset"]`.
+    var workspacePresetName: String? = nil
+    /// Resolved workspace roots recorded in v4 header `metadata["pi-rs.workspace"]`.
+    var workspaceRoots: [WorkspaceRootDescriptor] = []
+    /// Whether `confineToRoots` was enabled when this session was created.
+    var workspaceConfineToRoots: Bool = false
 
     var isWorktreeSession: Bool {
         mainRepositoryRoot != nil
+    }
+
+    var isMultiRootSession: Bool {
+        workspaceRoots.count > 1
+    }
+
+    /// Sidebar project identifier this session groups under.
+    var groupingProjectID: String {
+        if let preset = workspacePresetName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !preset.isEmpty {
+            return ProjectIdentity.workspaceProjectID(for: preset)
+        }
+        return CanonicalPath.of(mainRepositoryRoot ?? cwd)
     }
 
     var resumeIdentifier: String? {
@@ -116,6 +168,7 @@ struct SessionRef: Identifiable, Equatable, Sendable {
     }
 
     var controllerKey: String {
+        if isEphemeral, id.hasPrefix("new:") { return id }
         if let filePath { return "session:\(filePath)" }
         return "native:\(harnessID.rawValue):\(sessionId ?? id)"
     }
@@ -285,9 +338,17 @@ struct GitFileChange: Identifiable, Equatable, Hashable, Sendable {
         }
     }
 
-    var id: String { path }
+    var id: String {
+        if let repositoryRoot, !repositoryRoot.isEmpty {
+            return "\(repositoryRoot)::\(path)"
+        }
+        return path
+    }
     var path: String
     var oldPath: String?
+    /// Canonical root of the Git repository owning this change when surfaced in a
+    /// multi-repository workspace (`nil` preserves single-repository compatibility).
+    var repositoryRoot: String?
     var status: Status
     var hasStagedChanges: Bool
     var hasUnstagedChanges: Bool
@@ -300,6 +361,7 @@ struct GitFileChange: Identifiable, Equatable, Hashable, Sendable {
     init(
         path: String,
         oldPath: String? = nil,
+        repositoryRoot: String? = nil,
         status: Status,
         isStaged: Bool = false,
         hasStagedChanges: Bool? = nil,
@@ -309,6 +371,7 @@ struct GitFileChange: Identifiable, Equatable, Hashable, Sendable {
     ) {
         self.path = path
         self.oldPath = oldPath
+        self.repositoryRoot = repositoryRoot
         self.status = status
         let staged = hasStagedChanges ?? isStaged
         let unstaged = hasUnstagedChanges ?? !isStaged

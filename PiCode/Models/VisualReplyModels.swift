@@ -65,25 +65,31 @@ struct VisualReplyPalette: Equatable, Sendable {
     var border: String
     var accent: String
 
-    static let light = VisualReplyPalette(
-        isDark: false,
-        background: "#ffffff",
-        surface: "#f7f7f8",
-        foreground: "rgba(0, 0, 0, 0.88)",
-        secondaryForeground: "rgba(0, 0, 0, 0.56)",
-        border: "rgba(0, 0, 0, 0.09)",
-        accent: "#007aff"
-    )
+    static func from(_ resolved: ResolvedThemePalette) -> VisualReplyPalette {
+        VisualReplyPalette(
+            isDark: resolved.isDark,
+            background: resolved.background.hexString,
+            surface: resolved.elevated.hexString,
+            foreground: resolved.isDark
+                ? resolved.foreground.cssRGBA(alpha: 0.92)
+                : resolved.foreground.hexString,
+            secondaryForeground: resolved.secondaryForegroundCSS,
+            border: resolved.borderCSS,
+            accent: resolved.accent.hexString
+        )
+    }
 
-    static let dark = VisualReplyPalette(
-        isDark: true,
-        background: "#171717",
-        surface: "#1e1e1e",
-        foreground: "rgba(255, 255, 255, 0.90)",
-        secondaryForeground: "rgba(255, 255, 255, 0.58)",
-        border: "rgba(255, 255, 255, 0.10)",
-        accent: "#3b9eff"
-    )
+    static func current(isDark: Bool) -> VisualReplyPalette {
+        from(AppTheme.resolved(isDark: isDark))
+    }
+
+    static var light: VisualReplyPalette {
+        from(ResolvedThemePalette.resolve(configuration: .init(), isDark: false))
+    }
+
+    static var dark: VisualReplyPalette {
+        from(ResolvedThemePalette.resolve(configuration: .init(), isDark: true))
+    }
 }
 
 enum VisualReplyClassifier {
@@ -223,7 +229,7 @@ enum VisualReplyClassifier {
           background: var(--pie-bg);
           color: var(--pie-fg);
           font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
-          -webkit-font-smoothing: antialiased;
+          -webkit-font-smoothing: \(palette.isDark ? "antialiased" : "auto");
         }
         body {
           padding: 14px 16px;
@@ -386,25 +392,27 @@ enum VisualReplyClassifier {
             return trimmed + "\n"
         }
 
+        let lightPalette = VisualReplyPalette.current(isDark: false)
+        let darkPalette = VisualReplyPalette.current(isDark: true)
         let themeStyle = """
         <style id="pie-visual-export-theme">
         :root {
           color-scheme: light dark;
-          --pie-bg: #ffffff;
-          --pie-surface: #f7f7f8;
-          --pie-fg: rgba(0, 0, 0, 0.88);
-          --pie-fg-2: rgba(0, 0, 0, 0.56);
-          --pie-border: rgba(0, 0, 0, 0.09);
-          --pie-accent: #007aff;
+          --pie-bg: \(lightPalette.background);
+          --pie-surface: \(lightPalette.surface);
+          --pie-fg: \(lightPalette.foreground);
+          --pie-fg-2: \(lightPalette.secondaryForeground);
+          --pie-border: \(lightPalette.border);
+          --pie-accent: \(lightPalette.accent);
         }
         @media (prefers-color-scheme: dark) {
           :root {
-            --pie-bg: #171717;
-            --pie-surface: #1e1e1e;
-            --pie-fg: rgba(255, 255, 255, 0.90);
-            --pie-fg-2: rgba(255, 255, 255, 0.58);
-            --pie-border: rgba(255, 255, 255, 0.10);
-            --pie-accent: #3b9eff;
+            --pie-bg: \(darkPalette.background);
+            --pie-surface: \(darkPalette.surface);
+            --pie-fg: \(darkPalette.foreground);
+            --pie-fg-2: \(darkPalette.secondaryForeground);
+            --pie-border: \(darkPalette.border);
+            --pie-accent: \(darkPalette.accent);
           }
         }
         html, body {
@@ -413,7 +421,10 @@ enum VisualReplyClassifier {
           background: var(--pie-bg);
           color: var(--pie-fg);
           font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
-          -webkit-font-smoothing: antialiased;
+          -webkit-font-smoothing: auto;
+        }
+        @media (prefers-color-scheme: dark) {
+          html, body { -webkit-font-smoothing: antialiased; }
         }
         body {
           padding: 20px 24px;

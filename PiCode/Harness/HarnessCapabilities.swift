@@ -65,6 +65,8 @@ struct HarnessCapabilities: OptionSet, Sendable, Hashable {
     static let completionSignal = HarnessCapabilities(rawValue: 1 << 23)
     /// The CLI accepts `--append-system-prompt` to extend its system prompt.
     static let cliSystemPromptAppend = HarnessCapabilities(rawValue: 1 << 24)
+    /// The CLI accepts `--workspace <name>` and `--add-dir <dir>` for multi-root workspaces.
+    static let multiRootWorkspace = HarnessCapabilities(rawValue: 1 << 25)
 
     /// A reasonable baseline for a Pi-family RPC harness.
     static let piFamily: HarnessCapabilities = [
@@ -72,6 +74,6 @@ struct HarnessCapabilities: OptionSet, Sendable, Hashable {
         .steering, .followUp, .queueEditing, .abort, .sessions, .sessionTree,
         .fork, .clone, .compaction, .autoRetry, .extensionUI, .modelCatalog,
         .thinkingLevels, .trust, .providerConfig, .packageManagement,
-        .exportHTML, .bash, .completionSignal
+        .exportHTML, .bash, .completionSignal, .multiRootWorkspace
     ]
 }

@@ -28,8 +28,40 @@ struct SidecarOverlayMotionSpec: Equatable, Sendable {
 @MainActor
 private final class SidecarOverlayGeometrySnapshot {
     var panelSize: CGSize?
+    var containerSize: CGSize = .zero
     var offset: CGSize?
     var threadID: UUID?
+}
+
+/// Equatable barrier around `SidecarChatView` inside `SidecarFloatingPanelView`
+/// so dragging the floating panel's header or resizing its edges never rebuilds
+/// `SidecarChatView` -> `SessionView` -> `ComposerView` on every drag pixel.
+private struct EquatableSidecarPanelContent: View, @MainActor Equatable {
+    var state: AppState
+    var host: SidecarOverlayHost
+    var threadID: UUID?
+    var initialPaneWidth: CGFloat
+    var onHeaderDragChanged: (CGSize) -> Void
+    var onHeaderDragEnded: (CGSize) -> Void
+
+    static func == (lhs: EquatableSidecarPanelContent, rhs: EquatableSidecarPanelContent) -> Bool {
+        lhs.state === rhs.state
+            && lhs.host == rhs.host
+            && lhs.threadID == rhs.threadID
+            && abs(lhs.initialPaneWidth - rhs.initialPaneWidth) < 0.5
+    }
+
+    var body: some View {
+        SidecarChatView(
+            state: state,
+            mode: .dockedFloating,
+            threadID: threadID,
+            overlayHost: host,
+            initialPaneWidth: initialPaneWidth,
+            onHeaderDragChanged: onHeaderDragChanged,
+            onHeaderDragEnded: onHeaderDragEnded
+        )
+    }
 }
 
 struct SidecarFloatingPanelView: View {
@@ -54,6 +86,7 @@ struct SidecarFloatingPanelView: View {
     @State private var measuredRestingPillSize: CGSize = defaultPillSize
     @State private var hasMeasuredPillSize = false
     @State private var resizeStartSize: CGSize?
+    @State private var liveResizeSize: CGSize?
     @State private var isLeadingEdgeHovered = false
     @State private var isTopEdgeHovered = false
 
@@ -250,80 +283,86 @@ struct SidecarFloatingPanelView: View {
             : lastVisibleOverlayPresentation
         let isPanel = effectiveMode == .dockedFloating
 
-        GeometryReader { geometry in
-            let containerSize = geometry.size
-            let livePanelSize = resolvedSize(in: containerSize)
-            let livePanelOffset = Self.clampedOffset(
-                baseOffset: hostPanelOffset,
-                extraTranslation: liveDragTranslation,
-                itemSize: livePanelSize,
-                in: containerSize,
-                edgeInset: Self.edgeInset
-            )
-            let livePillOffset = Self.clampedOffset(
-                baseOffset: hostPillOffset,
-                extraTranslation: livePillDragTranslation,
-                itemSize: measuredRestingPillSize,
-                in: containerSize,
-                edgeInset: Self.edgeInset
-            )
-            let availablePillMaxWidth = min(
-                Self.maxPillWidth,
-                max(160, containerSize.width - Self.edgeInset * 2)
-            )
-            let liveOffset = isPanel ? livePanelOffset : livePillOffset
-            let liveThreadID = state.sidecarOverlayThreadID(for: host)
+        ZStack {
+            Color.clear
+                .allowsHitTesting(false)
 
-            let panelFrameSize: CGSize = {
-                if isExitingOverlay, let frozen = geometrySnapshot.panelSize {
-                    return frozen
-                }
-                return livePanelSize
-            }()
-            let activeOffset: CGSize = {
-                if isExitingOverlay, let frozen = geometrySnapshot.offset {
-                    return frozen
-                }
-                return liveOffset
-            }()
-            let effectiveThreadID: UUID? = {
-                if isExitingOverlay, let frozen = geometrySnapshot.threadID {
-                    return frozen
-                }
-                return liveThreadID
-            }()
-
-            let _ = {
-                if presentation.isInMainWindowOverlay {
-                    geometrySnapshot.panelSize = livePanelSize
-                    geometrySnapshot.offset = liveOffset
-                    geometrySnapshot.threadID = liveThreadID
-                }
-            }()
-
-            // Position via real layout margins (trailing/bottom padding >= edgeInset)
-            // instead of `.offset(...)` so AppKit tracking areas, Liquid Glass surfaces,
-            // and hit-testing always match the exact rendered bounds with zero phantom area.
-            ZStack(alignment: .bottomTrailing) {
-                Color.clear
-                    .allowsHitTesting(false)
-
-                if shouldMountShell {
-                    morphingShell(
-                        effectiveMode: effectiveMode,
-                        isExitingOverlay: isExitingOverlay,
-                        panelFrameSize: panelFrameSize,
-                        containerSize: containerSize,
-                        availablePillMaxWidth: availablePillMaxWidth,
-                        threadID: effectiveThreadID
+            if shouldMountShell {
+                GeometryReader { geometry in
+                    let containerSize = geometry.size
+                    let livePanelSize = resolvedSize(in: containerSize)
+                    let livePanelOffset = Self.clampedOffset(
+                        baseOffset: hostPanelOffset,
+                        extraTranslation: liveDragTranslation,
+                        itemSize: livePanelSize,
+                        in: containerSize,
+                        edgeInset: Self.edgeInset
                     )
-                    .transition(overlayInsertionTransition(isPill: !isPanel))
-                    .padding(.trailing, Self.edgeInset - activeOffset.width)
-                    .padding(.bottom, Self.edgeInset - activeOffset.height)
-                    .animation(shellGeometryAnimation, value: effectiveMode)
+                    let livePillOffset = Self.clampedOffset(
+                        baseOffset: hostPillOffset,
+                        extraTranslation: livePillDragTranslation,
+                        itemSize: measuredRestingPillSize,
+                        in: containerSize,
+                        edgeInset: Self.edgeInset
+                    )
+                    let availablePillMaxWidth = min(
+                        Self.maxPillWidth,
+                        max(160, containerSize.width - Self.edgeInset * 2)
+                    )
+                    let liveOffset = isPanel ? livePanelOffset : livePillOffset
+                    let liveThreadID = state.sidecarOverlayThreadID(for: host)
+
+                    let panelFrameSize: CGSize = {
+                        if isExitingOverlay, let frozen = geometrySnapshot.panelSize {
+                            return frozen
+                        }
+                        return livePanelSize
+                    }()
+                    let activeOffset: CGSize = {
+                        if isExitingOverlay, let frozen = geometrySnapshot.offset {
+                            return frozen
+                        }
+                        return liveOffset
+                    }()
+                    let effectiveThreadID: UUID? = {
+                        if isExitingOverlay, let frozen = geometrySnapshot.threadID {
+                            return frozen
+                        }
+                        return liveThreadID
+                    }()
+
+                    let _ = {
+                        geometrySnapshot.containerSize = containerSize
+                        if presentation.isInMainWindowOverlay {
+                            geometrySnapshot.panelSize = livePanelSize
+                            geometrySnapshot.offset = liveOffset
+                            geometrySnapshot.threadID = liveThreadID
+                        }
+                    }()
+
+                    // Position via real layout margins (trailing/bottom padding >= edgeInset)
+                    // instead of `.offset(...)` so AppKit tracking areas, Liquid Glass surfaces,
+                    // and hit-testing always match the exact rendered bounds with zero phantom area.
+                    ZStack(alignment: .bottomTrailing) {
+                        Color.clear
+                            .allowsHitTesting(false)
+
+                        morphingShell(
+                            effectiveMode: effectiveMode,
+                            isExitingOverlay: isExitingOverlay,
+                            panelFrameSize: panelFrameSize,
+                            containerSize: containerSize,
+                            availablePillMaxWidth: availablePillMaxWidth,
+                            threadID: effectiveThreadID
+                        )
+                        .transition(overlayInsertionTransition(isPill: !isPanel))
+                        .padding(.trailing, Self.edgeInset - activeOffset.width)
+                        .padding(.bottom, Self.edgeInset - activeOffset.height)
+                        .animation(shellGeometryAnimation, value: effectiveMode)
+                    }
+                    .animation(shellGeometryAnimation, value: shouldMountShell)
                 }
             }
-            .animation(shellGeometryAnimation, value: shouldMountShell)
         }
         .allowsHitTesting(presentation.isInMainWindowOverlay)
         .onAppear {
@@ -653,27 +692,31 @@ struct SidecarFloatingPanelView: View {
     // MARK: - Panel Content & Resize Handles
 
     private func panelContent(size: CGSize, containerSize: CGSize, threadID: UUID?) -> some View {
-        SidecarChatView(
+        EquatableSidecarPanelContent(
             state: state,
-            mode: .dockedFloating,
+            host: host,
             threadID: threadID,
-            overlayHost: host,
-            initialPaneWidth: size.width,
+            initialPaneWidth: hostPanelSize.width,
             onHeaderDragChanged: { translation in
                 liveDragTranslation = translation
             },
             onHeaderDragEnded: { translation in
+                let latestPanelSize = geometrySnapshot.panelSize ?? size
+                let latestContainerSize = geometrySnapshot.containerSize.width > 0
+                    ? geometrySnapshot.containerSize
+                    : containerSize
                 let committed = Self.clampedOffset(
                     baseOffset: hostPanelOffset,
                     extraTranslation: translation,
-                    itemSize: size,
-                    in: containerSize,
+                    itemSize: latestPanelSize,
+                    in: latestContainerSize,
                     edgeInset: Self.edgeInset
                 )
                 setHostPanelOffset(committed)
                 liveDragTranslation = .zero
             }
         )
+        .equatable()
     }
 
     @ViewBuilder
@@ -704,12 +747,21 @@ struct SidecarFloatingPanelView: View {
                                 if resizeStartSize == nil { resizeStartSize = base }
                                 let bounds = sizeBounds(in: containerSize)
                                 let proposed = base.width - value.translation.width
-                                var updated = hostPanelSize
+                                var updated = liveResizeSize ?? hostPanelSize
                                 updated.width = min(max(proposed, bounds.minW), bounds.maxW)
-                                setHostPanelSize(updated)
+                                liveResizeSize = updated
                             }
-                            .onEnded { _ in
+                            .onEnded { value in
+                                if let base = resizeStartSize {
+                                    let bounds = sizeBounds(in: containerSize)
+                                    var updated = liveResizeSize ?? hostPanelSize
+                                    updated.width = min(max(base.width - value.translation.width, bounds.minW), bounds.maxW)
+                                    setHostPanelSize(updated)
+                                } else if let liveResizeSize {
+                                    setHostPanelSize(liveResizeSize)
+                                }
                                 resizeStartSize = nil
+                                liveResizeSize = nil
                             }
                     )
             }
@@ -737,12 +789,21 @@ struct SidecarFloatingPanelView: View {
                                 if resizeStartSize == nil { resizeStartSize = base }
                                 let bounds = sizeBounds(in: containerSize)
                                 let proposed = base.height - value.translation.height
-                                var updated = hostPanelSize
+                                var updated = liveResizeSize ?? hostPanelSize
                                 updated.height = min(max(proposed, bounds.minH), bounds.maxH)
-                                setHostPanelSize(updated)
+                                liveResizeSize = updated
                             }
-                            .onEnded { _ in
+                            .onEnded { value in
+                                if let base = resizeStartSize {
+                                    let bounds = sizeBounds(in: containerSize)
+                                    var updated = liveResizeSize ?? hostPanelSize
+                                    updated.height = min(max(base.height - value.translation.height, bounds.minH), bounds.maxH)
+                                    setHostPanelSize(updated)
+                                } else if let liveResizeSize {
+                                    setHostPanelSize(liveResizeSize)
+                                }
                                 resizeStartSize = nil
+                                liveResizeSize = nil
                             }
                     )
             }
@@ -759,10 +820,19 @@ struct SidecarFloatingPanelView: View {
                                 let bounds = sizeBounds(in: containerSize)
                                 let nextW = min(max(base.width - value.translation.width, bounds.minW), bounds.maxW)
                                 let nextH = min(max(base.height - value.translation.height, bounds.minH), bounds.maxH)
-                                setHostPanelSize(CGSize(width: nextW, height: nextH))
+                                liveResizeSize = CGSize(width: nextW, height: nextH)
                             }
-                            .onEnded { _ in
+                            .onEnded { value in
+                                if let base = resizeStartSize {
+                                    let bounds = sizeBounds(in: containerSize)
+                                    let nextW = min(max(base.width - value.translation.width, bounds.minW), bounds.maxW)
+                                    let nextH = min(max(base.height - value.translation.height, bounds.minH), bounds.maxH)
+                                    setHostPanelSize(CGSize(width: nextW, height: nextH))
+                                } else if let liveResizeSize {
+                                    setHostPanelSize(liveResizeSize)
+                                }
                                 resizeStartSize = nil
+                                liveResizeSize = nil
                             }
                     )
             }
@@ -780,7 +850,7 @@ struct SidecarFloatingPanelView: View {
 
     private func resolvedSize(in container: CGSize) -> CGSize {
         let bounds = sizeBounds(in: container)
-        let preferred = hostPanelSize
+        let preferred = liveResizeSize ?? hostPanelSize
         return CGSize(
             width: min(max(preferred.width, bounds.minW), bounds.maxW),
             height: min(max(preferred.height, bounds.minH), bounds.maxH)
@@ -789,7 +859,7 @@ struct SidecarFloatingPanelView: View {
 
     private static func pillStatusTint(for status: SidecarPillStatus) -> Color? {
         switch status {
-        case .thinking: return Color.accentColor.opacity(0.08)
+        case .thinking: return AppTheme.accent.opacity(0.08)
         case .replyReady: return AppTheme.diffAddedAccent.opacity(0.09)
         case .needsInput: return Color.orange.opacity(0.10)
         case .failed: return AppTheme.diffRemovedAccent.opacity(0.10)
@@ -799,7 +869,7 @@ struct SidecarFloatingPanelView: View {
 
     private static func pillFallbackStrokeColor(for status: SidecarPillStatus) -> Color {
         switch status {
-        case .thinking: return Color.accentColor.opacity(0.4)
+        case .thinking: return AppTheme.accent.opacity(0.4)
         case .replyReady: return AppTheme.diffAddedAccent.opacity(0.45)
         case .needsInput: return Color.orange.opacity(0.5)
         case .failed: return AppTheme.diffRemovedAccent.opacity(0.5)
@@ -847,12 +917,12 @@ private struct SidecarMinimizedPillContentView: View {
                     if snapshot.pendingAnnotationCount > 0 {
                         Text(verbatim: "\(snapshot.pendingAnnotationCount)")
                             .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(AppTheme.accent)
                             .padding(.horizontal, 5.5)
                             .padding(.vertical, 1.5)
                             .background(
                                 Capsule()
-                                    .fill(Color.accentColor.opacity(0.16))
+                                    .fill(AppTheme.accent.opacity(0.16))
                             )
                     } else if snapshot.status == .idle && snapshot.isLinked {
                         Circle()
@@ -903,7 +973,7 @@ private struct SidecarMinimizedPillContentView: View {
                                 iconName: "arrow-left-02",
                                 iconSize: 11.5,
                                 diameter: 22,
-                                hoverTint: Color.accentColor,
+                                hoverTint: AppTheme.accent,
                                 help: "Send latest reply to main composer",
                                 accessibilityLabel: "Send latest reply to main composer"
                             ) {
@@ -1121,7 +1191,7 @@ private struct SidecarMinimizedPillContentView: View {
             HStack(spacing: 5) {
                 Text(verbatim: name)
                     .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AppTheme.accent)
                     .fixedSize()
 
                 if let detail {
@@ -1183,7 +1253,7 @@ private struct SidecarMinimizedPillContentView: View {
 
         case .replyReady:
             HugeIcon(name: "message-multiple-01", size: 13.5)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AppTheme.accent)
                 .overlay(alignment: .topTrailing) {
                     Circle()
                         .fill(AppTheme.diffAddedAccent)

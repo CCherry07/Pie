@@ -318,7 +318,10 @@ private struct ComposerContextHoverCardContainer: View {
             .padding(.vertical, showsHeader ? 10 : 11)
     }
 
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
+
     var body: some View {
+        let _ = appearanceRevision
         VStack(alignment: .leading, spacing: 0) {
             if showsHeader {
                 HStack(spacing: 6) {
@@ -471,6 +474,7 @@ private struct ComposerContextPillRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .pointerStyle(.link)
             .popover(isPresented: $isInspectorPresented, arrowEdge: .top) {
                 inspectorPopover
             }
@@ -483,6 +487,7 @@ private struct ComposerContextPillRow: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .pointerStyle(.link)
             .help(isLinkedStyle ? LocalizedStringKey("Dismiss linked context") : LocalizedStringKey("Remove context"))
             .accessibilityLabel(isLinkedStyle ? "Dismiss linked context" : "Remove context")
         }

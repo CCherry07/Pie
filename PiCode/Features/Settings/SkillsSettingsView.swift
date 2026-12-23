@@ -30,9 +30,16 @@ final class SkillsSettingsModel {
         }
     }
 
-    var query = ""
-    var scopeFilter: ScopeFilter = .all
-    private(set) var skills: [PiSkillsService.SkillItem] = []
+    var query = "" {
+        didSet { recomputeFilteredSkills() }
+    }
+    var scopeFilter: ScopeFilter = .all {
+        didSet { recomputeFilteredSkills() }
+    }
+    private(set) var skills: [PiSkillsService.SkillItem] = [] {
+        didSet { recomputeFilteredSkills() }
+    }
+    private(set) var filteredSkills: [PiSkillsService.SkillItem] = []
     var enableSkillCommands = true
     private(set) var untrustedProjectSkillsCount = 0
     var needsSessionReload = false
@@ -40,13 +47,13 @@ final class SkillsSettingsModel {
     var lastError: String?
     @ObservationIgnored private var reloadGeneration: UInt64 = 0
 
-    var filteredSkills: [PiSkillsService.SkillItem] {
+    private func recomputeFilteredSkills() {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return skills.filter { skill in
+        filteredSkills = skills.filter { skill in
             switch scopeFilter {
             case .all: break
-            case .global: if skill.origin.isProjectScoped { return false }
-            case .project: if !skill.origin.isProjectScoped { return false }
+            case .global: if skill.origin.isWorkspaceOrProjectScoped { return false }
+            case .project: if !skill.origin.isWorkspaceOrProjectScoped { return false }
             }
             guard !needle.isEmpty else { return true }
             return skill.name.lowercased().contains(needle)
@@ -55,25 +62,41 @@ final class SkillsSettingsModel {
         }
     }
 
-    func reload(projectPath: String?) {
-        let trusted = projectPath.map { ProjectTrustService().effectiveTrust(cwd: $0) } ?? false
+    func reload(
+        projectPath: String?,
+        additionalProjectPaths: [String] = [],
+        workspacePreset: WorkspacePreset? = nil
+    ) {
+        let trustAlways = workspacePreset?.settings?["defaultProjectTrust"]?.stringValue == "always"
+        let trusted = trustAlways || (projectPath.map { ProjectTrustService().effectiveTrust(cwd: $0) } ?? false)
+        let wsPaths = workspacePreset.map { PiSkillsService.configuredSkillPaths(from: $0) } ?? []
         let discovery = PiSkillsService.discover(
             projectPath: projectPath,
-            projectTrusted: trusted
+            projectTrusted: trusted,
+            additionalProjectPaths: additionalProjectPaths,
+            workspaceSkillPaths: wsPaths
         )
         skills = discovery.skills
         enableSkillCommands = discovery.enableSkillCommands
         untrustedProjectSkillsCount = discovery.untrustedProjectSkillsCount
     }
 
-    func reloadAsync(projectPath: String?) async {
+    func reloadAsync(
+        projectPath: String?,
+        additionalProjectPaths: [String] = [],
+        workspacePreset: WorkspacePreset? = nil
+    ) async {
         reloadGeneration &+= 1
         let expectedGen = reloadGeneration
         let discovery = await Task.detached(priority: .userInitiated) {
-            let trusted = projectPath.map { ProjectTrustService().effectiveTrust(cwd: $0) } ?? false
+            let trustAlways = workspacePreset?.settings?["defaultProjectTrust"]?.stringValue == "always"
+            let trusted = trustAlways || (projectPath.map { ProjectTrustService().effectiveTrust(cwd: $0) } ?? false)
+            let wsPaths = workspacePreset.map { PiSkillsService.configuredSkillPaths(from: $0) } ?? []
             return PiSkillsService.discover(
                 projectPath: projectPath,
-                projectTrusted: trusted
+                projectTrusted: trusted,
+                additionalProjectPaths: additionalProjectPaths,
+                workspaceSkillPaths: wsPaths
             )
         }.value
         guard reloadGeneration == expectedGen else { return }
@@ -102,7 +125,9 @@ final class SkillsSettingsModel {
         instructions: String,
         disableModelInvocation: Bool,
         scope: PiSkillsService.DestinationScope,
-        projectPath: String?
+        projectPath: String?,
+        additionalProjectPaths: [String] = [],
+        workspacePreset: WorkspacePreset? = nil
     ) -> URL? {
         lastError = nil
         statusMessage = nil
@@ -115,7 +140,11 @@ final class SkillsSettingsModel {
                 scope: scope,
                 projectPath: projectPath
             )
-            reload(projectPath: projectPath)
+            reload(
+                projectPath: projectPath,
+                additionalProjectPaths: additionalProjectPaths,
+                workspacePreset: workspacePreset
+            )
             needsSessionReload = true
             statusMessage = L10n.string("Created skill at \(url.path.abbreviatingHomeDirectory).")
             return url
@@ -128,7 +157,9 @@ final class SkillsSettingsModel {
     func importSkill(
         from sourceURL: URL,
         scope: PiSkillsService.DestinationScope,
-        projectPath: String?
+        projectPath: String?,
+        additionalProjectPaths: [String] = [],
+        workspacePreset: WorkspacePreset? = nil
     ) {
         lastError = nil
         statusMessage = nil
@@ -138,7 +169,11 @@ final class SkillsSettingsModel {
                 scope: scope,
                 projectPath: projectPath
             )
-            reload(projectPath: projectPath)
+            reload(
+                projectPath: projectPath,
+                additionalProjectPaths: additionalProjectPaths,
+                workspacePreset: workspacePreset
+            )
             needsSessionReload = true
             statusMessage = L10n.string("Imported skill to \(url.path.abbreviatingHomeDirectory).")
         } catch {
@@ -146,12 +181,21 @@ final class SkillsSettingsModel {
         }
     }
 
-    func trashSkill(_ skill: PiSkillsService.SkillItem, projectPath: String?) {
+    func trashSkill(
+        _ skill: PiSkillsService.SkillItem,
+        projectPath: String?,
+        additionalProjectPaths: [String] = [],
+        workspacePreset: WorkspacePreset? = nil
+    ) {
         lastError = nil
         statusMessage = nil
         do {
             try PiSkillsService.trashSkill(skill)
-            reload(projectPath: projectPath)
+            reload(
+                projectPath: projectPath,
+                additionalProjectPaths: additionalProjectPaths,
+                workspacePreset: workspacePreset
+            )
             needsSessionReload = true
             statusMessage = L10n.string("Moved “\(skill.name)” to Trash.")
         } catch {
@@ -167,11 +211,26 @@ struct SkillsSettingsView: View {
     @State private var model = SkillsSettingsModel()
     @State private var isCreatingSkill = false
     @State private var pendingTrash: PiSkillsService.SkillItem?
+    @State private var previewTarget: SettingsFilePreviewTarget?
+
+    private var activeWorkspacePreset: WorkspacePreset? {
+        guard let presetName = state.selectedProject?.workspacePresetName else { return nil }
+        return state.workspacePresets.first { $0.name == presetName }
+    }
+
+    private var additionalProjectPaths: [String] {
+        guard let project = state.selectedProject, project.isMultiRoot else { return [] }
+        return Array(project.effectiveRoots.dropFirst().map(\.path))
+    }
+
+    private var skillsReloadKey: String {
+        "\(state.selectedProject?.id ?? state.selectedProjectPath ?? "")::\(activeWorkspacePreset?.name ?? "")::\(additionalProjectPaths.count)"
+    }
 
     var body: some View {
         let _ = locale
 
-        SettingsPage {
+        SettingsPage(lazy: true) {
             if model.needsSessionReload {
                 reloadNoticeBanner
             }
@@ -185,11 +244,15 @@ struct SkillsSettingsView: View {
             directoriesSection
             statusArea
         }
-        .task {
-            await model.reloadAsync(projectPath: state.selectedProjectPath)
+        .task(id: skillsReloadKey) {
+            await model.reloadAsync(
+                projectPath: state.selectedProjectPath,
+                additionalProjectPaths: additionalProjectPaths,
+                workspacePreset: activeWorkspacePreset
+            )
         }
-        .onChange(of: state.selectedProjectPath) { _, newPath in
-            Task { await model.reloadAsync(projectPath: newPath) }
+        .sheet(item: $previewTarget) { target in
+            SettingsFilePreviewSheet(target: target, state: state)
         }
         .sheet(isPresented: $isCreatingSkill) {
             CreateSkillSheet(projectPath: state.selectedProjectPath) { name, desc, body, manualOnly, scope in
@@ -199,7 +262,9 @@ struct SkillsSettingsView: View {
                     instructions: body,
                     disableModelInvocation: manualOnly,
                     scope: scope,
-                    projectPath: state.selectedProjectPath
+                    projectPath: state.selectedProjectPath,
+                    additionalProjectPaths: additionalProjectPaths,
+                    workspacePreset: activeWorkspacePreset
                 )
                 if let created {
                     openSkillInEditor(created.path)
@@ -219,7 +284,12 @@ struct SkillsSettingsView: View {
             if let skill = pendingTrash {
                 Button("Move to Trash", role: .destructive) {
                     pendingTrash = nil
-                    model.trashSkill(skill, projectPath: state.selectedProjectPath)
+                    model.trashSkill(
+                        skill,
+                        projectPath: state.selectedProjectPath,
+                        additionalProjectPaths: additionalProjectPaths,
+                        workspacePreset: activeWorkspacePreset
+                    )
                 }
             }
             Button("Cancel", role: .cancel) { pendingTrash = nil }
@@ -247,7 +317,11 @@ struct SkillsSettingsView: View {
             projectPath: state.selectedProjectPath
         ) { path in
             _ = try? ProjectTrustService().setDecision(cwd: path, decision: true)
-            model.reload(projectPath: path)
+            model.reload(
+                projectPath: path,
+                additionalProjectPaths: additionalProjectPaths,
+                workspacePreset: activeWorkspacePreset
+            )
             model.needsSessionReload = true
         }
     }
@@ -269,13 +343,13 @@ struct SkillsSettingsView: View {
     }
 
     private var skillsListSection: some View {
-        SettingsSection(
+        SettingsLazySection(
             "Discovered Skills",
             caption: "Loaded from ~/.pi/agent/skills, ~/.agents/skills, project .pi/skills, and configured paths."
         ) {
             SettingsBlock {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
+                    SettingsAdaptiveBar(horizontalSpacing: 10, verticalSpacing: 8) {
                         HStack(spacing: 6) {
                             HugeIcon(name: "search-01", size: 13)
                                 .foregroundStyle(.secondary)
@@ -299,50 +373,51 @@ struct SkillsSettingsView: View {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .stroke(AppTheme.cardStroke, lineWidth: 1)
                         )
-
-                        PiGlassMorphContainer(spacing: 8) {
-                            HStack(spacing: 8) {
-                                Button("Refresh") {
-                                    Task { await model.reloadAsync(projectPath: state.selectedProjectPath) }
-                                }
-                                .buttonStyle(.settingsPill)
-
-                                Menu {
-                                    Button("Import to Global (~/.pi/agent/skills)…") {
-                                        runImportPanel(scope: .user)
-                                    }
-                                    Button("Import to This Project (.pi/skills)…") {
-                                        runImportPanel(scope: .project)
-                                    }
-                                    .disabled(state.selectedProjectPath == nil)
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Text("Import…")
-                                            .font(.system(size: 13, weight: .medium))
-                                            .foregroundStyle(.primary)
-                                        HugeIcon(name: "arrow-down-01", size: 11)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .padding(.horizontal, 13)
-                                    .padding(.vertical, 6.5)
-                                    .piGlassSurface(
-                                        in: Capsule(),
-                                        interactive: true,
-                                        fallbackFill: AppTheme.railSelection.opacity(0.75),
-                                        fallbackStroke: AppTheme.cardStroke.opacity(0.85)
+                    } trailing: {
+                        HStack(spacing: 8) {
+                            Button("Refresh") {
+                                Task {
+                                    await model.reloadAsync(
+                                        projectPath: state.selectedProjectPath,
+                                        additionalProjectPaths: additionalProjectPaths,
+                                        workspacePreset: activeWorkspacePreset
                                     )
-                                    .contentShape(Capsule())
                                 }
-                                .menuStyle(.button)
-                                .buttonStyle(.plain)
-                                .menuIndicator(.hidden)
-                                .fixedSize()
-
-                                Button("New Skill…") {
-                                    isCreatingSkill = true
-                                }
-                                .buttonStyle(.settingsPillProminent)
                             }
+                            .buttonStyle(.settingsPill)
+
+                            Menu {
+                                Button("Import to Global (~/.pi/agent/skills)…") {
+                                    runImportPanel(scope: .user)
+                                }
+                                Button("Import to This Project (.pi/skills)…") {
+                                    runImportPanel(scope: .project)
+                                }
+                                .disabled(state.selectedProjectPath == nil)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text("Import…")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .lineLimit(1)
+                                        .foregroundStyle(.primary)
+                                    HugeIcon(name: "arrow-down-01", size: 11)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(AppTheme.railSelection.opacity(0.65)))
+                                .overlay(Capsule().strokeBorder(AppTheme.cardStroke.opacity(0.85), lineWidth: 0.75))
+                                .contentShape(Capsule())
+                            }
+                            .menuStyle(.button)
+                            .buttonStyle(.plain)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+
+                            Button("New Skill…") {
+                                isCreatingSkill = true
+                            }
+                            .buttonStyle(.settingsPillProminent)
                         }
                     }
 
@@ -354,6 +429,8 @@ struct SkillsSettingsView: View {
                 }
             }
 
+            SettingsRowDivider()
+
             if model.filteredSkills.isEmpty {
                 SettingsRow(
                     model.skills.isEmpty ? "No skills discovered yet" : "No matching skills",
@@ -362,89 +439,24 @@ struct SkillsSettingsView: View {
                         : "Try a different search keyword or scope filter."
                 )
             } else {
+                let firstID = model.filteredSkills.first?.id
                 ForEach(model.filteredSkills) { skill in
-                    skillRow(skill)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func skillRow(_ skill: PiSkillsService.SkillItem) -> some View {
-        SettingsBlock {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: skill.name)
-                        .font(.system(size: 14, weight: .semibold))
-                    Text(verbatim: skill.slashCommand)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(AppTheme.background, in: Capsule())
-                    Text(verbatim: skill.origin.shortBadge)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.quaternary, in: Capsule())
-                    if !skill.modelVisible {
-                        Text("Manual only")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.quaternary, in: Capsule())
+                    if skill.id != firstID {
+                        SettingsRowDivider()
                     }
-                    if skill.requiresTrust {
-                        StatusPill(text: "Untrusted", systemImage: "lock", tint: .orange)
-                    }
-                    Spacer(minLength: 8)
-                }
-
-                if !skill.description.isEmpty {
-                    Text(verbatim: skill.description)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if let diagnostic = skill.diagnostic {
-                    Label(verbatim: diagnostic, huge: "alert-01")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack(spacing: 8) {
-                    Text(verbatim: skill.filePath.abbreviatingHomeDirectory)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    Spacer(minLength: 8)
-
-                    PiGlassMorphContainer(spacing: 6) {
-                        HStack(spacing: 8) {
-                            Button("Edit") {
-                                openSkillInEditor(skill.filePath)
-                            }
-                            .buttonStyle(.settingsPill)
-
-                            Button("Reveal") {
-                                WorkspaceLauncher.reveal(skill.filePath)
-                            }
-                            .buttonStyle(.settingsPill)
-
-                            if skill.writable && !skill.isSymlink {
-                                Button("Trash") {
-                                    pendingTrash = skill
-                                }
-                                .buttonStyle(.settingsPill)
-                            }
-                        }
-                    }
+                    SkillCatalogRow(
+                        skill: skill,
+                        onPreview: {
+                            previewTarget = SettingsFilePreviewTarget(
+                                path: skill.filePath,
+                                title: skill.name,
+                                badge: skill.origin.shortBadge
+                            )
+                        },
+                        onEdit: { openSkillInEditor(skill.filePath) },
+                        onReveal: { WorkspaceLauncher.reveal(skill.filePath) },
+                        onTrash: { pendingTrash = skill }
+                    )
                 }
             }
         }
@@ -459,18 +471,27 @@ struct SkillsSettingsView: View {
                     .appendingPathComponent(".pi/skills")
                 directoryRow(title: ".pi/skills (Project)", url: projectSkills)
             }
+            if let preset = activeWorkspacePreset {
+                let configured = PiSkillsService.configuredSkillPaths(from: preset)
+                ForEach(configured, id: \.self) { path in
+                    directoryRow(
+                        title: L10n.string("Workspace (\(preset.name))"),
+                        url: URL(fileURLWithPath: path)
+                    )
+                }
+            }
         }
     }
 
     private func directoryRow(title: String, url: URL) -> some View {
         SettingsRow(verbatim: title, verbatimDetail: url.path.abbreviatingHomeDirectory) {
             if FileManager.default.fileExists(atPath: url.path) {
-                Button("Open") { WorkspaceLauncher.reveal(url.path) }
+                Button("Open") { WorkspaceLauncher.open(url.path) }
                     .buttonStyle(.settingsPill)
             } else {
                 Button("Create") {
                     try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-                    WorkspaceLauncher.reveal(url.path)
+                    WorkspaceLauncher.open(url.path)
                 }
                 .buttonStyle(.settingsPill)
             }
@@ -515,8 +536,122 @@ struct SkillsSettingsView: View {
         panel.prompt = L10n.string("Import")
         panel.message = L10n.string("Choose a skill folder containing SKILL.md or a Markdown file.")
         if panel.runModal() == .OK, let url = panel.url {
-            model.importSkill(from: url, scope: scope, projectPath: state.selectedProjectPath)
+            model.importSkill(
+                from: url,
+                scope: scope,
+                projectPath: state.selectedProjectPath,
+                additionalProjectPaths: additionalProjectPaths,
+                workspacePreset: activeWorkspacePreset
+            )
         }
+    }
+}
+
+// MARK: - Skill Catalog Row (Isolated, Non-Glass)
+
+private struct SkillCatalogRow: View {
+    let skill: PiSkillsService.SkillItem
+    let onPreview: () -> Void
+    let onEdit: () -> Void
+    let onReveal: () -> Void
+    let onTrash: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: onPreview) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(verbatim: skill.name)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(isHovered ? AppTheme.accent : Color.primary)
+                        Text(verbatim: skill.slashCommand)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(AppTheme.background, in: Capsule())
+                        Text(verbatim: skill.origin.shortBadge)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(skill.origin == .workspaceConfigured ? Color.purple : Color.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                skill.origin == .workspaceConfigured
+                                    ? AnyShapeStyle(Color.purple.opacity(0.12))
+                                    : AnyShapeStyle(.quaternary),
+                                in: Capsule()
+                            )
+                        if !skill.modelVisible {
+                            Text("Manual only")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.quaternary, in: Capsule())
+                        }
+                        if skill.requiresTrust {
+                            StatusPill(text: "Untrusted", systemImage: "lock", tint: .orange)
+                        }
+                        Spacer(minLength: 8)
+                    }
+
+                    if !skill.description.isEmpty {
+                        Text(verbatim: skill.description)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                    }
+
+                    if let diagnostic = skill.diagnostic {
+                        Label(verbatim: diagnostic, huge: "alert-01")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Click to preview SKILL.md")
+
+            SettingsAdaptiveBar(horizontalSpacing: 8, verticalSpacing: 6) {
+                Button(action: onReveal) {
+                    Text(verbatim: skill.filePath.abbreviatingHomeDirectory)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .buttonStyle(.plain)
+                .help("Reveal in Finder")
+            } trailing: {
+                HStack(spacing: 6) {
+                    Button("Preview", action: onPreview)
+                        .buttonStyle(.settingsRowPill)
+
+                    Button("Edit", action: onEdit)
+                        .buttonStyle(.settingsRowPill)
+
+                    Button("Reveal", action: onReveal)
+                        .buttonStyle(.settingsRowPill)
+
+                    if skill.writable && !skill.isSymlink {
+                        Button("Trash", action: onTrash)
+                            .buttonStyle(.settingsRowPill)
+                    }
+                }
+                .fixedSize()
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isHovered ? Color.primary.opacity(0.025) : Color.clear)
+        .onHover { isHovered = $0 }
     }
 }
 
@@ -613,7 +748,7 @@ private struct CreateSkillSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 500)
+        .frame(minWidth: 440, idealWidth: 520, maxWidth: 620)
     }
 
     private var canCreate: Bool {

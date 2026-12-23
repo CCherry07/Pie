@@ -28,6 +28,14 @@ final class PreferencesStore {
             case .dark: return .dark
             }
         }
+        /// `nil` follows the system appearance for AppKit panels, menus, and sheets.
+        var nsAppearance: NSAppearance? {
+            switch self {
+            case .system: return nil
+            case .light: return NSAppearance(named: .aqua)
+            case .dark: return NSAppearance(named: .darkAqua)
+            }
+        }
         var label: String {
             switch self {
             case .system: return L10n.string("System")
@@ -56,13 +64,26 @@ final class PreferencesStore {
             }
         }
 
+        /// Cached once per process so Settings body re-evaluations never probe
+        /// CoreText (`NSFont(name:size:)`) synchronously on every render.
+        private static let cachedAvailability: [CodeFontFamily: Bool] = {
+            var map: [CodeFontFamily: Bool] = [:]
+            for family in CodeFontFamily.allCases {
+                if let name = family.fontName {
+                    map[family] = (NSFont(name: name, size: 13) != nil)
+                } else {
+                    map[family] = true
+                }
+            }
+            return map
+        }()
+
         var isAvailable: Bool {
-            guard let fontName else { return true }
-            return NSFont(name: fontName, size: 13) != nil
+            Self.cachedAvailability[self] ?? true
         }
 
         var resolvedFontName: String? {
-            guard let fontName, NSFont(name: fontName, size: 13) != nil else { return nil }
+            guard let fontName, isAvailable else { return nil }
             return fontName
         }
 
@@ -73,26 +94,6 @@ final class PreferencesStore {
             case .menlo: return "Menlo"
             case .monaco: return "Monaco"
             case .jetbrainsMono: return "JetBrains Mono"
-            }
-        }
-    }
-
-    enum SyntaxPalette: String, CaseIterable, Identifiable, Sendable {
-        case standard
-        case tokyoNight
-        case catppuccin
-        case ayu
-        case paper
-
-        var id: String { rawValue }
-
-        var label: String {
-            switch self {
-            case .standard: return L10n.string("Default")
-            case .tokyoNight: return "Tokyo Night"
-            case .catppuccin: return "Catppuccin"
-            case .ayu: return "Ayu"
-            case .paper: return "Paper"
             }
         }
     }
@@ -152,9 +153,9 @@ final class PreferencesStore {
     }
 
     var appearance: Appearance
+    var themeConfiguration: AppThemeConfiguration
     var readingFontSize: Int
     var codeFontFamily: CodeFontFamily
-    var syntaxPalette: SyntaxPalette
     var editorTabWidth: Int
     var reduceTransparencyOverride: Bool
     var transcriptDensity: TranscriptDensity
@@ -163,6 +164,8 @@ final class PreferencesStore {
     /// Incremented whenever visual typography or syntax palette settings change
     /// so open SwiftUI surfaces refresh immediately.
     private(set) var appearanceRevision: Int = 0
+    @ObservationIgnored private var liveAppearanceSyncTask: Task<Void, Never>?
+    @ObservationIgnored private var liveAppearancePersistTask: Task<Void, Never>?
 
     static let readingFontSizeChoices = [12, 13, 14, 15, 16, 17, 18]
     static let editorTabWidthChoices = [2, 4, 8]
@@ -260,6 +263,9 @@ final class PreferencesStore {
     /// Whether new sessions append a concise system prompt hint telling the assistant
     /// it may emit sandboxed ```visual / ```svg interactive demos directly.
     var visualRepliesPromptHintEnabled: Bool
+    /// Whether new Pi sessions created from the macOS sidebar route through this
+    /// Mac's local `pi-daemon` Remote Gateway so iPhone/iPad can join live.
+    var syncNewSessionsViaLocalDaemon: Bool
     var recordRPCPayloads: Bool
     var extraLaunchArguments: String
     var pinnedProjects: Set<String>
@@ -299,9 +305,9 @@ final class PreferencesStore {
     /// JSON on every unrelated sidebar fold or toggle.
     private struct PersistedSnapshot: Equatable {
         var appearance: Appearance
+        var themeConfiguration: AppThemeConfiguration
         var readingFontSize: Int
         var codeFontFamily: CodeFontFamily
-        var syntaxPalette: SyntaxPalette
         var editorTabWidth: Int
         var reduceTransparencyOverride: Bool
         var transcriptDensity: TranscriptDensity
@@ -343,6 +349,7 @@ final class PreferencesStore {
         var detectTerminalDevServerURLs: Bool
         var browserAgentAutomationEnabled: Bool
         var visualRepliesPromptHintEnabled: Bool
+        var syncNewSessionsViaLocalDaemon: Bool
         var recordRPCPayloads: Bool
         var extraLaunchArguments: String
         var pinnedProjects: Set<String>
@@ -364,7 +371,42 @@ final class PreferencesStore {
     /// Incremented whenever the macOS system locale changes while `language == .system`
     /// so SwiftUI views immediately re-evaluate `effectiveLocale`.
     private(set) var systemLocaleRevision: Int = 0
+    /// Live snapshot of macOS's actual system appearance (unaffected by `NSApp.appearance` overrides)
+    /// so switching from Light/Dark back to `.system` always hands SwiftUI a concrete `ColorScheme`
+    /// instead of `.preferredColorScheme(nil)`, which macOS SwiftUI fails to reset on open windows.
+    private(set) var systemIsDark: Bool
     @ObservationIgnored private var systemLocaleObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var systemColorsObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var systemThemeObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var appAppearanceObservation: NSKeyValueObservation?
+
+    @MainActor
+    static func detectSystemIsDark() -> Bool {
+        if let app = NSApp, app.appearance == nil {
+            return app.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        }
+        CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
+        if let style = CFPreferencesCopyAppValue(
+            "AppleInterfaceStyle" as CFString,
+            kCFPreferencesAnyApplication
+        ) as? String {
+            return style.caseInsensitiveCompare("dark") == .orderedSame
+        }
+        return false
+    }
+
+    /// Always-concrete effective `ColorScheme` for SwiftUI scenes.
+    var resolvedColorScheme: ColorScheme {
+        switch appearance {
+        case .light: return .light
+        case .dark: return .dark
+        case .system: return systemIsDark ? .dark : .light
+        }
+    }
+
+    internal func setSystemIsDarkForTesting(_ isDark: Bool) {
+        systemIsDark = isDark
+    }
 
     var effectiveLocale: Locale {
         _ = language
@@ -380,11 +422,17 @@ final class PreferencesStore {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        systemIsDark = Self.detectSystemIsDark()
         appearance = Appearance(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
+        if let themeData = defaults.data(forKey: Keys.themeConfiguration),
+           let decodedTheme = try? JSONDecoder.piCode.decode(AppThemeConfiguration.self, from: themeData) {
+            themeConfiguration = decodedTheme
+        } else {
+            themeConfiguration = AppThemeConfiguration()
+        }
         let storedFontSize = defaults.object(forKey: Keys.readingFontSize) as? Int ?? 14
         readingFontSize = min(max(storedFontSize, 12), 18)
         codeFontFamily = CodeFontFamily(rawValue: defaults.string(forKey: Keys.codeFontFamily) ?? "") ?? .system
-        syntaxPalette = SyntaxPalette(rawValue: defaults.string(forKey: Keys.syntaxPalette) ?? "") ?? .standard
         let storedTabWidth = defaults.object(forKey: Keys.editorTabWidth) as? Int ?? 4
         editorTabWidth = Self.editorTabWidthChoices.contains(storedTabWidth) ? storedTabWidth : 4
         reduceTransparencyOverride = defaults.object(forKey: Keys.reduceTransparencyOverride) as? Bool ?? false
@@ -450,12 +498,13 @@ final class PreferencesStore {
         detectTerminalDevServerURLs = defaults.object(forKey: Keys.detectTerminalDevServerURLs) as? Bool ?? true
         browserAgentAutomationEnabled = defaults.object(forKey: Keys.browserAgentAutomationEnabled) as? Bool ?? true
         visualRepliesPromptHintEnabled = defaults.object(forKey: Keys.visualRepliesPromptHintEnabled) as? Bool ?? false
+        syncNewSessionsViaLocalDaemon = defaults.object(forKey: Keys.syncNewSessionsViaLocalDaemon) as? Bool ?? false
         recordRPCPayloads = defaults.bool(forKey: Keys.recordPayloads)
         extraLaunchArguments = defaults.string(forKey: Keys.extraArguments) ?? ""
         pinnedProjects = Set(defaults.stringArray(forKey: Keys.pinnedProjects) ?? [])
         pinnedSessions = Set(defaults.stringArray(forKey: Keys.pinnedSessions) ?? [])
         hiddenSessions = Set(defaults.stringArray(forKey: Keys.hiddenSessions) ?? [])
-        hiddenProjects = Set((defaults.stringArray(forKey: Keys.hiddenProjects) ?? []).map(CanonicalPath.of))
+        hiddenProjects = Set((defaults.stringArray(forKey: Keys.hiddenProjects) ?? []).map(ProjectIdentity.normalizeProjectKey))
         expandedProjects = Set(defaults.stringArray(forKey: Keys.expandedProjects) ?? [])
         lastProjectPath = defaults.string(forKey: Keys.lastProject)
         if let rawAdded = defaults.dictionary(forKey: Keys.addedProjectDates) as? [String: Double] {
@@ -491,6 +540,26 @@ final class PreferencesStore {
                     self.systemLocaleRevision &+= 1
                 }
             }
+            systemColorsObserver = NotificationCenter.default.addObserver(
+                forName: NSColor.systemColorsDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.themeConfiguration.followSystemAccent else { return }
+                    self.applyAppearanceSettings(bumpRevision: true)
+                }
+            }
+            systemThemeObserver = DistributedNotificationCenter.default().addObserver(
+                forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSystemAppearanceChanged()
+                }
+            }
+            installAppAppearanceObserverIfNeeded()
         }
         lastPersisted = currentSnapshot()
     }
@@ -499,14 +568,44 @@ final class PreferencesStore {
         if let systemLocaleObserver {
             NotificationCenter.default.removeObserver(systemLocaleObserver)
         }
+        if let systemColorsObserver {
+            NotificationCenter.default.removeObserver(systemColorsObserver)
+        }
+        if let systemThemeObserver {
+            DistributedNotificationCenter.default().removeObserver(systemThemeObserver)
+        }
+        appAppearanceObservation?.invalidate()
+    }
+
+    private func installAppAppearanceObserverIfNeeded() {
+        guard defaults === UserDefaults.standard,
+              appAppearanceObservation == nil,
+              let app = NSApp else { return }
+        appAppearanceObservation = app.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.appearance == .system else { return }
+                self.handleSystemAppearanceChanged()
+            }
+        }
+    }
+
+    private func handleSystemAppearanceChanged() {
+        let latest = Self.detectSystemIsDark()
+        let changed = (systemIsDark != latest)
+        if changed {
+            systemIsDark = latest
+        }
+        if appearance == .system && changed {
+            applyAppearanceSettings(bumpRevision: true)
+        }
     }
 
     private func currentSnapshot() -> PersistedSnapshot {
         PersistedSnapshot(
             appearance: appearance,
+            themeConfiguration: themeConfiguration,
             readingFontSize: readingFontSize,
             codeFontFamily: codeFontFamily,
-            syntaxPalette: syntaxPalette,
             editorTabWidth: editorTabWidth,
             reduceTransparencyOverride: reduceTransparencyOverride,
             transcriptDensity: transcriptDensity,
@@ -548,6 +647,7 @@ final class PreferencesStore {
             detectTerminalDevServerURLs: detectTerminalDevServerURLs,
             browserAgentAutomationEnabled: browserAgentAutomationEnabled,
             visualRepliesPromptHintEnabled: visualRepliesPromptHintEnabled,
+            syncNewSessionsViaLocalDaemon: syncNewSessionsViaLocalDaemon,
             recordRPCPayloads: recordRPCPayloads,
             extraLaunchArguments: extraLaunchArguments,
             pinnedProjects: pinnedProjects,
@@ -564,16 +664,141 @@ final class PreferencesStore {
         )
     }
 
-    /// Synchronizes `Typography` and `SyntaxTheme` with this store's visual settings.
+    /// Resolves the effective theme palette for this store without mutating global state.
+    func resolvedTheme(isDark: Bool) -> ResolvedThemePalette {
+        let sysAccent = themeConfiguration.followSystemAccent ? AppTheme.systemAccentColor(isDark: isDark) : nil
+        return ResolvedThemePalette.resolve(
+            configuration: themeConfiguration,
+            isDark: isDark,
+            systemAccent: sysAccent
+        )
+    }
+
+    /// Synchronizes `NSApp.appearance` and every open `NSWindow.appearance` so native
+    /// AppKit alerts, open/save panels, context menus, titlebars, and open scenes
+    /// switch immediately — including when returning from Light/Dark back to `.system`.
+    func syncApplicationAppearance() {
+        if defaults === UserDefaults.standard, let app = NSApp {
+            installAppAppearanceObserverIfNeeded()
+            let target = appearance.nsAppearance
+            if app.appearance?.name != target?.name {
+                app.appearance = target
+            }
+            let latestSystemDark = Self.detectSystemIsDark()
+            if systemIsDark != latestSystemDark {
+                systemIsDark = latestSystemDark
+            }
+            for window in app.windows {
+                if window.appearance?.name != target?.name {
+                    window.appearance = target
+                }
+                window.contentView?.needsDisplay = true
+            }
+        } else {
+            let latestSystemDark = Self.detectSystemIsDark()
+            if systemIsDark != latestSystemDark {
+                systemIsDark = latestSystemDark
+            }
+        }
+    }
+
+    /// Synchronizes `Typography`, `AppTheme`, `SyntaxTheme`, and `NSApp.appearance`
+    /// with this store's visual settings.
     func applyAppearanceSettings(bumpRevision: Bool = true) {
         Typography.configure(
             baseSize: CGFloat(readingFontSize),
             codeFontFamilyName: codeFontFamily.resolvedFontName
         )
-        SyntaxTheme.setActive(id: syntaxPalette.rawValue)
+        if defaults === UserDefaults.standard {
+            AppTheme.apply(configuration: themeConfiguration)
+            SyntaxTheme.syncWithAppTheme()
+            syncApplicationAppearance()
+        }
         if bumpRevision {
             appearanceRevision &+= 1
         }
+    }
+
+    // MARK: - Theme Editing & Presets
+
+    func selectThemePreset(_ preset: AppThemePreset) {
+        themeConfiguration.preset = preset
+        themeConfiguration.selectedCustomPresetID = nil
+        themeConfiguration.lightOverrides = .init()
+        themeConfiguration.darkOverrides = .init()
+        persistAppearanceSettings()
+    }
+
+    func selectCustomTheme(id: String) {
+        guard themeConfiguration.customPresets.contains(where: { $0.id == id }) else { return }
+        themeConfiguration.selectedCustomPresetID = id
+        themeConfiguration.lightOverrides = .init()
+        themeConfiguration.darkOverrides = .init()
+        persistAppearanceSettings()
+    }
+
+    @discardableResult
+    func saveCurrentThemeAsCustomPreset(name rawName: String) -> SavedCustomTheme {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmed.isEmpty ? L10n.string("Custom Theme") : trimmed
+        let saved = SavedCustomTheme(
+            name: finalName,
+            light: themeConfiguration.effectiveModePalette(isDark: false),
+            dark: themeConfiguration.effectiveModePalette(isDark: true)
+        )
+        themeConfiguration.customPresets.append(saved)
+        themeConfiguration.selectedCustomPresetID = saved.id
+        themeConfiguration.lightOverrides = .init()
+        themeConfiguration.darkOverrides = .init()
+        persistAppearanceSettings()
+        return saved
+    }
+
+    func deleteCustomTheme(id: String) {
+        themeConfiguration.customPresets.removeAll { $0.id == id }
+        if themeConfiguration.selectedCustomPresetID == id {
+            themeConfiguration.selectedCustomPresetID = nil
+        }
+        persistAppearanceSettings()
+    }
+
+    func resetThemeOverrides(isDark: Bool) {
+        themeConfiguration.setOverrides(.init(), isDark: isDark)
+        persistAppearanceSettings()
+    }
+
+    func resetAllThemeOverrides() {
+        themeConfiguration.lightOverrides = .init()
+        themeConfiguration.darkOverrides = .init()
+        persistAppearanceSettings()
+    }
+
+    func exportCurrentThemeJSON(name: String? = nil) throws -> Data {
+        let export = ExportedPieTheme(
+            name: name ?? themeConfiguration.activeDisplayName,
+            light: themeConfiguration.effectiveModePalette(isDark: false),
+            dark: themeConfiguration.effectiveModePalette(isDark: true)
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(export)
+    }
+
+    @discardableResult
+    func importCustomThemeJSON(_ data: Data) throws -> SavedCustomTheme {
+        let decoded = try JSONDecoder().decode(ExportedPieTheme.self, from: data)
+        let trimmed = decoded.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let saved = SavedCustomTheme(
+            name: trimmed.isEmpty ? L10n.string("Imported Theme") : trimmed,
+            light: decoded.light,
+            dark: decoded.dark
+        )
+        themeConfiguration.customPresets.append(saved)
+        themeConfiguration.selectedCustomPresetID = saved.id
+        themeConfiguration.lightOverrides = .init()
+        themeConfiguration.darkOverrides = .init()
+        persistAppearanceSettings()
+        return saved
     }
 
     func persist() {
@@ -582,9 +807,14 @@ final class PreferencesStore {
         var writes = 0
 
         if prev?.appearance != next.appearance { defaults.set(next.appearance.rawValue, forKey: Keys.appearance); writes += 1 }
+        if prev?.themeConfiguration != next.themeConfiguration {
+            if let data = try? JSONEncoder.piCode.encode(next.themeConfiguration) {
+                defaults.set(data, forKey: Keys.themeConfiguration)
+            }
+            writes += 1
+        }
         if prev?.readingFontSize != next.readingFontSize { defaults.set(next.readingFontSize, forKey: Keys.readingFontSize); writes += 1 }
         if prev?.codeFontFamily != next.codeFontFamily { defaults.set(next.codeFontFamily.rawValue, forKey: Keys.codeFontFamily); writes += 1 }
-        if prev?.syntaxPalette != next.syntaxPalette { defaults.set(next.syntaxPalette.rawValue, forKey: Keys.syntaxPalette); writes += 1 }
         if prev?.editorTabWidth != next.editorTabWidth { defaults.set(next.editorTabWidth, forKey: Keys.editorTabWidth); writes += 1 }
         if prev?.reduceTransparencyOverride != next.reduceTransparencyOverride { defaults.set(next.reduceTransparencyOverride, forKey: Keys.reduceTransparencyOverride); writes += 1 }
         if prev?.transcriptDensity != next.transcriptDensity { defaults.set(next.transcriptDensity.rawValue, forKey: Keys.transcriptDensity); writes += 1 }
@@ -626,6 +856,7 @@ final class PreferencesStore {
         if prev?.detectTerminalDevServerURLs != next.detectTerminalDevServerURLs { defaults.set(next.detectTerminalDevServerURLs, forKey: Keys.detectTerminalDevServerURLs); writes += 1 }
         if prev?.browserAgentAutomationEnabled != next.browserAgentAutomationEnabled { defaults.set(next.browserAgentAutomationEnabled, forKey: Keys.browserAgentAutomationEnabled); writes += 1 }
         if prev?.visualRepliesPromptHintEnabled != next.visualRepliesPromptHintEnabled { defaults.set(next.visualRepliesPromptHintEnabled, forKey: Keys.visualRepliesPromptHintEnabled); writes += 1 }
+        if prev?.syncNewSessionsViaLocalDaemon != next.syncNewSessionsViaLocalDaemon { defaults.set(next.syncNewSessionsViaLocalDaemon, forKey: Keys.syncNewSessionsViaLocalDaemon); writes += 1 }
         if prev?.recordRPCPayloads != next.recordRPCPayloads { defaults.set(next.recordRPCPayloads, forKey: Keys.recordPayloads); writes += 1 }
         if prev?.extraLaunchArguments != next.extraLaunchArguments { defaults.set(next.extraLaunchArguments, forKey: Keys.extraArguments); writes += 1 }
         if prev?.pinnedProjects != next.pinnedProjects { defaults.set(Array(next.pinnedProjects), forKey: Keys.pinnedProjects); writes += 1 }
@@ -693,28 +924,54 @@ final class PreferencesStore {
     }
 
     func rememberAddedProject(_ path: String, at date: Date = Date()) {
-        let canonical = CanonicalPath.of(path)
+        let canonical = ProjectIdentity.normalizeProjectKey(path)
         hiddenProjects.remove(canonical)
         addedProjectDates[canonical] = date
         persist()
     }
 
     func forgetAddedProject(_ path: String) {
-        let canonical = CanonicalPath.of(path)
+        let canonical = ProjectIdentity.normalizeProjectKey(path)
         guard addedProjectDates.removeValue(forKey: canonical) != nil else { return }
         persist()
     }
 
     func persistAppearanceSettings() {
+        liveAppearanceSyncTask?.cancel()
+        liveAppearanceSyncTask = nil
+        liveAppearancePersistTask?.cancel()
+        liveAppearancePersistTask = nil
         persist()
         applyAppearanceSettings(bumpRevision: true)
     }
 
+    /// Coalesced appearance update for high-frequency `ColorPicker` drags.
+    /// Keeps the Appearance Live Preview instant while throttling global
+    /// multi-window redraws (`appearanceRevision`) and debouncing `UserDefaults` writes.
+    func scheduleLiveAppearanceUpdate() {
+        if liveAppearanceSyncTask == nil {
+            liveAppearanceSyncTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(60))
+                guard let self, !Task.isCancelled else { return }
+                self.liveAppearanceSyncTask = nil
+                self.applyAppearanceSettings(bumpRevision: true)
+            }
+        }
+        liveAppearancePersistTask?.cancel()
+        liveAppearancePersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, !Task.isCancelled else { return }
+            self.liveAppearancePersistTask = nil
+            self.persist()
+        }
+    }
+
     func resetAppearanceDefaults() {
         appearance = .system
+        let preservedCustomPresets = themeConfiguration.customPresets
+        themeConfiguration = AppThemeConfiguration(customPresets: preservedCustomPresets)
         readingFontSize = 14
         codeFontFamily = .system
-        syntaxPalette = .standard
         editorTabWidth = 4
         reduceTransparencyOverride = false
         reducedMotionOverride = nil
@@ -726,9 +983,9 @@ final class PreferencesStore {
 
     private enum Keys {
         static let appearance = "appearance"
+        static let themeConfiguration = "themeConfigurationV2"
         static let readingFontSize = "readingFontSize"
         static let codeFontFamily = "codeFontFamily"
-        static let syntaxPalette = "syntaxPalette"
         static let editorTabWidth = "editorTabWidth"
         static let reduceTransparencyOverride = "reduceTransparencyOverride"
         static let transcriptDensity = "transcriptDensity"
@@ -769,6 +1026,7 @@ final class PreferencesStore {
         static let detectTerminalDevServerURLs = "detectTerminalDevServerURLs"
         static let browserAgentAutomationEnabled = "browserAgentAutomationEnabled"
         static let visualRepliesPromptHintEnabled = "visualRepliesPromptHintEnabled"
+        static let syncNewSessionsViaLocalDaemon = "syncNewSessionsViaLocalDaemon"
         static let recordPayloads = "recordRPCPayloads"
         static let extraArguments = "extraLaunchArguments"
         static let pinnedProjects = "pinnedProjects"

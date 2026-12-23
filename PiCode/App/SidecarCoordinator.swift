@@ -120,6 +120,9 @@ final class SidecarCoordinator {
         if reduceMotion {
             return .easeOut(duration: 0.16)
         }
+        if transition.isInspectorTabOnly {
+            return InspectorCoordinator.tabTransitionAnimation(reduceMotion: false)
+        }
         switch transition.motionKind {
         case .overlayMorph:
             if transition.isExpandingOverlayMorph {
@@ -579,11 +582,11 @@ final class SidecarCoordinator {
         let threads = activeThreads.filter { $0.anchoredInspectorTabID == nil }
         guard !threads.isEmpty else { return }
         for thread in threads {
-            app.inspector.openTab(.sidecar(id: thread.id), line: nil)
+            app.inspector.openTab(.sidecar(id: thread.id), line: nil, animated: false)
         }
         if let mainID = overlayThreadID(for: .mainPane),
            threads.contains(where: { $0.id == mainID }) {
-            app.inspector.openTab(.sidecar(id: mainID), line: nil)
+            app.inspector.openTab(.sidecar(id: mainID), line: nil, animated: false)
         }
     }
 
@@ -881,7 +884,7 @@ final class SidecarCoordinator {
             animatePresentationChange(for: .inspectorTab) {
                 presentation = .inspectorTab
                 lastExpandedPresentation = .inspectorTab
-                app.inspector.openTab(.sidecar(id: thread.id), line: nil)
+                app.inspector.openTab(.sidecar(id: thread.id), line: nil, animated: false)
             }
             if wasPoppedOut {
                 app.sceneRouter.closeSidecarWindow()
@@ -978,7 +981,7 @@ final class SidecarCoordinator {
 
         if presentation == .inspectorTab {
             animatePresentationChange {
-                app.inspector.openTab(.sidecar(id: thread.id), line: nil)
+                app.inspector.openTab(.sidecar(id: thread.id), line: nil, animated: false)
             }
         }
 
@@ -1064,7 +1067,7 @@ final class SidecarCoordinator {
                     )
                 }
                 if let mainThreadID {
-                    app.inspector.openTab(.sidecar(id: mainThreadID), line: nil)
+                    app.inspector.openTab(.sidecar(id: mainThreadID), line: nil, animated: false)
                 }
             case .poppedOutWindow:
                 lastExpandedPresentation = .poppedOutWindow
@@ -1088,7 +1091,7 @@ final class SidecarCoordinator {
             if self.presentation == .inspectorTab,
                let id = self.overlayThreadID(for: .mainPane) {
                 self.animatePresentationChange {
-                    app.inspector.openTab(.sidecar(id: id), line: nil)
+                    app.inspector.openTab(.sidecar(id: id), line: nil, animated: false)
                 }
             }
             if focusComposer {
@@ -1108,14 +1111,14 @@ final class SidecarCoordinator {
             return false
         case .poppedOutWindow:
             if let mainThreadID {
-                app.inspector.removeSidecarTabsFromActiveWorkspace(threadID: mainThreadID)
+                app.inspector.removeSidecarTabsFromActiveWorkspace(threadID: mainThreadID, animated: false)
             }
             presentation = .poppedOutWindow
             lastExpandedPresentation = .poppedOutWindow
             return true
         default:
             if let mainThreadID {
-                app.inspector.removeSidecarTabsFromActiveWorkspace(threadID: mainThreadID)
+                app.inspector.removeSidecarTabsFromActiveWorkspace(threadID: mainThreadID, animated: false)
             }
             presentation = .dockedFloating
             lastExpandedPresentation = .dockedFloating
@@ -1174,7 +1177,7 @@ final class SidecarCoordinator {
             }
             lastExpandedPresentation = .inspectorTab
             if let resolvedID {
-                app.inspector.openTab(.sidecar(id: resolvedID), line: nil)
+                app.inspector.openTab(.sidecar(id: resolvedID), line: nil, animated: false)
                 controllersByID[resolvedID]?.markAttentionRead()
             }
         }
@@ -1192,7 +1195,7 @@ final class SidecarCoordinator {
             _ = await self.ensureController(for: resolvedID)
             if let id = resolvedID ?? self.overlayThreadID(for: .mainPane) {
                 self.animatePresentationChange {
-                    app.inspector.openTab(.sidecar(id: id), line: nil)
+                    app.inspector.openTab(.sidecar(id: id), line: nil, animated: false)
                 }
             }
             if focusComposer {
@@ -1220,7 +1223,7 @@ final class SidecarCoordinator {
                     lastExpandedPresentation = presentation
                 }
                 if presentation == .inspectorTab {
-                    app.inspector.removeSidecarTabsFromActiveWorkspace()
+                    app.inspector.removeSidecarTabsFromActiveWorkspace(animated: false)
                 }
                 presentation = .minimizedPill
             }
@@ -1279,7 +1282,7 @@ final class SidecarCoordinator {
             let wasInspectorTab = presentation == .inspectorTab
             animatePresentationChange(for: .hidden) {
                 if wasInspectorTab {
-                    app.inspector.removeSidecarTabsFromActiveWorkspace()
+                    app.inspector.removeSidecarTabsFromActiveWorkspace(animated: false)
                 }
                 if !wasInspectorTab,
                    let remainingTabID = app.inspector.activeWorkspace.openTabs.compactMap(\.sidecarThreadID).last {
@@ -1309,7 +1312,7 @@ final class SidecarCoordinator {
                 detachedPresentation = detachThreadFromTabOverlay(resolvedID, in: mainKey)
                 activeIDByMainKey[mainKey] = resolvedID
                 mainIDByMainKey[mainKey] = resolvedID
-                app.inspector.removeSidecarTabsFromActiveWorkspace(threadID: resolvedID)
+                app.inspector.removeSidecarTabsFromActiveWorkspace(threadID: resolvedID, animated: false)
             }
             presentation = .poppedOutWindow
             if let detachedPresentation {
@@ -1344,7 +1347,7 @@ final class SidecarCoordinator {
                 mainIDByMainKey[mainKey] = resolvedID
             }
             if let resolvedID {
-                app.inspector.removeSidecarTabsFromActiveWorkspace(threadID: resolvedID)
+                app.inspector.removeSidecarTabsFromActiveWorkspace(threadID: resolvedID, animated: false)
             }
             presentation = .dockedFloating
             if let detachedPresentation {

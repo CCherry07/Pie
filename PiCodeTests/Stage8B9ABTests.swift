@@ -11,7 +11,10 @@
 //    `t3.json` fallback, ProjectTrustService gating, and script execution.
 //
 
+import AVFoundation
 import Foundation
+import Speech
+import Synchronization
 import XCTest
 @testable import Pie
 
@@ -184,6 +187,110 @@ final class Stage8B9ABTests: XCTestCase {
 
         controller.unregisterShortcutTarget(id: "composer")
         XCTAssertFalse(controller.triggerActiveShortcut())
+    }
+
+    @MainActor
+    func testSpeechDictationWaveformSamplesAndDurationFormatting() {
+        let controller = SpeechDictationController()
+        XCTAssertEqual(controller.audioSamples.count, SpeechDictationController.waveformBarCount)
+        XCTAssertEqual(controller.audioSamples.reduce(0, +), 0)
+
+        controller.recordAudioLevel(0.8)
+        XCTAssertEqual(controller.audioSamples.count, SpeechDictationController.waveformBarCount)
+        XCTAssertGreaterThan(controller.audioLevel, 0.4)
+        XCTAssertEqual(controller.audioSamples.last, controller.audioLevel)
+
+        let peak = controller.audioLevel
+        controller.recordAudioLevel(0.0)
+        XCTAssertLessThan(controller.audioLevel, peak)
+        XCTAssertGreaterThan(controller.audioLevel, 0.1, "Decay should smooth downward instead of snapping immediately to zero")
+
+        XCTAssertEqual(DictationDurationFormatter.format(elapsedSeconds: -2), "0:00")
+        XCTAssertEqual(DictationDurationFormatter.format(elapsedSeconds: 0), "0:00")
+        XCTAssertEqual(DictationDurationFormatter.format(elapsedSeconds: 7.9), "0:07")
+        XCTAssertEqual(DictationDurationFormatter.format(elapsedSeconds: 65), "1:05")
+    }
+
+    func testSpeechDictationImmediateStopCancelsPendingStartWithoutBlocking() async {
+        let controller = await MainActor.run { SpeechDictationController() }
+        let updates = Mutex<[String]>([])
+
+        await MainActor.run {
+            controller.start(
+                targetID: "composer-fast-cancel",
+                initialText: "hello",
+                preferOnDevice: true,
+                localeIdentifier: "en-US",
+                appLocale: Locale(identifier: "en-US"),
+                onUpdate: { text in
+                    updates.withLock { $0.append(text) }
+                }
+            )
+            XCTAssertTrue(controller.isRequesting(for: "composer-fast-cancel"))
+
+            controller.stop()
+            XCTAssertEqual(controller.state, .idle)
+            XCTAssertNil(controller.listeningStartedAt)
+            XCTAssertEqual(controller.audioLevel, 0)
+
+            // Late callback from superseded generation must be ignored cleanly.
+            controller.handleRecognitionEvent(
+                SpeechRecognitionCallbackEvent(transcript: "stale text", isFinal: false, errorMessage: nil),
+                expectedGeneration: 1
+            )
+        }
+        try? await Task.sleep(for: .milliseconds(40))
+        await MainActor.run {
+            XCTAssertEqual(controller.state, .idle)
+            XCTAssertTrue(updates.withLock { $0.isEmpty })
+        }
+    }
+
+    func testSpeechAudioTapBoxRunsOnDefaultQoSQueueAndStopsAfterInvalidation() throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024))
+        pcm.frameLength = 1024
+        let samples = try XCTUnwrap(pcm.floatChannelData?[0])
+        for i in 0..<1024 {
+            samples[i] = 0.12
+        }
+        let readOnly = AVReadOnlyAudioPCMBuffer(copying: pcm)
+
+        let reportedLevels = Mutex<[Float]>([])
+        let levelExpectation = expectation(description: "audio level reported from default-qos queue")
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        let tapBox = SpeechAudioTapBox(request: request) { level in
+            let isFirst = reportedLevels.withLock { levels -> Bool in
+                levels.append(level)
+                return levels.count == 1
+            }
+            if isFirst {
+                levelExpectation.fulfill()
+            }
+        }
+
+        // Exercise the exact queue (`com.apple.root.default-qos`) that Apple's
+        // audio tap & speech callbacks use, verifying zero MainActor executor crashes.
+        DispatchQueue.global(qos: .default).async {
+            tapBox.handleBuffer(readOnly)
+        }
+        wait(for: [levelExpectation], timeout: 2.0)
+
+        let firstLevels = reportedLevels.withLock { $0 }
+        XCTAssertEqual(firstLevels.count, 1)
+        XCTAssertGreaterThan(firstLevels[0], 0.1)
+        XCTAssertLessThanOrEqual(firstLevels[0], 1.0)
+
+        // After invalidation, late buffers arriving from the background queue must
+        // neither crash nor emit additional audio levels.
+        tapBox.endAudioAndInvalidate()
+        let lateDone = expectation(description: "late buffer processed after invalidation")
+        DispatchQueue.global(qos: .default).asyncAfter(deadline: .now() + 0.08) {
+            tapBox.handleBuffer(readOnly)
+            lateDone.fulfill()
+        }
+        wait(for: [lateDone], timeout: 2.0)
+        XCTAssertEqual(reportedLevels.withLock { $0.count }, 1)
     }
 
     // MARK: - Track 9A: Project Scripts & Worktree Hooks

@@ -43,12 +43,17 @@ enum NotificationPolicy {
 @MainActor
 final class SystemNotificationService {
     nonisolated static let controllerKeyUserInfoKey = "controllerKey"
+    nonisolated static let requestIDUserInfoKey = "permissionRequestID"
+    nonisolated static let permissionRequestCategoryID = "picode.permissionRequest"
+    nonisolated static let allowOnceActionID = "picode.permission.allowOnce"
+    nonisolated static let rejectActionID = "picode.permission.reject"
 
     static var isNotificationCenterAvailable: Bool {
         Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
     }
 
     var onOpenSession: ((_ sessionKey: String) -> Void)?
+    var onPermissionAction: ((_ sessionKey: String, _ requestID: String, _ allow: Bool) -> Void)?
 
     private var delegateProxy: NotificationDelegateProxy?
 
@@ -57,11 +62,40 @@ final class SystemNotificationService {
         return UNUserNotificationCenter.current()
     }
 
+    /// Registers interactive banner actions (`Allow Once` / `Reject`) for
+    /// permission request notifications without pulling focus away from other apps.
+    static func registerCategoriesIfAvailable() {
+        guard isNotificationCenterAvailable else { return }
+        let allowAction = UNNotificationAction(
+            identifier: allowOnceActionID,
+            title: L10n.string("Allow Once"),
+            options: []
+        )
+        let rejectAction = UNNotificationAction(
+            identifier: rejectActionID,
+            title: L10n.string("Reject"),
+            options: [.destructive]
+        )
+        let permissionCategory = UNNotificationCategory(
+            identifier: permissionRequestCategoryID,
+            actions: [allowAction, rejectAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        UNUserNotificationCenter.current().setNotificationCategories([permissionCategory])
+    }
+
     func installDelegateIfAvailable() {
+        Self.registerCategoriesIfAvailable()
         guard let center, center.delegate == nil, delegateProxy == nil else { return }
-        let proxy = NotificationDelegateProxy { [weak self] sessionKey in
-            self?.onOpenSession?(sessionKey)
-        }
+        let proxy = NotificationDelegateProxy(
+            onOpenSession: { [weak self] sessionKey in
+                self?.onOpenSession?(sessionKey)
+            },
+            onPermissionAction: { [weak self] sessionKey, requestID, allow in
+                self?.onPermissionAction?(sessionKey, requestID, allow)
+            }
+        )
         center.delegate = proxy
         delegateProxy = proxy
     }
@@ -100,7 +134,8 @@ final class SystemNotificationService {
         enabled: Bool,
         isAppActive: Bool,
         isSelectedSession: Bool,
-        turnDuration: TimeInterval?
+        turnDuration: TimeInterval?,
+        permissionRequestID: String? = nil
     ) async -> Bool {
         guard NotificationPolicy.shouldDeliver(
             event: event,
@@ -118,7 +153,12 @@ final class SystemNotificationService {
         content.title = title
         content.body = body
         content.sound = .default
-        content.userInfo = [Self.controllerKeyUserInfoKey: sessionKey]
+        var userInfo: [AnyHashable: Any] = [Self.controllerKeyUserInfoKey: sessionKey]
+        if event == .permissionRequest, let permissionRequestID, !permissionRequestID.isEmpty {
+            content.categoryIdentifier = Self.permissionRequestCategoryID
+            userInfo[Self.requestIDUserInfoKey] = permissionRequestID
+        }
+        content.userInfo = userInfo
 
         let request = UNNotificationRequest(
             identifier: "picode.\(UUID().uuidString)",
@@ -136,9 +176,14 @@ final class SystemNotificationService {
 
 private final class NotificationDelegateProxy: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     private let onOpenSession: @MainActor (String) -> Void
+    private let onPermissionAction: @MainActor (String, String, Bool) -> Void
 
-    init(onOpenSession: @escaping @MainActor (String) -> Void) {
+    init(
+        onOpenSession: @escaping @MainActor (String) -> Void,
+        onPermissionAction: @escaping @MainActor (String, String, Bool) -> Void
+    ) {
         self.onOpenSession = onOpenSession
+        self.onPermissionAction = onPermissionAction
     }
 
     func userNotificationCenter(
@@ -154,8 +199,18 @@ private final class NotificationDelegateProxy: NSObject, UNUserNotificationCente
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let sessionKey = response.notification.request.content.userInfo[SystemNotificationService.controllerKeyUserInfoKey] as? String
-        if let sessionKey {
+        let userInfo = response.notification.request.content.userInfo
+        let sessionKey = userInfo[SystemNotificationService.controllerKeyUserInfoKey] as? String
+        let requestID = userInfo[SystemNotificationService.requestIDUserInfoKey] as? String
+        let actionID = response.actionIdentifier
+
+        if let sessionKey, let requestID,
+           actionID == SystemNotificationService.allowOnceActionID || actionID == SystemNotificationService.rejectActionID {
+            let allow = (actionID == SystemNotificationService.allowOnceActionID)
+            Task { @MainActor in
+                self.onPermissionAction(sessionKey, requestID, allow)
+            }
+        } else if let sessionKey {
             Task { @MainActor in
                 self.onOpenSession(sessionKey)
             }

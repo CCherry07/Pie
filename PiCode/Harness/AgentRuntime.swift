@@ -76,6 +76,9 @@ struct AgentRuntimeLaunchContext: Sendable {
     var projectPath: String
     var sessionFile: String?
     var sessionDirectory: String? = nil
+    var workspacePreset: String? = nil
+    var additionalDirectories: [String] = []
+    var workingDirectoryOverride: String? = nil
     var systemPrompt: String?
     var model: String?
     var trustArguments: [String]
@@ -99,6 +102,9 @@ enum AgentRuntimeFactory {
                         for: context.descriptor,
                         sessionFile: context.sessionFile,
                         sessionDirectory: context.sessionDirectory,
+                        workspacePreset: context.workspacePreset,
+                        additionalDirectories: context.additionalDirectories,
+                        workingDirectoryOverride: context.workingDirectoryOverride,
                         systemPrompt: context.systemPrompt,
                         model: context.model,
                         trustArguments: context.trustArguments,
@@ -154,6 +160,9 @@ enum AgentRuntimeFactory {
                      projectPath: String,
                      sessionFile: String?,
                      sessionDirectory: String? = nil,
+                     workspacePreset: String? = nil,
+                     additionalDirectories: [String] = [],
+                     workingDirectoryOverride: String? = nil,
                      systemPrompt: String?,
                      model: String?,
                      trustArguments: [String],
@@ -165,6 +174,9 @@ enum AgentRuntimeFactory {
             projectPath: projectPath,
             sessionFile: sessionFile,
             sessionDirectory: sessionDirectory,
+            workspacePreset: workspacePreset,
+            additionalDirectories: additionalDirectories,
+            workingDirectoryOverride: workingDirectoryOverride,
             systemPrompt: systemPrompt,
             model: model,
             trustArguments: trustArguments,

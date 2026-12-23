@@ -71,7 +71,7 @@ final class SessionCatalogDatabase: @unchecked Sendable {
 
     // MARK: - Connection
 
-    private static let schemaVersion: Int32 = 3
+    private static let schemaVersion: Int32 = 4
 
     private func open(allowRebuildOnCorruption: Bool = true) {
         try? FileManager.default.createDirectory(
@@ -126,60 +126,16 @@ final class SessionCatalogDatabase: @unchecked Sendable {
 
     private func migrateIfNeeded() {
         let currentVersion = queryUserVersion()
-        let sessionsExists = tableExists("sessions")
-        let hasFormatColumn = sessionsExists && tableHasColumn("format_version", in: "sessions")
-        let hasFileSizeColumn = sessionsExists && tableHasColumn("file_size", in: "sessions")
-        guard currentVersion < Self.schemaVersion
-            || (sessionsExists && (!hasFormatColumn || !hasFileSizeColumn)) else { return }
+        guard currentVersion != Self.schemaVersion else { return }
 
-        var migrated = true
-        if sessionsExists {
-            if hasFormatColumn && !hasFileSizeColumn {
-                // Lightweight v2 -> v3 migration: add `file_size` without rewriting the table.
-                migrated = executeOK("ALTER TABLE sessions ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0;")
-            } else {
-                migrated = rebuildSessionsTable()
-            }
-        }
-        if migrated {
-            execute("PRAGMA user_version = \(Self.schemaVersion);")
-        }
-    }
-
-    @discardableResult
-    private func rebuildSessionsTable() -> Bool {
-        let requiredLegacyColumns: Set<String> = [
-            "id", "session_id", "file_path", "name", "cwd", "created_at", "updated_at",
-            "message_count", "first_user_message", "parent_session", "harness_id", "is_pinned"
-        ]
-        let existingColumns = tableColumns("sessions")
-        if requiredLegacyColumns.isSubset(of: existingColumns) {
-            let formatExpr = existingColumns.contains("format_version")
-                ? "COALESCE(NULLIF(format_version, ''), 'unknown')"
-                : "'unknown'"
-            let rebuildSQL = """
-                BEGIN IMMEDIATE;
-                ALTER TABLE sessions RENAME TO sessions_legacy;
-                \(Self.sessionsTableSQL)
-                INSERT INTO sessions
-                (id, session_id, file_path, name, cwd, created_at, updated_at, message_count,
-                 first_user_message, parent_session, harness_id, is_pinned, format_version)
-                SELECT id, session_id, file_path, name, cwd, created_at, updated_at, message_count,
-                       first_user_message, parent_session, COALESCE(NULLIF(harness_id, ''), 'pi'),
-                       is_pinned, \(formatExpr)
-                FROM sessions_legacy;
-                DROP TABLE sessions_legacy;
-                COMMIT;
-                """
-            if executeOK(rebuildSQL) {
-                return true
-            }
-            execute("ROLLBACK;")
-        }
+        // `sessions.db` is a rebuildable cache derived from JSONL files on disk;
+        // any schema mismatch cleanly drops and recreates v4 tables.
         let droppedLegacy = executeOK("DROP TABLE IF EXISTS sessions_legacy;")
         let droppedSessions = executeOK("DROP TABLE IF EXISTS sessions;")
         let droppedProjects = executeOK("DROP TABLE IF EXISTS projects;")
-        return droppedLegacy && droppedSessions && droppedProjects
+        if droppedLegacy && droppedSessions && droppedProjects {
+            execute("PRAGMA user_version = \(Self.schemaVersion);")
+        }
     }
 
     private func execute(_ sql: String) {
@@ -240,7 +196,7 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         let sql = """
             SELECT id, session_id, file_path, name, cwd, created_at, updated_at,
                    message_count, first_user_message, parent_session, harness_id, is_pinned,
-                   format_version, file_size
+                   format_version, file_size, workspace_preset, workspace_roots_json, workspace_confine
             FROM sessions;
             """
         var statement: OpaquePointer?
@@ -261,6 +217,14 @@ final class SessionCatalogDatabase: @unchecked Sendable {
                 resolvedHarness = .pi
             }
             let formatVersion = text(statement, 12).flatMap(SessionFormatVersion.init(rawValue:)) ?? .unknown
+            let workspaceRoots: [WorkspaceRootDescriptor]
+            if let rawRoots = text(statement, 15),
+               let data = rawRoots.data(using: .utf8),
+               let decoded = try? JSONDecoder.piCode.decode([WorkspaceRootDescriptor].self, from: data) {
+                workspaceRoots = decoded
+            } else {
+                workspaceRoots = []
+            }
             refs.append(SessionRef(
                 id: id,
                 sessionId: text(statement, 1),
@@ -275,7 +239,10 @@ final class SessionCatalogDatabase: @unchecked Sendable {
                 isPinned: sqlite3_column_int(statement, 11) != 0,
                 harnessID: resolvedHarness,
                 formatVersion: formatVersion,
-                fileSize: sqlite3_column_int64(statement, 13)
+                fileSize: sqlite3_column_int64(statement, 13),
+                workspacePresetName: text(statement, 14),
+                workspaceRoots: workspaceRoots,
+                workspaceConfineToRoots: sqlite3_column_int(statement, 16) != 0
             ))
         }
         return refs
@@ -295,7 +262,8 @@ final class SessionCatalogDatabase: @unchecked Sendable {
 
     private func loadLocked() -> [ProjectGroup] {
         let refs = loadRefsLocked()
-        var groups = SessionIndex.groupByProject(refs)
+        let presets = PiWorkspacesService.loadBestEffort().document.workspaces
+        var groups = SessionIndex.groupByProject(refs, workspacePresets: presets)
         overlayProjects(into: &groups)
         return groups
     }
@@ -304,31 +272,47 @@ final class SessionCatalogDatabase: @unchecked Sendable {
     /// projects table, and a cached project's display name may have been renamed.
     private func overlayProjects(into groups: inout [ProjectGroup]) {
         guard let database else { return }
-        var indexByPath = Dictionary(uniqueKeysWithValues: groups.enumerated().map { ($0.element.path, $0.offset) })
-        let sql = "SELECT path, name, working_directory, is_pinned FROM projects;"
+        var indexByID = Dictionary(uniqueKeysWithValues: groups.enumerated().map { ($0.element.id, $0.offset) })
+        let sql = "SELECT id, path, name, working_directory, is_pinned, workspace_preset, roots_json FROM projects;"
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return }
         defer { sqlite3_finalize(statement) }
 
         while sqlite3_step(statement) == SQLITE_ROW {
-            guard let path = text(statement, 0) else { continue }
-            let name = text(statement, 1)
-            let workingDirectory = text(statement, 2)
-            let isPinned = sqlite3_column_int(statement, 3) != 0
-            if let index = indexByPath[path] {
+            guard let id = text(statement, 0), let path = text(statement, 1) else { continue }
+            let name = text(statement, 2)
+            let workingDirectory = text(statement, 3)
+            let isPinned = sqlite3_column_int(statement, 4) != 0
+            let workspacePreset = text(statement, 5)
+            let roots: [WorkspaceRootDescriptor]
+            if let rawRoots = text(statement, 6),
+               let data = rawRoots.data(using: .utf8),
+               let decoded = try? JSONDecoder.piCode.decode([WorkspaceRootDescriptor].self, from: data) {
+                roots = decoded
+            } else {
+                roots = []
+            }
+            let kind: ProjectKind = workspacePreset.flatMap { $0.isEmpty ? nil : .workspace(presetName: $0) } ?? .folder
+
+            if let index = indexByID[id] {
                 if let name, !name.isEmpty { groups[index].name = name }
                 groups[index].workingDirectory = workingDirectory
                 groups[index].isPinned = isPinned
+                if !roots.isEmpty && groups[index].roots.isEmpty {
+                    groups[index].roots = roots
+                }
             } else {
                 groups.append(ProjectGroup(
-                    id: path,
+                    id: id,
                     path: path,
                     name: name ?? URL(fileURLWithPath: path).lastPathComponent,
                     sessions: [],
+                    kind: kind,
+                    roots: roots,
                     isPinned: isPinned,
                     workingDirectory: workingDirectory
                 ))
-                indexByPath[path] = groups.count - 1
+                indexByID[id] = groups.count - 1
             }
         }
     }
@@ -354,8 +338,9 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         let sql = """
             INSERT OR REPLACE INTO sessions
             (id, session_id, file_path, name, cwd, created_at, updated_at, message_count,
-             first_user_message, parent_session, harness_id, is_pinned, format_version, file_size)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+             first_user_message, parent_session, harness_id, is_pinned, format_version, file_size,
+             workspace_preset, workspace_roots_json, workspace_confine)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return false }
@@ -379,6 +364,16 @@ final class SessionCatalogDatabase: @unchecked Sendable {
                 bind(statement, 12, session.isPinned ? 1 : 0)
                 bind(statement, 13, session.formatVersion.rawValue)
                 sqlite3_bind_int64(statement, 14, session.fileSize)
+                bind(statement, 15, session.workspacePresetName)
+                let rootsJSON: String? = if session.workspaceRoots.isEmpty {
+                    nil
+                } else if let data = try? JSONEncoder.piCode.encode(session.workspaceRoots) {
+                    String(data: data, encoding: .utf8)
+                } else {
+                    nil
+                }
+                bind(statement, 16, rootsJSON)
+                bind(statement, 17, session.workspaceConfineToRoots ? 1 : 0)
                 guard sqlite3_step(statement) == SQLITE_DONE else { return false }
             }
         }
@@ -387,8 +382,9 @@ final class SessionCatalogDatabase: @unchecked Sendable {
 
     private func insertProjects(_ projects: [ProjectGroup]) -> Bool {
         let sql = """
-            INSERT OR REPLACE INTO projects (path, name, working_directory, is_pinned, updated_at)
-            VALUES (?, ?, ?, ?, ?);
+            INSERT OR REPLACE INTO projects
+            (id, path, name, working_directory, is_pinned, workspace_preset, roots_json, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
             """
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return false }
@@ -397,11 +393,21 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         for project in projects {
             sqlite3_reset(statement)
             sqlite3_clear_bindings(statement)
-            bind(statement, 1, project.path)
-            bind(statement, 2, project.name)
-            bind(statement, 3, project.workingDirectory)
-            bind(statement, 4, project.isPinned ? 1 : 0)
-            bind(statement, 5, project.mostRecentActivity.timeIntervalSince1970)
+            bind(statement, 1, project.id)
+            bind(statement, 2, project.path)
+            bind(statement, 3, project.name)
+            bind(statement, 4, project.workingDirectory)
+            bind(statement, 5, project.isPinned ? 1 : 0)
+            bind(statement, 6, project.workspacePresetName)
+            let rootsJSON: String? = if project.roots.isEmpty {
+                nil
+            } else if let data = try? JSONEncoder.piCode.encode(project.roots) {
+                String(data: data, encoding: .utf8)
+            } else {
+                nil
+            }
+            bind(statement, 7, rootsJSON)
+            bind(statement, 8, project.mostRecentActivity.timeIntervalSince1970)
             guard sqlite3_step(statement) == SQLITE_DONE else { return false }
         }
         return true
@@ -447,7 +453,10 @@ final class SessionCatalogDatabase: @unchecked Sendable {
             harness_id TEXT NOT NULL,
             is_pinned INTEGER NOT NULL DEFAULT 0,
             format_version TEXT NOT NULL DEFAULT 'unknown',
-            file_size INTEGER NOT NULL DEFAULT 0
+            file_size INTEGER NOT NULL DEFAULT 0,
+            workspace_preset TEXT,
+            workspace_roots_json TEXT,
+            workspace_confine INTEGER NOT NULL DEFAULT 0
         );
         """
 
@@ -456,10 +465,13 @@ final class SessionCatalogDatabase: @unchecked Sendable {
         CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_sessions_file_path ON sessions(file_path);
         CREATE TABLE IF NOT EXISTS projects (
-            path TEXT PRIMARY KEY,
+            id TEXT PRIMARY KEY,
+            path TEXT NOT NULL,
             name TEXT,
             working_directory TEXT,
             is_pinned INTEGER NOT NULL DEFAULT 0,
+            workspace_preset TEXT,
+            roots_json TEXT,
             updated_at REAL NOT NULL
         );
         """

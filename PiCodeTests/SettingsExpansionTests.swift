@@ -6,6 +6,8 @@
 //  MCP / Skills / Native Plugins services, and PaletteCommand routing.
 //
 
+import AppKit
+import SwiftUI
 import XCTest
 @testable import Pie
 
@@ -45,6 +47,7 @@ final class SettingsExpansionTests: XCTestCase {
         XCTAssertEqual(SettingsTab.composer.group, .personal)
         XCTAssertEqual(SettingsTab.shortcuts.group, .personal)
 
+        XCTAssertEqual(SettingsTab.features.group, .extensions)
         XCTAssertEqual(SettingsTab.mcp.group, .extensions)
         XCTAssertEqual(SettingsTab.skills.group, .extensions)
         XCTAssertEqual(SettingsTab.plugins.group, .extensions)
@@ -52,21 +55,26 @@ final class SettingsExpansionTests: XCTestCase {
         XCTAssertEqual(SettingsTab.pi.group, .integrations)
         XCTAssertEqual(SettingsTab.providers.group, .integrations)
 
+        XCTAssertEqual(SettingsTab.projects.group, .coding)
         XCTAssertEqual(SettingsTab.git.group, .coding)
         XCTAssertEqual(SettingsTab.sessions.group, .coding)
     }
 
     func testPaletteCommandsMatchNewSettingsTabsInEnglish() {
         XCTAssertTrue(PaletteCommand.appearanceSettings.matches(query: "appearance"))
+        XCTAssertTrue(PaletteCommand.featuresSettings.matches(query: "features"))
         XCTAssertTrue(PaletteCommand.mcpSettings.matches(query: "mcp"))
         XCTAssertTrue(PaletteCommand.skillsSettings.matches(query: "skills"))
         XCTAssertTrue(PaletteCommand.pluginsSettings.matches(query: "plugins"))
+        XCTAssertTrue(PaletteCommand.projectsSettings.matches(query: "project"))
         XCTAssertTrue(PaletteCommand.gitSettings.matches(query: "git"))
 
         XCTAssertFalse(PaletteCommand.appearanceSettings.requiresSession)
+        XCTAssertFalse(PaletteCommand.featuresSettings.requiresSession)
         XCTAssertFalse(PaletteCommand.mcpSettings.requiresSession)
         XCTAssertFalse(PaletteCommand.skillsSettings.requiresSession)
         XCTAssertFalse(PaletteCommand.pluginsSettings.requiresSession)
+        XCTAssertFalse(PaletteCommand.projectsSettings.requiresSession)
         XCTAssertFalse(PaletteCommand.gitSettings.requiresSession)
     }
 
@@ -74,7 +82,7 @@ final class SettingsExpansionTests: XCTestCase {
         let (state, cleanup) = makeIsolatedAppState()
         defer { cleanup() }
 
-        for tab: SettingsTab in [.appearance, .mcp, .skills, .plugins, .git] {
+        for tab: SettingsTab in [.appearance, .features, .mcp, .skills, .plugins, .projects, .git] {
             state.openSettings(tab: tab)
             XCTAssertEqual(state.settingsTab, tab)
         }
@@ -89,7 +97,8 @@ final class SettingsExpansionTests: XCTestCase {
         let initialRevision = prefs.appearanceRevision
         prefs.readingFontSize = 16
         prefs.codeFontFamily = .menlo
-        prefs.syntaxPalette = .catppuccin
+        prefs.themeConfiguration.preset = .catppuccin
+        prefs.themeConfiguration.darkOverrides.accent = ThemeColor(rgb: 0x10B981)
         prefs.editorTabWidth = 2
         prefs.reduceTransparencyOverride = true
         prefs.transcriptDensity = .compact
@@ -106,7 +115,8 @@ final class SettingsExpansionTests: XCTestCase {
         let reloaded = PreferencesStore(defaults: defaults)
         XCTAssertEqual(reloaded.readingFontSize, 16)
         XCTAssertEqual(reloaded.codeFontFamily, .menlo)
-        XCTAssertEqual(reloaded.syntaxPalette, .catppuccin)
+        XCTAssertEqual(reloaded.themeConfiguration.preset, .catppuccin)
+        XCTAssertEqual(reloaded.themeConfiguration.darkOverrides.accent, ThemeColor(rgb: 0x10B981))
         XCTAssertEqual(reloaded.editorTabWidth, 2)
         XCTAssertTrue(reloaded.reduceTransparencyOverride)
         XCTAssertEqual(reloaded.transcriptDensity, .compact)
@@ -119,7 +129,8 @@ final class SettingsExpansionTests: XCTestCase {
 
         reloaded.resetAppearanceDefaults()
         XCTAssertEqual(reloaded.readingFontSize, 14)
-        XCTAssertEqual(reloaded.syntaxPalette, .standard)
+        XCTAssertEqual(reloaded.themeConfiguration.preset, .default)
+        XCTAssertTrue(reloaded.themeConfiguration.darkOverrides.isEmpty)
         XCTAssertFalse(reloaded.reduceTransparencyOverride)
     }
 
@@ -324,5 +335,172 @@ final class SettingsExpansionTests: XCTestCase {
         state.closeInspectorTab(.changes)
         XCTAssertNil(state.activeInspectorWorkspace.activeTab)
         XCTAssertTrue(state.activeInspectorWorkspace.openTabs.isEmpty)
+    }
+
+    func testResponsiveSettingsLayoutTiersAndContentWidths() {
+        XCTAssertEqual(SettingsLayoutTier(detailWidth: 460), .compact)
+        XCTAssertEqual(SettingsLayoutTier(detailWidth: 579), .compact)
+        XCTAssertEqual(SettingsLayoutTier(detailWidth: 580), .regular)
+        XCTAssertEqual(SettingsLayoutTier(detailWidth: 859), .regular)
+        XCTAssertEqual(SettingsLayoutTier(detailWidth: 860), .wide)
+        XCTAssertEqual(SettingsLayoutTier(detailWidth: 1200), .wide)
+
+        XCTAssertLessThan(SettingsLayoutTier.compact.horizontalPadding, SettingsLayoutTier.regular.horizontalPadding)
+        XCTAssertLessThan(SettingsLayoutTier.regular.horizontalPadding, SettingsLayoutTier.wide.horizontalPadding)
+
+        // Analytics / catalog tabs expand wider than form-style preference tabs.
+        XCTAssertGreaterThan(SettingsTab.projects.maxContentWidth, SettingsTab.general.maxContentWidth)
+        XCTAssertGreaterThan(SettingsTab.skills.maxContentWidth, SettingsTab.appearance.maxContentWidth)
+        XCTAssertGreaterThan(SettingsTab.usageBudget.maxContentWidth, SettingsTab.git.maxContentWidth)
+        XCTAssertEqual(SettingsTab.projects.maxContentWidth, 1080)
+        XCTAssertEqual(SettingsTab.features.maxContentWidth, 900)
+        XCTAssertEqual(SettingsTab.general.maxContentWidth, 820)
+    }
+
+    func testFeaturesServiceDefaultsLosslessPatchingTrustAndWorkspaceOverrides() throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("picode-features-test-\(UUID().uuidString)", isDirectory: true)
+        let agentDir = sandbox.appendingPathComponent("agent", isDirectory: true)
+        let projectDir = sandbox.appendingPathComponent("repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: agentDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+
+        // 1. Built-in defaults match pi-rs FeatureSettings::default().
+        let initial = PiFeaturesService.load(projectPath: projectDir.path, agentDirectory: agentDir)
+        let byKey = Dictionary(uniqueKeysWithValues: initial.items.map { ($0.key, $0) })
+        XCTAssertEqual(byKey[.skills]?.effectiveValue, true)
+        XCTAssertEqual(byKey[.promptTemplates]?.effectiveValue, true)
+        XCTAssertEqual(byKey[.sessionTransfer]?.effectiveValue, true)
+        XCTAssertEqual(byKey[.memory]?.effectiveValue, false)
+        XCTAssertEqual(byKey[.subagents]?.effectiveValue, false)
+        XCTAssertEqual(byKey[.schedule]?.effectiveValue, false)
+        XCTAssertEqual(byKey[.hashline]?.effectiveValue, false)
+        XCTAssertEqual(initial.enabledCount, 3)
+
+        // 2. Lossless global write preserves unrelated top-level keys AND unknown feature keys.
+        let seedGlobal = #"{"defaultModel":"gpt-test","features":{"customExperimental":true}}"#
+        try Data(seedGlobal.utf8).write(to: agentDir.appendingPathComponent("settings.json"))
+        try PiFeaturesService.setFeature(.memory, value: true, scope: .global, agentDirectory: agentDir)
+        try PiFeaturesService.setFeature(.hashline, value: true, scope: .global, agentDirectory: agentDir)
+
+        let rawGlobal = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: agentDir.appendingPathComponent("settings.json"))
+        ) as? [String: Any]
+        XCTAssertEqual(rawGlobal?["defaultModel"] as? String, "gpt-test")
+        let rawFeatures = rawGlobal?["features"] as? [String: Any]
+        XCTAssertEqual(rawFeatures?["customExperimental"] as? Bool, true)
+        XCTAssertEqual(rawFeatures?["memory"] as? Bool, true)
+        XCTAssertEqual(rawFeatures?["hashline"] as? Bool, true)
+
+        // 3. Untrusted project refuses project-scoped feature writes.
+        XCTAssertThrowsError(
+            try PiFeaturesService.setFeature(.skills, value: false, scope: .project, projectPath: projectDir.path, agentDirectory: agentDir)
+        )
+
+        // Trust project, override `.skills` = false and `.memory` = false.
+        _ = try ProjectTrustService(agentDirectory: agentDir).setDecision(cwd: projectDir.path, decision: true)
+        try PiFeaturesService.setFeature(.skills, value: false, scope: .project, projectPath: projectDir.path, agentDirectory: agentDir)
+        try PiFeaturesService.setFeature(.memory, value: false, scope: .project, projectPath: projectDir.path, agentDirectory: agentDir)
+
+        let projectSnap = PiFeaturesService.load(projectPath: projectDir.path, agentDirectory: agentDir)
+        let projectByKey = Dictionary(uniqueKeysWithValues: projectSnap.items.map { ($0.key, $0) })
+        XCTAssertEqual(projectByKey[.skills]?.effectiveValue, false)
+        XCTAssertEqual(projectByKey[.skills]?.effectiveSource, .project)
+        XCTAssertEqual(projectByKey[.memory]?.effectiveValue, false)
+        XCTAssertEqual(projectByKey[.memory]?.isShadowedByHigherScope(whenEditing: .global), true)
+        XCTAssertEqual(projectByKey[.hashline]?.effectiveValue, true)
+        XCTAssertEqual(projectByKey[.hashline]?.effectiveSource, .global)
+
+        // Reset `.memory` override in project -> falls back to global (`true`).
+        try PiFeaturesService.setFeature(.memory, value: nil, scope: .project, projectPath: projectDir.path, agentDirectory: agentDir)
+        let afterReset = PiFeaturesService.load(projectPath: projectDir.path, agentDirectory: agentDir)
+        let afterResetByKey = Dictionary(uniqueKeysWithValues: afterReset.items.map { ($0.key, $0) })
+        XCTAssertEqual(afterResetByKey[.memory]?.effectiveValue, true)
+        XCTAssertEqual(afterResetByKey[.memory]?.effectiveSource, .global)
+
+        // 4. Named workspace preset merges Global < Workspace (skipping project `.pi/settings.json`),
+        //    and writing workspace features preserves unrelated workspace settings like `skills`.
+        let preset = WorkspacePreset(
+            name: "demo-ws",
+            primaryRoot: CanonicalPath.of(projectDir.path),
+            roots: [],
+            settings: ["skills": .array([.string("~/.ad_preset/exports/skills")])]
+        )
+        try PiWorkspacesService.upsert(preset, agentDirectory: agentDir)
+        try PiFeaturesService.setFeature(
+            .subagents,
+            value: true,
+            scope: .workspace,
+            workspacePresetName: "demo-ws",
+            agentDirectory: agentDir
+        )
+
+        let wsSnap = PiFeaturesService.load(
+            projectPath: projectDir.path,
+            workspacePreset: preset,
+            agentDirectory: agentDir
+        )
+        let wsByKey = Dictionary(uniqueKeysWithValues: wsSnap.items.map { ($0.key, $0) })
+        XCTAssertTrue(wsSnap.hasWorkspacePreset)
+        XCTAssertEqual(wsByKey[.subagents]?.effectiveValue, true)
+        XCTAssertEqual(wsByKey[.subagents]?.effectiveSource, .workspace)
+        // Project `.skills = false` MUST be skipped when workspace preset is active!
+        XCTAssertEqual(wsByKey[.skills]?.effectiveValue, true)
+        XCTAssertEqual(wsByKey[.skills]?.effectiveSource, .builtInDefault)
+
+        // Verify `settings.skills` survived the workspace feature write losslessly.
+        let reloadedPreset = try XCTUnwrap(
+            PiWorkspacesService.load(agentDirectory: agentDir).workspaces.first(where: { $0.name == "demo-ws" })
+        )
+        XCTAssertEqual(reloadedPreset.settings?["skills"]?.arrayValue?.first?.stringValue, "~/.ad_preset/exports/skills")
+        XCTAssertEqual(reloadedPreset.settings?["features"]?["subagents"]?.boolValue, true)
+    }
+
+    func testSettingsDetailScrollViewSpansFullDetailWidthOnWideWindow() async throws {
+        let (state, cleanup) = makeIsolatedAppState()
+        defer { cleanup() }
+        state.settingsTab = .composer
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 680),
+            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.toolbarStyle = .unified
+        window.toolbar = NSToolbar(identifier: "SettingsLayoutRegressionTest")
+        window.contentView = NSHostingView(rootView: SettingsView(state: state))
+        window.orderBack(nil)
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+
+        try await Task.sleep(for: .milliseconds(150))
+
+        func findHostingScrollViews(in view: NSView) -> [NSScrollView] {
+            var matches: [NSScrollView] = []
+            let name = String(describing: type(of: view))
+            if let sv = view as? NSScrollView, name.contains("HostingScrollView") {
+                matches.append(sv)
+            }
+            for sub in view.subviews {
+                matches.append(contentsOf: findHostingScrollViews(in: sub))
+            }
+            return matches
+        }
+
+        let scrollViews = findHostingScrollViews(in: try XCTUnwrap(window.contentView))
+        let detailScrollView = try XCTUnwrap(scrollViews.max(by: { $0.frame.width < $1.frame.width }))
+        // Composer's content column caps at 820pt, but the ScrollView itself must span the
+        // full detail pane (~990pt+ on a 1200pt window) so macOS 27's top NSScrollPocket
+        // never renders as a clipped floating gray rectangle with side gaps.
+        XCTAssertGreaterThan(
+            detailScrollView.frame.width,
+            SettingsTab.composer.maxContentWidth + 100,
+            "Detail ScrollView must not be clamped to maxContentWidth (\(SettingsTab.composer.maxContentWidth)pt)"
+        )
     }
 }

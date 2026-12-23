@@ -143,13 +143,11 @@ struct ProvidersSettingsView: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    PiGlassMorphContainer(spacing: 8) {
-                        HStack(spacing: 8) {
-                            Button("Edit") { editingProvider = provider }
-                                .buttonStyle(.settingsPill)
-                            Button("Remove") { pendingRemoval = provider.id }
-                                .buttonStyle(.settingsPill)
-                        }
+                    HStack(spacing: 8) {
+                        Button("Edit") { editingProvider = provider }
+                            .buttonStyle(.settingsPill)
+                        Button("Remove") { pendingRemoval = provider.id }
+                            .buttonStyle(.settingsPill)
                     }
                 }
                 .padding(.horizontal, 16)

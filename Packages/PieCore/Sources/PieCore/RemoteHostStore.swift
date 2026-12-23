@@ -177,6 +177,20 @@ public final class RemoteHostStore {
         persistToDisk()
     }
 
+    /// Updates a paired host's user-facing display name without interrupting its active connection supervisor.
+    @discardableResult
+    public func renameHost(id: String, displayName: String) -> Bool {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = hosts.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        guard hosts[idx].displayName != trimmed else { return true }
+        hosts[idx].displayName = trimmed
+        persistToDisk()
+        return true
+    }
+
     public func removeHost(id: String, revokeRemotely: Bool = true) async {
         if revokeRemotely,
            let host = hosts.first(where: { $0.id == id }),

@@ -79,6 +79,15 @@ struct SidecarPresentationTransition: Equatable, Sendable {
     var isCollapsingOverlayMorph: Bool {
         from == .dockedFloating && to == .minimizedPill
     }
+
+    /// True when the transition is a plain Inspector tab open/switch/close without
+    /// handing off to/from a floating overlay or standalone window.
+    var isInspectorTabOnly: Bool {
+        !fromInspectorTabOverlay
+            && ((from == .hidden && to == .inspectorTab)
+                || (from == .inspectorTab && to == .hidden)
+                || (from == .inspectorTab && to == .inspectorTab))
+    }
 }
 
 /// User-configurable default presentation mode when opening a Sidecar chat.

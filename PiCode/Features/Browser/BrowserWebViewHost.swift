@@ -14,6 +14,7 @@ struct BrowserWebViewHost: NSViewRepresentable {
     var tab: ManagedBrowserTab
     var colorScheme: ColorScheme
     var effectiveZoom: CGFloat
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     final class Coordinator {
         weak var attachedWebView: PiWebView?
@@ -22,12 +23,14 @@ struct BrowserWebViewHost: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> BrowserContainerNSView {
+        let _ = appearanceRevision
         let container = BrowserContainerNSView()
         attach(tab.webView, to: container, coordinator: context.coordinator)
         return container
     }
 
     func updateNSView(_ container: BrowserContainerNSView, context: Context) {
+        let _ = appearanceRevision
         attach(tab.webView, to: container, coordinator: context.coordinator)
         tab.webView.applyTheme(colorScheme: colorScheme)
         if abs(tab.webView.pageZoom - effectiveZoom) > 0.005 {

@@ -270,7 +270,7 @@ struct CodeEditorTabView: View {
                         } else {
                             Image(systemName: "square.and.arrow.down")
                                 .font(.system(size: 12, weight: isDirty ? .semibold : .regular))
-                                .foregroundStyle(isDirty ? Color.accentColor : Color.secondary)
+                                .foregroundStyle(isDirty ? AppTheme.accent : Color.secondary)
                         }
                     }
                     .contentShape(Rectangle())
@@ -420,14 +420,14 @@ struct CodeEditorTabView: View {
                 }
                 .buttonStyle(.borderless)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AppTheme.accent)
             } else {
                 Button("Open in External Editor") {
                     WorkspaceLauncher.open(canonicalPath)
                 }
                 .buttonStyle(.borderless)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AppTheme.accent)
             }
         }
         .padding(.horizontal, 12)
@@ -502,10 +502,11 @@ struct CodeEditorTabView: View {
                     onSwitchToRaw: { viewMode = .raw }
                 )
             } else {
+                let resolvedPalette = state.preferences.resolvedTheme(isDark: colorScheme == .dark)
                 let configKey = StandardAppearanceConfigKey(
                     canonicalPath: canonicalPath,
                     colorScheme: colorScheme,
-                    syntaxPalette: state.preferences.syntaxPalette,
+                    themeSignature: resolvedPalette.signature,
                     fontSizeTenths: Int(Typography.baseSize * 10),
                     codeFontFamily: Typography.codeFontFamilyName ?? "",
                     wrapsText: wrapsText,
@@ -577,9 +578,10 @@ struct CodeEditorTabView: View {
 
     private func editorConfiguration(isEditable: Bool) -> SourceEditorConfiguration {
         let tabWidth = state.preferences.editorTabWidth
+        let resolvedPalette = state.preferences.resolvedTheme(isDark: colorScheme == .dark)
         return SourceEditorConfiguration(
             appearance: .init(
-                theme: .piCode(for: colorScheme, palette: state.preferences.syntaxPalette),
+                theme: .piCode(for: colorScheme, palette: resolvedPalette),
                 useThemeBackground: true,
                 font: Typography.monospacedNSFont(size: Typography.baseSize - 2, weight: .regular),
                 lineHeightMultiple: 1.35,
@@ -776,7 +778,7 @@ struct CodeEditorTabView: View {
 private struct StandardAppearanceConfigKey: Equatable {
     var canonicalPath: String
     var colorScheme: ColorScheme
-    var syntaxPalette: PreferencesStore.SyntaxPalette
+    var themeSignature: String
     var fontSizeTenths: Int
     var codeFontFamily: String
     var wrapsText: Bool
@@ -1168,38 +1170,47 @@ private enum CodeEditorLanguageMapper {
 
 @MainActor
 extension EditorTheme {
-    static func piCode(for colorScheme: ColorScheme, palette: PreferencesStore.SyntaxPalette = .standard) -> EditorTheme {
-        let isDark = colorScheme == .dark
-        let spec = SyntaxPaletteSpec.spec(forID: palette.rawValue)
-        return fromVariant(spec.variant(isDark: isDark))
+    static func piCode(
+        for colorScheme: ColorScheme,
+        palette: ResolvedThemePalette? = nil
+    ) -> EditorTheme {
+        let resolved = palette ?? AppTheme.resolved(for: colorScheme)
+        return fromResolved(resolved)
     }
 
-    private static func fromVariant(_ v: SyntaxPaletteVariant) -> EditorTheme {
-        // Light backgrounds always use sRGB `NSColor(rgb: 0xFFFFFF)` (never grayscale
-        // `NSColor(white: 1, alpha: 1)`): CodeEditSourceEditor's `MinimapView.setTheme(_:)`
-        // reads `background.brightnessComponent`, which throws on grayscale colorspaces.
-        EditorTheme(
-            text: .init(color: NSColor(rgb: v.text)),
-            insertionPoint: NSColor(rgb: v.text),
-            invisibles: .init(color: NSColor(rgb: v.invisibles)),
-            background: NSColor(rgb: v.background),
-            lineHighlight: NSColor(rgb: v.lineHighlight),
-            selection: NSColor(
-                srgbRed: v.selectionRGBA.r,
-                green: v.selectionRGBA.g,
-                blue: v.selectionRGBA.b,
-                alpha: v.selectionRGBA.a
-            ),
-            keywords: .init(color: NSColor(rgb: v.keyword)),
-            commands: .init(color: NSColor(rgb: v.function)),
-            types: .init(color: NSColor(rgb: v.type)),
-            attributes: .init(color: NSColor(rgb: v.attribute)),
-            variables: .init(color: NSColor(rgb: v.variable)),
-            values: .init(color: NSColor(rgb: v.number)),
-            numbers: .init(color: NSColor(rgb: v.number)),
-            strings: .init(color: NSColor(rgb: v.string)),
-            characters: .init(color: NSColor(rgb: v.inserted)),
-            comments: .init(color: NSColor(rgb: v.comment), italic: true)
+    static func piCode(
+        for colorScheme: ColorScheme,
+        preset: AppThemePreset
+    ) -> EditorTheme {
+        let resolved = ResolvedThemePalette.resolve(
+            configuration: AppThemeConfiguration(preset: preset),
+            isDark: colorScheme == .dark
+        )
+        return fromResolved(resolved)
+    }
+
+    private static func fromResolved(_ p: ResolvedThemePalette) -> EditorTheme {
+        // Always materialize sRGB `NSColor`s (never grayscale `NSColor(white:alpha:)`):
+        // CodeEditSourceEditor's `MinimapView.setTheme(_:)` reads `background.brightnessComponent`,
+        // which throws on grayscale colorspaces.
+        let sel = p.selectionRGBA
+        return EditorTheme(
+            text: .init(color: p.foreground.nsColor()),
+            insertionPoint: p.foreground.nsColor(),
+            invisibles: .init(color: p.invisibles.nsColor()),
+            background: p.background.nsColor(),
+            lineHighlight: p.lineHighlight.nsColor(),
+            selection: NSColor(srgbRed: sel.r, green: sel.g, blue: sel.b, alpha: sel.a),
+            keywords: .init(color: p.syntax.keyword.nsColor()),
+            commands: .init(color: p.syntax.function.nsColor()),
+            types: .init(color: p.syntax.type.nsColor()),
+            attributes: .init(color: p.syntax.attribute.nsColor()),
+            variables: .init(color: p.syntax.variable.nsColor()),
+            values: .init(color: p.syntax.number.nsColor()),
+            numbers: .init(color: p.syntax.number.nsColor()),
+            strings: .init(color: p.syntax.string.nsColor()),
+            characters: .init(color: p.syntax.inserted.nsColor()),
+            comments: .init(color: p.syntax.comment.nsColor(), italic: true)
         )
     }
 }

@@ -22,15 +22,23 @@ enum PiSkillsService {
         case userAgents
         case projectPi
         case projectAgents
+        case projectHermes
+        case workspaceConfigured
         case configured
 
         var id: String { rawValue }
 
         var isProjectScoped: Bool {
             switch self {
-            case .projectPi, .projectAgents: return true
-            case .userPi, .userAgents, .configured: return false
+            case .projectPi, .projectAgents, .projectHermes: return true
+            case .userPi, .userAgents, .workspaceConfigured, .configured: return false
             }
+        }
+
+        /// True for skills tied to the active repository or named workspace preset
+        /// (distinct from global `~/.pi` / `~/.agents` skills).
+        var isWorkspaceOrProjectScoped: Bool {
+            isProjectScoped || self == .workspaceConfigured
         }
 
         var label: String {
@@ -39,6 +47,8 @@ enum PiSkillsService {
             case .userAgents: return L10n.string("Global (~/.agents/skills)")
             case .projectPi: return L10n.string("Project (.pi/skills)")
             case .projectAgents: return L10n.string("Project (.agents/skills)")
+            case .projectHermes: return L10n.string("Project (.hermes/skills)")
+            case .workspaceConfigured: return L10n.string("Workspace (workspaces.json)")
             case .configured: return L10n.string("Configured path")
             }
         }
@@ -49,6 +59,8 @@ enum PiSkillsService {
             case .userAgents: return "~/.agents"
             case .projectPi: return ".pi"
             case .projectAgents: return ".agents"
+            case .projectHermes: return ".hermes"
+            case .workspaceConfigured: return "workspaces.json"
             case .configured: return L10n.string("Configured")
             }
         }
@@ -145,32 +157,117 @@ enum PiSkillsService {
 
     // MARK: - Discovery
 
+    /// Extracts plain skill directory/file paths from a named `workspaces.json`
+    /// preset's inline `settings.skills` array, resolving relative paths against
+    /// `preset.resolvedPrimaryRoot()`.
+    static func configuredSkillPaths(
+        from workspacePreset: WorkspacePreset,
+        agentDirectory: URL = PiPaths.agentDirectory
+    ) -> [String] {
+        guard let array = workspacePreset.settings?["skills"]?.arrayValue else {
+            return []
+        }
+        let primaryURL = URL(fileURLWithPath: workspacePreset.resolvedPrimaryRoot(agentDirectory: agentDirectory))
+        var resolved: [String] = []
+        var seen: Set<String> = []
+        for entry in array {
+            guard let raw = entry.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else { continue }
+            if raw.hasPrefix("+") || raw.hasPrefix("-") || raw.hasPrefix("!") { continue }
+            let expanded = raw.expandedTildePath
+            let fullPath: String
+            if expanded.isAbsolutePath {
+                fullPath = URL(fileURLWithPath: expanded).standardizedFileURL.path
+            } else {
+                fullPath = primaryURL.appendingPathComponent(expanded).standardizedFileURL.path
+            }
+            if seen.insert(CanonicalPath.of(fullPath)).inserted {
+                resolved.append(fullPath)
+            }
+        }
+        return resolved
+    }
+
     static func discover(
         projectPath: String?,
         projectTrusted: Bool,
+        additionalProjectPaths: [String] = [],
+        workspaceSkillPaths: [String] = [],
+        includeGlobal: Bool = true,
         agentDirectory: URL = PiPaths.agentDirectory,
         homeDirectory: URL = PiPaths.home
     ) -> DiscoveryResult {
         var roots: [(url: URL, origin: Origin, writableOrigin: Bool)] = []
+        var seenRootDirs: Set<String> = []
 
-        if let projectPath {
-            let projectURL = URL(fileURLWithPath: CanonicalPath.of(projectPath))
-            roots.append((projectURL.appendingPathComponent(".pi/skills", isDirectory: true), .projectPi, true))
-            roots.append((projectURL.appendingPathComponent(".agents/skills", isDirectory: true), .projectAgents, true))
+        func appendRoot(_ url: URL, origin: Origin, writable: Bool) {
+            let key = "\(origin.rawValue)::\(CanonicalPath.of(url.path))"
+            if seenRootDirs.insert(key).inserted {
+                roots.append((url, origin, writable))
+            }
         }
 
-        roots.append((agentDirectory.appendingPathComponent("skills", isDirectory: true), .userPi, true))
-        roots.append((homeDirectory.appendingPathComponent(".agents/skills", isDirectory: true), .userAgents, true))
+        // 1. Named workspace `settings.skills` paths from `~/.pi/agent/workspaces.json`
+        //    (matches `pi-rs` `SkillPrecedenceTier::ProjectConfig` — higher than auto-discovered
+        //    project roots, and user-authored so never blocked by repo trust).
+        for path in workspaceSkillPaths {
+            let expanded = path.expandedTildePath
+            let url: URL
+            if expanded.isAbsolutePath {
+                url = URL(fileURLWithPath: expanded)
+            } else if let projectPath {
+                url = URL(fileURLWithPath: CanonicalPath.of(projectPath)).appendingPathComponent(expanded)
+            } else {
+                url = agentDirectory.appendingPathComponent(expanded)
+            }
+            appendRoot(url.standardizedFileURL, origin: .workspaceConfigured, writable: false)
+        }
 
-        // Additional plain directory/file paths from settings.json `skills` array.
-        // Only read `<project>/.pi/settings.json` when the project is trusted so an
-        // untrusted repository cannot redirect scanning to arbitrary host paths.
-        for path in configuredPlainSkillPaths(
-            projectPath: projectPath,
-            projectTrusted: projectTrusted,
-            agentDirectory: agentDirectory
-        ) {
-            roots.append((URL(fileURLWithPath: path), .configured, false))
+        // 2. Project auto-discovered roots across primary and any supplemental workspace roots
+        //    (matches `pi-rs` `SkillPrecedenceTier::ProjectAuto`):
+        //    `<root>/.pi/skills`, ancestor `.agents/skills` up to `.git`, and `<gitRoot>/.hermes/skills`.
+        var orderedProjectPaths: [String] = []
+        var seenProjectPaths: Set<String> = []
+        if let projectPath, seenProjectPaths.insert(CanonicalPath.of(projectPath)).inserted {
+            orderedProjectPaths.append(CanonicalPath.of(projectPath))
+        }
+        for extra in additionalProjectPaths {
+            let canonical = CanonicalPath.of(extra)
+            if seenProjectPaths.insert(canonical).inserted {
+                orderedProjectPaths.append(canonical)
+            }
+        }
+        for canonicalProject in orderedProjectPaths {
+            let projectURL = URL(fileURLWithPath: canonicalProject)
+            appendRoot(projectURL.appendingPathComponent(".pi/skills", isDirectory: true), origin: .projectPi, writable: true)
+
+            // Walk ancestor `.agents/skills` up to enclosing `.git` root (matching `pi-rs`
+            // `ancestor_agent_skill_dirs`), so monorepo subdirectories inherit repo `.agents/skills`.
+            for agentsSkillsDir in ancestorAgentSkillDirs(for: canonicalProject, homeDirectory: homeDirectory) {
+                appendRoot(agentsSkillsDir, origin: .projectAgents, writable: true)
+            }
+
+            // Enclosing Git checkout `.hermes/skills` (owned by pi-plugin-memory-hermes).
+            if let gitRoot = enclosingGitRoot(for: canonicalProject) {
+                appendRoot(gitRoot.appendingPathComponent(".hermes/skills", isDirectory: true), origin: .projectHermes, writable: true)
+            }
+        }
+
+        if includeGlobal {
+            appendRoot(agentDirectory.appendingPathComponent("skills", isDirectory: true), origin: .userPi, writable: true)
+            appendRoot(homeDirectory.appendingPathComponent(".agents/skills", isDirectory: true), origin: .userAgents, writable: true)
+
+            // Additional plain directory/file paths from settings.json `skills` array.
+            // Only read `<project>/.pi/settings.json` when the project is trusted and no
+            // named workspace preset overrides it (`pi-rs` skips `<cwd>/.pi/settings.json`
+            // for active workspace presets).
+            for path in configuredPlainSkillPaths(
+                projectPath: workspaceSkillPaths.isEmpty ? projectPath : nil,
+                projectTrusted: projectTrusted,
+                agentDirectory: agentDirectory
+            ) {
+                appendRoot(URL(fileURLWithPath: path), origin: .configured, writable: false)
+            }
         }
 
         let canonicalRoots = roots.map { CanonicalPath.of($0.url.path) }
@@ -262,7 +359,7 @@ enum PiSkillsService {
 
             let sorted = children.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
             let directSkill = sorted.first { $0.lastPathComponent == "SKILL.md" }
-            if let directSkill, depth > 0 {
+            if let directSkill {
                 found.append(directSkill)
                 return
             }
@@ -283,6 +380,44 @@ enum PiSkillsService {
 
         walk(root, depth: 0)
         return found
+    }
+
+    /// Mirrors `pi-rs` `ancestor_agent_skill_dirs`: walks from `projectPath` up to
+    /// its enclosing `.git` root (or filesystem root) collecting `.agents/skills`
+    /// directories, excluding the global `~/.agents/skills`.
+    private static func ancestorAgentSkillDirs(for projectPath: String, homeDirectory: URL) -> [URL] {
+        let userAgentsCanonical = CanonicalPath.of(
+            homeDirectory.appendingPathComponent(".agents/skills").path
+        )
+        let gitRootPath = enclosingGitRoot(for: projectPath)?.path
+        var results: [URL] = []
+        var cursor = URL(fileURLWithPath: projectPath).standardizedFileURL
+        while true {
+            let candidate = cursor.appendingPathComponent(".agents/skills", isDirectory: true)
+            if CanonicalPath.of(candidate.path) != userAgentsCanonical {
+                results.append(candidate)
+            }
+            if let gitRootPath, CanonicalPath.of(cursor.path) == gitRootPath {
+                break
+            }
+            let parent = cursor.deletingLastPathComponent().standardizedFileURL
+            if parent.path == cursor.path || parent.path.isEmpty { break }
+            cursor = parent
+        }
+        return results
+    }
+
+    private static func enclosingGitRoot(for directory: String) -> URL? {
+        let fm = FileManager.default
+        var cursor = URL(fileURLWithPath: CanonicalPath.of(directory)).standardizedFileURL
+        while true {
+            if fm.fileExists(atPath: cursor.appendingPathComponent(".git").path) {
+                return URL(fileURLWithPath: CanonicalPath.of(cursor.path))
+            }
+            let parent = cursor.deletingLastPathComponent().standardizedFileURL
+            if parent.path == cursor.path || parent.path.isEmpty { return nil }
+            cursor = parent
+        }
     }
 
     private static func configuredPlainSkillPaths(

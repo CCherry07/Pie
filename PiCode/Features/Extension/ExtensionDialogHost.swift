@@ -126,7 +126,7 @@ struct ExtensionDialogView: View {
                 } label: {
                     HStack(spacing: 8) {
                         HugeIcon(name: selection == option ? "radio-button" : "circle")
-                            .foregroundStyle(selection == option ? Color.accentColor : Color.secondary)
+                            .foregroundStyle(selection == option ? AppTheme.accent : Color.secondary)
                         Text(option)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
@@ -138,7 +138,7 @@ struct ExtensionDialogView: View {
                 .padding(.horizontal, 8)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(selection == option ? Color.accentColor.opacity(0.1) : .clear)
+                        .fill(selection == option ? AppTheme.accent.opacity(0.1) : .clear)
                 )
             }
         }

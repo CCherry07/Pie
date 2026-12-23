@@ -17,22 +17,41 @@
 
 import SwiftUI
 
-/// How tall the floating composer turned out to be, so the transcript can leave
-/// exactly that much room at the bottom of its content.
-private struct ComposerHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+/// Discrete responsive layout metrics derived from the session pane width so
+/// resizing splits or windows only invalidates `SessionView.body` when crossing
+/// an actual density breakpoint instead of on every pixel.
+private struct SessionLayoutMetrics: Equatable {
+    var horizontalPadding: CGFloat
+    var composerTier: ComposerLayoutTier
+    var composerBottomPadding: CGFloat
+
+    static func resolve(forPaneWidth width: CGFloat, isCompactPane: Bool) -> SessionLayoutMetrics {
+        let horizontalPadding = ConversationLayout.responsiveHorizontalPadding(
+            forPaneWidth: width,
+            isSidecar: isCompactPane
+        )
+        let effectiveWidth = width > 0
+            ? max(0, width - horizontalPadding * 2)
+            : (isCompactPane ? 406 : 680)
+        let composerTier = ComposerLayoutTier.resolve(
+            availableWidth: effectiveWidth,
+            isSidecar: isCompactPane
+        )
+        let composerBottomPadding: CGFloat = (isCompactPane || (width > 0 && width < 460)) ? 12 : 16
+        return SessionLayoutMetrics(
+            horizontalPadding: horizontalPadding,
+            composerTier: composerTier,
+            composerBottomPadding: composerBottomPadding
+        )
     }
 }
 
-/// Where the composer's top edge sits in the pane, so the first prompt of a new
-/// chat can take off from the box it was typed in.
-private struct ComposerTopKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
+/// Non-observable box holding the composer's latest top Y coordinate in `paneSpace`
+/// solely for the first-prompt flight animation, so vertical drags (terminal/window
+/// resize) never invalidate `SessionView.body`.
+@MainActor
+private final class ComposerTopTracker {
+    var top: CGFloat = 0
 }
 
 /// Distinguishes the primary workspace chat, interactive Sidecar companion chats,
@@ -57,8 +76,8 @@ struct SessionView: View {
     var initialPaneWidth: CGFloat? = nil
 
     @State private var composerHeight: CGFloat = 0
-    @State private var composerTop: CGFloat = 0
-    @State private var paneWidth: CGFloat = 0
+    @State private var composerTopTracker = ComposerTopTracker()
+    @State private var measuredLayoutMetrics: SessionLayoutMetrics?
     /// Whether the empty-chat landing is drawn: the question with the composer
     /// right under it, both centred in the pane. It trails `isLanding` so the
     /// change can be animated (or not) depending on what caused it.
@@ -69,8 +88,12 @@ struct SessionView: View {
     /// The first prompt of a new chat while it flies from the composer to the
     /// top of the transcript. The transcript is hidden until it lands.
     @State private var flyingPrompt: FlyingPrompt?
+    /// Allows expanding folded secondary tray sections (annotations/queue) while
+    /// an urgent approval/trust prompt is active; resets automatically once resolved.
+    @State private var isSecondaryTrayExpandedDuringUrgent = false
+    @State private var isExecutingPlan = false
 
-    private static let paneSpace = "picode-session-pane"
+    private nonisolated static let paneSpace = "picode-session-pane"
     private static let landingAnimation = Animation.spring(response: 0.5, dampingFraction: 0.86)
 
     /// The transcript's own backdrop, so the fade under the composer hides
@@ -79,8 +102,11 @@ struct SessionView: View {
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    private var effectivePaneWidth: CGFloat {
-        paneWidth > 0 ? paneWidth : (initialPaneWidth ?? 0)
+    private var resolvedLayoutMetrics: SessionLayoutMetrics {
+        measuredLayoutMetrics ?? SessionLayoutMetrics.resolve(
+            forPaneWidth: initialPaneWidth ?? 0,
+            isCompactPane: role.isCompactPane
+        )
     }
 
     private var effectiveComposerHeight: CGFloat {
@@ -88,25 +114,20 @@ struct SessionView: View {
     }
 
     private var responsiveHorizontalPadding: CGFloat {
-        ConversationLayout.responsiveHorizontalPadding(
-            forPaneWidth: effectivePaneWidth,
-            isSidecar: role.isCompactPane
-        )
+        resolvedLayoutMetrics.horizontalPadding
     }
 
     private var responsiveComposerTier: ComposerLayoutTier {
-        let effectiveWidth = effectivePaneWidth > 0
-            ? max(0, effectivePaneWidth - responsiveHorizontalPadding * 2)
-            : (role.isCompactPane ? 406 : 680)
-        return ComposerLayoutTier.resolve(availableWidth: effectiveWidth, isSidecar: role.isCompactPane)
+        resolvedLayoutMetrics.composerTier
     }
 
     private var composerBottomPadding: CGFloat {
-        (role.isCompactPane || (effectivePaneWidth > 0 && effectivePaneWidth < 460)) ? 12 : 16
+        resolvedLayoutMetrics.composerBottomPadding
     }
 
     var body: some View {
         let _ = locale
+        let _ = state.preferences.appearanceRevision
         return VStack(spacing: 0) {
             if !role.isReadOnly && showsConnectionBanner {
                 connectionBanner
@@ -144,11 +165,13 @@ struct SessionView: View {
         }
         .environment(\.conversationHorizontalPadding, responsiveHorizontalPadding)
         .environment(\.composerLayoutTier, responsiveComposerTier)
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.width
-        } action: { newWidth in
-            if newWidth.isFinite, newWidth > 0, abs(newWidth - paneWidth) > 0.5 {
-                paneWidth = newWidth
+        .onGeometryChange(for: SessionLayoutMetrics?.self) { proxy in
+            let width = proxy.size.width
+            guard width.isFinite, width > 0 else { return nil }
+            return SessionLayoutMetrics.resolve(forPaneWidth: width, isCompactPane: role.isCompactPane)
+        } action: { newMetrics in
+            if let newMetrics, measuredLayoutMetrics != newMetrics {
+                measuredLayoutMetrics = newMetrics
             }
         }
         // Notifications no longer float over the transcript: the content header's
@@ -195,7 +218,7 @@ struct SessionView: View {
             let flight = FlyingPrompt(
                 text: parsed.userText,
                 contexts: parsed.contexts,
-                from: composerTop + 8
+                from: composerTopTracker.top + 8
             )
             flyingPrompt = flight
             withAnimation(Self.landingAnimation) { showsLanding = false }
@@ -232,8 +255,6 @@ struct SessionView: View {
                 }
             }
             ConversationColumn { composerStack }
-                .onPreferenceChange(ComposerHeightKey.self) { composerHeight = $0 }
-                .onPreferenceChange(ComposerTopKey.self) { composerTop = $0 }
             if isShowingLanding {
                 Spacer(minLength: 0)
             }
@@ -287,20 +308,50 @@ struct SessionView: View {
         }
         .padding(.top, 8)
         .padding(.bottom, composerBottomPadding)
-        .background(GeometryReader { proxy in
-            Color.clear
-                .preference(key: ComposerHeightKey.self, value: proxy.size.height)
-                .preference(key: ComposerTopKey.self,
-                            value: proxy.frame(in: .named(Self.paneSpace)).minY)
-        })
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { newHeight in
+            if newHeight.isFinite, abs(newHeight - composerHeight) > 0.5 {
+                composerHeight = newHeight
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.frame(in: .named(Self.paneSpace)).minY
+        } action: { minY in
+            if minY.isFinite {
+                composerTopTracker.top = minY
+            }
+        }
     }
 
     // MARK: - Tray
 
+    private var showsPlanExecuteBanner: Bool {
+        PlanExecutePolicy.shouldDisplayBanner(
+            hasCompletedPlanTurn: controller.showsPlanExecuteBanner,
+            isMainRole: role == .main,
+            supportsPermissions: controller.supportsPermissions,
+            permissionMode: controller.permissionMode,
+            hasPendingWork: controller.hasPendingWork,
+            hasPendingPermissionRequest: !controller.pendingPermissionRequests.isEmpty
+        )
+    }
+
+    private var trayCollapsePolicy: ComposerTrayCollapsePolicy {
+        ComposerTrayCollapsePolicy(
+            hasUrgentPrompt: !controller.pendingPermissionRequests.isEmpty || needsTrustDecision,
+            pendingAnnotationCount: role == .main ? controller.reviewAnnotations.count : 0,
+            queuedMessageCount: controller.queue.count,
+            showsPlanExecute: showsPlanExecuteBanner,
+            userExpandedSecondary: isSecondaryTrayExpandedDuringUrgent
+        )
+    }
+
     /// Everything the agent has to say above the composer, drawn in the
     /// composer's tray: one light, borderless band tucked behind the box.
     private var trayContent: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let policy = trayCollapsePolicy
+        return VStack(alignment: .leading, spacing: 0) {
             if !controller.pendingPermissionRequests.isEmpty {
                 PermissionApprovalBanner(controller: controller)
             }
@@ -322,14 +373,111 @@ struct SessionView: View {
                 UntrustedProjectNotice(controller: controller)
             }
 
-            if role == .main, !controller.reviewAnnotations.isEmpty {
-                PendingAnnotationsTrayView(state: state, controller: controller)
-            }
+            if policy.shouldCollapseSecondary {
+                collapsedSecondaryTrayStrip(parts: policy.collapsedSummaryParts)
+            } else {
+                if policy.hasUrgentPrompt && policy.hasSecondaryContent {
+                    HStack(spacing: 6) {
+                        Spacer(minLength: 0)
+                        Button("Collapse queued items") {
+                            isSecondaryTrayExpandedDuringUrgent = false
+                        }
+                        .font(.caption)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 2)
+                }
 
-            if !controller.queue.isEmpty {
-                queuedPrompts
+                if showsPlanExecuteBanner {
+                    planExecuteBanner
+                }
+
+                if role == .main, !controller.reviewAnnotations.isEmpty {
+                    PendingAnnotationsTrayView(state: state, controller: controller)
+                }
+
+                if !controller.queue.isEmpty {
+                    queuedPrompts
+                }
             }
         }
+        .onChange(of: policy.hasUrgentPrompt) { _, urgent in
+            if !urgent && isSecondaryTrayExpandedDuringUrgent {
+                isSecondaryTrayExpandedDuringUrgent = false
+            }
+        }
+    }
+
+    private func collapsedSecondaryTrayStrip(parts: [String]) -> some View {
+        HStack(spacing: 8) {
+            HugeIcon(name: "task-add-01", size: 12)
+                .foregroundStyle(.secondary)
+            Text(verbatim: parts.joined(separator: " · "))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button("Show") {
+                isSecondaryTrayExpandedDuringUrgent = true
+            }
+            .font(.caption.weight(.medium))
+            .buttonStyle(.borderless)
+            .foregroundStyle(AppTheme.accent)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+    }
+
+    private var planExecuteBanner: some View {
+        HStack(spacing: 8) {
+            HugeIcon(name: "list-checks", size: 14)
+                .foregroundStyle(AppTheme.accent)
+
+            Text("Plan ready")
+                .font(Typography.noticeSemibold)
+                .foregroundStyle(.primary)
+
+            Spacer(minLength: 4)
+
+            Button {
+                guard !isExecutingPlan else { return }
+                isExecutingPlan = true
+                Task {
+                    _ = await controller.executeCurrentPlan(mode: .acceptEdits)
+                    isExecutingPlan = false
+                }
+            } label: {
+                Text("Execute (Accept Edits)")
+            }
+            .buttonStyle(.settingsPillProminent)
+            .disabled(isExecutingPlan)
+
+            Button {
+                guard !isExecutingPlan else { return }
+                isExecutingPlan = true
+                Task {
+                    _ = await controller.executeCurrentPlan(mode: .auto)
+                    isExecutingPlan = false
+                }
+            } label: {
+                Text("Execute (Auto)")
+            }
+            .buttonStyle(.settingsPill)
+            .disabled(isExecutingPlan)
+
+            Button("Keep Planning") {
+                controller.dismissPlanExecuteBanner()
+                state.run(.focusComposer)
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .disabled(isExecutingPlan)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
     }
 
     private var hasTrayContent: Bool {
@@ -339,6 +487,7 @@ struct SessionView: View {
             || !controller.compatibilityNotices.isEmpty
             || needsTrustDecision
             || controller.trustState == .untrusted
+            || showsPlanExecuteBanner
             || (role == .main && !controller.reviewAnnotations.isEmpty)
             || !controller.queue.isEmpty
     }

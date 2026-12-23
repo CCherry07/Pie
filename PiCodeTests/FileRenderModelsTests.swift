@@ -203,18 +203,24 @@ final class FileRenderModelsTests: XCTestCase {
             markdown: md,
             options: .init(
                 isDark: true,
+                preset: .tokyoNight,
                 baseFontSize: 15,
                 codeFontFamily: "JetBrains Mono",
-                syntaxPaletteID: "tokyoNight",
                 isCompact: false
             )
         )
         XCTAssertTrue(doc.contains("Content-Security-Policy"))
         XCTAssertTrue(doc.contains("default-src 'none'"))
         XCTAssertTrue(doc.contains("script-src 'nonce-"))
-        // Tokyo Night dark keyword & string hexes from SyntaxPaletteSpec
+        // Tokyo Night dark keyword, string, canvas, and Markdown hexes from pi-rs ThemePalette
         XCTAssertTrue(doc.contains("--syn-kw: #bb9af7"))
         XCTAssertTrue(doc.contains("--syn-str: #9ece6a"))
+        XCTAssertTrue(doc.contains("--bg: #1a1b26"))
+        XCTAssertTrue(doc.contains("--md-heading: #7aa2f7"))
+        XCTAssertTrue(doc.contains("--md-link: #7dcfff"))
+        XCTAssertTrue(doc.contains("--md-code-fg: #73daca"))
+        XCTAssertTrue(doc.contains("--selection-bg:"))
+        XCTAssertTrue(doc.contains("--accent-fg:"))
         // Raw closing script tags must be escaped inside the JSON payload
         XCTAssertFalse(doc.contains("</script><script>alert(1)</script>"))
         XCTAssertTrue(doc.contains("<\\/script>"))

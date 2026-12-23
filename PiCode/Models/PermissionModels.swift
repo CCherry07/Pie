@@ -300,6 +300,234 @@ struct PiPermissionApprovalRequest: Identifiable, Equatable, Sendable {
         guard !pretty.isEmpty, pretty != "{}", pretty != "null" else { return nil }
         return pretty
     }
+
+    /// Structured, human-readable preview for shell commands and file edits so
+    /// owners can approve/reject at a glance without inspecting raw JSON.
+    var inlinePreview: PiPermissionInlinePreview? {
+        PiPermissionInlinePreview.make(toolName: toolName, args: args)
+    }
+}
+
+/// One segment of a shell command preview annotated with risk highlighting.
+struct PiPermissionShellSegment: Equatable, Hashable, Sendable {
+    var text: String
+    var isRisky: Bool
+}
+
+/// One line in a compact inline file-diff preview inside `PermissionApprovalBanner`.
+struct PiPermissionDiffLine: Equatable, Hashable, Sendable {
+    enum Kind: String, Equatable, Hashable, Sendable {
+        case context
+        case removed
+        case added
+    }
+
+    var kind: Kind
+    var text: String
+}
+
+/// Human-friendly inline preview extracted from a tool approval request's arguments.
+enum PiPermissionInlinePreview: Equatable, Sendable {
+    case shellCommand(command: String, segments: [PiPermissionShellSegment], hasRiskyMatch: Bool)
+    case fileDiff(path: String, lines: [PiPermissionDiffLine], truncatedLineCount: Int)
+
+    private static let maxPreviewDiffLines = 8
+
+    static func make(toolName: String, args: JSONValue) -> PiPermissionInlinePreview? {
+        let normalized = toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // 1. Shell / bash commands
+        if normalized == "bash" || normalized == "shell" || normalized == "run_command"
+            || normalized.hasSuffix("_bash") || normalized.hasSuffix("_shell") {
+            if let raw = args.string("command") ?? args.string("cmd") {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    let segments = highlightShellRiskSegments(in: trimmed)
+                    let hasRisky = segments.contains(where: \.isRisky)
+                    return .shellCommand(command: trimmed, segments: segments, hasRiskyMatch: hasRisky)
+                }
+            }
+        }
+
+        // 2. File edits (`edit`, `hashline_edit`, `write`)
+        let path = args.string("path") ?? args.string("file_path") ?? args.string("filePath")
+        if let path, !path.isEmpty {
+            if let oldText = args.string("oldText") ?? args.string("old_string") ?? args.string("oldString"),
+               let newText = args.string("newText") ?? args.string("new_string") ?? args.string("newString") {
+                return makeTextReplacementPreview(path: path, oldText: oldText, newText: newText)
+            }
+            if let edits = args.array("edits"), !edits.isEmpty {
+                return makeMultiEditPreview(path: path, edits: edits)
+            }
+            if normalized == "write" || normalized == "write_file" || normalized == "create_file",
+               let content = args.string("content") {
+                return makeWritePreview(path: path, content: content)
+            }
+        }
+
+        return nil
+    }
+
+    /// Highlights high-risk shell subcommands/flags (force pushes, destructive `rm`,
+    /// `git reset --hard`, `sudo`, piped remote execution, destructive SQL, etc.).
+    static func highlightShellRiskSegments(in command: String) -> [PiPermissionShellSegment] {
+        guard !command.isEmpty else { return [] }
+        let patterns: [String] = [
+            #"\bsudo\b"#,
+            #"\brm\s+-[A-Za-z]*[rf][A-Za-z]*(?:\s+-[A-Za-z]+)*"#,
+            #"\bgit\s+push\b[^\n;&|]*(?:--force(?:-with-lease)?|\s-f\b)"#,
+            #"\bgit\s+reset\s+--hard\b"#,
+            #"\bgit\s+clean\s+-[A-Za-z]*f[A-Za-z]*"#,
+            #"\bchmod\s+(?:-R\s+)?(?:777|a\+rwx)\b"#,
+            #"\bdd\s+if="#,
+            #"\bmkfs(?:\.[A-Za-z0-9]+)?\b"#,
+            #"\b(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash|zsh)\b"#,
+            #"(?:^|[;&|]\s*)(?:killall|pkill\s+-9|kill\s+-9)\b"#,
+            #"\b(?:DROP\s+(?:TABLE|DATABASE)|TRUNCATE\s+TABLE|DELETE\s+FROM)\b"#
+        ]
+
+        let nsText = command as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
+        var rawRanges: [NSRange] = []
+
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+                continue
+            }
+            for match in regex.matches(in: command, options: [], range: fullRange) where match.range.length > 0 {
+                rawRanges.append(match.range)
+            }
+        }
+
+        guard !rawRanges.isEmpty else {
+            return [PiPermissionShellSegment(text: command, isRisky: false)]
+        }
+
+        rawRanges.sort { lhs, rhs in
+            if lhs.location != rhs.location { return lhs.location < rhs.location }
+            return lhs.length > rhs.length
+        }
+
+        var merged: [NSRange] = []
+        for range in rawRanges {
+            if let last = merged.last, range.location <= NSMaxRange(last) {
+                let end = max(NSMaxRange(last), NSMaxRange(range))
+                merged[merged.count - 1] = NSRange(location: last.location, length: end - last.location)
+            } else {
+                merged.append(range)
+            }
+        }
+
+        var segments: [PiPermissionShellSegment] = []
+        var cursor = 0
+        for range in merged {
+            if range.location > cursor {
+                let normal = nsText.substring(with: NSRange(location: cursor, length: range.location - cursor))
+                if !normal.isEmpty {
+                    segments.append(PiPermissionShellSegment(text: normal, isRisky: false))
+                }
+            }
+            let risky = nsText.substring(with: range)
+            if !risky.isEmpty {
+                segments.append(PiPermissionShellSegment(text: risky, isRisky: true))
+            }
+            cursor = NSMaxRange(range)
+        }
+        if cursor < nsText.length {
+            let tail = nsText.substring(from: cursor)
+            if !tail.isEmpty {
+                segments.append(PiPermissionShellSegment(text: tail, isRisky: false))
+            }
+        }
+        return segments
+    }
+
+    private static func splitLines(_ text: String) -> [String] {
+        guard !text.isEmpty else { return [] }
+        var lines = text.components(separatedBy: "\n")
+        if lines.last == "" && lines.count > 1 {
+            lines.removeLast()
+        }
+        return lines
+    }
+
+    private static func makeTextReplacementPreview(
+        path: String,
+        oldText: String,
+        newText: String
+    ) -> PiPermissionInlinePreview {
+        let oldLines = splitLines(oldText)
+        let newLines = splitLines(newText)
+
+        var commonPrefix = 0
+        while commonPrefix < oldLines.count, commonPrefix < newLines.count,
+              oldLines[commonPrefix] == newLines[commonPrefix] {
+            commonPrefix += 1
+        }
+        var oldEnd = oldLines.count
+        var newEnd = newLines.count
+        while oldEnd > commonPrefix, newEnd > commonPrefix,
+              oldLines[oldEnd - 1] == newLines[newEnd - 1] {
+            oldEnd -= 1
+            newEnd -= 1
+        }
+
+        var diffLines: [PiPermissionDiffLine] = []
+        if commonPrefix > 0 {
+            diffLines.append(.init(kind: .context, text: oldLines[commonPrefix - 1]))
+        }
+        for line in oldLines[commonPrefix..<oldEnd] {
+            diffLines.append(.init(kind: .removed, text: line))
+        }
+        for line in newLines[commonPrefix..<newEnd] {
+            diffLines.append(.init(kind: .added, text: line))
+        }
+        if oldEnd < oldLines.count {
+            diffLines.append(.init(kind: .context, text: oldLines[oldEnd]))
+        }
+
+        return cappedDiffPreview(path: path, allLines: diffLines)
+    }
+
+    private static func makeMultiEditPreview(path: String, edits: [JSONValue]) -> PiPermissionInlinePreview? {
+        var diffLines: [PiPermissionDiffLine] = []
+        for edit in edits {
+            if let oldText = edit.string("oldText") ?? edit.string("old_string"),
+               let newText = edit.string("newText") ?? edit.string("new_string") {
+                for line in splitLines(oldText) {
+                    diffLines.append(.init(kind: .removed, text: line))
+                }
+                for line in splitLines(newText) {
+                    diffLines.append(.init(kind: .added, text: line))
+                }
+            } else if let content = edit.string("content") ?? edit.string("newContent") ?? edit.string("text") {
+                for line in splitLines(content) {
+                    diffLines.append(.init(kind: .added, text: line))
+                }
+            } else if let lines = edit.array("lines") {
+                for value in lines {
+                    if let text = value.stringValue {
+                        diffLines.append(.init(kind: .added, text: text))
+                    }
+                }
+            }
+        }
+        guard !diffLines.isEmpty else { return nil }
+        return cappedDiffPreview(path: path, allLines: diffLines)
+    }
+
+    private static func makeWritePreview(path: String, content: String) -> PiPermissionInlinePreview {
+        let lines = splitLines(content).map { PiPermissionDiffLine(kind: .added, text: $0) }
+        return cappedDiffPreview(path: path, allLines: lines)
+    }
+
+    private static func cappedDiffPreview(path: String, allLines: [PiPermissionDiffLine]) -> PiPermissionInlinePreview {
+        if allLines.count <= maxPreviewDiffLines {
+            return .fileDiff(path: path, lines: allLines, truncatedLineCount: 0)
+        }
+        let head = Array(allLines.prefix(maxPreviewDiffLines))
+        return .fileDiff(path: path, lines: head, truncatedLineCount: allLines.count - head.count)
+    }
 }
 
 /// 4-way owner decision returned to `pi --mode rpc` via `permission_response`.

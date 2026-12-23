@@ -501,4 +501,41 @@ final class Stage3Tests: XCTestCase {
             )
         )
     }
+
+    func testSplitGeometryUpdatesSkipObservableInvalidationAndSyncMaxWidthCap() {
+        let (state, cleanup) = makeIsolatedAppState()
+        defer { cleanup() }
+
+        final class Flag: @unchecked Sendable {
+            var triggered = false
+        }
+        let observationFlag = Flag()
+        var syncedCaps: [CGFloat] = []
+        state.inspector.onSyncMaxWidthCap = { syncedCaps.append($0) }
+
+        withObservationTracking {
+            _ = state.sidebarWidth
+            _ = state.windowWidth
+            _ = state.inspectorWidth
+            _ = state.inspectorPreferredWidth
+            _ = state.currentInspectorMaxWidthCap
+        } onChange: {
+            observationFlag.triggered = true
+        }
+
+        state.updateSidebarWidth(310)
+        state.updateWindowWidth(1400)
+        state.recordMeasuredInspectorWidth(520)
+
+        XCTAssertFalse(
+            observationFlag.triggered,
+            "Live split/window width updates must stay @ObservationIgnored so dragging dividers never invalidates RootView/InspectorView per pixel"
+        )
+        XCTAssertEqual(state.sidebarWidth, 310)
+        XCTAssertEqual(state.windowWidth, 1400)
+        XCTAssertEqual(state.inspectorWidth, 520)
+        XCTAssertEqual(state.inspectorPreferredWidth, 520)
+        XCTAssertEqual(state.currentInspectorMaxWidthCap, 1400 - 310 - AppState.minCenterColumnWidth)
+        XCTAssertEqual(syncedCaps.last, 1400 - 310 - AppState.minCenterColumnWidth)
+    }
 }

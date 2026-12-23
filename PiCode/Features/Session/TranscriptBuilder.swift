@@ -63,8 +63,19 @@ enum TranscriptBuilder {
             .map(\.id)
     }
 
-    static func items(messages: [PiMessage], userEntryIds: [String] = []) -> [TranscriptItem] {
-        Builder(userEntryIds: userEntryIds).build(messages: messages)
+    static func items(
+        messages: [PiMessage],
+        userEntryIds: [String] = [],
+        messageEntryIds: [String?] = [],
+        entryRunID: [String: String] = [:],
+        toolStartTimes: [String: Date] = [:]
+    ) -> [TranscriptItem] {
+        Builder(
+            userEntryIds: userEntryIds,
+            messageEntryIds: messageEntryIds,
+            entryRunID: entryRunID,
+            toolStartTimes: toolStartTimes
+        ).build(messages: messages)
     }
 
     // MARK: - Builder
@@ -74,13 +85,37 @@ enum TranscriptBuilder {
         private var indexByItemID: [String: Int] = [:]
         private var userEntryCursor = 0
         private let userEntryIds: [String]
+        private let messageEntryIds: [String?]
+        private let entryRunID: [String: String]
+        private let toolStartTimes: [String: Date]
         /// The user entry that produced the assistant blocks we are walking.
         /// Pi only allows forking at user messages (`get_fork_messages`), so an
         /// assistant row's branch point is the message that asked for it.
         private var lastUserEntryId: String?
 
-        init(userEntryIds: [String]) {
+        init(
+            userEntryIds: [String],
+            messageEntryIds: [String?],
+            entryRunID: [String: String],
+            toolStartTimes: [String: Date]
+        ) {
             self.userEntryIds = userEntryIds
+            self.messageEntryIds = messageEntryIds
+            self.entryRunID = entryRunID
+            self.toolStartTimes = toolStartTimes
+        }
+
+        private func entryID(at index: Int) -> String? {
+            guard index < messageEntryIds.count else { return nil }
+            let candidate = messageEntryIds[index]
+            return candidate?.isEmpty == false ? candidate : nil
+        }
+
+        private func resolvedRunID(for message: PiMessage, at index: Int) -> String? {
+            if let eid = entryID(at: index), let mapped = entryRunID[eid] {
+                return mapped
+            }
+            return message.runId
         }
 
         func build(messages: [PiMessage]) -> [TranscriptItem] {
@@ -110,13 +145,15 @@ enum TranscriptBuilder {
                 entryId = candidate.isEmpty ? nil : candidate
                 userEntryCursor += 1
             }
+            let durableEntryId = entryId ?? entryID(at: index)
             lastUserEntryId = entryId
             append(TranscriptItem(
                 id: "msg-\(index)-user",
                 kind: .user,
                 text: message.textContent,
                 timestamp: message.timestamp,
-                entryId: entryId,
+                entryId: durableEntryId,
+                runId: resolvedRunID(for: message, at: index),
                 images: message.images,
                 forkEntryId: entryId
             ))
@@ -126,6 +163,9 @@ enum TranscriptBuilder {
             var wroteAnyBlock = false
             var lastAssistantItemIndex: Int?
             var pendingImages: [PiContentBlock] = []
+            let messageHasToolCalls = message.content.contains { $0.kind == .toolCall && $0.toolCallId != nil }
+            let durableEntryId = entryID(at: index)
+            let runId = resolvedRunID(for: message, at: index)
 
             for (blockIndex, block) in message.content.enumerated() {
                 switch block.kind {
@@ -138,10 +178,14 @@ enum TranscriptBuilder {
                         kind: .assistant,
                         text: block.text,
                         timestamp: message.timestamp,
+                        entryId: durableEntryId,
+                        runId: runId,
                         modelName: message.model,
                         provider: message.provider,
                         usage: message.usage,
                         stopReason: message.stopReason,
+                        messagePhase: block.messagePhase,
+                        hasSiblingToolCall: messageHasToolCalls,
                         images: pendingImages,
                         forkEntryId: lastUserEntryId
                     ))
@@ -156,6 +200,8 @@ enum TranscriptBuilder {
                         kind: .thinking,
                         text: block.thinking,
                         timestamp: message.timestamp,
+                        entryId: durableEntryId,
+                        runId: runId,
                         modelName: message.model,
                         provider: message.provider,
                         forkEntryId: lastUserEntryId
@@ -164,7 +210,13 @@ enum TranscriptBuilder {
                 case .toolCall:
                     guard let toolCallId = block.toolCallId else { continue }
                     wroteAnyBlock = true
-                    mergeToolCall(block: block, toolCallId: toolCallId, timestamp: message.timestamp)
+                    mergeToolCall(
+                        block: block,
+                        toolCallId: toolCallId,
+                        timestamp: message.timestamp,
+                        entryId: durableEntryId,
+                        runId: runId
+                    )
 
                 case .image:
                     if let lastIndex = lastAssistantItemIndex {
@@ -181,6 +233,8 @@ enum TranscriptBuilder {
                         kind: .system,
                         text: "[Unsupported content block: \(type)]",
                         timestamp: message.timestamp,
+                        entryId: durableEntryId,
+                        runId: runId,
                         badge: L10n.string("Unsupported")
                     ))
                 }
@@ -192,10 +246,13 @@ enum TranscriptBuilder {
                     kind: .assistant,
                     text: "",
                     timestamp: message.timestamp,
+                    entryId: durableEntryId,
+                    runId: runId,
                     modelName: message.model,
                     provider: message.provider,
                     usage: message.usage,
                     stopReason: message.stopReason,
+                    hasSiblingToolCall: messageHasToolCalls,
                     images: pendingImages,
                     forkEntryId: lastUserEntryId
                 ))
@@ -209,6 +266,8 @@ enum TranscriptBuilder {
                 kind: .error,
                 text: text,
                 timestamp: message.timestamp,
+                entryId: durableEntryId,
+                runId: runId,
                 modelName: message.model,
                 provider: message.provider,
                 stopReason: message.stopReason,
@@ -216,16 +275,25 @@ enum TranscriptBuilder {
             ))
         }
 
-        private func mergeToolCall(block: PiContentBlock, toolCallId: String, timestamp: Date?) {
+        private func mergeToolCall(
+            block: PiContentBlock,
+            toolCallId: String,
+            timestamp: Date?,
+            entryId: String?,
+            runId: String?
+        ) {
             let item = TranscriptItem(
                 id: "tool-\(toolCallId)",
                 kind: .toolCall,
                 text: block.toolName ?? "",
                 timestamp: timestamp,
+                entryId: entryId,
+                runId: runId,
                 toolCallId: toolCallId,
                 toolName: block.toolName,
                 toolArguments: block.toolArguments,
-                toolStatus: .pending
+                toolStatus: .pending,
+                toolStartedAt: toolStartTimes[toolCallId]
             )
             guard let existing = indexByItemID[item.id] else {
                 append(item)
@@ -235,12 +303,13 @@ enum TranscriptBuilder {
             var merged = item
             merged.toolStatus = items[existing].toolStatus
             merged.toolOutput = items[existing].toolOutput
-            merged.toolStartedAt = items[existing].toolStartedAt
+            merged.toolStartedAt = items[existing].toolStartedAt ?? item.toolStartedAt
             merged.toolEndedAt = items[existing].toolEndedAt
             merged.toolDurationMs = items[existing].toolDurationMs
             merged.toolDetails = items[existing].toolDetails
             merged.fullOutputPath = items[existing].fullOutputPath
             merged.images = items[existing].images
+            merged.runId = runId ?? items[existing].runId
             merged.isStreaming = false
             items[existing] = merged
         }
@@ -251,12 +320,16 @@ enum TranscriptBuilder {
             let resultImages = resultContent.filter { $0.kind == .image }
             let status: ToolStatus = message.isError ? .failure : .success
             let details = message.details.flatMap { $0.isNull ? nil : $0 }
+            let durableEntryId = entryID(at: index)
+            let runId = resolvedRunID(for: message, at: index)
 
             if let toolCallId = message.toolCallId, let existing = indexByItemID["tool-\(toolCallId)"] {
                 items[existing].toolOutput = output
                 items[existing].toolResultContent = resultContent
                 items[existing].toolStatus = status
+                items[existing].toolStartedAt = items[existing].toolStartedAt ?? toolStartTimes[toolCallId]
                 items[existing].toolEndedAt = items[existing].toolEndedAt ?? message.timestamp
+                if items[existing].runId == nil { items[existing].runId = runId }
                 if let details { items[existing].toolDetails = details }
                 if !resultImages.isEmpty { items[existing].images = resultImages }
                 if items[existing].toolName == nil { items[existing].toolName = message.toolName }
@@ -270,12 +343,15 @@ enum TranscriptBuilder {
                 kind: .toolResult,
                 text: output,
                 timestamp: message.timestamp,
+                entryId: durableEntryId,
+                runId: runId,
                 images: resultImages,
                 toolCallId: message.toolCallId,
                 toolName: message.toolName,
                 toolOutput: output,
                 toolResultContent: resultContent,
                 toolStatus: status,
+                toolStartedAt: message.toolCallId.flatMap { toolStartTimes[$0] },
                 toolEndedAt: message.timestamp,
                 toolDetails: details
             ))
@@ -288,6 +364,8 @@ enum TranscriptBuilder {
                 kind: .toolCall,
                 text: message.command ?? "",
                 timestamp: message.timestamp,
+                entryId: entryID(at: index),
+                runId: resolvedRunID(for: message, at: index),
                 toolCallId: id,
                 toolName: "bash",
                 toolArguments: message.command.map { .object(["command": .string($0)]) },
@@ -306,7 +384,8 @@ enum TranscriptBuilder {
                 kind: .compaction,
                 text: message.summary.isEmpty ? message.text : message.summary,
                 timestamp: message.timestamp,
-                entryId: message.fromId,
+                entryId: message.fromId ?? entryID(at: index),
+                runId: resolvedRunID(for: message, at: index),
                 // The role is what carries the distinction; the transcript row
                 // names it and picks its glyph from `SummaryKind`.
                 summaryKind: message.role == "branchSummary" ? .branch : .compaction,
@@ -316,6 +395,8 @@ enum TranscriptBuilder {
 
         private func appendCustom(_ message: PiMessage, index: Int) {
             guard message.display else { return }
+            let durableEntryId = entryID(at: index)
+            let runId = resolvedRunID(for: message, at: index)
             if let subagent = SubagentSessionParser.parseCustomMessage(
                 customType: message.customType,
                 text: message.textContent,
@@ -326,6 +407,8 @@ enum TranscriptBuilder {
                     kind: .subagentEvent,
                     text: subagent.body,
                     timestamp: message.timestamp,
+                    entryId: durableEntryId,
+                    runId: runId,
                     badge: message.customType,
                     subagentId: subagent.agentId,
                     subagentProfile: subagent.profileName,
@@ -341,6 +424,8 @@ enum TranscriptBuilder {
                 kind: .system,
                 text: text,
                 timestamp: message.timestamp,
+                entryId: durableEntryId,
+                runId: runId,
                 toolDetails: message.details,
                 badge: message.customType ?? L10n.string("Extension")
             ))
@@ -354,6 +439,8 @@ enum TranscriptBuilder {
                 kind: .system,
                 text: text,
                 timestamp: message.timestamp,
+                entryId: entryID(at: index),
+                runId: resolvedRunID(for: message, at: index),
                 badge: message.role
             ))
         }

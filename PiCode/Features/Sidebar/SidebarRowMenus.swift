@@ -15,7 +15,7 @@ struct ProjectRowMenu: View {
     var body: some View {
         Group {
             Button {
-                Task { await state.startNewSession(projectPath: project.path, workspaceModeOverride: .local) }
+                Task { await state.startNewSession(projectPath: project.id, workspaceModeOverride: .local) }
             } label: {
                 Label("New chat", huge: "add-01")
             }
@@ -67,9 +67,32 @@ struct ProjectRowMenu: View {
             Divider()
 
             Button {
+                state.openProjectInsights(for: project)
+            } label: {
+                Label("Project Insights…", huge: "chart-01")
+            }
+
+            Button {
                 state.presentProjectSettings(project)
             } label: {
                 Label("Settings…", huge: "settings-02")
+            }
+
+            Button {
+                state.presentEditWorkspace(for: project)
+            } label: {
+                Label(
+                    project.isWorkspace ? "Edit Workspace Roots…" : "Add Repositories / Save as Workspace…",
+                    huge: "package"
+                )
+            }
+
+            if project.isWorkspace {
+                Button {
+                    WorkspaceLauncher.reveal(PiPaths.workspacesFile.path)
+                } label: {
+                    Label("Reveal workspaces.json", huge: "file-01")
+                }
             }
 
             Divider()
@@ -77,7 +100,7 @@ struct ProjectRowMenu: View {
             Button(role: .destructive) {
                 state.presentDeleteProject(project)
             } label: {
-                Label("Delete Project…", huge: "delete-01")
+                Label(project.isWorkspace ? "Remove Workspace…" : "Delete Project…", huge: "delete-01")
             }
         }
     }

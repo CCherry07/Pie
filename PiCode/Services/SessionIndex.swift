@@ -84,7 +84,21 @@ enum PiPaths {
         )
     }
 
+    /// Exact `pi-rs` session bucket name for a named preset in `workspaces.json`.
+    static func workspacePresetBucketName(for presetName: String) -> String {
+        ProjectIdentity.workspaceSessionBucketName(for: presetName)
+    }
+
+    /// Session directory under `sessions/` for a named workspace preset.
+    static func workspacePresetSessionBucketDirectory(for presetName: String) -> URL {
+        sessionsDirectory.appendingPathComponent(
+            workspacePresetBucketName(for: presetName),
+            isDirectory: true
+        )
+    }
+
     static var settingsFile: URL { agentDirectory.appendingPathComponent("settings.json") }
+    static var workspacesFile: URL { agentDirectory.appendingPathComponent("workspaces.json") }
     static var mcpFile: URL { agentDirectory.appendingPathComponent("mcp.json") }
     static var skillsDirectory: URL { agentDirectory.appendingPathComponent("skills") }
     static var userAgentsSkillsDirectory: URL { home.appendingPathComponent(".agents/skills") }
@@ -135,6 +149,8 @@ struct SessionIndex: @unchecked Sendable {
     /// Bytes read from the tail, which is where the newest name/activity lives.
     var tailBytes = 128 * 1024
 
+    /// Optional override for tests; defaults to `PiPaths.agentDirectory`.
+    var agentDirectory: URL? = nil
     /// Optional override for tests; defaults to `PiPaths.sessionsDirectory`.
     var sessionsDirectory: URL? = nil
     private let fileManager = FileManager.default
@@ -252,16 +268,36 @@ struct SessionIndex: @unchecked Sendable {
     }
 
     func group(_ refs: [SessionRef]) -> [ProjectGroup] {
-        Self.groupByProject(refs)
+        let resolvedAgentDir = agentDirectory ?? PiPaths.agentDirectory
+        let presets = PiWorkspacesService.loadBestEffort(agentDirectory: resolvedAgentDir).document.workspaces
+        return Self.groupByProject(refs, workspacePresets: presets, agentDirectory: resolvedAgentDir)
     }
 
-    /// Groups sessions into projects using O(1) `.git` gitfile inspection so linked
-    /// Git worktrees (live or deleted) collapse cleanly under their main repository
-    /// without needing a separate sidecar database.
-    static func groupByProject(_ refs: [SessionRef]) -> [ProjectGroup] {
+    /// Groups sessions into projects using O(1) `.git` gitfile inspection and
+    /// `workspaces.json` preset metadata so:
+    /// 1. Named workspace sessions (`metadata["pi-rs.workspace-preset"]` or
+    ///    `--workspace-<encoded>--` buckets) group cleanly under `"workspace:<name>"`
+    ///    without colliding with standalone folder projects sharing the same primary root.
+    /// 2. Linked Git worktrees (live or deleted) collapse cleanly under their main
+    ///    repository (or their owning workspace preset) without needing a separate DB.
+    static func groupByProject(
+        _ refs: [SessionRef],
+        workspacePresets: [WorkspacePreset] = [],
+        agentDirectory: URL = PiPaths.agentDirectory
+    ) -> [ProjectGroup] {
         var identityCache: [String: WorktreeIdentity?] = [:]
         var canonicalCache: [String: String] = [:]
         var knownProjectByBucket: [String: String] = [:]
+
+        let presetByName: [String: WorkspacePreset] = Dictionary(
+            workspacePresets.map { ($0.name, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var presetNameByBucket: [String: String] = [:]
+        for preset in workspacePresets {
+            let bucket = ProjectIdentity.workspaceSessionBucketName(for: preset.name)
+            presetNameByBucket[bucket] = preset.name
+        }
 
         func cachedCanonical(_ path: String) -> String {
             if let hit = canonicalCache[path] { return hit }
@@ -292,36 +328,88 @@ struct SessionIndex: @unchecked Sendable {
             }
         }
 
-        // Pass 2: group sessions under their resolved parent project and annotate worktree metadata.
-        var byPath: [String: [SessionRef]] = [:]
+        // Pass 2: group sessions under either their named workspace preset or
+        // their resolved folder project, while annotating linked-worktree metadata.
+        var sessionsByWorkspace: [String: [SessionRef]] = [:]
+        var sessionsByFolderPath: [String: [SessionRef]] = [:]
+
         for rawRef in refs {
             var ref = rawRef
             let liveIdentity = cachedIdentity(ref.cwd)
             let canonicalCWD = cachedCanonical(ref.cwd)
+            if let liveIdentity {
+                ref.mainRepositoryRoot = liveIdentity.mainRepositoryRoot
+                ref.worktreeBranch = liveIdentity.branch
+            }
+
+            var resolvedPreset = ref.workspacePresetName?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if (resolvedPreset ?? "").isEmpty,
+               let filePath = ref.filePath, !filePath.isEmpty {
+                let bucket = URL(fileURLWithPath: filePath)
+                    .deletingLastPathComponent()
+                    .lastPathComponent
+                if let matchedPreset = presetNameByBucket[bucket] {
+                    resolvedPreset = matchedPreset
+                }
+            }
+
+            if let presetName = resolvedPreset, !presetName.isEmpty {
+                ref.workspacePresetName = presetName
+                sessionsByWorkspace[presetName, default: []].append(ref)
+                continue
+            }
+
             let groupingPath = GitWorktreeLocator.resolveGroupingProjectPath(
                 cwd: canonicalCWD,
                 sessionFilePath: ref.filePath,
                 liveIdentity: liveIdentity,
                 knownProjectByBucket: knownProjectByBucket
             )
-            if let liveIdentity {
-                ref.mainRepositoryRoot = liveIdentity.mainRepositoryRoot
-                ref.worktreeBranch = liveIdentity.branch
-            } else if groupingPath != canonicalCWD {
+            if liveIdentity == nil, groupingPath != canonicalCWD {
                 ref.mainRepositoryRoot = groupingPath
             }
-            byPath[groupingPath, default: []].append(ref)
+            sessionsByFolderPath[groupingPath, default: []].append(ref)
         }
 
-        return byPath.map { path, sessions in
-            ProjectGroup(
+        var groups: [ProjectGroup] = []
+        groups.reserveCapacity(sessionsByWorkspace.count + sessionsByFolderPath.count)
+
+        for (presetName, rawSessions) in sessionsByWorkspace {
+            let sortedSessions = rawSessions.sorted { $0.updatedAt > $1.updatedAt }
+            let preset = presetByName[presetName]
+            let primaryPath: String
+            let resolvedRoots: [WorkspaceRootDescriptor]
+            if let preset {
+                primaryPath = preset.resolvedPrimaryRoot(agentDirectory: agentDirectory)
+                resolvedRoots = preset.resolvedRoots(agentDirectory: agentDirectory)
+            } else {
+                let newest = sortedSessions.first
+                primaryPath = CanonicalPath.of(newest?.mainRepositoryRoot ?? newest?.cwd ?? "/")
+                resolvedRoots = newest?.workspaceRoots ?? []
+            }
+            groups.append(ProjectGroup(
+                id: ProjectIdentity.workspaceProjectID(for: presetName),
+                path: primaryPath,
+                name: presetName,
+                sessions: sortedSessions,
+                kind: .workspace(presetName: presetName),
+                roots: resolvedRoots
+            ))
+        }
+
+        for (path, rawSessions) in sessionsByFolderPath {
+            groups.append(ProjectGroup(
                 id: path,
                 path: path,
                 name: URL(fileURLWithPath: path).lastPathComponent,
-                sessions: sessions.sorted { $0.updatedAt > $1.updatedAt }
-            )
+                sessions: rawSessions.sorted { $0.updatedAt > $1.updatedAt },
+                kind: .folder,
+                roots: []
+            ))
         }
-        .sorted { $0.mostRecentActivity > $1.mostRecentActivity }
+
+        return groups.sorted { $0.mostRecentActivity > $1.mostRecentActivity }
     }
 
     // MARK: - Single file parsing
@@ -354,6 +442,9 @@ struct SessionIndex: @unchecked Sendable {
             var project = project
             let projectMatches = project.name.lowercased().contains(needle)
                 || project.path.lowercased().contains(needle)
+                || project.roots.contains {
+                    $0.name.lowercased().contains(needle) || $0.path.lowercased().contains(needle)
+                }
             let sessions = project.sessions.filter { ref in
                 projectMatches
                     || (ref.name ?? "").lowercased().contains(needle)

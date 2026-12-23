@@ -7,6 +7,7 @@
 //  and PiSessionController never spawn `git` during session listing or view body.
 //
 
+import CryptoKit
 import Foundation
 
 /// Default workspace isolation strategy when creating a new chat inside a Git repository.
@@ -70,6 +71,77 @@ struct GitWorktreeCreationResult: Equatable, Sendable {
     let branch: String
     let baseRef: String
     let identity: WorktreeIdentity
+}
+
+/// One repository member inside a multi-repo worktree session group.
+struct WorktreeGroupMember: Identifiable, Codable, Equatable, Hashable, Sendable {
+    var id: String { worktreePath }
+    let repoDisplayName: String
+    let mainRepositoryRoot: String
+    let worktreePath: String
+    let branch: String
+    let baseRef: String
+}
+
+/// Persisted manifest binding a multi-repo worktree session (`session.cwd == primaryWorktreePath`)
+/// to all linked worktrees created for that session so cleanup audits and removes every member.
+struct WorktreeGroupRecord: Identifiable, Codable, Equatable, Sendable {
+    var id: String { primaryWorktreePath }
+    let primaryWorktreePath: String
+    let workspacePresetName: String?
+    let members: [WorktreeGroupMember]
+    let createdAt: Date
+}
+
+/// Per-member safety audit for removing a multi-repo worktree group.
+struct WorktreeGroupMemberSafety: Identifiable, Equatable, Sendable {
+    var id: String { member.worktreePath }
+    let member: WorktreeGroupMember
+    let safety: GitWorktreeRemovalSafety
+}
+
+/// Lightweight JSON catalog persisting multi-repo worktree groups under
+/// `<AppSupport>/PiCode/worktree-groups/<sha256-prefix>.json`.
+struct WorktreeGroupCatalogStore: Sendable {
+    let storageDirectory: URL
+
+    init(storageDirectory: URL? = nil) {
+        if let storageDirectory {
+            self.storageDirectory = storageDirectory
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+            self.storageDirectory = appSupport.appendingPathComponent("PiCode/worktree-groups", isDirectory: true)
+        }
+    }
+
+    func load(primaryWorktreePath: String) -> WorktreeGroupRecord? {
+        let url = fileURL(for: primaryWorktreePath)
+        guard let data = try? Data(contentsOf: url),
+              let record = try? JSONDecoder.piCode.decode(WorktreeGroupRecord.self, from: data) else {
+            return nil
+        }
+        return record
+    }
+
+    func save(_ record: WorktreeGroupRecord) {
+        let url = fileURL(for: record.primaryWorktreePath)
+        try? FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder.piCode.encode(record) {
+            try? PiFileLock.writeAtomically(data, to: url, permissions: 0o644, fsync: false)
+        }
+    }
+
+    func remove(primaryWorktreePath: String) {
+        try? FileManager.default.removeItem(at: fileURL(for: primaryWorktreePath))
+    }
+
+    private func fileURL(for primaryWorktreePath: String) -> URL {
+        let canonical = CanonicalPath.of(primaryWorktreePath)
+        let digest = SHA256.hash(data: Data(canonical.utf8))
+        let slug = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        return storageDirectory.appendingPathComponent("\(slug).json")
+    }
 }
 
 /// Zero-subprocess, O(1) Git linked-worktree resolver.

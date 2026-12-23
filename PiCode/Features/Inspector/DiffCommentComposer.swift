@@ -131,9 +131,11 @@ struct DiffCommentComposer: View {
     }
 
     @Environment(\.locale) private var locale
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     var body: some View {
         let _ = locale
+        let _ = appearanceRevision
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
 
         VStack(alignment: .leading, spacing: 0) {
@@ -176,7 +178,7 @@ struct DiffCommentComposer: View {
         .overlay {
             shape.strokeBorder(
                 isEditorFocused
-                    ? Color.accentColor.opacity(colorScheme == .dark ? 0.50 : 0.42)
+                    ? AppTheme.accent.opacity(colorScheme == .dark ? 0.50 : 0.42)
                     : AppTheme.cardStroke.opacity(colorScheme == .dark ? 0.95 : 0.90),
                 lineWidth: isEditorFocused ? 1 : 0.75
             )
@@ -333,11 +335,11 @@ struct DiffCommentComposer: View {
                         Text("Sidecar")
                             .font(.system(size: 11.5, weight: .medium))
                     }
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AppTheme.accent)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4.5)
                     .background(
-                        Color.accentColor.opacity(isSidecarHovered ? 0.15 : 0.085),
+                        AppTheme.accent.opacity(isSidecarHovered ? 0.15 : 0.085),
                         in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                     )
                     .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
@@ -386,9 +388,11 @@ struct DiffCommentCard: View {
     }
 
     @Environment(\.locale) private var locale
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     var body: some View {
         let _ = locale
+        let _ = appearanceRevision
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
 
         VStack(alignment: .leading, spacing: 6) {
@@ -508,7 +512,7 @@ enum DiffCommentVisuals {
         switch side {
         case .old: return AppTheme.diffRemovedAccent
         case .new: return AppTheme.diffAddedAccent
-        case .context: return .accentColor
+        case .context: return AppTheme.accent
         }
     }
 

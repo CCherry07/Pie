@@ -188,7 +188,7 @@ struct ReviewBranchPickerPopover: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     HugeIcon(name: "git-branch", size: 12)
-                                        .foregroundStyle(Color.accentColor)
+                                        .foregroundStyle(AppTheme.accent)
                                         .frame(width: 15)
                                     Text(verbatim: L10n.string("Compare against “\(trimmedQuery)”"))
                                         .font(.system(size: 12.5, weight: .medium))
@@ -201,7 +201,7 @@ struct ReviewBranchPickerPopover: View {
                                 .frame(height: 30)
                                 .background(
                                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(Color.accentColor.opacity(0.10))
+                                        .fill(AppTheme.accent.opacity(0.10))
                                 )
                                 .contentShape(Rectangle())
                             }
@@ -330,7 +330,7 @@ private struct ReviewBranchPickerRow: View, @MainActor Equatable {
         Button(action: onSelect) {
             HStack(spacing: 8) {
                 HugeIcon(name: "git-branch", size: 12)
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isSelected ? AppTheme.accent : Color.secondary)
                     .frame(width: 15)
 
                 Text(verbatim: ref)
@@ -342,10 +342,10 @@ private struct ReviewBranchPickerRow: View, @MainActor Equatable {
                 if isDefault {
                     Text("Default")
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(AppTheme.accent)
                         .padding(.horizontal, 5.5)
                         .padding(.vertical, 1.5)
-                        .background(Color.accentColor.opacity(0.11), in: Capsule())
+                        .background(AppTheme.accent.opacity(0.11), in: Capsule())
                         .fixedSize()
                 } else if isCurrentHead {
                     Text("HEAD")
@@ -361,7 +361,7 @@ private struct ReviewBranchPickerRow: View, @MainActor Equatable {
 
                 if isSelected {
                     HugeIcon(name: "checkmark-circle-01", size: 13)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(AppTheme.accent)
                 }
             }
             .padding(.horizontal, 9)
@@ -380,13 +380,13 @@ private struct ReviewBranchPickerRow: View, @MainActor Equatable {
 
     private var rowFill: Color {
         if isSelected && isHighlighted {
-            return Color.accentColor.opacity(0.15)
+            return AppTheme.accent.opacity(0.15)
         }
         if isHighlighted {
             return AppTheme.sidebarRowHighlight.opacity(0.75)
         }
         if isSelected {
-            return Color.accentColor.opacity(0.09)
+            return AppTheme.accent.opacity(0.09)
         }
         return .clear
     }
@@ -454,12 +454,12 @@ struct ReviewCommitPickerPopover: View {
                             Text("Hide merges")
                                 .font(.system(size: 11, weight: .medium))
                         }
-                        .foregroundStyle(hideMerges ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(hideMerges ? AppTheme.accent : Color.secondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2.5)
                         .background(
                             Capsule()
-                                .fill(hideMerges ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05))
+                                .fill(hideMerges ? AppTheme.accent.opacity(0.12) : Color.primary.opacity(0.05))
                         )
                     }
                     .buttonStyle(.plain)
@@ -640,19 +640,19 @@ private struct ReviewCommitPickerRow: View, @MainActor Equatable {
 
                     if isSelected {
                         HugeIcon(name: "checkmark-circle-01", size: 13)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(AppTheme.accent)
                     }
                 }
 
                 HStack(spacing: 6) {
                     Text(verbatim: displaySHA)
                         .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(isSelected ? AppTheme.accent : Color.secondary)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
                         .background(
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.06))
+                                .fill(isSelected ? AppTheme.accent.opacity(0.12) : Color.primary.opacity(0.06))
                         )
                         .fixedSize()
 
@@ -684,7 +684,7 @@ private struct ReviewCommitPickerRow: View, @MainActor Equatable {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(isSelected ? Color.accentColor.opacity(0.28) : .clear, lineWidth: 0.75)
+                    .stroke(isSelected ? AppTheme.accent.opacity(0.28) : .clear, lineWidth: 0.75)
             )
             .contentShape(Rectangle())
         }
@@ -695,13 +695,13 @@ private struct ReviewCommitPickerRow: View, @MainActor Equatable {
 
     private var rowFill: Color {
         if isSelected && isHighlighted {
-            return Color.accentColor.opacity(0.14)
+            return AppTheme.accent.opacity(0.14)
         }
         if isHighlighted {
             return AppTheme.sidebarRowHighlight.opacity(0.75)
         }
         if isSelected {
-            return Color.accentColor.opacity(0.08)
+            return AppTheme.accent.opacity(0.08)
         }
         return .clear
     }
@@ -823,12 +823,12 @@ struct ReviewSessionTurnPickerPopover: View {
                             Text("Show unchanged")
                                 .font(.system(size: 11, weight: .medium))
                         }
-                        .foregroundStyle(showUnchangedTurns ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(showUnchangedTurns ? AppTheme.accent : Color.secondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2.5)
                         .background(
                             Capsule()
-                                .fill(showUnchangedTurns ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05))
+                                .fill(showUnchangedTurns ? AppTheme.accent.opacity(0.12) : Color.primary.opacity(0.05))
                         )
                     }
                     .buttonStyle(.plain)
@@ -898,16 +898,16 @@ struct ReviewSessionTurnPickerPopover: View {
         } label: {
             Text(verbatim: title)
                 .font(.system(size: 11, weight: isActive ? .semibold : .medium))
-                .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                .foregroundStyle(isActive ? AppTheme.accent : Color.secondary)
                 .padding(.horizontal, 8.5)
                 .padding(.vertical, 3.5)
                 .background(
                     Capsule()
-                        .fill(isActive ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.055))
+                        .fill(isActive ? AppTheme.accent.opacity(0.13) : Color.primary.opacity(0.055))
                 )
                 .overlay(
                     Capsule()
-                        .stroke(isActive ? Color.accentColor.opacity(0.32) : Color.clear, lineWidth: 0.75)
+                        .stroke(isActive ? AppTheme.accent.opacity(0.32) : Color.clear, lineWidth: 0.75)
                 )
         }
         .buttonStyle(.plain)
@@ -970,7 +970,7 @@ private struct ReviewSessionTurnRow: View, @MainActor Equatable {
             Group {
                 if isChecked {
                     HugeIcon(name: "checkmark-square-01", size: 14.5)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(AppTheme.accent)
                 } else {
                     RoundedRectangle(cornerRadius: 3.5, style: .continuous)
                         .stroke(Color.secondary.opacity(0.42), lineWidth: 1.25)
@@ -984,12 +984,12 @@ private struct ReviewSessionTurnRow: View, @MainActor Equatable {
                 HStack(spacing: 6) {
                     Text(verbatim: "#\(turn.turnNumber)")
                         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(isChecked ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(isChecked ? AppTheme.accent : Color.secondary)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(isChecked ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.06))
+                                .fill(isChecked ? AppTheme.accent.opacity(0.12) : Color.primary.opacity(0.06))
                         )
                         .fixedSize()
 
@@ -1005,10 +1005,10 @@ private struct ReviewSessionTurnRow: View, @MainActor Equatable {
                         Button(action: onIsolate) {
                             Text("Only")
                                 .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(AppTheme.accent)
                                 .padding(.horizontal, 6.5)
                                 .padding(.vertical, 1.5)
-                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                .background(AppTheme.accent.opacity(0.12), in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .help("Show only this turn's changes")
@@ -1075,7 +1075,7 @@ private struct ReviewSessionTurnRow: View, @MainActor Equatable {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(isChecked ? Color.accentColor.opacity(0.24) : .clear, lineWidth: 0.75)
+                .stroke(isChecked ? AppTheme.accent.opacity(0.24) : .clear, lineWidth: 0.75)
         )
         .contentShape(Rectangle())
         .onTapGesture {
@@ -1087,14 +1087,235 @@ private struct ReviewSessionTurnRow: View, @MainActor Equatable {
 
     private var rowFill: Color {
         if isChecked && isHovered {
-            return Color.accentColor.opacity(0.13)
+            return AppTheme.accent.opacity(0.13)
         }
         if isHovered {
             return AppTheme.sidebarRowHighlight.opacity(0.75)
         }
         if isChecked {
-            return Color.accentColor.opacity(0.07)
+            return AppTheme.accent.opacity(0.07)
         }
+        return .clear
+    }
+}
+
+// MARK: - Searchable Multi-Repository Picker Popover
+
+struct ReviewRepositoryPickerPopover: View {
+    var repositories: [GitRepositoryEntry]
+    /// `nil` represents the aggregated "All Repositories" view (when `allowsAllRepositories == true`).
+    var selectedRepositoryRoot: String?
+    var allowsAllRepositories: Bool
+    var canPromoteToWorkspace: Bool
+    var onSelectAll: () -> Void
+    var onSelectRepository: (GitRepositoryEntry) -> Void
+    var onPromoteToWorkspace: (() -> Void)?
+    var onDismiss: () -> Void
+
+    @State private var query = ""
+    @State private var hoveredID: String?
+    @FocusState private var searchFocused: Bool
+    @Environment(\.locale) private var locale
+
+    private var filteredRepositories: [GitRepositoryEntry] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return repositories }
+        return repositories.filter { repo in
+            repo.displayName.lowercased().contains(needle)
+                || (repo.branch?.lowercased().contains(needle) ?? false)
+                || repo.rootPath.lowercased().contains(needle)
+        }
+    }
+
+    var body: some View {
+        let _ = locale
+        let items = filteredRepositories
+        let totalChanged = repositories.reduce(0) { $0 + $1.changedFileCount }
+
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                HugeIcon(name: "search-01", size: 13)
+                    .foregroundStyle(.secondary)
+                TextField(L10n.string("Search repositories or branches…"), text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .focused($searchFocused)
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        HugeIcon(name: "cancel-circle", size: 12.5)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+
+            Rectangle()
+                .fill(AppTheme.popoverDivider)
+                .frame(height: 0.5)
+                .padding(.horizontal, 8)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if allowsAllRepositories && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let isAllSelected = selectedRepositoryRoot == nil
+                        Button {
+                            onDismiss()
+                            onSelectAll()
+                        } label: {
+                            HStack(spacing: 8) {
+                                HugeIcon(name: "package", size: 12.5)
+                                    .foregroundStyle(isAllSelected ? AppTheme.accent : Color.secondary)
+                                    .frame(width: 15)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("All Repositories")
+                                        .font(.system(size: 12.5, weight: isAllSelected ? .semibold : .medium))
+                                        .foregroundStyle(.primary)
+                                    Text(verbatim: L10n.string("\(repositories.count) repos · \(totalChanged) changed"))
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 6)
+                                if isAllSelected {
+                                    HugeIcon(name: "checkmark-circle-01", size: 13)
+                                        .foregroundStyle(AppTheme.accent)
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(rowFill(id: "__all__", selected: isAllSelected))
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { hovering in hoveredID = hovering ? "__all__" : (hoveredID == "__all__" ? nil : hoveredID) }
+
+                        Divider().padding(.vertical, 3)
+                    }
+
+                    ForEach(items) { repo in
+                        let isSelected = selectedRepositoryRoot == repo.rootPath
+                        Button {
+                            onDismiss()
+                            onSelectRepository(repo)
+                        } label: {
+                            HStack(spacing: 8) {
+                                HugeIcon(name: repo.isWorktree ? "git-branch" : "folder-02", size: 12.5)
+                                    .foregroundStyle(isSelected ? AppTheme.accent : Color.secondary)
+                                    .frame(width: 15)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 5) {
+                                        Text(verbatim: repo.displayName)
+                                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if let branch = repo.branch, !branch.isEmpty {
+                                            Text(verbatim: branch)
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color.primary.opacity(0.06), in: Capsule())
+                                        }
+                                    }
+                                    Text(verbatim: repo.displayPath)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+
+                                Spacer(minLength: 6)
+
+                                if repo.changedFileCount > 0 {
+                                    Text(verbatim: "\(repo.changedFileCount)")
+                                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(AppTheme.accent)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(AppTheme.accent.opacity(0.12), in: Capsule())
+                                        .fixedSize()
+                                }
+
+                                if isSelected {
+                                    HugeIcon(name: "checkmark-circle-01", size: 13)
+                                        .foregroundStyle(AppTheme.accent)
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(rowFill(id: repo.rootPath, selected: isSelected))
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { hovering in
+                            hoveredID = hovering ? repo.rootPath : (hoveredID == repo.rootPath ? nil : hoveredID)
+                        }
+                    }
+
+                    if items.isEmpty {
+                        HStack {
+                            Spacer(minLength: 0)
+                            Text("No matching repositories")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                                .padding(.vertical, 20)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 6)
+            }
+            .frame(maxHeight: 300)
+
+            if canPromoteToWorkspace, let onPromoteToWorkspace {
+                Rectangle()
+                    .fill(AppTheme.popoverDivider)
+                    .frame(height: 0.5)
+                    .padding(.horizontal, 8)
+
+                Button {
+                    onDismiss()
+                    onPromoteToWorkspace()
+                } label: {
+                    HStack(spacing: 7) {
+                        HugeIcon(name: "package", size: 12)
+                            .foregroundStyle(AppTheme.accent)
+                        Text("Save as Multi-Repo Workspace (workspaces.json)…")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(width: 360)
+        .onAppear { searchFocused = true }
+        .onKeyPress(.escape) {
+            onDismiss()
+            return .handled
+        }
+    }
+
+    private func rowFill(id: String, selected: Bool) -> Color {
+        if selected && hoveredID == id { return AppTheme.accent.opacity(0.15) }
+        if hoveredID == id { return AppTheme.sidebarRowHighlight.opacity(0.75) }
+        if selected { return AppTheme.accent.opacity(0.09) }
         return .clear
     }
 }

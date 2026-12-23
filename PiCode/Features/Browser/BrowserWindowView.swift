@@ -15,6 +15,15 @@ struct BrowserWindowView: View {
     @Bindable var state: AppState
     @Environment(\.openWindow) private var openWindow
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isRevealed = false
+    @State private var isAddTabHovered = false
+
+    private var tabChipTransition: AnyTransition {
+        reduceMotion
+            ? .opacity
+            : .scale(scale: 0.88).combined(with: .opacity)
+    }
 
     private var activeTab: ManagedBrowserTab? {
         if let poppedID = state.poppedOutBrowserTabID,
@@ -40,28 +49,41 @@ struct BrowserWindowView: View {
 
     var body: some View {
         let _ = locale
+        let _ = state.preferences.appearanceRevision
         VStack(spacing: 0) {
             windowTabBar
-            if let tab = activeTab {
-                let browserTabID = InspectorTab.browser(id: tab.id).id
-                BrowserTabView(tab: tab, state: state, isPoppedOutWindow: true)
-                    .id(tab.id)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay {
+            Color.clear
+                .overlay {
+                    ZStack {
+                        if let tab = activeTab {
+                            BrowserTabView(tab: tab, state: state, isPoppedOutWindow: true)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .transition(.opacity)
+                                .id(tab.id)
+                        } else {
+                            EmptyStateView(
+                                systemImage: "globe",
+                                title: "No Browser Tab Open",
+                                message: "Open a local dev server or create a new tab to preview beside your workspace."
+                            )
+                            .transition(.opacity)
+                        }
+                    }
+                }
+                .clipped()
+                .overlay {
+                    if let tab = activeTab {
+                        let browserTabID = InspectorTab.browser(id: tab.id).id
                         SidecarFloatingPanelView(
                             state: state,
                             host: .inspectorTab(tabID: browserTabID)
                         )
                         .id(browserTabID)
                     }
-            } else {
-                EmptyStateView(
-                    systemImage: "globe",
-                    title: "No Browser Tab Open",
-                    message: "Open a local dev server or create a new tab to preview beside your workspace."
-                )
-            }
+                }
         }
+        .scaleEffect(isRevealed || reduceMotion ? 1.0 : 0.985, anchor: .center)
+        .opacity(isRevealed ? 1 : 0)
         .background(AppTheme.background)
         .navigationTitle(activeTab?.displayTabTitle ?? L10n.string("Browser"))
         .background(
@@ -75,62 +97,45 @@ struct BrowserWindowView: View {
             if state.poppedOutBrowserTabID == nil, let tab = activeTab {
                 state.poppedOutBrowserTabID = tab.id
             }
+            withAnimation(InspectorCoordinator.standaloneWindowRevealAnimation(reduceMotion: reduceMotion)) {
+                isRevealed = true
+            }
+        }
+        .onDisappear {
+            isRevealed = false
         }
     }
 
     private var windowTabBar: some View {
         HStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 3) {
-                    ForEach(siblingTabs) { sibling in
-                        let isSelected = sibling.id == activeTab?.id
-                        HStack(spacing: 5) {
-                            Button {
-                                state.poppedOutBrowserTabID = sibling.id
-                            } label: {
-                                HStack(spacing: 5) {
-                                    HugeIcon(name: "globe", size: 11)
-                                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                                    Text(verbatim: sibling.displayTabTitle)
-                                        .font(.system(size: 11.5, weight: isSelected ? .medium : .regular))
-                                        .lineLimit(1)
-                                        .frame(maxWidth: 160, alignment: .leading)
-                                    if sibling.errorCount > 0 {
-                                        Circle()
-                                            .fill(Color.red)
-                                            .frame(width: 5, height: 5)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 3) {
+                        ForEach(siblingTabs) { sibling in
+                            BrowserWindowTabChip(
+                                title: sibling.displayTabTitle,
+                                isSelected: sibling.id == activeTab?.id,
+                                errorCount: sibling.errorCount,
+                                onSelect: {
+                                    withAnimation(InspectorCoordinator.tabTransitionAnimation(reduceMotion: reduceMotion)) {
+                                        state.poppedOutBrowserTabID = sibling.id
                                     }
+                                },
+                                onClose: {
+                                    state.closeInspectorTab(.browser(id: sibling.id))
                                 }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                state.closeInspectorTab(.browser(id: sibling.id))
-                            } label: {
-                                HugeIcon(name: "cancel-circle", size: 11)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Close tab")
+                            )
+                            .id(sibling.id)
+                            .transition(tabChipTransition)
                         }
-                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                        .padding(.leading, 9)
-                        .padding(.trailing, 6)
-                        .padding(.vertical, 4)
-                        .background {
-                            if isSelected {
-                                Capsule()
-                                    .fill(AppTheme.settingsCard)
-                                    .overlay(
-                                        Capsule()
-                                            .stroke(AppTheme.cardStroke.opacity(0.8), lineWidth: 0.5)
-                                    )
-                            } else {
-                                Capsule()
-                                    .fill(AppTheme.sidebarRowHighlight.opacity(0.45))
-                            }
-                        }
+                    }
+                    .frame(minHeight: 34, alignment: .center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .onChange(of: activeTab?.id) { _, activeID in
+                    guard let activeID else { return }
+                    withAnimation(InspectorCoordinator.tabChromeAnimation(reduceMotion: reduceMotion)) {
+                        proxy.scrollTo(activeID, anchor: .center)
                     }
                 }
             }
@@ -138,15 +143,23 @@ struct BrowserWindowView: View {
             Button {
                 let created = state.openBrowserTab(url: nil, activateInInspector: false)
                 if let created {
-                    state.poppedOutBrowserTabID = created.id
+                    withAnimation(InspectorCoordinator.tabTransitionAnimation(reduceMotion: reduceMotion)) {
+                        state.poppedOutBrowserTabID = created.id
+                    }
                 }
             } label: {
                 HugeIcon(name: "add-01", size: 12)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isAddTabHovered ? Color.primary : Color.secondary)
                     .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+                    .background(
+                        Circle()
+                            .fill(isAddTabHovered ? AppTheme.sidebarRowHighlight.opacity(0.8) : Color.clear)
+                    )
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .onHover { isAddTabHovered = $0 }
+            .animation(InspectorCoordinator.tabChromeAnimation(reduceMotion: reduceMotion), value: isAddTabHovered)
             .help("New Browser Tab")
 
             Spacer(minLength: 4)
@@ -160,11 +173,11 @@ struct BrowserWindowView: View {
                     Text(state.isBrowserAlwaysOnTop ? "Pinned" : "Pin")
                         .font(.caption)
                 }
-                .foregroundStyle(state.isBrowserAlwaysOnTop ? Color.accentColor : Color.secondary)
+                .foregroundStyle(state.isBrowserAlwaysOnTop ? AppTheme.accent : Color.secondary)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(
-                    (state.isBrowserAlwaysOnTop ? Color.accentColor.opacity(0.14) : AppTheme.sidebarRowHighlight.opacity(0.55)),
+                    (state.isBrowserAlwaysOnTop ? AppTheme.accent.opacity(0.14) : AppTheme.sidebarRowHighlight.opacity(0.55)),
                     in: Capsule()
                 )
             }
@@ -198,6 +211,77 @@ struct BrowserWindowView: View {
     }
 }
 
+private struct BrowserWindowTabChip: View {
+    var title: String
+    var isSelected: Bool
+    var errorCount: Int
+    var onSelect: () -> Void
+    var onClose: () -> Void
+
+    @State private var isHovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button(action: onSelect) {
+                HStack(spacing: 5) {
+                    HugeIcon(name: "globe", size: 11)
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                    Text(verbatim: title)
+                        .font(.system(size: 11.5, weight: isSelected ? .medium : .regular))
+                        .lineLimit(1)
+                        .frame(maxWidth: 160, alignment: .leading)
+                    if errorCount > 0 {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 5, height: 5)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            ZStack {
+                if isHovering || isSelected {
+                    Button(action: onClose) {
+                        HugeIcon(name: "cancel-circle", size: 11)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Close tab")
+                    .accessibilityLabel("Close tab")
+                    .transition(.opacity)
+                }
+            }
+            .frame(width: 12, height: 12)
+        }
+        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+        .padding(.leading, 9)
+        .padding(.trailing, 6)
+        .padding(.vertical, 4)
+        .background {
+            if isSelected {
+                Capsule()
+                    .fill(AppTheme.settingsCard)
+                    .overlay(
+                        Capsule()
+                            .stroke(AppTheme.cardStroke.opacity(0.8), lineWidth: 0.5)
+                    )
+                    .shadow(color: Color.black.opacity(0.06), radius: 1.5, y: 0.5)
+                    .transition(.opacity)
+            } else if isHovering {
+                Capsule()
+                    .fill(AppTheme.sidebarRowHighlight.opacity(0.55))
+                    .transition(.opacity)
+            }
+        }
+        .contentShape(Capsule())
+        .onHover { isHovering = $0 }
+        .animation(InspectorCoordinator.tabChromeAnimation(reduceMotion: reduceMotion), value: isHovering)
+        .animation(InspectorCoordinator.tabChromeAnimation(reduceMotion: reduceMotion), value: isSelected)
+    }
+}
+
 private struct BrowserWindowConfigurator: NSViewRepresentable {
     var isAlwaysOnTop: Bool
     var onWillClose: () -> Void
@@ -225,6 +309,9 @@ private final class BrowserWindowObserverNSView: NSView {
         super.viewDidMoveToWindow()
         removeObserver()
         guard let window else { return }
+        if window.animationBehavior != .utilityWindow {
+            window.animationBehavior = .utilityWindow
+        }
         applyWindowLevel()
         closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,

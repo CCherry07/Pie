@@ -23,6 +23,7 @@ struct BrowserTabView: View {
 
     var body: some View {
         let _ = locale
+        let _ = state.preferences.appearanceRevision
         VStack(spacing: 0) {
             navigationBar
             progressStrip
@@ -82,7 +83,7 @@ struct BrowserTabView: View {
 
     private var agentControlBanner: some View {
         let isPaused = tab.isAgentControlPaused
-        let accent: Color = isPaused ? .orange : .accentColor
+        let accent: Color = isPaused ? .orange : AppTheme.accent
 
         return HStack(spacing: 8) {
             Circle()
@@ -190,7 +191,7 @@ struct BrowserTabView: View {
                 } label: {
                     ZStack(alignment: .topTrailing) {
                         HugeIcon(name: "terminal", size: 13)
-                            .foregroundStyle(tab.isDiagnosticsDrawerVisible ? Color.accentColor : Color.secondary)
+                            .foregroundStyle(tab.isDiagnosticsDrawerVisible ? AppTheme.accent : Color.secondary)
                             .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                         if tab.errorCount > 0 {
@@ -260,7 +261,7 @@ struct BrowserTabView: View {
         .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(isAddressFieldFocused ? Color.accentColor.opacity(0.6) : AppTheme.cardStroke.opacity(0.8), lineWidth: isAddressFieldFocused ? 1 : 0.6)
+                .stroke(isAddressFieldFocused ? AppTheme.accent.opacity(0.6) : AppTheme.cardStroke.opacity(0.8), lineWidth: isAddressFieldFocused ? 1 : 0.6)
         )
     }
 
@@ -270,10 +271,10 @@ struct BrowserTabView: View {
             if tab.isLocalDevPage {
                 Text("Local")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AppTheme.accent)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .background(AppTheme.accent.opacity(0.12), in: Capsule())
             } else {
                 HugeIcon(name: tab.hasOnlySecureContent ? "lock" : "lock-open", size: 11)
                     .foregroundStyle(tab.hasOnlySecureContent ? Color.secondary : Color.orange)
@@ -393,7 +394,7 @@ struct BrowserTabView: View {
         if tab.isLoading && tab.estimatedProgress > 0 && tab.estimatedProgress < 1 {
             GeometryReader { geo in
                 Rectangle()
-                    .fill(Color.accentColor)
+                    .fill(AppTheme.accent)
                     .frame(width: max(8, geo.size.width * tab.estimatedProgress), height: 2)
                     .animation(.easeOut(duration: 0.15), value: tab.estimatedProgress)
             }
@@ -409,40 +410,38 @@ struct BrowserTabView: View {
                 BrowserEmptyStartView(tab: tab, state: state)
             } else if let errorText = tab.lastLoadError {
                 loadErrorView(errorText)
-            } else {
+            } else if let logicalWidth = tab.viewportPreset.logicalWidth {
                 GeometryReader { proxy in
                     let effectiveZoom = computedZoom(for: proxy.size.width)
-                    if let logicalWidth = tab.viewportPreset.logicalWidth {
-                        let renderedWidth = min(proxy.size.width, logicalWidth * effectiveZoom)
-                        HStack(spacing: 0) {
-                            Spacer(minLength: 0)
-                            BrowserWebViewHost(
-                                tab: tab,
-                                colorScheme: colorScheme,
-                                effectiveZoom: effectiveZoom
-                            )
-                            .frame(
-                                width: renderedWidth,
-                                height: tab.viewportPreset.logicalHeight.map { min(proxy.size.height, $0 * effectiveZoom) }
-                            )
-                            .frame(maxHeight: .infinity)
-                            .overlay(
-                                Rectangle()
-                                    .stroke(AppTheme.cardStroke.opacity(0.6), lineWidth: 0.5)
-                            )
-                            Spacer(minLength: 0)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(AppTheme.elevated.opacity(0.45))
-                    } else {
+                    let renderedWidth = min(proxy.size.width, logicalWidth * effectiveZoom)
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
                         BrowserWebViewHost(
                             tab: tab,
                             colorScheme: colorScheme,
-                            effectiveZoom: tab.pageZoom
+                            effectiveZoom: effectiveZoom
                         )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(
+                            width: renderedWidth,
+                            height: tab.viewportPreset.logicalHeight.map { min(proxy.size.height, $0 * effectiveZoom) }
+                        )
+                        .frame(maxHeight: .infinity)
+                        .overlay(
+                            Rectangle()
+                                .stroke(AppTheme.cardStroke.opacity(0.6), lineWidth: 0.5)
+                        )
+                        Spacer(minLength: 0)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(AppTheme.elevated.opacity(0.45))
                 }
+            } else {
+                BrowserWebViewHost(
+                    tab: tab,
+                    colorScheme: colorScheme,
+                    effectiveZoom: tab.pageZoom
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             if tab.isFindBarVisible {
@@ -590,12 +589,12 @@ struct BrowserTabView: View {
     ) -> some View {
         Button(action: action) {
             HugeIcon(name: icon, size: 13)
-                .foregroundStyle(isActive ? Color.accentColor : (disabled ? Color.secondary.opacity(0.35) : Color.secondary))
+                .foregroundStyle(isActive ? AppTheme.accent : (disabled ? Color.secondary.opacity(0.35) : Color.secondary))
                 .frame(width: 24, height: 24)
                 .background {
                     if isActive {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.accentColor.opacity(0.14))
+                            .fill(AppTheme.accent.opacity(0.14))
                     }
                 }
                 .contentShape(Rectangle())
@@ -731,13 +730,13 @@ private struct FlowChips: View {
                             Text(verbatim: LocalDevURLDetector.compactLabel(for: url))
                                 .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                         }
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(AppTheme.accent)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        .background(AppTheme.accent.opacity(0.12), in: Capsule())
                         .overlay(
                             Capsule()
-                                .stroke(Color.accentColor.opacity(0.3), lineWidth: 0.5)
+                                .stroke(AppTheme.accent.opacity(0.3), lineWidth: 0.5)
                         )
                     }
                     .buttonStyle(.plain)

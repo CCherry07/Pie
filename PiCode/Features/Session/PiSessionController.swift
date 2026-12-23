@@ -33,6 +33,41 @@ final class PiSessionController {
     /// display naming; equals `projectPath` for regular non-worktree checkouts.
     var mainProjectPath: String { worktreeIdentity?.mainRepositoryRoot ?? projectPath }
     var isWorktreeSession: Bool { worktreeIdentity != nil }
+    /// Named `workspaces.json` preset backing this session, when active.
+    private(set) var workspacePresetName: String?
+    /// Resolved multi-root directories active for this session (primary root first).
+    private(set) var workspaceRoots: [WorkspaceRootDescriptor] = []
+    /// Whether `confineToRoots` is enabled for this session's workspace.
+    private(set) var workspaceConfineToRoots: Bool = false
+    /// Additional `--add-dir` directories passed on brand-new session launch.
+    private let launchAdditionalDirectories: [String]
+    /// Explicit `--cwd` override passed alongside `--workspace` when launching a
+    /// worktree checkout inside a named workspace preset.
+    private let launchWorkingDirectoryOverride: String?
+    /// Normalized roots for file browsing, `@` mentions, and Git discovery.
+    var effectiveWorkspaceRoots: [WorkspaceRootDescriptor] {
+        if !workspaceRoots.isEmpty { return workspaceRoots }
+        let dir = CanonicalPath.of(projectPath)
+        let label = URL(fileURLWithPath: dir).lastPathComponent
+        return [
+            WorkspaceRootDescriptor(
+                id: "primary",
+                name: label.isEmpty ? "primary" : label,
+                path: dir,
+                description: nil,
+                isPrimary: true
+            )
+        ]
+    }
+    var isMultiRootWorkspace: Bool { effectiveWorkspaceRoots.count > 1 }
+    /// Sidebar grouping ID (`"workspace:<preset>"` or canonical `mainProjectPath`).
+    var groupingProjectID: String {
+        if let preset = workspacePresetName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !preset.isEmpty {
+            return ProjectIdentity.workspaceProjectID(for: preset)
+        }
+        return CanonicalPath.of(mainProjectPath)
+    }
     /// Project system prompt to append on launch, or `nil` when the project has
     /// none. Read once at init: changing it takes effect in the next process,
     /// which is exactly when Pi re-reads its system prompt anyway.
@@ -86,8 +121,9 @@ final class PiSessionController {
             }
         }
     }
-    /// Most recent `beforeRestore` snapshot allowing one-click Undo after restoring files.
+    /// Most recent `beforeRestore` snapshot(s) allowing one-click Undo after restoring files.
     private(set) var lastUndoCheckpoint: CheckpointSnapshot?
+    private(set) var lastUndoCheckpointsByDirectory: [String: CheckpointSnapshot]?
     @ObservationIgnored private var pendingTurnCheckpoint: TurnCheckpointRecord?
 
     var checkpointSessionKey: String {
@@ -116,8 +152,13 @@ final class PiSessionController {
     var onLegacyV3Blocked: ((String) -> Void)?
     /// Called whenever Pi reports a persisted `.jsonl` path for this session.
     var onSessionFileDiscovered: ((String) -> Void)?
+    /// Called when sidebar-visible session metadata changes on disk (e.g., first
+    /// user message persisted, auto-generated title applied, or a non-completed turn settled).
+    var onSessionMetadataChanged: (() -> Void)?
     /// Called whenever this session discovers or updates background subagent metadata.
     var onSubagentRegistryUpdated: (() -> Void)?
+    /// Called whenever `get_state` reports a changed active workspace (e.g. `/workspace switch`).
+    var onWorkspaceChanged: ((SessionWorkspaceSnapshot) -> Void)?
     /// Optional Phase 3 browser automation executor bridged via session-scoped loopback MCP.
     var browserMCPToolExecutor: (any BrowserMCPToolExecutor)?
     var isChangingBranch = false
@@ -273,6 +314,7 @@ final class PiSessionController {
     @ObservationIgnored private var bashRuntime: [String: BashRuntime] = [:]
     @ObservationIgnored private var bashURLScanOffsetByToolID: [String: Int] = [:]
     @ObservationIgnored private var turnMayHaveModifiedWorkspace = false
+    @ObservationIgnored private var notifiedAgentCompletedInTurn = false
     @ObservationIgnored private var liveCompaction = false
     @ObservationIgnored private var optimisticCounter = 0
 
@@ -282,6 +324,13 @@ final class PiSessionController {
     private(set) var entries: [PiSessionEntry] = []
     private(set) var leafId: String?
     private(set) var userBranchNavigationByEntryId: [String: UserBranchNavigation] = [:]
+    /// Durable `pi-rs` runs reconstructed from v4 `kind: "record"` lines and/or `get_runs`.
+    private(set) var runsByID: [String: PiSessionRun] = [:]
+    private(set) var supportsRuns = false
+    @ObservationIgnored private var entryRunID: [String: String] = [:]
+    @ObservationIgnored private var toolStartTimesByCallID: [String: Date] = [:]
+    @ObservationIgnored private var activeRunId: String?
+    @ObservationIgnored private var lastSettledRunCursor: String?
     /// Last entry id PiCode has seen; the cursor for cheap incremental refreshes.
     @ObservationIgnored private var lastEntryId: String?
     /// True while Pi is walking a long session history.
@@ -304,12 +353,46 @@ final class PiSessionController {
 
     // MARK: - Workspace
 
+    /// Aggregated Git state across all discovered repositories (explicit roots +
+    /// shallow child repositories in non-Git parent folders).
+    private(set) var gitWorkspace = GitWorkspaceState() {
+        didSet {
+            if oldValue.repositories != gitWorkspace.repositories {
+                recomputeSessionDiffCaches()
+            }
+        }
+    }
+
     private(set) var git = GitRepositoryState(isRepository: false) {
         didSet {
             if oldValue.changes != git.changes {
                 recomputeSessionDiffCaches()
             }
         }
+    }
+
+    var activeGitDirectory: String {
+        gitWorkspace.activeRepository?.rootPath ?? git.root ?? projectPath
+    }
+
+    /// Selects the focused repository in a multi-repository workspace without
+    /// mutating workspace roots or execution cwd.
+    func selectGitRepository(_ rootPath: String?) {
+        let normalized = rootPath.map(CanonicalPath.of)
+        guard gitWorkspace.selectedRepositoryRoot != normalized else { return }
+        gitWorkspace.selectedRepositoryRoot = normalized
+        if let active = gitWorkspace.activeRepository {
+            git = active.state
+        }
+    }
+
+    /// Resolves the canonical repository root owning `filePath`, falling back to
+    /// `activeGitDirectory`.
+    func repositoryRoot(forFilePath filePath: String) -> String {
+        if let matched = gitWorkspace.repository(containingPath: filePath, baseDirectory: projectPath) {
+            return matched.rootPath
+        }
+        return activeGitDirectory
     }
     private(set) var trustState: ProjectTrustState = .unknown
     /// Session-only trust override chosen in the UI; never persisted.
@@ -489,6 +572,12 @@ final class PiSessionController {
     private(set) var permissionRules = PiPermissionRuleSet()
     /// FIFO queue of inline tool approval requests awaiting the user's decision.
     private(set) var pendingPermissionRequests: [PiPermissionApprovalRequest] = []
+    /// True when the previous turn finished cleanly in read-only `Plan` mode so
+    /// the UI can offer a one-click "Execute Plan" transition bar.
+    private(set) var showsPlanExecuteBanner = false
+    /// Empty-chat toggle opting this session into an isolated Git worktree when
+    /// the user sends the first prompt.
+    var prefersWorktreeOnFirstSend = false
     /// Session-scoped loopback HTTP MCP bridge exposing `pie_browser` tools to this `pi` process.
     @ObservationIgnored private var browserMCPBridge: LocalBrowserMCPBridge?
 
@@ -523,6 +612,11 @@ final class PiSessionController {
     init(projectPath: String,
          sessionFile: String?,
          sessionDirectory: String? = nil,
+         workspacePresetName: String? = nil,
+         workspaceRoots: [WorkspaceRootDescriptor] = [],
+         workspaceConfineToRoots: Bool = false,
+         additionalDirectories: [String] = [],
+         workingDirectoryOverride: String? = nil,
          isSidecar: Bool = false,
          sidecarThreadID: UUID? = nil,
          isReadOnlySubagent: Bool = false,
@@ -540,6 +634,11 @@ final class PiSessionController {
         self.worktreeIdentity = remoteTarget == nil ? GitWorktreeLocator.identity(for: self.projectPath) : nil
         self.sessionFile = sessionFile
         self.sessionDirectory = sessionDirectory
+        self.workspacePresetName = workspacePresetName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.workspaceRoots = workspaceRoots
+        self.workspaceConfineToRoots = workspaceConfineToRoots
+        self.launchAdditionalDirectories = additionalDirectories
+        self.launchWorkingDirectoryOverride = workingDirectoryOverride
         self.isSidecar = isSidecar
         self.sidecarThreadID = sidecarThreadID
         self.isReadOnlySubagent = isReadOnlySubagent
@@ -608,7 +707,8 @@ final class PiSessionController {
         self.pendingPermissionRequests = pendingPermissionRequests
         self.availableModels = availableModels
         self.thinkingLevels = thinkingLevels
-        self.git = git
+        self.gitWorkspace = GitWorkspaceState.single(git, fallbackRoot: projectPath)
+        self.git = self.gitWorkspace.activeRepository?.state ?? git
         self.recentFileChanges = recentFileChanges
         self.isStreaming = isStreaming
         transcript.setDirectItems(items, isStreaming: isStreaming)
@@ -647,6 +747,9 @@ final class PiSessionController {
                 subagentTailOffset = 0
                 subagentTailFormat = .unknown
                 entries = []
+                runsByID = [:]
+                entryRunID = [:]
+                toolStartTimesByCallID = [:]
             }
             let delta = await PiSessionJSONLDecoder.readEntriesIncremental(
                 at: path,
@@ -670,22 +773,39 @@ final class PiSessionController {
 
             if delta.didReset {
                 entries = newEntries
+                runsByID = [:]
+                entryRunID = [:]
+                toolStartTimesByCallID = [:]
             } else if !newEntries.isEmpty {
                 entries.append(contentsOf: newEntries)
-            } else if !entries.isEmpty && !transcript.allBaseItems.isEmpty {
+            } else if delta.runs.isEmpty && !entries.isEmpty && !transcript.allBaseItems.isEmpty {
                 // No new complete JSONL lines since last read; skip rebuilding items.
                 return
+            }
+            if !delta.runs.isEmpty {
+                mergeSessionRuns(delta.runs)
             }
 
             if !entries.isEmpty {
                 leafId = entries.last?.id
                 lastEntryId = entries.last?.id
-                let messages = TranscriptHistory.messages(
-                    entries: entries,
-                    leafId: entries.last?.id,
+                let activeBranch = TranscriptBuilder.activeBranchEntries(entries: entries, leafId: entries.last?.id)
+                let projected = TranscriptHistory.messagesWithEntryIDs(
+                    activeBranch: activeBranch,
                     context: []
-                ).filter { $0.role != "system" }
-                loadedItems = TranscriptBuilder.items(messages: messages)
+                )
+                var filteredMessages: [PiMessage] = []
+                var filteredEntryIds: [String?] = []
+                for (msg, eid) in zip(projected.messages, projected.entryIds) where msg.role != "system" {
+                    filteredMessages.append(msg)
+                    filteredEntryIds.append(eid)
+                }
+                loadedItems = TranscriptBuilder.items(
+                    messages: filteredMessages,
+                    messageEntryIds: filteredEntryIds,
+                    entryRunID: entryRunID,
+                    toolStartTimes: toolStartTimesByCallID
+                )
             }
         }
 
@@ -748,7 +868,12 @@ final class PiSessionController {
         return name.split(separator: "_").last.map { String($0).replacingOccurrences(of: ".jsonl", with: "") }
     }
 
-    var projectName: String { URL(fileURLWithPath: mainProjectPath).lastPathComponent }
+    var projectName: String {
+        if let preset = workspacePresetName, !preset.isEmpty {
+            return preset
+        }
+        return URL(fileURLWithPath: mainProjectPath).lastPathComponent
+    }
 
     var displayTitle: String {
         if let sessionName, !sessionName.isEmpty { return sessionName }
@@ -896,6 +1021,9 @@ final class PiSessionController {
             projectPath: projectPath,
             sessionFile: sessionFile,
             sessionDirectory: sessionDirectory,
+            workspacePreset: workspacePresetName,
+            additionalDirectories: launchAdditionalDirectories,
+            workingDirectoryOverride: launchWorkingDirectoryOverride,
             systemPrompt: effectiveSystemPrompt,
             model: sessionFile == nil
                 ? modelOverride ?? preferences.defaultModelByHarness[harness.id.rawValue]
@@ -1273,6 +1401,10 @@ final class PiSessionController {
         let body = PromptContextCodec.compose(userText: userBody, contexts: allContexts)
         guard !body.isEmpty || !images.isEmpty else { return false }
 
+        if showsPlanExecuteBanner {
+            showsPlanExecuteBanner = false
+        }
+
         let busy = runtime.isBusy
         // A message that goes into the queue is *not* part of the conversation
         // yet: it has not been said, Pi has not seen it, and a transcript row for
@@ -1326,7 +1458,16 @@ final class PiSessionController {
                 let service = checkpointService
                 let dir = aborted.directory
                 let ref = aborted.beforeRef
-                Task { await service.deleteRef(directory: dir, refName: ref) }
+                let repoSnaps = aborted.repoSnapshots
+                Task {
+                    if let repoSnaps, !repoSnaps.isEmpty {
+                        for (repoDir, snap) in repoSnaps {
+                            await service.deleteRef(directory: repoDir, refName: snap.refName)
+                        }
+                    } else {
+                        await service.deleteRef(directory: dir, refName: ref)
+                    }
+                }
             }
             report(error, context: "Sending the prompt failed")
             return false
@@ -1512,6 +1653,9 @@ final class PiSessionController {
             report(error, context: "Aborting failed")
         }
         await refreshAll()
+        if !isSidecar && !isReadOnlySubagent {
+            onSessionMetadataChanged?()
+        }
     }
 
     func abortRetry() async {
@@ -1721,6 +1865,9 @@ final class PiSessionController {
             record(kind: .sessionChange,
                    title: trimmed.isEmpty ? L10n.string("Cleared the session name") : L10n.string("Named the session \(trimmed)"))
             await refreshState()
+            if !isSidecar && !isReadOnlySubagent {
+                onSessionMetadataChanged?()
+            }
         } catch {
             report(error, context: "Naming the session failed")
         }
@@ -1776,6 +1923,9 @@ final class PiSessionController {
         runtime = .idle
         await refreshEntries()
         await refreshAll()
+        if !isSidecar && !isReadOnlySubagent {
+            onSessionMetadataChanged?()
+        }
     }
 
     func exportHTML(to path: String? = nil) async -> String? {
@@ -1959,6 +2109,9 @@ final class PiSessionController {
             } else {
                 permissionMode = mode
             }
+            if permissionMode != .plan {
+                showsPlanExecuteBanner = false
+            }
             record(
                 kind: .permission,
                 title: L10n.string("Permission mode set to \(permissionMode.title)")
@@ -1966,6 +2119,21 @@ final class PiSessionController {
         } catch {
             report(error, context: "Changing the permission mode failed")
         }
+    }
+
+    func dismissPlanExecuteBanner() {
+        showsPlanExecuteBanner = false
+    }
+
+    /// Switches out of read-only `Plan` mode into an execution mode (`acceptEdits`
+    /// or `auto`) and immediately dispatches the follow-up execution prompt.
+    @discardableResult
+    func executeCurrentPlan(mode: PiPermissionMode) async -> Bool {
+        guard supportsPermissions, mode != .plan else { return false }
+        showsPlanExecuteBanner = false
+        await setPermissionMode(mode)
+        guard permissionMode == mode else { return false }
+        return await send(text: PlanExecutePolicy.defaultExecutionPrompt)
     }
 
     func cyclePermissionMode() async {
@@ -2147,7 +2315,8 @@ final class PiSessionController {
             async let statsTask: Void = self.refreshStats()
             async let forkTask: Void = self.refreshForkPoints()
             async let entriesTask: Void = self.refreshEntries()
-            _ = await (thinkingTask, commandsTask, statsTask, forkTask, entriesTask)
+            async let runsTask: Void = self.refreshRuns()
+            _ = await (thinkingTask, commandsTask, statsTask, forkTask, entriesTask, runsTask)
         }
         refreshTask = task
         await task.value
@@ -2186,6 +2355,19 @@ final class PiSessionController {
         isCompacting = newState.isCompacting
         supportsPermissions = newState.supportsPermissions
         supportsEphemeralMCP = newState.supportsEphemeralMCP
+        supportsRuns = newState.supportsRuns
+        if let ws = newState.workspace {
+            let rootsChanged = ws.roots != workspaceRoots || ws.presetName != workspacePresetName
+            workspacePresetName = ws.presetName ?? workspacePresetName
+            if !ws.roots.isEmpty {
+                workspaceRoots = ws.roots
+            }
+            workspaceConfineToRoots = ws.confineToRoots
+            if rootsChanged {
+                onWorkspaceChanged?(ws)
+                Task { await refreshGit(immediately: true) }
+            }
+        }
         if let mode = newState.permissionMode {
             permissionMode = mode
         }
@@ -2428,6 +2610,113 @@ final class PiSessionController {
         await rebuildBaseItemsOffMainIfLarge()
     }
 
+    func refreshRuns() async {
+        guard supportsRuns else { return }
+        await localHistoryTask?.value
+        var response: RPCResponse?
+        if let cursor = lastSettledRunCursor {
+            response = try? await request(.getRuns(since: cursor), timeout: 30)
+        }
+        if response?.success != true {
+            response = try? await request(.getRuns(since: nil), timeout: 30)
+        }
+        guard let rawRuns = response?.data?.array("runs"), !rawRuns.isEmpty else { return }
+        let decoded = rawRuns.compactMap(PiSessionRun.init(json:))
+        guard !decoded.isEmpty else { return }
+        let changed = mergeSessionRuns(decoded)
+        if changed, !transcript.allBaseItems.isEmpty {
+            await rebuildBaseItemsOffMainIfLarge()
+        }
+    }
+
+    nonisolated static func indexRuns(
+        _ runs: [PiSessionRun]
+    ) -> (byID: [String: PiSessionRun], entryRunID: [String: String], toolStartTimes: [String: Date]) {
+        var byID: [String: PiSessionRun] = [:]
+        var entryMap: [String: String] = [:]
+        var toolStarts: [String: Date] = [:]
+        byID.reserveCapacity(runs.count)
+        for run in runs {
+            if var existing = byID[run.runId] {
+                if existing.startedAt == nil { existing.startedAt = run.startedAt }
+                if let fin = run.finishedAt { existing.finishedAt = fin }
+                if run.outcome.isTerminal || !existing.outcome.isTerminal {
+                    existing.outcome = run.outcome
+                }
+                if existing.sourceLeafId == nil { existing.sourceLeafId = run.sourceLeafId }
+                if !run.entryIds.isEmpty {
+                    var seen = Set(existing.entryIds)
+                    for eid in run.entryIds where seen.insert(eid).inserted {
+                        existing.entryIds.append(eid)
+                    }
+                }
+                for (callId, date) in run.toolStartTimes where existing.toolStartTimes[callId] == nil {
+                    existing.toolStartTimes[callId] = date
+                }
+                byID[run.runId] = existing
+            } else {
+                byID[run.runId] = run
+            }
+            for eid in run.entryIds where !eid.isEmpty {
+                entryMap[eid] = run.runId
+            }
+            for (callId, date) in run.toolStartTimes where toolStarts[callId] == nil {
+                toolStarts[callId] = date
+            }
+        }
+        return (byID, entryMap, toolStarts)
+    }
+
+    @discardableResult
+    func mergeSessionRuns(_ incoming: [PiSessionRun]) -> Bool {
+        guard !incoming.isEmpty else { return false }
+        var changed = false
+        for run in incoming {
+            var merged: PiSessionRun
+            if var existing = runsByID[run.runId] {
+                if existing.startedAt == nil { existing.startedAt = run.startedAt }
+                if let fin = run.finishedAt { existing.finishedAt = fin }
+                if run.outcome.isTerminal || !existing.outcome.isTerminal {
+                    existing.outcome = run.outcome
+                }
+                if existing.sourceLeafId == nil { existing.sourceLeafId = run.sourceLeafId }
+                if !run.entryIds.isEmpty {
+                    var seen = Set(existing.entryIds)
+                    for eid in run.entryIds where seen.insert(eid).inserted {
+                        existing.entryIds.append(eid)
+                    }
+                }
+                for (callId, date) in run.toolStartTimes where existing.toolStartTimes[callId] == nil {
+                    existing.toolStartTimes[callId] = date
+                }
+                merged = existing
+            } else {
+                merged = run
+            }
+            if runsByID[run.runId] != merged {
+                runsByID[run.runId] = merged
+                changed = true
+            }
+            for eid in merged.entryIds where !eid.isEmpty {
+                if entryRunID[eid] != merged.runId {
+                    entryRunID[eid] = merged.runId
+                    changed = true
+                }
+            }
+            for (callId, date) in merged.toolStartTimes where toolStartTimesByCallID[callId] == nil {
+                toolStartTimesByCallID[callId] = date
+                changed = true
+            }
+        }
+        if let last = incoming.last, last.outcome.isTerminal {
+            let hasRunning = runsByID.values.contains { !$0.outcome.isTerminal }
+            if !hasRunning {
+                lastSettledRunCursor = last.runId
+            }
+        }
+        return changed
+    }
+
     func refreshForkPoints() async {
         guard let response = try? await request(.getForkMessages) else { return }
         let raw = response.data?.array("messages") ?? []
@@ -2458,34 +2747,47 @@ final class PiSessionController {
 
     // MARK: - Git
 
-    func branches() async -> [String] {
-        await gitService.branches(directory: projectPath)
+    func branches(in directory: String? = nil) async -> [String] {
+        await gitService.branches(directory: directory ?? activeGitDirectory)
     }
 
     /// Returns git's error text when the switch fails.
-    func switchBranch(to branch: String, create: Bool = false) async -> String? {
-        let error = await gitService.switchBranch(directory: projectPath, to: branch, create: create)
+    func switchBranch(to branch: String, in directory: String? = nil, create: Bool = false) async -> String? {
+        let targetDir = directory ?? activeGitDirectory
+        let error = await gitService.switchBranch(directory: targetDir, to: branch, create: create)
         await refreshGit(immediately: true)
         return error
     }
 
     func refreshGit(immediately: Bool = false) async {
         gitRefreshTask?.cancel()
-        let path = projectPath
+        let roots = effectiveWorkspaceRoots
+        let preferredRoot = gitWorkspace.selectedRepositoryRoot
         let service = gitService
         let task = Task { [weak self] in
             if !immediately {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 if Task.isCancelled { return }
             }
-            let state = await service.repositoryState(for: path)
+            let discovery = GitRepositoryDiscoveryService(gitService: service)
+            let workspace = await discovery.workspaceState(
+                for: roots,
+                preferredSelectedRoot: preferredRoot
+            )
             if Task.isCancelled { return }
             guard let self else { return }
-            let changesDiffer = self.git.changes != state.changes || self.git.branch != state.branch
-            self.git = state
-            if changesDiffer {
-                let rootToInvalidate = state.root ?? path
-                Task { await ProjectFileIndex.shared.invalidate(root: rootToInvalidate) }
+            let previousEntries = self.gitWorkspace.repositories
+            self.gitWorkspace = workspace
+            let activeState = workspace.activeRepository?.state ?? GitRepositoryState(isRepository: false)
+            self.git = activeState
+
+            let previousByRoot = Dictionary(uniqueKeysWithValues: previousEntries.map { ($0.rootPath, $0.state) })
+            for repo in workspace.repositories {
+                let prev = previousByRoot[repo.rootPath]
+                if prev?.changes != repo.state.changes || prev?.branch != repo.state.branch {
+                    let rootToInvalidate = repo.rootPath
+                    Task { await ProjectFileIndex.shared.invalidate(root: rootToInvalidate) }
+                }
             }
             self.checkExternalChangesForProjectBuffers()
         }
@@ -2498,7 +2800,24 @@ final class PiSessionController {
     func applyExternalGitState(_ state: GitRepositoryState) {
         gitRefreshTask?.cancel()
         gitRefreshTask = nil
-        git = state
+        if gitWorkspace.isMultiRepository, let stateRoot = state.root.map(CanonicalPath.of),
+           let idx = gitWorkspace.repositories.firstIndex(where: { $0.rootPath == stateRoot }) {
+            var stamped = state
+            stamped.root = stateRoot
+            stamped.changes = state.changes.map { change in
+                var copy = change
+                copy.repositoryRoot = stateRoot
+                return copy
+            }
+            gitWorkspace.repositories[idx].state = stamped
+            gitWorkspace.lastUpdated = state.lastUpdated
+            if gitWorkspace.activeRepository?.rootPath == stateRoot {
+                git = stamped
+            }
+        } else {
+            gitWorkspace = GitWorkspaceState.single(state, fallbackRoot: projectPath)
+            git = gitWorkspace.activeRepository?.state ?? state
+        }
         checkExternalChangesForProjectBuffers()
     }
 
@@ -2526,9 +2845,12 @@ final class PiSessionController {
             }
         }
 
-        let prefix = projectPath.hasSuffix("/") ? projectPath : projectPath + "/"
+        let rootPrefixes = effectiveWorkspaceRoots.map { root -> (String, String) in
+            let p = root.path
+            return (p, p.hasSuffix("/") ? p : p + "/")
+        }
         for path in Array(sharedDocuments.buffers.keys) where !checked.contains(path) {
-            if path == projectPath || path.hasPrefix(prefix) {
+            if rootPrefixes.contains(where: { path == $0.0 || path.hasPrefix($0.1) }) {
                 sharedDocuments.checkExternalChange(path: path)
             }
         }
@@ -2561,8 +2883,9 @@ final class PiSessionController {
         case .sessionWrite:
             return SessionWriteDiffBuilder.combinedDiff(for: change.path, in: transcript.allBaseItems)
         case .workingTree, .staged:
+            let dir = change.repositoryRoot ?? activeGitDirectory
             return await gitService.diff(
-                directory: projectPath,
+                directory: dir,
                 path: change.path,
                 source: source,
                 status: change.status,
@@ -2585,18 +2908,32 @@ final class PiSessionController {
         return SessionWriteDiffBuilder.combinedDiff(for: path, in: scopedItems)
     }
 
-    func refRangeChanges(fromRef: String, toRef: String) async -> [GitFileChange]? {
-        await gitService.refRangeChanges(directory: projectPath, fromRef: fromRef, toRef: toRef)
+    func refRangeChanges(
+        fromRef: String,
+        toRef: String,
+        repositoryRoot: String? = nil
+    ) async -> [GitFileChange]? {
+        let dir = repositoryRoot ?? activeGitDirectory
+        guard let changes = await gitService.refRangeChanges(directory: dir, fromRef: fromRef, toRef: toRef) else {
+            return nil
+        }
+        return changes.map { change in
+            var copy = change
+            copy.repositoryRoot = dir
+            return copy
+        }
     }
 
     func refRangeDiff(
         fromRef: String,
         toRef: String,
         path: String,
+        repositoryRoot: String? = nil,
         ignoreWhitespace: Bool = false
     ) async -> String {
-        await gitService.refRangeDiff(
-            directory: projectPath,
+        let dir = repositoryRoot ?? activeGitDirectory
+        return await gitService.refRangeDiff(
+            directory: dir,
             fromRef: fromRef,
             toRef: toRef,
             path: path,
@@ -2604,51 +2941,79 @@ final class PiSessionController {
         )
     }
 
-    func resolveDefaultBaseRef() async -> String {
-        await gitService.resolveDefaultBaseRef(directory: projectPath)
+    func resolveDefaultBaseRef(in repositoryRoot: String? = nil) async -> String {
+        await gitService.resolveDefaultBaseRef(directory: repositoryRoot ?? activeGitDirectory)
     }
 
-    func branchChanges(baseRef: String) async -> [GitFileChange] {
-        await gitService.branchChanges(directory: projectPath, baseRef: baseRef)
+    func branchChanges(baseRef: String, in repositoryRoot: String? = nil) async -> [GitFileChange] {
+        let dir = repositoryRoot ?? activeGitDirectory
+        return await gitService.branchChanges(directory: dir, baseRef: baseRef).map { change in
+            var copy = change
+            copy.repositoryRoot = dir
+            return copy
+        }
     }
 
-    func branchDiff(baseRef: String, path: String, ignoreWhitespace: Bool = false) async -> String {
-        await gitService.branchDiff(
-            directory: projectPath,
+    func branchDiff(
+        baseRef: String,
+        path: String,
+        repositoryRoot: String? = nil,
+        ignoreWhitespace: Bool = false
+    ) async -> String {
+        let dir = repositoryRoot ?? activeGitDirectory
+        return await gitService.branchDiff(
+            directory: dir,
             baseRef: baseRef,
             path: path,
             ignoreWhitespace: ignoreWhitespace
         )
     }
 
-    func recentCommits(limit: Int = 100) async -> [GitCommitSummary] {
-        await gitService.recentCommits(directory: projectPath, limit: limit)
+    func recentCommits(limit: Int = 100, in repositoryRoot: String? = nil) async -> [GitCommitSummary] {
+        await gitService.recentCommits(directory: repositoryRoot ?? activeGitDirectory, limit: limit)
     }
 
-    func commitChanges(sha: String) async -> [GitFileChange] {
-        await gitService.commitChanges(directory: projectPath, sha: sha)
+    func commitChanges(sha: String, in repositoryRoot: String? = nil) async -> [GitFileChange] {
+        let dir = repositoryRoot ?? activeGitDirectory
+        return await gitService.commitChanges(directory: dir, sha: sha).map { change in
+            var copy = change
+            copy.repositoryRoot = dir
+            return copy
+        }
     }
 
-    func commitDiff(sha: String, path: String, ignoreWhitespace: Bool = false) async -> String {
-        await gitService.commitDiff(
-            directory: projectPath,
+    func commitDiff(
+        sha: String,
+        path: String,
+        repositoryRoot: String? = nil,
+        ignoreWhitespace: Bool = false
+    ) async -> String {
+        let dir = repositoryRoot ?? activeGitDirectory
+        return await gitService.commitDiff(
+            directory: dir,
             sha: sha,
             path: path,
             ignoreWhitespace: ignoreWhitespace
         )
     }
 
-    func diffFileLines(for path: String, atRef ref: String) async -> [String]? {
-        await gitService.fileLines(directory: projectPath, path: path, atRef: ref)
+    func diffFileLines(for path: String, atRef ref: String, repositoryRoot: String? = nil) async -> [String]? {
+        await gitService.fileLines(directory: repositoryRoot ?? activeGitDirectory, path: path, atRef: ref)
     }
 
-    func diffFileLines(for path: String, source: DiffSource) async -> [String]? {
-        await gitService.fileLines(directory: projectPath, path: path, source: source)
+    func diffFileLines(for path: String, source: DiffSource, repositoryRoot: String? = nil) async -> [String]? {
+        await gitService.fileLines(directory: repositoryRoot ?? activeGitDirectory, path: path, source: source)
     }
 
-    func applyDiffHunkPatch(_ patch: String, cached: Bool, reverse: Bool) async -> String? {
+    func applyDiffHunkPatch(
+        _ patch: String,
+        cached: Bool,
+        reverse: Bool,
+        repositoryRoot: String? = nil
+    ) async -> String? {
+        let dir = repositoryRoot ?? activeGitDirectory
         let error = await gitService.applyPatch(
-            directory: projectPath,
+            directory: dir,
             patch: patch,
             cached: cached,
             reverse: reverse
@@ -2659,31 +3024,50 @@ final class PiSessionController {
         return error
     }
 
-    func fullGitDiff() async -> String {
-        await gitService.fullDiff(directory: projectPath)
+    func fullGitDiff(in repositoryRoot: String? = nil) async -> String {
+        await gitService.fullDiff(directory: repositoryRoot ?? activeGitDirectory)
     }
 
     private func recomputeSessionDiffCaches() {
         let writes = recentFileChanges.filter { $0.kind != .read }
-        let gitByPath = Dictionary(
-            git.changes.map { ($0.path, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        var gitByCanonicalPath: [String: GitFileChange] = [:]
+        var gitByRelativePath: [String: GitFileChange] = [:]
+        for repo in gitWorkspace.repositories {
+            for change in repo.changes {
+                let abs = change.path.isAbsolutePath
+                    ? change.path
+                    : (repo.rootPath as NSString).appendingPathComponent(change.path)
+                gitByCanonicalPath[CanonicalPath.of(abs)] = change
+                if gitByRelativePath[change.path] == nil {
+                    gitByRelativePath[change.path] = change
+                }
+            }
+        }
+        for change in git.changes where gitByRelativePath[change.path] == nil {
+            gitByRelativePath[change.path] = change
+        }
+
         var seen: Set<String> = []
         var result: [GitFileChange] = []
         result.reserveCapacity(writes.count)
         for fileChange in writes.reversed() {
             guard !seen.contains(fileChange.path) else { continue }
             seen.insert(fileChange.path)
-            if let match = gitByPath[fileChange.path] {
+            let abs = fileChange.path.isAbsolutePath
+                ? fileChange.path
+                : (projectPath as NSString).appendingPathComponent(fileChange.path)
+            let canonical = CanonicalPath.of(abs)
+            if let match = gitByCanonicalPath[canonical] ?? gitByRelativePath[fileChange.path] {
                 var merged = match
                 if merged.additions == nil { merged.additions = fileChange.additions }
                 if merged.deletions == nil { merged.deletions = fileChange.deletions }
                 result.append(merged)
             } else {
+                let owningRepo = gitWorkspace.repository(containingPath: canonical)?.rootPath
                 result.append(GitFileChange(
                     path: fileChange.path,
                     oldPath: nil,
+                    repositoryRoot: owningRepo,
                     status: fileChange.kind.gitStatus,
                     isStaged: false,
                     hasStagedChanges: false,
@@ -3050,21 +3434,79 @@ final class PiSessionController {
         return nil
     }
 
+    private var checkpointTargetDirectories: [String] {
+        let discovered = gitWorkspace.repositories.map(\.rootPath)
+        if !discovered.isEmpty {
+            return discovered
+        }
+        return [projectPath]
+    }
+
+    private var repoDisplayNamesByRoot: [String: String] {
+        Dictionary(
+            gitWorkspace.repositories.map { ($0.rootPath, $0.displayName) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
     private func captureBeforeTurnCheckpoint(promptText: String) async {
         let currentKey = checkpointSessionKey
         let turnIdx = transcript.turns.count
         let checkpointID = String(UUID().uuidString.prefix(8)).lowercased()
         let preview = promptText.oneLinePreview(limit: 80)
+        let targetDirs = checkpointTargetDirectories
+        let label = "t\(turnIdx)-\(checkpointID)-before"
+
+        if targetDirs.count > 1 {
+            let captured = await checkpointService.captureSnapshots(
+                directories: targetDirs,
+                sessionKey: currentKey,
+                label: label
+            )
+            guard !captured.isEmpty else {
+                pendingTurnCheckpoint = nil
+                return
+            }
+            let primaryDir = captured[activeGitDirectory] != nil
+                ? activeGitDirectory
+                : (captured[CanonicalPath.of(projectPath)] != nil ? CanonicalPath.of(projectPath) : captured.keys.sorted()[0])
+            guard let primarySnap = captured[primaryDir] else {
+                pendingTurnCheckpoint = nil
+                return
+            }
+            let allSkipped = Array(Set(captured.values.flatMap(\.skippedLargeUntrackedPaths))).sorted()
+            pendingTurnCheckpoint = TurnCheckpointRecord(
+                id: checkpointID,
+                sessionKey: currentKey,
+                directory: primaryDir,
+                turnIndex: turnIdx,
+                forkEntryId: nil,
+                promptPreview: preview,
+                beforeRef: primarySnap.refName,
+                beforeTreeSHA: primarySnap.treeSHA,
+                beforeHeadSHA: primarySnap.headSHA,
+                afterRef: nil,
+                afterTreeSHA: nil,
+                afterHeadSHA: nil,
+                skippedLargeUntrackedPaths: allSkipped,
+                createdAt: Date(),
+                repoSnapshots: captured,
+                afterRepoSnapshots: nil
+            )
+            return
+        }
+
+        let targetDir = targetDirs.first ?? projectPath
         do {
             let snap = try await checkpointService.captureSnapshot(
-                directory: projectPath,
+                directory: targetDir,
                 sessionKey: currentKey,
-                label: "t\(turnIdx)-\(checkpointID)-before"
+                label: label
             )
             pendingTurnCheckpoint = TurnCheckpointRecord(
                 id: checkpointID,
                 sessionKey: currentKey,
-                directory: projectPath,
+                directory: targetDir,
                 turnIndex: turnIdx,
                 forkEntryId: nil,
                 promptPreview: preview,
@@ -3105,10 +3547,38 @@ final class PiSessionController {
             afterTreeSHA: pending.afterTreeSHA,
             afterHeadSHA: pending.afterHeadSHA,
             skippedLargeUntrackedPaths: pending.skippedLargeUntrackedPaths,
-            createdAt: pending.createdAt
+            createdAt: pending.createdAt,
+            repoSnapshots: pending.repoSnapshots,
+            afterRepoSnapshots: pending.afterRepoSnapshots
         )
 
-        if didModifyWorkspace {
+        if let beforeMap = pending.repoSnapshots, beforeMap.count > 1 {
+            if didModifyWorkspace {
+                let afterMap = await checkpointService.captureSnapshots(
+                    directories: Array(beforeMap.keys),
+                    sessionKey: currentKey,
+                    label: "t\(pending.turnIndex)-\(pending.id)-after"
+                )
+                if !afterMap.isEmpty {
+                    pending.afterRepoSnapshots = afterMap
+                    if let primaryAfter = afterMap[pending.directory] ?? afterMap.values.first {
+                        pending.afterRef = primaryAfter.refName
+                        pending.afterTreeSHA = primaryAfter.treeSHA
+                        pending.afterHeadSHA = primaryAfter.headSHA
+                    }
+                    let extraSkipped = afterMap.values.flatMap(\.skippedLargeUntrackedPaths)
+                    if !extraSkipped.isEmpty {
+                        pending.skippedLargeUntrackedPaths = Array(
+                            Set(pending.skippedLargeUntrackedPaths + extraSkipped)
+                        ).sorted()
+                    }
+                }
+            } else {
+                pending.afterRepoSnapshots = beforeMap
+                pending.afterTreeSHA = pending.beforeTreeSHA
+                pending.afterHeadSHA = pending.beforeHeadSHA
+            }
+        } else if didModifyWorkspace {
             if let afterSnap = try? await checkpointService.captureSnapshot(
                 directory: pending.directory,
                 sessionKey: currentKey,
@@ -3131,12 +3601,22 @@ final class PiSessionController {
         let pruned = checkpointCatalog.save(checkpoints, for: currentKey)
         if !pruned.isEmpty {
             let service = checkpointService
-            let dir = pending.directory
             Task {
                 for old in pruned {
-                    await service.deleteRef(directory: dir, refName: old.beforeRef)
-                    if let after = old.afterRef {
-                        await service.deleteRef(directory: dir, refName: after)
+                    if let beforeMap = old.repoSnapshots, !beforeMap.isEmpty {
+                        for (repoDir, snap) in beforeMap {
+                            await service.deleteRef(directory: repoDir, refName: snap.refName)
+                        }
+                        if let afterMap = old.afterRepoSnapshots {
+                            for (repoDir, snap) in afterMap {
+                                await service.deleteRef(directory: repoDir, refName: snap.refName)
+                            }
+                        }
+                    } else {
+                        await service.deleteRef(directory: old.directory, refName: old.beforeRef)
+                        if let after = old.afterRef {
+                            await service.deleteRef(directory: old.directory, refName: after)
+                        }
                     }
                 }
             }
@@ -3149,29 +3629,34 @@ final class PiSessionController {
     ) async throws -> CheckpointRestorePreview {
         try await checkpointService.previewRestore(
             checkpoint: checkpoint,
-            concurrentActiveSessionCount: concurrentActiveSessionCount
+            concurrentActiveSessionCount: concurrentActiveSessionCount,
+            repoDisplayNames: repoDisplayNamesByRoot
         )
     }
 
-    /// Restores working tree files to the checkpoint's `beforeTreeSHA`, synchronizes
-    /// open buffers in `SharedDocumentStore`, refreshes Git state, and optionally forks
-    /// the conversation back to the matching user turn.
+    /// Restores working tree files to the checkpoint's `beforeTreeSHA` (across one
+    /// or all repositories in a multi-repo workspace), synchronizes open buffers in
+    /// `SharedDocumentStore`, refreshes Git state, and optionally forks the conversation.
     func restoreFiles(
         to checkpoint: TurnCheckpointRecord,
         forkConversation: Bool
     ) async throws -> CheckpointRestoreResult {
-        let result = try await checkpointService.restoreToTree(
-            directory: checkpoint.directory,
+        let result = try await checkpointService.restoreCheckpoint(
+            checkpoint,
             sessionKey: checkpointSessionKey,
-            targetTreeSHA: checkpoint.beforeTreeSHA,
-            captureUndoSnapshot: true
+            captureUndoSnapshot: true,
+            repoDisplayNames: repoDisplayNamesByRoot
         )
-        if let undo = result.undoSnapshot {
+        if let undoMap = result.undoSnapshotsByDirectory, !undoMap.isEmpty {
+            lastUndoCheckpointsByDirectory = undoMap
+            lastUndoCheckpoint = result.undoSnapshot
+        } else if let undo = result.undoSnapshot {
             lastUndoCheckpoint = undo
+            lastUndoCheckpointsByDirectory = [CanonicalPath.of(checkpoint.directory): undo]
         }
         await syncDocumentsAndGitAfterRestore(
-            directory: checkpoint.directory,
-            relativePaths: result.allTouchedPaths
+            touchedPathsByDirectory: result.touchedPathsByDirectory
+                ?? [CanonicalPath.of(checkpoint.directory): result.allTouchedPaths]
         )
         if forkConversation, let entryId = checkpoint.forkEntryId {
             _ = await fork(fromEntryId: entryId, prefill: true)
@@ -3180,31 +3665,50 @@ final class PiSessionController {
     }
 
     func undoLastCheckpointRestore() async throws -> CheckpointRestoreResult {
+        if let undoMap = lastUndoCheckpointsByDirectory, !undoMap.isEmpty {
+            let result = try await checkpointService.restoreSnapshots(
+                undoMap,
+                sessionKey: checkpointSessionKey,
+                deleteSourceRefs: true,
+                repoDisplayNames: repoDisplayNamesByRoot
+            )
+            lastUndoCheckpointsByDirectory = nil
+            lastUndoCheckpoint = nil
+            await syncDocumentsAndGitAfterRestore(
+                touchedPathsByDirectory: result.touchedPathsByDirectory ?? [:]
+            )
+            return result
+        }
         guard let undo = lastUndoCheckpoint else {
             return CheckpointRestoreResult(restoredPaths: [], removedPaths: [], undoSnapshot: nil)
         }
+        let targetDir = activeGitDirectory
         let result = try await checkpointService.restoreToTree(
-            directory: projectPath,
+            directory: targetDir,
             sessionKey: checkpointSessionKey,
             targetTreeSHA: undo.treeSHA,
             captureUndoSnapshot: false
         )
-        await checkpointService.deleteRef(directory: projectPath, refName: undo.refName)
+        await checkpointService.deleteRef(directory: targetDir, refName: undo.refName)
         lastUndoCheckpoint = nil
         await syncDocumentsAndGitAfterRestore(
-            directory: projectPath,
-            relativePaths: result.allTouchedPaths
+            touchedPathsByDirectory: [CanonicalPath.of(targetDir): result.allTouchedPaths]
         )
         return result
     }
 
-    private func syncDocumentsAndGitAfterRestore(directory: String, relativePaths: [String]) async {
-        if let sharedDocuments, !relativePaths.isEmpty {
-            let rootURL = URL(fileURLWithPath: CanonicalPath.of(directory))
-            let absolutePaths = relativePaths.map {
-                rootURL.appendingPathComponent($0).standardizedFileURL.path
+    private func syncDocumentsAndGitAfterRestore(touchedPathsByDirectory: [String: [String]]) async {
+        if let sharedDocuments {
+            var absolutePaths: [String] = []
+            for (directory, relativePaths) in touchedPathsByDirectory where !relativePaths.isEmpty {
+                let rootURL = URL(fileURLWithPath: CanonicalPath.of(directory))
+                absolutePaths.append(contentsOf: relativePaths.map {
+                    rootURL.appendingPathComponent($0).standardizedFileURL.path
+                })
             }
-            await sharedDocuments.checkExternalChangesAsync(paths: absolutePaths)
+            if !absolutePaths.isEmpty {
+                await sharedDocuments.checkExternalChangesAsync(paths: absolutePaths)
+            }
         }
         await refreshGit(immediately: true)
     }
@@ -3213,23 +3717,45 @@ final class PiSessionController {
 
     private func handle(event: PiEvent, raw: JSONValue) {
         switch event {
-        case .agentStart:
+        case .agentStart(let runId):
             runtime = .working
             isStreaming = true
             turnMayHaveModifiedWorkspace = false
+            notifiedAgentCompletedInTurn = false
             bashURLScanOffsetByToolID.removeAll(keepingCapacity: true)
-            currentTurnStartedAt = Date()
+            let now = Date()
+            currentTurnStartedAt = now
+            if let runId, !runId.isEmpty {
+                activeRunId = runId
+                var run = runsByID[runId] ?? PiSessionRun(runId: runId)
+                run.startedAt = run.startedAt ?? now
+                run.outcome = .running
+                runsByID[runId] = run
+            }
             beginLiveTurn()
+            showsPlanExecuteBanner = false
             record(kind: .agentStart, title: L10n.string("Agent started"))
 
-        case .agentEnd(let messages, let willRetry):
+        case .agentEnd(let messages, let willRetry, let runId):
             lastTurnDuration = currentTurnStartedAt.map { Date().timeIntervalSince($0) }
             currentTurnStartedAt = nil
+            let effectiveRunId = runId ?? activeRunId
+            if let effectiveRunId, !willRetry {
+                var run = runsByID[effectiveRunId] ?? PiSessionRun(runId: effectiveRunId)
+                run.finishedAt = run.finishedAt ?? Date()
+                runsByID[effectiveRunId] = run
+            }
             if !willRetry {
                 isStreaming = false
             }
             if !messages.isEmpty {
-                mergeAgentEndMessages(messages)
+                let stamped: [PiMessage] = messages.map { msg in
+                    guard msg.runId == nil, let effectiveRunId else { return msg }
+                    var copy = msg
+                    copy.runId = effectiveRunId
+                    return copy
+                }
+                mergeAgentEndMessages(stamped)
             }
             record(kind: .agentEnd, title: L10n.string("Agent finished"),
                    detail: willRetry ? L10n.string("A retry will follow") : nil)
@@ -3237,10 +3763,31 @@ final class PiSessionController {
             // completed” the dock badge counts. A retry is not finished, and a
             // turn that ended on a tool result has no answer to announce.
             if !willRetry, messages.last?.isAssistant == true {
+                notifiedAgentCompletedInTurn = true
                 onAgentCompleted?()
             }
+            if PlanExecutePolicy.shouldOfferExecutionAfterTurn(
+                isSidecar: isSidecar,
+                isReadOnlySubagent: isReadOnlySubagent,
+                supportsPermissions: supportsPermissions,
+                permissionMode: permissionMode,
+                willRetry: willRetry,
+                endedWithAssistantMessage: messages.last?.isAssistant == true
+            ) {
+                showsPlanExecuteBanner = true
+            }
 
-        case .agentSettled:
+        case .agentSettled(let runId):
+            let settledRunId = runId ?? activeRunId
+            if let settledRunId {
+                var run = runsByID[settledRunId] ?? PiSessionRun(runId: settledRunId)
+                run.finishedAt = run.finishedAt ?? Date()
+                if !run.outcome.isTerminal {
+                    run.outcome = .completed
+                }
+                runsByID[settledRunId] = run
+            }
+            activeRunId = nil
             runtime = .idle
             isStreaming = false
             liveTurn = nil
@@ -3253,6 +3800,8 @@ final class PiSessionController {
             bashURLScanOffsetByToolID.removeAll(keepingCapacity: true)
             let shouldRefreshGit = turnMayHaveModifiedWorkspace || git.lastUpdated == nil
             turnMayHaveModifiedWorkspace = false
+            let needsPostSettleIndexRefresh = !notifiedAgentCompletedInTurn && !isSidecar && !isReadOnlySubagent
+            notifiedAgentCompletedInTurn = false
             record(kind: .settled, title: L10n.string("Session settled"))
             recomposeItems()
             Task { [weak self] in
@@ -3263,8 +3812,12 @@ final class PiSessionController {
                 async let stateTask: Void = self.refreshState()
                 async let statsTask: Void = self.refreshStats()
                 async let entriesTask: Void = self.refreshEntries()
+                async let runsTask: Void = self.refreshRuns()
                 async let forkTask: Void = self.refreshForkPoints()
-                _ = await (messagesTask, stateTask, statsTask, entriesTask, forkTask)
+                _ = await (messagesTask, stateTask, statsTask, entriesTask, runsTask, forkTask)
+                if needsPostSettleIndexRefresh {
+                    self.onSessionMetadataChanged?()
+                }
                 if let latest = self.baseMessages.last(where: { $0.isAssistant })?.textContent, !latest.isEmpty {
                     self.lastAssistantText = latest
                 }
@@ -3274,16 +3827,25 @@ final class PiSessionController {
                 await self.finalizePendingTurnCheckpoint(didModifyWorkspace: shouldRefreshGit)
             }
 
-        case .turnStart:
+        case .turnStart(let runId):
+            if let runId, !runId.isEmpty {
+                activeRunId = runId
+            }
             currentTurnStartedAt = currentTurnStartedAt ?? Date()
             record(kind: .turn, title: L10n.string("Turn started"))
 
-        case .turnEnd(_, let toolResults):
+        case .turnEnd(_, let toolResults, let runId):
+            if let runId, !runId.isEmpty {
+                activeRunId = runId
+            }
             lastTurnDuration = currentTurnStartedAt.map { Date().timeIntervalSince($0) }
             record(kind: .turn, title: L10n.string("Turn finished"),
                    detail: toolResults.isEmpty ? nil : L10n.string("\(toolResults.count) tool result(s)"))
 
-        case .messageStart(let message):
+        case .messageStart(let message, let runId):
+            if let runId, !runId.isEmpty {
+                activeRunId = runId
+            }
             if message.isAssistant {
                 beginLiveTurn()
                 streamingModel = message.model
@@ -3293,8 +3855,15 @@ final class PiSessionController {
         case .messageUpdate(let usage, let delta):
             apply(delta: delta, usage: usage)
 
-        case .messageEnd(let message):
-            fold(message: message)
+        case .messageEnd(let message, let runId):
+            if let runId, !runId.isEmpty {
+                activeRunId = runId
+            }
+            var stamped = message
+            if stamped.runId == nil {
+                stamped.runId = runId ?? activeRunId
+            }
+            fold(message: stamped)
 
         case .bashExecutionUpdate(let id, let delta):
             // Mutate in-place to keep unique CoW ownership of `output`.
@@ -3302,7 +3871,10 @@ final class PiSessionController {
             bashRuntime[id]?.output.append(delta)
             scheduleRecompose()
 
-        case .toolExecutionStart(let toolCallId, let toolName, let args):
+        case .toolExecutionStart(let toolCallId, let toolName, let args, let runId):
+            if let runId, !runId.isEmpty {
+                activeRunId = runId
+            }
             toolCallCount += 1
             let lowerTool = toolName.lowercased()
             if lowerTool.contains("agent") || lowerTool == "task" {
@@ -3358,7 +3930,10 @@ final class PiSessionController {
             }
             scheduleRecompose()
 
-        case .toolExecutionEnd(let toolCallId, let toolName, let result, let isError, let durationMs):
+        case .toolExecutionEnd(let toolCallId, let toolName, let result, let isError, let durationMs, let runId):
+            if let runId, !runId.isEmpty {
+                activeRunId = runId
+            }
             var runtime = toolRuntime[toolCallId] ?? ToolRuntime()
             runtime.status = (isError || (result?.isError ?? false)) ? .failure : .success
             runtime.endedAt = Date()
@@ -3626,9 +4201,15 @@ final class PiSessionController {
                 optimisticUserItems.remove(at: index)
                 baseMessages.append(message)
                 rebuildBaseItems()
-                return
+            } else {
+                appendIfNew(message)
             }
-            appendIfNew(message)
+            // `pi-rs` commits & materializes deferred `.jsonl` journals before
+            // emitting `message_end` for the user prompt, so notifying here lets
+            // the sidebar index the newly persisted chat immediately after Send.
+            if !isSidecar && !isReadOnlySubagent {
+                onSessionMetadataChanged?()
+            }
         default:
             appendIfNew(message)
         }
@@ -3837,10 +4418,17 @@ final class PiSessionController {
         if userBranchNavigationByEntryId != nextBranchNav {
             userBranchNavigationByEntryId = nextBranchNav
         }
-        let history = TranscriptHistory.messages(activeBranch: activeBranch, context: baseMessages)
+        let projected = TranscriptHistory.messagesWithEntryIDs(activeBranch: activeBranch, context: baseMessages)
+        let history = projected.messages
         transcriptMessageOffset = history.count - baseMessages.count
         let userIds = Self.visibleUserEntryIDs(messages: history, activeBranch: activeBranch, forkPoints: forkPoints)
-        var built = TranscriptBuilder.items(messages: history, userEntryIds: userIds)
+        var built = TranscriptBuilder.items(
+            messages: history,
+            userEntryIds: userIds,
+            messageEntryIds: projected.entryIds,
+            entryRunID: entryRunID,
+            toolStartTimes: toolStartTimesByCallID
+        )
         applyToolRuntime(to: &built)
         transcript.updateBaseItems(
             built,
@@ -3873,6 +4461,8 @@ final class PiSessionController {
         let snapshotBaseMessages = baseMessages
         let snapshotForkPoints = forkPoints
         let snapshotSessionFile = sessionFile
+        let snapshotEntryRunID = entryRunID
+        let snapshotToolStartTimes = toolStartTimesByCallID
         let isSubagent = isReadOnlySubagent
 
         let prepared = await Task.detached(priority: .userInitiated) {
@@ -3881,14 +4471,21 @@ final class PiSessionController {
                 entries: snapshotEntries,
                 activeBranch: activeBranch
             )
-            let history = TranscriptHistory.messages(activeBranch: activeBranch, context: snapshotBaseMessages)
+            let projected = TranscriptHistory.messagesWithEntryIDs(activeBranch: activeBranch, context: snapshotBaseMessages)
+            let history = projected.messages
             let offset = history.count - snapshotBaseMessages.count
             let userIds = PiSessionController.visibleUserEntryIDs(
                 messages: history,
                 activeBranch: activeBranch,
                 forkPoints: snapshotForkPoints
             )
-            let built = TranscriptBuilder.items(messages: history, userEntryIds: userIds)
+            let built = TranscriptBuilder.items(
+                messages: history,
+                userEntryIds: userIds,
+                messageEntryIds: projected.entryIds,
+                entryRunID: snapshotEntryRunID,
+                toolStartTimes: snapshotToolStartTimes
+            )
             let fileChanges = PiSessionController.aggregateFileChanges(from: built)
             let subagents = isSubagent
                 ? [:]
@@ -3975,15 +4572,17 @@ final class PiSessionController {
         localHistoryTask = Task { [weak self] in
             guard let self else { return }
             defer { self.isLoadingTranscriptHistory = false }
-            let values = await PiSessionJSONLDecoder.readEntries(at: path)
+            let decoded = await PiSessionJSONLDecoder.readEntriesAndRuns(at: path)
             // Decode entries, reconstruct active branch messages, build transcript
             // items, aggregate file changes, and scan subagents completely off the
             // main actor so opening huge sessions never blocks UI responsiveness.
             let prepared = await Task.detached(priority: .userInitiated) {
-                let loaded = values.map(PiSessionEntry.init(json:))
+                let loaded = decoded.entries.map(PiSessionEntry.init(json:))
+                let loadedRuns = decoded.runs
                 guard !loaded.isEmpty else {
                     return (
                         entries: [PiSessionEntry](),
+                        runs: [PiSessionRun](),
                         leafId: String?.none,
                         messageOffset: 0,
                         items: [TranscriptItem](),
@@ -3991,16 +4590,24 @@ final class PiSessionController {
                         subagents: [String: SubagentSessionSummary]()
                     )
                 }
+                let indexedRuns = PiSessionController.indexRuns(loadedRuns)
                 let leaf = loaded.last?.id
                 let activeBranch = TranscriptBuilder.activeBranchEntries(entries: loaded, leafId: leaf)
-                let history = TranscriptHistory.messages(activeBranch: activeBranch, context: snapshotBaseMessages)
+                let projected = TranscriptHistory.messagesWithEntryIDs(activeBranch: activeBranch, context: snapshotBaseMessages)
+                let history = projected.messages
                 let offset = history.count - snapshotBaseMessages.count
                 let userIds = PiSessionController.visibleUserEntryIDs(
                     messages: history,
                     activeBranch: activeBranch,
                     forkPoints: snapshotForkPoints
                 )
-                let built = TranscriptBuilder.items(messages: history, userEntryIds: userIds)
+                let built = TranscriptBuilder.items(
+                    messages: history,
+                    userEntryIds: userIds,
+                    messageEntryIds: projected.entryIds,
+                    entryRunID: indexedRuns.entryRunID,
+                    toolStartTimes: indexedRuns.toolStartTimes
+                )
                 let fileChanges = PiSessionController.aggregateFileChanges(from: built)
                 let subagents = isSubagent
                     ? [:]
@@ -4011,6 +4618,7 @@ final class PiSessionController {
                     )
                 return (
                     entries: loaded,
+                    runs: loadedRuns,
                     leafId: leaf,
                     messageOffset: offset,
                     items: built,
@@ -4021,6 +4629,9 @@ final class PiSessionController {
             guard !Task.isCancelled, !prepared.entries.isEmpty, self.sessionFile == path else {
                 self.localHistoryFile = nil
                 return
+            }
+            if !prepared.runs.isEmpty {
+                self.mergeSessionRuns(prepared.runs)
             }
             let diskIDs = Set(prepared.entries.map(\.id))
             let liveTail = self.entries.filter { !diskIDs.contains($0.id) }
@@ -4147,6 +4758,7 @@ final class PiSessionController {
                 item.text = text
                 item.isStreaming = true
                 item.timestamp = streamingStartedAt
+                item.runId = activeRunId
                 item.modelName = turn.model
                 item.provider = turn.provider
                 result.append(item)
@@ -4157,6 +4769,7 @@ final class PiSessionController {
                 item.text = text
                 item.isStreaming = true
                 item.timestamp = streamingStartedAt
+                item.runId = activeRunId
                 item.modelName = turn.model
                 item.provider = turn.provider
                 result.append(item)
@@ -4165,6 +4778,7 @@ final class PiSessionController {
             for (_, call) in turn.toolCallsByIndex.sorted(by: { $0.key < $1.key }) {
                 var item = TranscriptItem(id: "tool-\(call.id)", kind: .toolCall)
                 item.text = call.name
+                item.runId = activeRunId
                 item.toolCallId = call.id
                 item.toolName = call.name
                 item.toolArguments = toolRuntime[call.id]?.arguments ?? decodeArguments(id: call.id, text: call.argumentJSON)
@@ -4272,6 +4886,11 @@ final class PiSessionController {
         entries = []
         leafId = nil
         userBranchNavigationByEntryId = [:]
+        runsByID = [:]
+        entryRunID = [:]
+        toolStartTimesByCallID = [:]
+        activeRunId = nil
+        lastSettledRunCursor = nil
         lastEntryId = nil
         stats = nil
         forkPoints = []

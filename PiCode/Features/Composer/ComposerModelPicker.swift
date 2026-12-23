@@ -337,7 +337,7 @@ struct ComposerModelPicker: View {
     private var searchCapsule: some View {
         HStack(spacing: 7) {
             HugeIcon(name: "search-01", size: 13)
-                .foregroundStyle(isSearchFocused ? Color.accentColor : .secondary)
+                .foregroundStyle(isSearchFocused ? AppTheme.accent : .secondary)
 
             TextField("Search models", text: $query)
                 .textFieldStyle(.plain)
@@ -368,7 +368,7 @@ struct ComposerModelPicker: View {
         .overlay(
             Capsule(style: .continuous)
                 .stroke(
-                    isSearchFocused ? Color.accentColor.opacity(0.55) : AppTheme.popoverCardStroke,
+                    isSearchFocused ? AppTheme.accent.opacity(0.55) : AppTheme.popoverCardStroke,
                     lineWidth: isSearchFocused ? 1 : 0.5
                 )
         )
@@ -391,6 +391,7 @@ struct ComposerModelPicker: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .pointerStyle(.link)
             .help("Back")
             .accessibilityLabel("Back")
             .onHover { isHoveringBack = $0 }
@@ -433,6 +434,7 @@ struct ComposerModelPicker: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { isHoveringAllFilter = $0 }
+                .pointerStyle(.link)
                 .animation(.easeOut(duration: 0.12), value: isHoveringAllFilter)
             )
         }
@@ -493,12 +495,12 @@ struct ComposerModelPicker: View {
                 if let contextWindow = model.contextWindow, contextWindow > 0 {
                     Text(verbatim: ContextBudgetSnapshot.formatCompactTokens(contextWindow))
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                        .foregroundStyle(isSelected ? AppTheme.accent : .secondary)
                         .padding(.horizontal, 5.5)
                         .padding(.vertical, 2)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(isSelected ? Color.accentColor.opacity(0.14) : AppTheme.popoverControlFill)
+                                .fill(isSelected ? AppTheme.accent.opacity(0.14) : AppTheme.popoverControlFill)
                         )
                 }
                 if model.reasoning {
@@ -688,11 +690,11 @@ private struct ComposerModelPickerRootRow: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 HugeIcon(name: systemImage, size: 13)
-                    .foregroundStyle(accentIcon ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(accentIcon ? AnyShapeStyle(AppTheme.accent) : AnyShapeStyle(.secondary))
                     .frame(width: 26, height: 26)
                     .background(
                         Circle()
-                            .fill(accentIcon ? Color.accentColor.opacity(0.14) : AppTheme.popoverControlFill)
+                            .fill(accentIcon ? AppTheme.accent.opacity(0.14) : AppTheme.popoverControlFill)
                     )
 
                 Text(title)
@@ -722,6 +724,7 @@ private struct ComposerModelPickerRootRow: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
+        .pointerStyle(.link)
         .animation(.easeOut(duration: 0.12), value: isHovered)
     }
 }
@@ -741,7 +744,7 @@ private struct ComposerModelPickerSelectionRow: View {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark")
                     .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AppTheme.accent)
                     .opacity(isSelected ? 1 : 0)
                     .accessibilityHidden(!isSelected)
                     .frame(width: 14)
@@ -776,7 +779,7 @@ private struct ComposerModelPickerSelectionRow: View {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(
                         isSelected
-                            ? Color.accentColor.opacity(isHovered ? 0.16 : 0.11)
+                            ? AppTheme.accent.opacity(isHovered ? 0.16 : 0.11)
                             : (isHovered ? AppTheme.popoverRowHover : .clear)
                     )
             )
@@ -784,6 +787,7 @@ private struct ComposerModelPickerSelectionRow: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
+        .pointerStyle(.link)
         .animation(.easeOut(duration: 0.12), value: isHovered)
     }
 }

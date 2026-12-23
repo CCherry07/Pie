@@ -39,9 +39,6 @@ enum TranscriptStyle {
     }
 
     static func userBubbleFill(_ scheme: ColorScheme) -> Color {
-        switch scheme {
-        case .dark: return Color(.sRGB, red: 0.20, green: 0.42, blue: 0.68, opacity: 0.40)
-        default: return Color(.sRGB, red: 0.906, green: 0.953, blue: 1.0, opacity: 1)
-        }
+        Color(nsColor: AppTheme.resolved(for: scheme).userBubbleNSColor)
     }
 }

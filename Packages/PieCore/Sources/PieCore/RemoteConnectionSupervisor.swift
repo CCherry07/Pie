@@ -66,7 +66,7 @@ public enum RemoteSupervisorError: LocalizedError, Sendable {
 /// Manages a single persistent multiplexed connection to one `HostDescriptor`.
 public actor RemoteConnectionSupervisor {
     private static let backoffScheduleSeconds: [TimeInterval] = [0.5, 1, 2, 4, 8, 15]
-    private static let foregroundProbeTimeoutSeconds: TimeInterval = 1.5
+    private static let foregroundProbeTimeoutSeconds: TimeInterval = 4.0
     private static let keepaliveIntervalSeconds: TimeInterval = 20
     private static let stableConnectionThresholdSeconds: TimeInterval = 5
     private static let maxWebSocketMessageBytes: Int = 64 * 1024 * 1024
@@ -87,7 +87,9 @@ public actor RemoteConnectionSupervisor {
     private var runLoopTask: Task<Void, Never>?
     private var retryWakeup: CheckedContinuation<Void, Never>?
     private var pendingPong: CheckedContinuation<Void, Error>?
+    private var isProbingLink = false
     private var pathMonitor: NWPathMonitor?
+    private var lastPathSignature: String?
 
     private struct SubscriptionRecord {
         var token: UUID
@@ -173,16 +175,22 @@ public actor RemoteConnectionSupervisor {
     /// strict 1.5s ping timeout so silently dead sockets are recycled immediately.
     public func handleApplicationDidBecomeActive() async {
         guard isStarted, !isStopped else { return }
+        guard !isProbingLink else { return }
         guard let wsTask, case .live(let routeURL) = diagnosis else {
             wakeRetrySleeper()
             return
         }
 
+        isProbingLink = true
+        defer { isProbingLink = false }
+
         updateDiagnosis(.probing(routeURL: routeURL))
         let probeOK = await sendPingWithTimeout(wsTask: wsTask, timeout: Self.foregroundProbeTimeoutSeconds)
         if probeOK {
-            updateDiagnosis(.live(routeURL: routeURL))
-        } else {
+            if self.wsTask === wsTask {
+                updateDiagnosis(.live(routeURL: routeURL))
+            }
+        } else if self.wsTask === wsTask {
             // Silently dead socket after iOS suspension: tear down immediately so supervisionLoop reconnects.
             teardownActiveSocket(reason: "foreground_probe_timeout")
         }
@@ -691,17 +699,37 @@ public actor RemoteConnectionSupervisor {
     }
 
     private func startPathMonitor() {
+        lastPathSignature = nil
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
-            Task { await self?.handleNetworkPathChanged() }
+            let signature = Self.pathSignature(for: path)
+            Task { await self?.handleNetworkPathChanged(signature: signature) }
         }
         monitor.start(queue: DispatchQueue(label: "com.pi-rs.pie.remote.path-monitor"))
         pathMonitor = monitor
     }
 
-    private func handleNetworkPathChanged() {
+    private static func pathSignature(for path: NWPath) -> String {
+        let ifaces = path.availableInterfaces
+            .map { "\($0.name):\($0.type)" }
+            .sorted()
+            .joined(separator: ",")
+        return "\(path.status)|\(ifaces)|expensive:\(path.isExpensive)|constrained:\(path.isConstrained)"
+    }
+
+    private func handleNetworkPathChanged(signature: String) {
         guard isStarted, !isStopped else { return }
+        if lastPathSignature == nil {
+            // Record the initial satisfied path without interrupting a fresh handshake.
+            lastPathSignature = signature
+            return
+        }
+        guard lastPathSignature != signature else {
+            // Ignore identical corporate Wi-Fi RA/DNS refreshes that did not change interfaces.
+            return
+        }
+        lastPathSignature = signature
         if case .live = diagnosis {
             Task { await handleApplicationDidBecomeActive() }
         } else {

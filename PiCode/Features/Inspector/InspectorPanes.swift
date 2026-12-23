@@ -20,10 +20,12 @@ struct CodeViewer: View {
     var state: AppState? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.piAppearanceRevision) private var envAppearanceRevision
 
     var body: some View {
-        let paletteID = state?.preferences.syntaxPalette.rawValue ?? SyntaxTheme.active.id
-        let appearanceRevision = state?.preferences.appearanceRevision ?? 0
+        let appearanceRevision = state?.preferences.appearanceRevision ?? envAppearanceRevision
+        let isDark = colorScheme == .dark
+        let palette = state?.preferences.resolvedTheme(isDark: isDark) ?? AppTheme.resolved(isDark: isDark)
         let fontSize = max(11, Typography.baseSize - 2)
         let codeFontFamily = Typography.codeFontFamilyName ?? ""
 
@@ -32,14 +34,14 @@ struct CodeViewer: View {
             language: language,
             highlightLine: highlightLine,
             wrapsText: wrapsText,
-            isDark: colorScheme == .dark,
-            paletteID: paletteID,
+            palette: palette,
             fontSize: fontSize,
             codeFontFamily: codeFontFamily,
             appearanceRevision: appearanceRevision,
             annotationFilePath: annotationFilePath,
             state: state
         )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppTheme.background)
     }
 }
@@ -48,8 +50,7 @@ private struct CodeViewerRenderKey: Equatable {
     var textLength: Int
     var textHash: Int
     var language: SyntaxLanguage
-    var isDark: Bool
-    var paletteID: String
+    var themeSignature: String
     var fontSizeTenths: Int
     var codeFontFamily: String
     var appearanceRevision: Int
@@ -68,20 +69,18 @@ private enum CodeViewerSyntaxRenderer {
     static func makeAttributedString(
         text: String,
         language: SyntaxLanguage,
-        isDark: Bool,
-        paletteID: String,
+        palette: ResolvedThemePalette,
         fontSize: CGFloat,
         codeFontFamily: String?,
         precomputedTokens: [SyntaxHighlighter.Token]? = nil
     ) -> NSAttributedString {
-        let variant = SyntaxPaletteSpec.spec(forID: paletteID).variant(isDark: isDark)
         let font = resolveMonospacedFont(size: fontSize, familyName: codeFontFamily)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineHeightMultiple = 1.32
 
         let baseAttributes: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: NSColor(rgb: variant.text),
+            .foregroundColor: palette.foreground.nsColor(),
             .paragraphStyle: paragraph
         ]
         let attributed = NSMutableAttributedString(string: text, attributes: baseAttributes)
@@ -90,7 +89,7 @@ private enum CodeViewerSyntaxRenderer {
         }
 
         if language.family == .diff {
-            applyDiffAttributes(to: attributed, text: text, variant: variant)
+            applyDiffAttributes(to: attributed, text: text, palette: palette)
             return attributed
         }
 
@@ -101,7 +100,7 @@ private enum CodeViewerSyntaxRenderer {
             guard range.location >= 0, NSMaxRange(range) <= totalLength else { continue }
             attributed.addAttribute(
                 .foregroundColor,
-                value: nsColor(for: token.kind, variant: variant),
+                value: nsColor(for: token.kind, palette: palette),
                 range: range
             )
         }
@@ -116,25 +115,25 @@ private enum CodeViewerSyntaxRenderer {
         return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
     }
 
-    private static func nsColor(for kind: TokenKind, variant: SyntaxPaletteVariant) -> NSColor {
+    private static func nsColor(for kind: TokenKind, palette: ResolvedThemePalette) -> NSColor {
         switch kind {
-        case .keyword: return NSColor(rgb: variant.keyword)
-        case .type: return NSColor(rgb: variant.type)
-        case .string: return NSColor(rgb: variant.string)
-        case .number: return NSColor(rgb: variant.number)
-        case .comment: return NSColor(rgb: variant.comment)
-        case .function: return NSColor(rgb: variant.function)
-        case .attribute: return NSColor(rgb: variant.attribute)
-        case .inserted: return NSColor(rgb: variant.inserted)
-        case .deleted: return NSColor(rgb: variant.deleted)
-        case .plain: return NSColor(rgb: variant.text)
+        case .keyword: return palette.syntax.keyword.nsColor()
+        case .type: return palette.syntax.type.nsColor()
+        case .string: return palette.syntax.string.nsColor()
+        case .number: return palette.syntax.number.nsColor()
+        case .comment: return palette.syntax.comment.nsColor()
+        case .function: return palette.syntax.function.nsColor()
+        case .attribute: return palette.syntax.attribute.nsColor()
+        case .inserted: return palette.syntax.inserted.nsColor()
+        case .deleted: return palette.syntax.deleted.nsColor()
+        case .plain: return palette.foreground.nsColor()
         }
     }
 
     private static func applyDiffAttributes(
         to attributed: NSMutableAttributedString,
         text: String,
-        variant: SyntaxPaletteVariant
+        palette: ResolvedThemePalette
     ) {
         let ns = text as NSString
         let total = ns.length
@@ -143,13 +142,13 @@ private enum CodeViewerSyntaxRenderer {
             let lineRange = ns.lineRange(for: NSRange(location: offset, length: 0))
             let line = ns.substring(with: lineRange)
             if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ") || line.hasPrefix("index ") {
-                attributed.addAttribute(.foregroundColor, value: NSColor(rgb: variant.comment), range: lineRange)
+                attributed.addAttribute(.foregroundColor, value: palette.syntax.comment.nsColor(), range: lineRange)
             } else if line.hasPrefix("@@") {
-                attributed.addAttribute(.foregroundColor, value: NSColor(rgb: variant.attribute), range: lineRange)
+                attributed.addAttribute(.foregroundColor, value: palette.syntax.attribute.nsColor(), range: lineRange)
             } else if line.hasPrefix("+") {
-                attributed.addAttribute(.foregroundColor, value: NSColor(rgb: variant.inserted), range: lineRange)
+                attributed.addAttribute(.foregroundColor, value: palette.syntax.inserted.nsColor(), range: lineRange)
             } else if line.hasPrefix("-") {
-                attributed.addAttribute(.foregroundColor, value: NSColor(rgb: variant.deleted), range: lineRange)
+                attributed.addAttribute(.foregroundColor, value: palette.syntax.deleted.nsColor(), range: lineRange)
             }
             offset = NSMaxRange(lineRange)
         }
@@ -249,9 +248,9 @@ private final class CodeViewerLineNumberRulerView: NSRulerView {
             if oldValue != highlightLine { needsDisplay = true }
         }
     }
-    var isDark: Bool = false {
+    var palette: ResolvedThemePalette = AppTheme.resolved(isDark: false) {
         didSet {
-            if oldValue != isDark { needsDisplay = true }
+            if oldValue.signature != palette.signature { needsDisplay = true }
         }
     }
     var allowsGutterAnnotation: Bool = false
@@ -445,15 +444,12 @@ private final class CodeViewerLineNumberRulerView: NSRulerView {
             return
         }
 
-        let bgColor = isDark
-            ? NSColor(srgbRed: 0x17 / 255.0, green: 0x17 / 255.0, blue: 0x17 / 255.0, alpha: 1)
-            : NSColor.white
+        let bgColor = palette.background.nsColor()
         bgColor.setFill()
         rect.fill()
 
-        let sepColor = isDark
-            ? NSColor.white.withAlphaComponent(0.08)
-            : NSColor.black.withAlphaComponent(0.07)
+        let sepColor = (palette.isDark ? ThemeColor.white : ThemeColor.black)
+            .nsColor(alpha: palette.isDark ? 0.08 : 0.07)
         sepColor.setFill()
         NSRect(x: bounds.maxX - 0.5, y: rect.minY, width: 0.5, height: rect.height).fill()
 
@@ -466,8 +462,8 @@ private final class CodeViewerLineNumberRulerView: NSRulerView {
 
         let font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
         let accentFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-        let normalColor = NSColor.tertiaryLabelColor
-        let accentColor = NSColor.controlAccentColor
+        let normalColor = palette.foreground.nsColor(alpha: palette.isDark ? 0.42 : 0.40)
+        let accentColor = palette.accent.nsColor()
 
         let activeDragRange: ClosedRange<Int>? = {
             guard let s = dragStartLine, let c = dragCurrentLine else { return nil }
@@ -517,13 +513,88 @@ private final class CodeViewerLineNumberRulerView: NSRulerView {
     }
 }
 
+/// `NSScrollView` subclass that keeps its hosted `NSTextView` and `NSTextContainer`
+/// sized cleanly whenever SwiftUI lays out or resizes the scroll view (including
+/// initial mount from `.zero` bounds with `wrapsText == true`).
+private final class CodeViewerScrollView: NSScrollView {
+    var wrapsText = false
+    private var isSyncingLayout = false
+    private var lastSyncedContentSize: CGSize = .zero
+
+    override func layout() {
+        super.layout()
+        syncDocumentLayout(force: false)
+    }
+
+    func syncDocumentLayout(force: Bool) {
+        guard !isSyncingLayout,
+              let textView = documentView as? NSTextView,
+              let container = textView.textContainer,
+              let layoutManager = textView.layoutManager else {
+            return
+        }
+        let visibleSize = contentSize
+        guard visibleSize.width > 1, visibleSize.height > 1 else { return }
+        if !force,
+           abs(visibleSize.width - lastSyncedContentSize.width) < 0.5,
+           abs(visibleSize.height - lastSyncedContentSize.height) < 0.5,
+           textView.frame.height >= visibleSize.height - 0.5,
+           textView.frame.width >= visibleSize.width - 0.5 {
+            return
+        }
+
+        isSyncingLayout = true
+        defer { isSyncingLayout = false }
+        lastSyncedContentSize = visibleSize
+
+        let inset = textView.textContainerInset
+        if wrapsText {
+            let containerWidth = max(1, visibleSize.width - inset.width * 2)
+            if abs(container.containerSize.width - containerWidth) > 0.5
+                || container.containerSize.height < CGFloat.greatestFiniteMagnitude / 2 {
+                container.containerSize = NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude)
+            }
+            layoutManager.ensureLayout(for: container)
+            let used = layoutManager.usedRect(for: container)
+            let targetSize = NSSize(
+                width: visibleSize.width,
+                height: max(visibleSize.height, ceil(used.height + inset.height * 2))
+            )
+            if abs(textView.frame.width - targetSize.width) > 0.5
+                || abs(textView.frame.height - targetSize.height) > 0.5 {
+                textView.setFrameSize(targetSize)
+            }
+        } else {
+            if container.containerSize.width < CGFloat.greatestFiniteMagnitude / 2
+                || container.containerSize.height < CGFloat.greatestFiniteMagnitude / 2 {
+                container.containerSize = NSSize(
+                    width: CGFloat.greatestFiniteMagnitude,
+                    height: CGFloat.greatestFiniteMagnitude
+                )
+            }
+            layoutManager.ensureLayout(for: container)
+            let used = layoutManager.usedRect(for: container)
+            let targetSize = NSSize(
+                width: max(visibleSize.width, ceil(used.width + inset.width * 2)),
+                height: max(visibleSize.height, ceil(used.height + inset.height * 2))
+            )
+            if abs(textView.frame.width - targetSize.width) > 0.5
+                || abs(textView.frame.height - targetSize.height) > 0.5 {
+                textView.setFrameSize(targetSize)
+            }
+        }
+        reflectScrolledClipView(contentView)
+        textView.needsDisplay = true
+        verticalRulerView?.needsDisplay = true
+    }
+}
+
 private struct CodeViewerRepresentable: NSViewRepresentable {
     var text: String
     var language: SyntaxLanguage
     var highlightLine: Int?
     var wrapsText: Bool
-    var isDark: Bool
-    var paletteID: String
+    var palette: ResolvedThemePalette
     var fontSize: CGFloat
     var codeFontFamily: String
     var appearanceRevision: Int
@@ -534,8 +605,8 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
         Coordinator()
     }
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+    func makeNSView(context: Context) -> CodeViewerScrollView {
+        let scrollView = CodeViewerScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = !wrapsText
         scrollView.autohidesScrollers = true
@@ -553,6 +624,9 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
         textView.textContainerInset = NSSize(width: 8, height: 6)
         textView.isVerticallyResizable = true
         textView.minSize = NSSize(width: 0, height: 0)
+        // `NSTextView(frame: .zero)` defaults `maxSize` to `(0, 0)`, which clamps
+        // vertical height to 0 whenever `wrapsText == true` on initial mount.
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
 
         scrollView.documentView = textView
 
@@ -567,14 +641,13 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
         return scrollView
     }
 
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+    func updateNSView(_ scrollView: CodeViewerScrollView, context: Context) {
         let coordinator = context.coordinator
         let renderKey = CodeViewerRenderKey(
             textLength: text.utf8.count,
             textHash: text.hashValue,
             language: language,
-            isDark: isDark,
-            paletteID: paletteID,
+            themeSignature: palette.signature,
             fontSizeTenths: Int(fontSize * 10),
             codeFontFamily: codeFontFamily,
             appearanceRevision: appearanceRevision
@@ -584,8 +657,7 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
             language: language,
             highlightLine: highlightLine,
             wrapsText: wrapsText,
-            isDark: isDark,
-            paletteID: paletteID,
+            palette: palette,
             fontSize: fontSize,
             codeFontFamily: codeFontFamily,
             renderKey: renderKey,
@@ -594,14 +666,14 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
         )
     }
 
-    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+    static func dismantleNSView(_ scrollView: CodeViewerScrollView, coordinator: Coordinator) {
         coordinator.detach()
     }
 
     @MainActor
     final class Coordinator {
         private let providerID = UUID()
-        private weak var scrollView: NSScrollView?
+        private weak var scrollView: CodeViewerScrollView?
         private weak var textView: CodeViewerNSTextView?
         private weak var rulerView: CodeViewerLineNumberRulerView?
         private weak var registeredRegistry: AnnotationSurfaceRegistry?
@@ -615,7 +687,7 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
         private var boundsObserver: NSObjectProtocol?
 
         func attach(
-            scrollView: NSScrollView,
+            scrollView: CodeViewerScrollView,
             textView: CodeViewerNSTextView,
             rulerView: CodeViewerLineNumberRulerView
         ) {
@@ -660,8 +732,7 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
             language: SyntaxLanguage,
             highlightLine: Int?,
             wrapsText: Bool,
-            isDark: Bool,
-            paletteID: String,
+            palette: ResolvedThemePalette,
             fontSize: CGFloat,
             codeFontFamily: String,
             renderKey: CodeViewerRenderKey,
@@ -674,21 +745,25 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
             let canAnnotate = (annotationFilePath != nil && state != nil)
             textView?.supportsFileAnnotations = canAnnotate
             rulerView?.allowsGutterAnnotation = canAnnotate
-            rulerView?.isDark = isDark
+            rulerView?.palette = palette
             rulerView?.highlightLine = highlightLine
 
             updateProviderRegistration(canAnnotate: canAnnotate, registry: state?.annotationSurfaces)
 
-            let variant = SyntaxPaletteSpec.spec(forID: paletteID).variant(isDark: isDark)
-            let bgColor = NSColor(rgb: variant.background)
+            let targetAppearance = NSAppearance(named: palette.isDark ? .darkAqua : .aqua)
+            if scrollView?.appearance?.name != targetAppearance?.name {
+                scrollView?.appearance = targetAppearance
+            }
+            let bgColor = palette.background.nsColor()
             scrollView?.backgroundColor = bgColor
             textView?.backgroundColor = bgColor
+            let sel = palette.selectionRGBA
             textView?.selectedTextAttributes = [
                 .backgroundColor: NSColor(
-                    srgbRed: variant.selectionRGBA.r,
-                    green: variant.selectionRGBA.g,
-                    blue: variant.selectionRGBA.b,
-                    alpha: variant.selectionRGBA.a
+                    srgbRed: sel.r,
+                    green: sel.g,
+                    blue: sel.b,
+                    alpha: sel.a
                 )
             ]
 
@@ -702,8 +777,7 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
                 applyText(
                     text,
                     language: language,
-                    isDark: isDark,
-                    paletteID: paletteID,
+                    palette: palette,
                     fontSize: fontSize,
                     codeFontFamily: codeFontFamily
                 )
@@ -748,29 +822,41 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
 
         private func applyWrapMode(_ wrapsText: Bool) {
             guard let scrollView, let textView, let container = textView.textContainer else { return }
+            scrollView.wrapsText = wrapsText
             scrollView.hasHorizontalScroller = !wrapsText
+            textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
             if wrapsText {
                 textView.isHorizontallyResizable = false
                 textView.autoresizingMask = [.width]
-                let width = max(120, scrollView.contentSize.width)
-                textView.frame.size.width = width
                 container.widthTracksTextView = true
-                container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+                let visibleWidth = scrollView.contentSize.width
+                if visibleWidth > 1 {
+                    let inset = textView.textContainerInset.width * 2
+                    textView.frame.size.width = visibleWidth
+                    container.containerSize = NSSize(
+                        width: max(1, visibleWidth - inset),
+                        height: CGFloat.greatestFiniteMagnitude
+                    )
+                } else {
+                    container.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+                }
             } else {
                 textView.isHorizontallyResizable = true
                 textView.autoresizingMask = []
-                textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
                 container.widthTracksTextView = false
-                container.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+                container.containerSize = NSSize(
+                    width: CGFloat.greatestFiniteMagnitude,
+                    height: CGFloat.greatestFiniteMagnitude
+                )
             }
+            scrollView.syncDocumentLayout(force: true)
             rulerView?.needsDisplay = true
         }
 
         private func applyText(
             _ text: String,
             language: SyntaxLanguage,
-            isDark: Bool,
-            paletteID: String,
+            palette: ResolvedThemePalette,
             fontSize: CGFloat,
             codeFontFamily: String
         ) {
@@ -783,12 +869,12 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
                 let attributed = CodeViewerSyntaxRenderer.makeAttributedString(
                     text: text,
                     language: language,
-                    isDark: isDark,
-                    paletteID: paletteID,
+                    palette: palette,
                     fontSize: fontSize,
                     codeFontFamily: family
                 )
                 textView.textStorage?.setAttributedString(attributed)
+                scrollView?.syncDocumentLayout(force: true)
                 rulerView?.rebuildLineIndex(for: text)
                 if let highlightLine = lastHighlightLine {
                     scrollToLine(highlightLine)
@@ -800,12 +886,12 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
             let plain = CodeViewerSyntaxRenderer.makeAttributedString(
                 text: text,
                 language: .plain,
-                isDark: isDark,
-                paletteID: paletteID,
+                palette: palette,
                 fontSize: fontSize,
                 codeFontFamily: family
             )
             textView.textStorage?.setAttributedString(plain)
+            scrollView?.syncDocumentLayout(force: true)
             rulerView?.rebuildLineIndex(for: text)
 
             let expectedKey = lastRenderKey
@@ -824,8 +910,7 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
                 let highlighted = CodeViewerSyntaxRenderer.makeAttributedString(
                     text: text,
                     language: language,
-                    isDark: isDark,
-                    paletteID: paletteID,
+                    palette: palette,
                     fontSize: fontSize,
                     codeFontFamily: family,
                     precomputedTokens: precomputedTokens
@@ -833,6 +918,7 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
                 let savedSelection = tv.selectedRange()
                 let savedOrigin = self.scrollView?.contentView.bounds.origin
                 tv.textStorage?.setAttributedString(highlighted)
+                self.scrollView?.syncDocumentLayout(force: true)
                 if NSMaxRange(savedSelection) <= (tv.string as NSString).length {
                     tv.setSelectedRange(savedSelection)
                 }

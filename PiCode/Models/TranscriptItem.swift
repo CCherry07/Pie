@@ -233,6 +233,8 @@ struct TranscriptItem: Identifiable, Equatable {
     var timestamp: Date?
     /// Durable Pi entry id when the item maps to a session entry.
     var entryId: String?
+    /// Durable `pi-rs` run id (`OperationStarted.id`) that produced this item, when available.
+    var runId: String?
 
     // Assistant metadata
     var modelName: String?
@@ -240,6 +242,11 @@ struct TranscriptItem: Identifiable, Equatable {
     var usage: PiUsage?
     var stopReason: String?
     var errorMessage: String?
+    /// Optional Responses API text phase (`commentary` vs `final_answer`).
+    var messagePhase: AssistantMessagePhase?
+    /// True when the source assistant `PiMessage` also emitted tool calls (making
+    /// prose in that message pre-tool commentary regardless of provider stopReason).
+    var hasSiblingToolCall: Bool = false
 
     // Media & tool metadata
     var images: [PiContentBlock] = []
@@ -499,6 +506,7 @@ struct QueueSnapshot: Equatable {
     }
 
     var isEmpty: Bool { steering.isEmpty && followUp.isEmpty }
+    var count: Int { steering.count + followUp.count }
 
     mutating func update(steering texts: [String], followUp followUpTexts: [String]) {
         steering = Self.merge(existing: steering, incoming: texts)

@@ -9,35 +9,57 @@ enum TranscriptHistory {
     }
 
     static func messages(activeBranch branch: [PiSessionEntry], context: [PiMessage]) -> [PiMessage] {
-        guard !branch.isEmpty else { return context }
+        messagesWithEntryIDs(activeBranch: branch, context: context).messages
+    }
+
+    static func messagesWithEntryIDs(
+        activeBranch branch: [PiSessionEntry],
+        context: [PiMessage]
+    ) -> (messages: [PiMessage], entryIds: [String?]) {
+        guard !branch.isEmpty else {
+            return (context, Array(repeating: nil, count: context.count))
+        }
         // A disconnected branch tail (whose oldest walked entry still references
         // a missing parent) cannot anchor the start of the conversation: placing
         // it ahead of `context` would reorder the newest turns before older history
         // and clip them off the top of the visible transcript window. Fall back to
         // `context` until the full entry chain is repaired.
         if branch.first?.parentId != nil, !context.isEmpty {
-            return context
+            return (context, Array(repeating: nil, count: context.count))
         }
-        var history = branch.compactMap { entry -> PiMessage? in
-            if let message = entry.message { return message }
-            switch entry.type {
-            case "compaction", "branch_summary":
-                return PiMessage(raw: .object([
-                    "role": .string(entry.type == "compaction" ? "compactionSummary" : "branchSummary"),
-                    "summary": .string(entry.summary ?? ""),
-                    "fromId": .string(entry.id),
-                    "timestamp": entry.raw["timestamp"] ?? .null
-                ]))
-            case "custom_message":
-                return PiMessage(raw: .object([
-                    "role": .string("custom"),
-                    "content": entry.raw["content"] ?? .null,
-                    "customType": entry.raw["customType"] ?? .null,
-                    "display": entry.raw["display"] ?? .bool(true),
-                    "details": entry.raw["details"] ?? .null,
-                    "timestamp": entry.raw["timestamp"] ?? .null
-                ]))
-            default: return nil
+        var history: [PiMessage] = []
+        var entryIds: [String?] = []
+        history.reserveCapacity(branch.count)
+        entryIds.reserveCapacity(branch.count)
+        for entry in branch {
+            let projected: PiMessage?
+            if let message = entry.message {
+                projected = message
+            } else {
+                switch entry.type {
+                case "compaction", "branch_summary":
+                    projected = PiMessage(raw: .object([
+                        "role": .string(entry.type == "compaction" ? "compactionSummary" : "branchSummary"),
+                        "summary": .string(entry.summary ?? ""),
+                        "fromId": .string(entry.id),
+                        "timestamp": entry.raw["timestamp"] ?? .null
+                    ]))
+                case "custom_message":
+                    projected = PiMessage(raw: .object([
+                        "role": .string("custom"),
+                        "content": entry.raw["content"] ?? .null,
+                        "customType": entry.raw["customType"] ?? .null,
+                        "display": entry.raw["display"] ?? .bool(true),
+                        "details": entry.raw["details"] ?? .null,
+                        "timestamp": entry.raw["timestamp"] ?? .null
+                    ]))
+                default:
+                    projected = nil
+                }
+            }
+            if let projected {
+                history.append(projected)
+                entryIds.append(entry.id.isEmpty ? nil : entry.id)
             }
         }
         // Reverse the buckets so popLast consumes repeated messages in their
@@ -68,11 +90,14 @@ enum TranscriptHistory {
                 index = withoutTimestamp[message.raw]?.popLast()
             }
             if let index {
-                history[index] = message
+                var merged = message
+                if merged.runId == nil { merged.runId = history[index].runId }
+                history[index] = merged
             } else {
                 history.append(message)
+                entryIds.append(nil)
             }
         }
-        return history
+        return (history, entryIds)
     }
 }

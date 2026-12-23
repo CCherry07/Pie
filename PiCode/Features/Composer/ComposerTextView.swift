@@ -73,15 +73,17 @@ struct ComposerTextView: NSViewRepresentable {
     static let fontSize: CGFloat = Typography.baseSize
 
     /// Adaptive colors matching `AppTheme.composerFill` in light and dark mode.
-    static let textColor = adaptive(
-        dark: NSColor(red: 0.92, green: 0.92, blue: 0.93, alpha: 1),
-        light: NSColor(white: 0.1, alpha: 1)
-    )
-    static let caretColor = textColor
-    static let placeholderColor = adaptive(
-        dark: NSColor(red: 0.92, green: 0.92, blue: 0.93, alpha: 0.45),
-        light: NSColor(white: 0, alpha: 0.35)
-    )
+    static var textColor: NSColor {
+        let darkColor = AppTheme.resolved(isDark: true).foreground.nsColor()
+        let lightColor = AppTheme.resolved(isDark: false).foreground.nsColor()
+        return adaptive(dark: darkColor, light: lightColor)
+    }
+    static var caretColor: NSColor { textColor }
+    static var placeholderColor: NSColor {
+        let darkColor = AppTheme.resolved(isDark: true).foreground.nsColor(alpha: 0.42)
+        let lightColor = AppTheme.resolved(isDark: false).foreground.nsColor(alpha: 0.38)
+        return adaptive(dark: darkColor, light: lightColor)
+    }
 
     private static func adaptive(dark: NSColor, light: NSColor) -> NSColor {
         NSColor(name: nil) { appearance in
@@ -117,19 +119,23 @@ struct ComposerTextView: NSViewRepresentable {
 
     var onCaretContextChange: ((ComposerCaretContext) -> Void)? = nil
     var onPastePayload: ((ComposerPastePayload) -> Bool)? = nil
+    var onFocusChange: ((Bool) -> Void)? = nil
     var pendingReplacement: Binding<ComposerRangeReplacement?> = .constant(nil)
     var plugins: [any STPlugin] = []
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     @MainActor
     final class Coordinator: NSObject, STTextViewDelegate {
         var parent: ComposerTextView
         weak var textView: ComposerSTTextView?
         var lastFocusTick = 0
+        var lastAppliedAppearanceRevision = -1
         var lastAppliedReplacementID: UUID?
         var pendingBaseText: String?
         var pendingTextSync: String?
         var lastSyncedText: String?
         var lastEmittedCaretContext: ComposerCaretContext?
+        var lastReportedFocus: Bool?
         var isProgrammaticChange = false
 
         init(parent: ComposerTextView) {
@@ -186,6 +192,15 @@ struct ComposerTextView: NSViewRepresentable {
 
         func handlePastePayload(_ payload: ComposerPastePayload) -> Bool {
             parent.onPastePayload?(payload) ?? false
+        }
+
+        func handleFocusChange(_ isFocused: Bool) {
+            guard lastReportedFocus != isFocused else { return }
+            lastReportedFocus = isFocused
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.lastReportedFocus == isFocused else { return }
+                self.parent.onFocusChange?(isFocused)
+            }
         }
 
         func applyPendingReplacement(_ replacement: ComposerRangeReplacement, to textView: ComposerSTTextView) {
@@ -378,6 +393,9 @@ struct ComposerTextView: NSViewRepresentable {
         textView.onPastePayload = { [weak coordinator = context.coordinator] payload in
             coordinator?.handlePastePayload(payload) ?? false
         }
+        textView.onFocusChange = { [weak coordinator = context.coordinator] focused in
+            coordinator?.handleFocusChange(focused)
+        }
 
         textView.backgroundColor = nil
         textView.allowsUndo = true
@@ -412,12 +430,23 @@ struct ComposerTextView: NSViewRepresentable {
         }
 
         context.coordinator.textView = textView
+        context.coordinator.lastAppliedAppearanceRevision = appearanceRevision
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? ComposerSTTextView else { return }
+
+        if context.coordinator.lastAppliedAppearanceRevision != appearanceRevision {
+            context.coordinator.lastAppliedAppearanceRevision = appearanceRevision
+            textView.refreshThemeColors()
+            for plugin in plugins {
+                if let tokenPlugin = plugin as? ComposerTokenHighlightPlugin {
+                    tokenPlugin.refreshForThemeChange()
+                }
+            }
+        }
 
         if textView.placeholder != placeholder {
             textView.placeholder = placeholder
@@ -509,6 +538,7 @@ final class ComposerSTTextView: STTextView {
     var isSuggestionsActive: Bool = false
     var onKeyAction: ((ComposerKeyAction) -> Void)?
     var onPastePayload: ((ComposerPastePayload) -> Bool)?
+    var onFocusChange: ((Bool) -> Void)?
 
     override class func scrollableTextView(frame: NSRect = .zero) -> NSScrollView {
         let scrollView = ComposerScrollView(frame: frame)
@@ -558,10 +588,26 @@ final class ComposerSTTextView: STTextView {
         )
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
+    func refreshThemeColors() {
+        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let resolved = AppTheme.resolved(isDark: isDark)
+        let fg = resolved.foreground.nsColor()
+        let ph = resolved.foreground.nsColor(alpha: isDark ? 0.42 : 0.38)
+        let targetFont = NSFont.systemFont(ofSize: Typography.baseSize)
+        if font != targetFont {
+            font = targetFont
+        }
+        textColor = fg
+        insertionPointColor = fg
+        placeholderColor = ph
+        syncPlaceholderAppearance()
         placeholderView.needsDisplay = true
         needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshThemeColors()
     }
 
     func updatePlaceholderVisibility() {
@@ -574,7 +620,64 @@ final class ComposerSTTextView: STTextView {
         updatePlaceholderVisibility()
     }
 
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            onFocusChange?(true)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            onFocusChange?(false)
+        }
+        return resigned
+    }
+
     // MARK: - Keyboard & IME arbitration
+
+    /// Filters stray non-printable control characters (notably `U+0008` Backspace
+    /// that some macOS IMEs emit through `insertText(_:replacementRange:)`, which
+    /// standard `NSTextView` drops but `STTextView` otherwise inserts verbatim and
+    /// WKWebView later renders as a `▯` tofu box).
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        if let rawString = string as? String {
+            let cleaned = PromptContextCodec.strippingNonPrintableControls(rawString)
+            if cleaned.isEmpty && !rawString.isEmpty {
+                if hasMarkedText() {
+                    unmarkText()
+                }
+                if replacementRange.location != NSNotFound && replacementRange.length > 0 {
+                    super.insertText("", replacementRange: replacementRange)
+                }
+                return
+            }
+            super.insertText(cleaned, replacementRange: replacementRange)
+            return
+        }
+
+        if let attributed = string as? NSAttributedString {
+            let rawString = attributed.string
+            let cleaned = PromptContextCodec.strippingNonPrintableControls(rawString)
+            if cleaned != rawString {
+                if cleaned.isEmpty && !rawString.isEmpty {
+                    if hasMarkedText() {
+                        unmarkText()
+                    }
+                    if replacementRange.location != NSNotFound && replacementRange.length > 0 {
+                        super.insertText("", replacementRange: replacementRange)
+                    }
+                    return
+                }
+                super.insertText(cleaned, replacementRange: replacementRange)
+                return
+            }
+        }
+
+        super.insertText(string, replacementRange: replacementRange)
+    }
 
     override func keyDown(with event: NSEvent) {
         guard isEditable else {

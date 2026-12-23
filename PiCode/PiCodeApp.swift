@@ -29,7 +29,9 @@ final class PiCodeAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        state?.preferences.syncApplicationAppearance()
         guard SystemNotificationService.isNotificationCenterAvailable else { return }
+        SystemNotificationService.registerCategoriesIfAvailable()
         UNUserNotificationCenter.current().delegate = self
     }
 
@@ -46,9 +48,26 @@ final class PiCodeAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let controllerKey = response.notification.request.content.userInfo[
-            SystemNotificationService.controllerKeyUserInfoKey
-        ] as? String
+        let userInfo = response.notification.request.content.userInfo
+        let controllerKey = userInfo[SystemNotificationService.controllerKeyUserInfoKey] as? String
+        let requestID = userInfo[SystemNotificationService.requestIDUserInfoKey] as? String
+        let actionID = response.actionIdentifier
+
+        if let controllerKey, let requestID,
+           actionID == SystemNotificationService.allowOnceActionID || actionID == SystemNotificationService.rejectActionID {
+            let allow = (actionID == SystemNotificationService.allowOnceActionID)
+            Task { @MainActor [weak self] in
+                guard let self, let state = self.state else { return }
+                state.handleNotificationPermissionAction(
+                    controllerKey: controllerKey,
+                    requestID: requestID,
+                    allow: allow
+                )
+            }
+            completionHandler()
+            return
+        }
+
         if let controllerKey {
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -130,11 +149,14 @@ struct PiCodeApp: App {
 
     var body: some Scene {
         let _ = state?.preferences.effectiveLocale
+        let _ = state?.preferences.appearanceRevision
         Window("Pie", id: MainWindowScene.id) {
             if let state {
+                let _ = state.preferences.appearanceRevision
                 RootView(state: state)
                     .frame(minWidth: 900, minHeight: 560)
-                    .preferredColorScheme(state.preferences.appearance.colorScheme)
+                    .tint(AppTheme.accent)
+                    .preferredColorScheme(state.preferences.resolvedColorScheme)
                     .environment(\.locale, state.preferences.effectiveLocale)
                     .environment(\.piReduceTransparencyOverride, state.preferences.reduceTransparencyOverride)
                     .environment(\.piAppearanceRevision, state.preferences.appearanceRevision)
@@ -157,9 +179,11 @@ struct PiCodeApp: App {
 
         Window(L10n.string("Settings"), id: SettingsWindowScene.id) {
             if let state {
+                let _ = state.preferences.appearanceRevision
                 SettingsView(state: state)
-                    .frame(minWidth: 780, idealWidth: 880, minHeight: 540, idealHeight: 640)
-                    .preferredColorScheme(state.preferences.appearance.colorScheme)
+                    .frame(minWidth: 660, idealWidth: 940, minHeight: 520, idealHeight: 680)
+                    .tint(AppTheme.accent)
+                    .preferredColorScheme(state.preferences.resolvedColorScheme)
                     .environment(\.locale, state.preferences.effectiveLocale)
                     .environment(\.piReduceTransparencyOverride, state.preferences.reduceTransparencyOverride)
                     .environment(\.piAppearanceRevision, state.preferences.appearanceRevision)
@@ -172,9 +196,11 @@ struct PiCodeApp: App {
 
         Window(L10n.string("Sidecar"), id: SidecarWindowScene.id) {
             if let state {
+                let _ = state.preferences.appearanceRevision
                 SidecarWindowView(state: state)
                     .frame(minWidth: 380, idealWidth: 460, minHeight: 420, idealHeight: 620)
-                    .preferredColorScheme(state.preferences.appearance.colorScheme)
+                    .tint(AppTheme.accent)
+                    .preferredColorScheme(state.preferences.resolvedColorScheme)
                     .environment(\.locale, state.preferences.effectiveLocale)
                     .environment(\.piReduceTransparencyOverride, state.preferences.reduceTransparencyOverride)
                     .environment(\.piAppearanceRevision, state.preferences.appearanceRevision)
@@ -193,9 +219,11 @@ struct PiCodeApp: App {
 
         Window(L10n.string("Browser"), id: BrowserWindowScene.id) {
             if let state {
+                let _ = state.preferences.appearanceRevision
                 BrowserWindowView(state: state)
                     .frame(minWidth: 420, idealWidth: 1080, minHeight: 420, idealHeight: 760)
-                    .preferredColorScheme(state.preferences.appearance.colorScheme)
+                    .tint(AppTheme.accent)
+                    .preferredColorScheme(state.preferences.resolvedColorScheme)
                     .environment(\.locale, state.preferences.effectiveLocale)
                     .environment(\.piReduceTransparencyOverride, state.preferences.reduceTransparencyOverride)
                     .environment(\.piAppearanceRevision, state.preferences.appearanceRevision)
@@ -217,8 +245,10 @@ struct PiCodeApp: App {
             )
         ) {
             if let state {
+                let _ = state.preferences.appearanceRevision
                 MenuBarPopoverView(state: state)
-                    .preferredColorScheme(state.preferences.appearance.colorScheme)
+                    .tint(AppTheme.accent)
+                    .preferredColorScheme(state.preferences.resolvedColorScheme)
                     .environment(\.locale, state.preferences.effectiveLocale)
                     .environment(\.piReduceTransparencyOverride, state.preferences.reduceTransparencyOverride)
                     .environment(\.piAppearanceRevision, state.preferences.appearanceRevision)
@@ -262,6 +292,11 @@ struct PiCodeCommands: Commands {
         }
 
         CommandMenu(L10n.string("Session")) {
+            Button(PaletteCommand.jumpToNextAttentionSession.title) { state.run(.jumpToNextAttentionSession) }
+                .keyboardShortcut("j", modifiers: [.command, .option])
+            Button(PaletteCommand.findInConversation.title) { state.run(.findInConversation) }
+                .disabled(state.activeController == nil)
+            Divider()
             Button(PaletteCommand.renameSession.title) { state.run(.renameSession) }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(state.activeController == nil)

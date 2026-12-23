@@ -38,7 +38,7 @@ struct PreviewHost<Content: View>: View {
 
     var body: some View {
         content(state)
-            .preferredColorScheme(state.preferences.appearance.colorScheme)
+            .preferredColorScheme(state.preferences.resolvedColorScheme)
             .environment(\.locale, previewLocale)
             .onAppear {
                 AppLocalization.setLanguage(state.preferences.language)

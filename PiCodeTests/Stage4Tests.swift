@@ -1909,4 +1909,70 @@ final class Stage4Tests: XCTestCase {
             XCTAssertEqual(reduced.scale, 1.0)
         }
     }
+
+    func testSidecarInspectorTabOnlyClassificationAlignsPlainTabTransitions() {
+        XCTAssertTrue(
+            SidecarPresentationTransition(from: .hidden, to: .inspectorTab, revision: 1).isInspectorTabOnly
+        )
+        XCTAssertTrue(
+            SidecarPresentationTransition(from: .inspectorTab, to: .hidden, revision: 2).isInspectorTabOnly
+        )
+        XCTAssertTrue(
+            SidecarPresentationTransition(from: .inspectorTab, to: .inspectorTab, revision: 3).isInspectorTabOnly
+        )
+        XCTAssertFalse(
+            SidecarPresentationTransition(from: .dockedFloating, to: .inspectorTab, revision: 4).isInspectorTabOnly
+        )
+        XCTAssertFalse(
+            SidecarPresentationTransition(from: .minimizedPill, to: .inspectorTab, revision: 5).isInspectorTabOnly
+        )
+        XCTAssertFalse(
+            SidecarPresentationTransition(from: .poppedOutWindow, to: .inspectorTab, revision: 6).isInspectorTabOnly
+        )
+        XCTAssertFalse(
+            SidecarPresentationTransition(
+                from: .hidden,
+                to: .inspectorTab,
+                revision: 7,
+                fromInspectorTabOverlay: true
+            ).isInspectorTabOnly
+        )
+    }
+
+    func testUnifiedInspectorAndTerminalVisibilityTransitionsPreserveState() {
+        let router = AppSceneRouter(windowsProvider: { [] })
+        router.registerOpenWindowHandler { _ in }
+        let (state, _, _, _, _, cleanup) = makeIsolatedStateWithMainAndSidecar(sceneRouter: router)
+        defer { cleanup() }
+
+        // Opening any Inspector tab reveals the Inspector and clears notifications.
+        state.toggleNotifications()
+        XCTAssertTrue(state.isInspectorVisible)
+        XCTAssertTrue(state.isNotificationsVisible)
+
+        state.openReviewTab()
+        XCTAssertTrue(state.isInspectorVisible)
+        XCTAssertFalse(state.isNotificationsVisible)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .changes)
+
+        // Batch-closing dynamic tabs clears the workspace cleanly.
+        let terminalID = state.openTerminalTab()
+        state.openFilesTab()
+        XCTAssertEqual(state.activeInspectorWorkspace.dynamicTabs, [.changes, .terminal(id: terminalID), .files])
+        state.closeAllDynamicInspectorTabs()
+        XCTAssertTrue(state.activeInspectorWorkspace.dynamicTabs.isEmpty)
+        XCTAssertNil(state.activeInspectorWorkspace.activeTab)
+
+        // Explicit visibility helpers update Inspector and Terminal states cleanly.
+        state.setInspectorVisible(false)
+        XCTAssertFalse(state.isInspectorVisible)
+        state.setInspectorVisible(true)
+        XCTAssertTrue(state.isInspectorVisible)
+
+        let initialTerminalVisible = state.isTerminalVisible
+        state.toggleTerminal()
+        XCTAssertEqual(state.isTerminalVisible, !initialTerminalVisible)
+        state.setTerminalVisible(initialTerminalVisible)
+        XCTAssertEqual(state.isTerminalVisible, initialTerminalVisible)
+    }
 }

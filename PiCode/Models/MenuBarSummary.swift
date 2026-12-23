@@ -8,6 +8,14 @@
 
 import Foundation
 
+/// Compact pending permission preview surfaced inline inside `MenuBarExtra`.
+struct MenuBarPermissionPreview: Equatable, Sendable {
+    var requestID: String
+    var toolName: String
+    var summary: String
+    var risk: PiPermissionRisk
+}
+
 /// One row displayed in the MenuBarExtra popover.
 struct MenuBarSessionItem: Identifiable, Equatable, Sendable {
     var id: String { controllerKey }
@@ -19,6 +27,7 @@ struct MenuBarSessionItem: Identifiable, Equatable, Sendable {
     var isRunning: Bool
     var updatedAt: Date
     var isEphemeral: Bool
+    var pendingPermission: MenuBarPermissionPreview? = nil
 }
 
 /// Categorized snapshot for MenuBarExtra: Needs Attention, Running, and Recent.
@@ -138,7 +147,8 @@ struct MenuBarSummary: Equatable, Sendable {
             attention: max(lhs.attention, rhs.attention),
             isRunning: lhs.isRunning || rhs.isRunning,
             updatedAt: max(lhs.updatedAt, rhs.updatedAt),
-            isEphemeral: lhs.isEphemeral && rhs.isEphemeral
+            isEphemeral: lhs.isEphemeral && rhs.isEphemeral,
+            pendingPermission: primary.pendingPermission ?? secondary.pendingPermission
         )
     }
 }

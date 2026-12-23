@@ -654,19 +654,117 @@ enum DiffSelectionController {
     }
 }
 
+// MARK: - Equal-Width Split Diff Row Layout & Viewport-Width Scroll Container
+
+/// Two equal-width diff columns separated by a 1pt hairline divider.
+/// Computes exact 50/50 column widths purely inside SwiftUI's layout engine so
+/// resizing the Inspector or Review file tree never invalidates `InteractiveSplitDiffCellView.body`
+/// or defeats `.equatable()` diffing.
+struct DiffSplitPairLayout: Layout {
+    var dividerWidth: CGFloat = 1
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 3 else { return .zero }
+        let totalWidth = max(0, proposal.width ?? 0)
+        let colWidth = max(0, (totalWidth - dividerWidth) / 2)
+        let colProposal = ProposedViewSize(width: colWidth, height: nil)
+        let leftSize = subviews[0].sizeThatFits(colProposal)
+        let rightSize = subviews[2].sizeThatFits(colProposal)
+        let rowHeight = max(leftSize.height, rightSize.height)
+        return CGSize(width: totalWidth, height: rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let colWidth = max(0, (bounds.width - dividerWidth) / 2)
+        let colProposal = ProposedViewSize(width: colWidth, height: bounds.height)
+        subviews[0].place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: colProposal
+        )
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX + colWidth, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: dividerWidth, height: bounds.height)
+        )
+        subviews[2].place(
+            at: CGPoint(x: bounds.minX + colWidth + dividerWidth, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: colProposal
+        )
+    }
+}
+
+/// Wraps a `ScrollView` so unwrapped horizontal-scroll content always stretches to
+/// at least the visible viewport width without wrapping parent diff views in a
+/// `GeometryReader` that re-evaluates every row on each resize pixel.
+/// Because `content` is a stored `View` value, updating `viewportWidth` adjusts
+/// only the `.frame(minWidth:)` modifier without re-running parent `body` closures.
+struct DiffViewportScrollView<Content: View>: View {
+    var axes: Axis.Set
+    var onScrollPhaseChange: ((ScrollPhase, ScrollPhase) -> Void)? = nil
+    var content: Content
+
+    @State private var viewportWidth: CGFloat = 0
+
+    init(
+        _ axes: Axis.Set,
+        onScrollPhaseChange: ((ScrollPhase, ScrollPhase) -> Void)? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.axes = axes
+        self.onScrollPhaseChange = onScrollPhaseChange
+        self.content = content()
+    }
+
+    var body: some View {
+        let tracksHorizontalViewport = axes.contains(.horizontal)
+        ScrollView(axes) {
+            content
+                .frame(
+                    minWidth: tracksHorizontalViewport ? viewportWidth : nil,
+                    maxWidth: tracksHorizontalViewport ? nil : .infinity,
+                    alignment: .leading
+                )
+        }
+        .onScrollPhaseChange { oldPhase, newPhase in
+            onScrollPhaseChange?(oldPhase, newPhase)
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            tracksHorizontalViewport ? proxy.size.width : 0
+        } action: { newWidth in
+            guard tracksHorizontalViewport, newWidth.isFinite, abs(newWidth - viewportWidth) > 0.5 else {
+                return
+            }
+            viewportWidth = newWidth
+        }
+    }
+}
+
 // MARK: - Quiet Inline Thread Lane Container
 
 struct DiffCommentThreadLane<Content: View>: View {
-    var width: CGFloat
+    var width: CGFloat? = nil
+    var constrainToViewport: Bool = false
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let lane = VStack(alignment: .leading, spacing: 6) {
             content()
         }
         .padding(.vertical, 6)
-        .frame(width: width, alignment: .leading)
         .background(AppTheme.background)
+
+        if let width {
+            lane.frame(width: width, alignment: .leading)
+        } else if constrainToViewport {
+            lane
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .containerRelativeFrame(.horizontal, alignment: .leading)
+        } else {
+            lane.frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
@@ -887,7 +985,7 @@ struct InteractiveSplitDiffCellView: View, @MainActor Equatable {
     var hasAccentSelection: Bool
     var isNewSide: Bool
     var wrapsText: Bool
-    var width: CGFloat
+    var width: CGFloat? = nil
     var appearanceRevision: Int
     var onTextRectChanged: (CGRect) -> Void
     var onGutterDragChanged: (CGFloat) -> Void
@@ -901,7 +999,12 @@ struct InteractiveSplitDiffCellView: View, @MainActor Equatable {
     var onCopyLine: () -> Void
 
     static func == (lhs: InteractiveSplitDiffCellView, rhs: InteractiveSplitDiffCellView) -> Bool {
-        lhs.line == rhs.line
+        let widthMatches: Bool = switch (lhs.width, rhs.width) {
+        case (nil, nil): true
+        case let (l?, r?): abs(l - r) < 0.5
+        default: false
+        }
+        return lhs.line == rhs.line
             && lhs.language == rhs.language
             && lhs.wordRanges == rhs.wordRanges
             && lhs.searchMatches == rhs.searchMatches
@@ -912,7 +1015,7 @@ struct InteractiveSplitDiffCellView: View, @MainActor Equatable {
             && lhs.hasAccentSelection == rhs.hasAccentSelection
             && lhs.isNewSide == rhs.isNewSide
             && lhs.wrapsText == rhs.wrapsText
-            && abs(lhs.width - rhs.width) < 0.5
+            && widthMatches
             && lhs.appearanceRevision == rhs.appearanceRevision
             && (lhs.onQuickComment != nil) == (rhs.onQuickComment != nil)
             && (lhs.onAskSidecar != nil) == (rhs.onAskSidecar != nil)
@@ -1000,7 +1103,12 @@ struct InteractiveSplitDiffCellView: View, @MainActor Equatable {
             }
             .font(Typography.codeBlockCompact)
             .frame(width: width, alignment: .leading)
-            .frame(minHeight: DiffVisualMetrics.minimumLineHeight, maxHeight: .infinity, alignment: .topLeading)
+            .frame(
+                maxWidth: width == nil ? .infinity : nil,
+                minHeight: DiffVisualMetrics.minimumLineHeight,
+                maxHeight: .infinity,
+                alignment: .topLeading
+            )
             .background(AppTheme.background)
             .overlay(alignment: .top) {
                 if isSearchFocused {
@@ -1041,7 +1149,12 @@ struct InteractiveSplitDiffCellView: View, @MainActor Equatable {
                     }
             }
             .frame(width: width, alignment: .leading)
-            .frame(minHeight: DiffVisualMetrics.minimumLineHeight, maxHeight: .infinity, alignment: .topLeading)
+            .frame(
+                maxWidth: width == nil ? .infinity : nil,
+                minHeight: DiffVisualMetrics.minimumLineHeight,
+                maxHeight: .infinity,
+                alignment: .topLeading
+            )
         }
     }
 

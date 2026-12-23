@@ -1475,6 +1475,62 @@ final class ComposerTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(fallbackFit.width, 320)
     }
 
+    func testPermissionRiskLevelsAndReasoningEffortTiersEscalateMonotonically() {
+        // Permission popover order & operational risk escalation (safest -> riskiest).
+        XCTAssertEqual(
+            ComposerPermissionControl.popoverRiskOrder,
+            [.plan, .dontAsk, .default, .acceptEdits, .auto, .bypass]
+        )
+        XCTAssertEqual(ComposerPermissionControl.riskLevel(for: .plan), 0)
+        XCTAssertEqual(ComposerPermissionControl.riskLevel(for: .dontAsk), 0)
+        XCTAssertEqual(ComposerPermissionControl.riskLevel(for: .default), 1)
+        XCTAssertEqual(ComposerPermissionControl.riskLevel(for: .acceptEdits), 2)
+        XCTAssertEqual(ComposerPermissionControl.riskLevel(for: .auto), 3)
+        XCTAssertEqual(ComposerPermissionControl.riskLevel(for: .bypass), 4)
+
+        // Reasoning intensity spectrum escalates monotonically from off -> peak.
+        let off = ReasoningEffortVisualStyle.resolve(for: "off")
+        let minimal = ReasoningEffortVisualStyle.resolve(for: "minimal")
+        let low = ReasoningEffortVisualStyle.resolve(for: "low")
+        let medium = ReasoningEffortVisualStyle.resolve(for: "medium")
+        let high = ReasoningEffortVisualStyle.resolve(for: "high")
+        let xhigh = ReasoningEffortVisualStyle.resolve(for: "xhigh")
+        let maxLevel = ReasoningEffortVisualStyle.resolve(for: "max")
+
+        XCTAssertFalse(off.isActive)
+        XCTAssertEqual(off.litBars, 0)
+        XCTAssertEqual(minimal.litBars, 1)
+        XCTAssertEqual(low.litBars, 1)
+        XCTAssertEqual(medium.litBars, 2)
+        XCTAssertEqual(high.litBars, 3)
+        XCTAssertEqual(xhigh.litBars, 4)
+        XCTAssertEqual(maxLevel.litBars, 4)
+        XCTAssertTrue(xhigh.isPeak)
+        XCTAssertTrue(maxLevel.isPeak)
+        XCTAssertFalse(high.isPeak)
+    }
+
+    func testComposerAndPromptCodecStripStrayBackspaceControlCharacters() {
+        let (_, textView, window) = makeHostedTextView()
+        defer { window.close() }
+
+        // Bare U+0008 emitted via insertText must not pollute the buffer.
+        textView.insertText("\u{08}", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(textView.text ?? "", "")
+
+        // Leading/inline U+0008 and U+FFFC are stripped while preserving tabs, newlines, CJK, and emoji.
+        textView.insertText("\u{08}review 一下\n\t代码\u{08}检查\u{FFFC}🚀", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(textView.text ?? "", "review 一下\n\t代码检查🚀")
+
+        // Historical session JSONL entries containing leading \b parse cleanly for display.
+        let parsed = PromptContextCodec.parse("\u{08}review 一下 https://example.com/mr/4425")
+        XCTAssertEqual(parsed.userText, "review 一下 https://example.com/mr/4425")
+        XCTAssertEqual(
+            PromptContextCodec.cleanPromptSummary(from: "\u{08}语法上，也cr一下吧"),
+            "语法上，也cr一下吧"
+        )
+    }
+
     private func makeHostedTextView() -> (NSScrollView, ComposerSTTextView, NSWindow) {
         let scrollView = ComposerSTTextView.scrollableTextView()
         let textView = scrollView.documentView as! ComposerSTTextView

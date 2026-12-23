@@ -190,13 +190,13 @@ struct PendingAnnotationsTrayView: View {
                     .font(usesFloatingGlassChrome ? .callout.weight(.medium) : .caption.weight(.medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(AppTheme.accent)
             .padding(.horizontal, usesFloatingGlassChrome ? 10 : 8)
             .padding(.vertical, usesFloatingGlassChrome ? 4.5 : 3)
-            .background(Color.accentColor.opacity(0.12), in: Capsule())
+            .background(AppTheme.accent.opacity(0.12), in: Capsule())
             .overlay(
                 Capsule()
-                    .stroke(Color.accentColor.opacity(0.28), lineWidth: usesFloatingGlassChrome ? 0.5 : 0)
+                    .stroke(AppTheme.accent.opacity(0.28), lineWidth: usesFloatingGlassChrome ? 0.5 : 0)
             )
             .contentShape(Capsule())
         }
@@ -312,15 +312,15 @@ struct PendingAnnotationQueueRow: View {
         case .diff(_, _, let side, _, _):
             return DiffCommentVisuals.accentColor(for: side)
         case .file:
-            return .accentColor
+            return AppTheme.accent
         case .transcript:
-            return .accentColor
+            return AppTheme.accent
         case .toolOutput:
             return .orange
         case .terminal:
             return AppTheme.diffAddedAccent
         case .browser:
-            return .accentColor
+            return AppTheme.accent
         case .selection:
             return .secondary
         }

@@ -30,7 +30,7 @@ struct SubagentSessionView: View {
     }
 
     private var statusColor: Color {
-        if lifecycle.isLive { return Color.accentColor }
+        if lifecycle.isLive { return AppTheme.accent }
         if lifecycle.isFailure { return AppTheme.diffRemovedAccent }
         return AppTheme.diffAddedAccent
     }

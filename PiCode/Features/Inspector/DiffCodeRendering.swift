@@ -468,7 +468,7 @@ struct DiffCircularIconButton: View {
     var iconSize: CGFloat = 13
     var diameter: CGFloat = 24
     var isActive: Bool = false
-    var activeColor: Color = .accentColor
+    var activeColor: Color = AppTheme.accent
     var hoverTint: Color? = nil
     var isDisabled: Bool = false
     var help: LocalizedStringKey
@@ -1408,7 +1408,7 @@ struct DiffFindBarView: View {
     var body: some View {
         HStack(spacing: 6) {
             HugeIcon(name: "search-01", size: 12)
-                .foregroundStyle(isFieldFocused ? Color.accentColor : Color.secondary.opacity(0.75))
+                .foregroundStyle(isFieldFocused ? AppTheme.accent : Color.secondary.opacity(0.75))
 
             TextField("Find in diff…", text: $query)
                 .textFieldStyle(.plain)
@@ -1475,7 +1475,7 @@ struct DiffFindBarView: View {
         .overlay(
             Capsule()
                 .strokeBorder(
-                    isFieldFocused ? Color.accentColor.opacity(0.48) : AppTheme.cardStroke.opacity(0.55),
+                    isFieldFocused ? AppTheme.accent.opacity(0.48) : AppTheme.cardStroke.opacity(0.55),
                     lineWidth: isFieldFocused ? 1 : 0.5
                 )
         )

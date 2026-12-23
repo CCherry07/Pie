@@ -46,9 +46,16 @@ final class InspectorCoordinator {
     /// Whether the right panel is showing the notification list instead of the multi-tab workspace.
     var isNotificationsVisible = false
 
-    var width: CGFloat = 420
+    /// Measured inspector width and preferred ideal width. Marked `@ObservationIgnored`
+    /// so dragging the inspector divider updates them in O(1) without invalidating
+    /// `RootView` / `.inspectorColumnWidth` or fighting AppKit's `NSSplitView` mid-drag.
+    @ObservationIgnored var width: CGFloat = 420
     /// Preferred ideal inspector width fed to `.inspectorColumnWidth(min:ideal:max:)`.
-    var preferredWidth: CGFloat = 420
+    @ObservationIgnored var preferredWidth: CGFloat = 420
+    /// Direct AppKit bridge installed by `InspectorSplitWidthSync` to keep
+    /// `NSSplitViewItem.maximumThickness` synced with `currentMaxWidthCap` during
+    /// sidebar drags and window resizes without triggering SwiftUI view rebuilds.
+    @ObservationIgnored var onSyncMaxWidthCap: ((CGFloat) -> Void)?
     /// Monotonic tick incremented when Split Diff or Browser requests widening an open inspector.
     private(set) var splitDiffExpandRevision = 0
     /// Short window during which Split Diff expansion owns `preferredWidth`.
@@ -78,6 +85,53 @@ final class InspectorCoordinator {
     static let minSplitDiffWidth: CGFloat = 560
     static let idealBrowserWidth: CGFloat = 560
     static let idealReviewWidth: CGFloat = 680
+
+    /// Unified motion curve for tab appear/hide/switch and Inspector/panel visibility transitions.
+    static func tabTransitionAnimation(
+        reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    ) -> Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.14)
+            : .spring(duration: 0.26, bounce: 0.0)
+    }
+
+    /// Crisp chrome animation for tab hover states, active capsule, close controls, and scroll-to-tab.
+    static func tabChromeAnimation(
+        reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    ) -> Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.10)
+            : .easeOut(duration: 0.16)
+    }
+
+    /// Unified reveal animation shared by standalone companion windows (Sidecar and Browser).
+    static func standaloneWindowRevealAnimation(
+        reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    ) -> Animation {
+        reduceMotion
+            ? .easeOut(duration: 0.14)
+            : .spring(duration: 0.30, bounce: 0.03)
+    }
+
+    private func runTabAnimation(animated: Bool, _ updates: () -> Void) {
+        if animated {
+            withAnimation(Self.tabTransitionAnimation(), updates)
+        } else {
+            updates()
+        }
+    }
+
+    func setVisible(_ visible: Bool, animated: Bool = true) {
+        runTabAnimation(animated: animated) {
+            isVisible = visible
+            if !visible {
+                isNotificationsVisible = false
+            }
+        }
+        if visible {
+            checkActiveFileForExternalChange()
+        }
+    }
 
     /// Target width synchronized by `InspectorSplitWidthSync` whenever `splitDiffExpandRevision` bumps.
     private(set) var expandTargetWidth: CGFloat = InspectorCoordinator.minSplitDiffWidth + 4
@@ -143,6 +197,10 @@ final class InspectorCoordinator {
         }
     }
 
+    func syncMaxThicknessToSplitView() {
+        onSyncMaxWidthCap?(max(Self.minWidth, currentMaxWidthCap))
+    }
+
     func clampWidth() {
         guard let app else { return }
         let maxAllowed = Self.maxWidth(
@@ -156,6 +214,7 @@ final class InspectorCoordinator {
         if clamped != width {
             width = clamped
         }
+        onSyncMaxWidthCap?(max(Self.minWidth, maxAllowed))
     }
 
     @discardableResult
@@ -184,7 +243,9 @@ final class InspectorCoordinator {
                 sidebarWidth: app.sidebarWidth
             )
             if expandedMax >= Self.minSplitDiffWidth {
-                app.isSidebarVisible = false
+                runTabAnimation(animated: true) {
+                    app.isSidebarVisible = false
+                }
                 preferredWidth = max(preferredWidth, Self.minSplitDiffWidth)
                 expandTargetWidth = Self.minSplitDiffWidth + 4
                 splitDiffExpandLockUntil = Date().addingTimeInterval(0.6)
@@ -235,19 +296,23 @@ final class InspectorCoordinator {
     }
 
     /// Low-level workspace tab mutation used by sibling coordinators (Browser / Sidecar).
-    func openRawTab(_ tab: InspectorTab, in key: String, highlightLine: Int? = nil) {
+    func openRawTab(_ tab: InspectorTab, in key: String, highlightLine: Int? = nil, animated: Bool = true) {
         var ws = workspace(for: key)
         ws.open(tab, highlightLine: highlightLine)
-        workspaces[key] = ws
+        runTabAnimation(animated: animated) {
+            workspaces[key] = ws
+        }
     }
 
-    func closeRawTab(_ tab: InspectorTab, in key: String) {
+    func closeRawTab(_ tab: InspectorTab, in key: String, animated: Bool = true) {
         var ws = workspace(for: key)
         ws.close(tab)
-        workspaces[key] = ws
+        runTabAnimation(animated: animated) {
+            workspaces[key] = ws
+        }
     }
 
-    func removeSidecarTabsFromActiveWorkspace(threadID: UUID? = nil) {
+    func removeSidecarTabsFromActiveWorkspace(threadID: UUID? = nil, animated: Bool = true) {
         guard let key = app?.currentWorkspaceKey else { return }
         var ws = workspace(for: key)
         if let threadID {
@@ -261,10 +326,12 @@ final class InspectorCoordinator {
                 ws.close(tab)
             }
         }
-        workspaces[key] = ws
+        runTabAnimation(animated: animated) {
+            workspaces[key] = ws
+        }
     }
 
-    func openTab(_ tab: InspectorTab, line: Int? = nil) {
+    func openTab(_ tab: InspectorTab, line: Int? = nil, animated: Bool = true) {
         guard let app, let key = app.currentWorkspaceKey else { return }
         var ws = workspace(for: key)
         let normalizedTab: InspectorTab
@@ -293,15 +360,19 @@ final class InspectorCoordinator {
             app.sidecar.handleActivatedInspectorSidecarTab(threadID)
         }
         ws.open(normalizedTab, highlightLine: line)
-        workspaces[key] = ws
-        isNotificationsVisible = false
-        isVisible = true
         if case .changes = normalizedTab {
             requestReviewRoom()
         } else if case .turnReview = normalizedTab {
             requestReviewRoom()
         } else if case .visualPreview = normalizedTab {
             requestBrowserRoom()
+        } else if case .browser = normalizedTab {
+            requestBrowserRoom()
+        }
+        runTabAnimation(animated: animated) {
+            workspaces[key] = ws
+            isNotificationsVisible = false
+            isVisible = true
         }
         app.sidecar.markOverlayAttentionReadIfVisible(forTabID: normalizedTab.id)
     }
@@ -314,13 +385,15 @@ final class InspectorCoordinator {
         let oldTabID = InspectorTab.diff(path: tabPath, source: oldSource).id
         let newTabID = InspectorTab.diff(path: tabPath, source: newSource).id
         ws.switchDiffTabSource(path: tabPath, from: oldSource, to: newSource)
-        workspaces[key] = ws
         if oldTabID != newTabID {
             app.sidecar.migrateTabOverlay(from: oldTabID, to: newTabID, in: key)
         }
         selectedChangePath = tabPath
-        isNotificationsVisible = false
-        isVisible = true
+        runTabAnimation(animated: true) {
+            workspaces[key] = ws
+            isNotificationsVisible = false
+            isVisible = true
+        }
     }
 
     @discardableResult
@@ -349,23 +422,42 @@ final class InspectorCoordinator {
     func refreshGitForControllersMatching(filePath canonicalPath: String) {
         guard let app else { return }
         var matching: [PiSessionController] = []
-        for controller in app.controllers.values where Self.isPath(canonicalPath, insideProject: controller.projectPath) {
-            matching.append(controller)
+        for controller in app.controllers.values {
+            let matchesWorkspace = controller.effectiveWorkspaceRoots.contains { root in
+                Self.isPath(canonicalPath, insideProject: root.path)
+            }
+            if matchesWorkspace {
+                matching.append(controller)
+            }
         }
         if matching.isEmpty, let active = app.activeController {
             matching.append(active)
         }
-        // Deduplicate git subprocesses by canonical repo root: if 4 sessions share one
-        // repo, query `GitStatusService` once and fan the snapshot out to all of them.
+        // Multi-repo controllers refresh via their full discovery/status pipeline;
+        // single-repo controllers deduplicate git subprocesses by canonical repo root.
+        var multiRepoControllers: [PiSessionController] = []
         var groupedByRoot: [String: (queryDir: String, controllers: [PiSessionController])] = [:]
         for controller in matching {
-            let repoDir = (controller.git.isRepository ? controller.git.root : nil) ?? controller.projectPath
+            if controller.gitWorkspace.isMultiRepository || controller.isMultiRootWorkspace {
+                multiRepoControllers.append(controller)
+                continue
+            }
+            let repoDir = (controller.git.isRepository ? controller.git.root : nil) ?? controller.activeGitDirectory
             let canonicalRoot = CanonicalPath.of(repoDir)
             if var existing = groupedByRoot[canonicalRoot] {
                 existing.controllers.append(controller)
                 groupedByRoot[canonicalRoot] = existing
             } else {
                 groupedByRoot[canonicalRoot] = (queryDir: repoDir, controllers: [controller])
+            }
+        }
+        for controller in multiRepoControllers {
+            let invalidateRoots = Set(controller.effectiveWorkspaceRoots.map(\.path))
+            Task {
+                for root in invalidateRoots {
+                    await ProjectFileIndex.shared.invalidate(root: root)
+                }
+                await controller.refreshGit(immediately: true)
             }
         }
         for (canonicalRoot, group) in groupedByRoot {
@@ -522,6 +614,7 @@ final class InspectorCoordinator {
         pendingDirtyClose = nil
 
         var dirtyQueue: [PendingDirtyFileClose] = []
+        var closableTargets: [InspectorTab] = []
 
         for tab in targets {
             if case .file(let path) = tab,
@@ -534,7 +627,15 @@ final class InspectorCoordinator {
                     fileName: (path as NSString).lastPathComponent
                 ))
             } else {
-                performCloseTab(tab, in: key)
+                closableTargets.append(tab)
+            }
+        }
+
+        if !closableTargets.isEmpty {
+            runTabAnimation(animated: true) {
+                for tab in closableTargets {
+                    performCloseTab(tab, in: key, animated: false)
+                }
             }
         }
 
@@ -548,6 +649,30 @@ final class InspectorCoordinator {
     func closeActiveDynamicTab() -> Bool {
         guard let active = activeWorkspace.activeTab, !active.isPinned else { return false }
         closeTab(active)
+        return true
+    }
+
+    /// Selects the dynamic inspector tab at a 0-based slot index (`⌘1`–`⌘9`).
+    @discardableResult
+    func selectDynamicTab(atZeroBasedIndex index: Int) -> Bool {
+        let tabs = activeWorkspace.dynamicTabs
+        guard index >= 0, index < tabs.count else { return false }
+        let target = tabs[index]
+        guard activeWorkspace.activeTab != target else { return true }
+        openTab(target)
+        return true
+    }
+
+    /// Steps left (`delta < 0`) or right (`delta > 0`) across open dynamic inspector
+    /// tabs with wrap-around (`⇧⌘[` / `⇧⌘]`).
+    @discardableResult
+    func selectAdjacentDynamicTab(delta: Int) -> Bool {
+        let tabs = activeWorkspace.dynamicTabs
+        guard tabs.count > 1 else { return false }
+        let currentIndex = activeWorkspace.activeTab.flatMap { tabs.firstIndex(of: $0) } ?? 0
+        let step = delta < 0 ? -1 : 1
+        let nextIndex = (currentIndex + step + tabs.count) % tabs.count
+        openTab(tabs[nextIndex])
         return true
     }
 
@@ -633,21 +758,17 @@ final class InspectorCoordinator {
         }
     }
 
-    private func performCloseTab(_ tab: InspectorTab, in key: String) {
+    private func performCloseTab(_ tab: InspectorTab, in key: String, animated: Bool = true) {
         guard let app else { return }
         var ws = workspace(for: key)
         ws.close(tab)
-        if case .sidecar(let threadID) = tab {
-            let animation = SidecarCoordinator.presentationAnimation(
-                reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            )
-            withAnimation(animation) {
-                workspaces[key] = ws
-                app.sidecar.handleClosedInspectorSidecarTab(threadID, in: key, updatedWorkspace: ws)
-            }
-        } else {
+        runTabAnimation(animated: animated) {
             workspaces[key] = ws
-            app.sidecar.teardownOverlay(forInspectorTabID: tab.id, in: key)
+            if case .sidecar(let threadID) = tab {
+                app.sidecar.handleClosedInspectorSidecarTab(threadID, in: key, updatedWorkspace: ws)
+            } else {
+                app.sidecar.teardownOverlay(forInspectorTabID: tab.id, in: key)
+            }
         }
 
         if case .terminal(let tabID) = tab {
@@ -882,17 +1003,14 @@ final class InspectorCoordinator {
         guard let app else { return }
         if app.isShowingNotifications {
             app.markNotificationsRead()
-            isNotificationsVisible = false
-            isVisible = true
+            runTabAnimation(animated: true) {
+                isNotificationsVisible = false
+                isVisible = true
+            }
             checkActiveFileForExternalChange()
             return
         }
-        isVisible.toggle()
-        if !isVisible {
-            isNotificationsVisible = false
-        } else {
-            checkActiveFileForExternalChange()
-        }
+        setVisible(!isVisible)
     }
 }
 

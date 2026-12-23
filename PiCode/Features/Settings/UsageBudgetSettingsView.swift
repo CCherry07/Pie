@@ -436,7 +436,7 @@ struct UsageBudgetSettingsView: View {
     // MARK: - Header
 
     private var headerToolbar: some View {
-        HStack(spacing: 12) {
+        SettingsAdaptiveBar(horizontalSpacing: 12, verticalSpacing: 8) {
             SettingsGlassSegmentedControl(
                 selection: $model.selectedRange,
                 options: UsageBudgetRange.allCases
@@ -448,23 +448,23 @@ struct UsageBudgetSettingsView: View {
                 case .allTime: return L10n.string("All")
                 }
             }
+        } trailing: {
+            HStack(spacing: 8) {
+                StatusPill(
+                    text: model.statusKind.label,
+                    systemImage: model.statusKind.symbol,
+                    tint: model.statusKind.tint
+                )
 
-            Spacer(minLength: 8)
-
-            StatusPill(
-                text: model.statusKind.label,
-                systemImage: model.statusKind.symbol,
-                tint: model.statusKind.tint
-            )
-
-            Button {
-                Task { await model.reloadAsync() }
-            } label: {
-                HugeIcon(name: "refresh")
-                    .font(.system(size: 13, weight: .medium))
+                Button {
+                    Task { await model.reloadAsync() }
+                } label: {
+                    HugeIcon(name: "refresh")
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .buttonStyle(.settingsPill)
+                .help(L10n.string("Reload budget.json and budget.db"))
             }
-            .buttonStyle(.settingsPill)
-            .help(L10n.string("Reload budget.json and budget.db"))
         }
     }
 
@@ -797,7 +797,7 @@ struct UsageBudgetSettingsView: View {
     private var breakdownSection: some View {
         SettingsSection("Consumption Breakdown") {
             SettingsBlock {
-                HStack(spacing: 12) {
+                SettingsAdaptiveBar(horizontalSpacing: 12, verticalSpacing: 8) {
                     SettingsGlassSegmentedControl(
                         selection: $model.selectedDimension,
                         options: UsageBudgetBreakdownDimension.allCases
@@ -809,9 +809,7 @@ struct UsageBudgetSettingsView: View {
                         case .daily: return L10n.string("Daily")
                         }
                     }
-
-                    Spacer(minLength: 8)
-
+                } trailing: {
                     SettingsGlassSegmentedControl(
                         selection: $model.selectedMetric,
                         options: UsageBudgetMetricMode.allCases
@@ -889,7 +887,7 @@ struct UsageBudgetSettingsView: View {
                                     Capsule()
                                         .fill(ContextBudgetPalette.barTrack)
                                     Capsule()
-                                        .fill(row.isSubscription ? Color.secondary.opacity(0.45) : (row.isUnpriced ? Color.orange.opacity(0.75) : Color.accentColor.opacity(0.8)))
+                                        .fill(row.isSubscription ? Color.secondary.opacity(0.45) : (row.isUnpriced ? Color.orange.opacity(0.75) : AppTheme.accent.opacity(0.8)))
                                         .frame(width: max(value > 0 ? 4 : 0, geo.size.width * fraction))
                                 }
                             }
@@ -915,7 +913,7 @@ struct UsageBudgetSettingsView: View {
                             model.selectedMetric == .cost ? point.costUsd : Double(point.totalTokens)
                         )
                     )
-                    .foregroundStyle(Color.accentColor.opacity(0.82))
+                    .foregroundStyle(AppTheme.accent.opacity(0.82))
                     .cornerRadius(4)
                 }
                 .chartYAxis {

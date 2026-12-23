@@ -55,6 +55,7 @@ struct InspectorTerminalTabView: View {
 
     var body: some View {
         let _ = locale
+        let _ = state.preferences.appearanceRevision
         VStack(spacing: 0) {
             headerBar
                 .padding(.horizontal, 10)
@@ -110,7 +111,7 @@ struct InspectorTerminalTabView: View {
                     .truncationMode(.middle)
                     .help(activeWorkingDirectory.abbreviatingHomeDirectory)
             } else if DualModeTerminalBody.isPiBashRunning(in: controller) {
-                StatusPill(text: "running", tint: .accentColor, isProminent: true)
+                StatusPill(text: "running", tint: AppTheme.accent, isProminent: true)
             }
 
             Spacer(minLength: 4)

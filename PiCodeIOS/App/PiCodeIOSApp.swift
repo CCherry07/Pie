@@ -16,6 +16,9 @@ struct PiCodeIOSApp: App {
     var body: some Scene {
         WindowGroup {
             IOSRootView(model: model)
+                .tint(IOSTheme.accent)
+                .preferredColorScheme(model.resolvedColorScheme)
+                .environment(\.locale, model.effectiveLocale)
                 .onOpenURL { url in
                     model.handleIncomingURL(url)
                 }

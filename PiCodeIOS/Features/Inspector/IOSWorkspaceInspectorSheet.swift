@@ -12,9 +12,16 @@ import UIKit
 
 struct IOSWorkspaceInspectorSheet: View {
     enum Tab: String, CaseIterable, Identifiable {
-        case git = "Git Diff"
-        case files = "Files"
+        case git
+        case files
         var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .git: return IOSL10n.string("Git Diff")
+            case .files: return IOSL10n.string("Files")
+            }
+        }
     }
 
     let host: HostDescriptor
@@ -24,6 +31,7 @@ struct IOSWorkspaceInspectorSheet: View {
     var onSendReviewComment: ((String) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @State private var selectedTab: Tab = .git
     @State private var workspaceID: String?
 
@@ -48,11 +56,12 @@ struct IOSWorkspaceInspectorSheet: View {
     @State private var errorMessage: String?
 
     var body: some View {
+        let _ = locale
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("Inspector", selection: $selectedTab) {
                     ForEach(Tab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
+                        Text(verbatim: tab.title).tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -60,7 +69,7 @@ struct IOSWorkspaceInspectorSheet: View {
                 .padding(.vertical, 8)
 
                 if let errorMessage {
-                    Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                    Label(IOSL10n.localizeActionMessage(errorMessage), systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote)
                         .foregroundStyle(.orange)
                         .padding(.horizontal, 14)
@@ -141,7 +150,7 @@ struct IOSWorkspaceInspectorSheet: View {
         List {
             if let status = gitStatus {
                 Section("Repository") {
-                    LabeledContent("Branch", value: status.branch ?? "(detached)")
+                    LabeledContent("Branch", value: status.branch ?? IOSL10n.string("(detached)"))
                     Picker("Diff Scope", selection: $diffScope) {
                         Text("Uncommitted").tag("uncommitted")
                         Text("Staged").tag("staged")
@@ -152,7 +161,7 @@ struct IOSWorkspaceInspectorSheet: View {
                     }
                 }
 
-                Section("Changed Files (\(status.files.count))") {
+                Section(IOSL10n.string("Changed Files (\(status.files.count))")) {
                     if status.files.isEmpty {
                         Text("Working tree clean")
                             .foregroundStyle(.secondary)
@@ -199,7 +208,7 @@ struct IOSWorkspaceInspectorSheet: View {
                 }
 
                 if let diff = gitDiff {
-                    Section(diff.truncated ? "Diff (Truncated)" : "Diff") {
+                    Section(diff.truncated ? IOSL10n.string("Diff (Truncated)") : IOSL10n.string("Diff")) {
                         if diff.diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text("No diff lines for this scope.")
                                 .foregroundStyle(.secondary)
@@ -267,7 +276,7 @@ struct IOSWorkspaceInspectorSheet: View {
             }
 
             if !fileSearchMatches.isEmpty {
-                Section("Search Results (\(fileSearchMatches.count))") {
+                Section(IOSL10n.string("Search Results (\(fileSearchMatches.count))")) {
                     ForEach(fileSearchMatches, id: \.self) { path in
                         Button {
                             Task { await openRemoteFile(path: path) }
@@ -279,7 +288,7 @@ struct IOSWorkspaceInspectorSheet: View {
                     }
                 }
             } else {
-                Section(currentRelPath.isEmpty ? "Root" : currentRelPath) {
+                Section(currentRelPath.isEmpty ? IOSL10n.string("Root") : currentRelPath) {
                     if !currentRelPath.isEmpty {
                         Button {
                             let parent = (currentRelPath as NSString).deletingLastPathComponent
@@ -302,11 +311,11 @@ struct IOSWorkspaceInspectorSheet: View {
                             HStack {
                                 Image(systemName: entry.isDir ? "folder.fill" : "doc.text")
                                     .foregroundStyle(entry.isDir ? .blue : .secondary)
-                                Text(entry.name)
+                                Text(verbatim: entry.name)
                                     .font(.system(.footnote, design: .monospaced))
                                 Spacer()
                                 if let bytes = entry.sizeBytes, !entry.isDir {
-                                    Text(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))
+                                    Text(verbatim: IOSL10n.byteSize(Int64(bytes)))
                                         .font(.caption2)
                                         .foregroundStyle(.tertiary)
                                 }
@@ -347,7 +356,7 @@ struct IOSWorkspaceInspectorSheet: View {
             gitStatus = try await client.gitStatus(workspaceID: workspaceID)
             await loadGitDiff()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = IOSL10n.localizeError(error)
         }
     }
 
@@ -362,7 +371,7 @@ struct IOSWorkspaceInspectorSheet: View {
                 maxBytes: 200_000
             )
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = IOSL10n.localizeError(error)
         }
     }
 
@@ -376,7 +385,7 @@ struct IOSWorkspaceInspectorSheet: View {
             commitMessage = ""
             await loadGit()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = IOSL10n.localizeError(error)
         }
     }
 
@@ -395,7 +404,7 @@ struct IOSWorkspaceInspectorSheet: View {
                 return lhs.path.localizedStandardCompare(rhs.path) == .orderedAscending
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = IOSL10n.localizeError(error)
         }
     }
 
@@ -410,7 +419,7 @@ struct IOSWorkspaceInspectorSheet: View {
             let client = try await supervisor.makeRestClient()
             fileSearchMatches = try await client.searchFiles(workspaceID: workspaceID, query: q, limit: 50)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = IOSL10n.localizeError(error)
         }
     }
 
@@ -426,7 +435,7 @@ struct IOSWorkspaceInspectorSheet: View {
                 maxBytes: 150_000
             )
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = IOSL10n.localizeError(error)
         }
     }
 

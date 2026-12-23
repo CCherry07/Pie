@@ -46,6 +46,7 @@ struct MenuBarPopoverView: View {
 
     var body: some View {
         let _ = locale
+        let _ = state.preferences.appearanceRevision
         let summary = state.menuBarSummary
 
         VStack(alignment: .leading, spacing: 0) {
@@ -55,7 +56,7 @@ struct MenuBarPopoverView: View {
             Divider()
             footer
         }
-        .frame(width: 320)
+        .frame(width: 348)
         .onAppear {
             state.sceneRouter.registerOpenWindow(openWindow)
         }
@@ -132,10 +133,20 @@ struct MenuBarPopoverView: View {
                 .padding(.bottom, 2)
 
             ForEach(items) { item in
-                MenuBarSessionRow(item: item) {
-                    dismiss()
-                    state.openSessionFromExternalTrigger(controllerKey: item.controllerKey)
-                }
+                MenuBarSessionRow(
+                    item: item,
+                    onSelect: {
+                        dismiss()
+                        state.openSessionFromExternalTrigger(controllerKey: item.controllerKey)
+                    },
+                    onPermissionDecision: { requestID, decision in
+                        state.respondToPermissionFromExternalTrigger(
+                            controllerKey: item.controllerKey,
+                            requestID: requestID,
+                            decision: decision
+                        )
+                    }
+                )
             }
         }
     }
@@ -196,38 +207,75 @@ struct MenuBarPopoverView: View {
 private struct MenuBarSessionRow: View {
     let item: MenuBarSessionItem
     let onSelect: () -> Void
+    let onPermissionDecision: (_ requestID: String, _ decision: PiPermissionDecision) -> Void
 
     @State private var isHovered = false
 
     var body: some View {
-        Button(action: onSelect) {
-            HStack(spacing: 8) {
-                leadingIndicator
-                    .frame(width: 14, height: 14, alignment: .center)
+        VStack(alignment: .leading, spacing: 6) {
+            Button(action: onSelect) {
+                HStack(spacing: 8) {
+                    leadingIndicator
+                        .frame(width: 14, height: 14, alignment: .center)
 
-                Text(verbatim: item.title)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(verbatim: item.title)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                Text(verbatim: item.projectName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 96, alignment: .trailing)
+                    Text(verbatim: item.projectName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 96, alignment: .trailing)
+                }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isHovered ? AppTheme.sidebarRowHighlight : .clear)
-            )
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            if let permission = item.pendingPermission {
+                HStack(spacing: 6) {
+                    Text(verbatim: permission.toolName)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(permission.risk == .high ? Color.red : Color.orange)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill((permission.risk == .high ? Color.red : Color.orange).opacity(0.14))
+                        )
+
+                    Text(verbatim: permission.summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button("Allow") {
+                        onPermissionDecision(permission.requestID, .allowOnce)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+
+                    Button("Deny") {
+                        onPermissionDecision(permission.requestID, .reject(reason: nil))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.leading, 22)
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isHovered ? AppTheme.sidebarRowHighlight : .clear)
+        )
         .onHover { hovering in
             if isHovered != hovering {
                 isHovered = hovering
@@ -250,7 +298,7 @@ private struct MenuBarSessionRow: View {
                 .accessibilityLabel("Failed")
         case .unreadDone:
             Circle()
-                .fill(Color.accentColor)
+                .fill(AppTheme.accent)
                 .frame(width: 7, height: 7)
                 .accessibilityLabel("Completed")
         case .none:

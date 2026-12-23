@@ -20,16 +20,78 @@ struct BrowserDiagnosticsDrawer: View {
     @Bindable var tab: ManagedBrowserTab
     @Bindable var state: AppState
 
-    @State private var activeSection: SectionTab = .console
-    @State private var errorsOnly = false
-    @State private var filterText = ""
     @State private var heightAtDragStart: CGFloat?
+    @State private var liveDragHeight: CGFloat?
     @State private var isHoveringHandle = false
-    @State private var cachedReversedConsole: [BrowserConsoleEntry] = []
-    @State private var cachedReversedNetwork: [BrowserNetworkEntry] = []
 
     private static let minHeight: CGFloat = 120
     private static let maxHeight: CGFloat = 320
+
+    var body: some View {
+        VStack(spacing: 0) {
+            resizeHandle
+            BrowserDiagnosticsDrawerBody(tab: tab, state: state)
+        }
+        .frame(height: liveDragHeight ?? tab.diagnosticsDrawerHeight)
+        .background(AppTheme.background)
+        .onDisappear {
+            if isHoveringHandle {
+                isHoveringHandle = false
+                NSCursor.pop()
+            }
+        }
+    }
+
+    // MARK: - Resize handle
+
+    private var resizeHandle: some View {
+        ZStack(alignment: .top) {
+            Color.clear
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 1)
+        }
+        .frame(height: 7)
+        .contentShape(Rectangle())
+        .onHover { inside in
+            guard inside != isHoveringHandle else { return }
+            isHoveringHandle = inside
+            if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    let start = heightAtDragStart ?? tab.diagnosticsDrawerHeight
+                    if heightAtDragStart == nil { heightAtDragStart = start }
+                    let clamped = min(max(start - value.translation.height, Self.minHeight), Self.maxHeight)
+                    if liveDragHeight != clamped {
+                        liveDragHeight = clamped
+                    }
+                }
+                .onEnded { value in
+                    if let start = heightAtDragStart {
+                        tab.diagnosticsDrawerHeight = min(max(start - value.translation.height, Self.minHeight), Self.maxHeight)
+                    } else if let liveDragHeight {
+                        tab.diagnosticsDrawerHeight = liveDragHeight
+                    }
+                    heightAtDragStart = nil
+                    liveDragHeight = nil
+                }
+        )
+    }
+}
+
+private struct BrowserDiagnosticsDrawerBody: View {
+    typealias SectionTab = BrowserDiagnosticsDrawer.SectionTab
+
+    @Bindable var tab: ManagedBrowserTab
+    @Bindable var state: AppState
+
+    @State private var activeSection: SectionTab = .console
+    @State private var errorsOnly = false
+    @State private var filterText = ""
+    @State private var cachedReversedConsole: [BrowserConsoleEntry] = []
+    @State private var cachedReversedNetwork: [BrowserNetworkEntry] = []
 
     private var filterKey: String {
         "\(tab.id.uuidString)::\(tab.diagnosticsRevision)::\(activeSection.rawValue)::\(errorsOnly)::\(filterText)"
@@ -73,7 +135,6 @@ struct BrowserDiagnosticsDrawer: View {
     var body: some View {
         let _ = locale
         VStack(spacing: 0) {
-            resizeHandle
             headerBar
             Rectangle()
                 .fill(AppTheme.cardStroke.opacity(0.6))
@@ -81,16 +142,8 @@ struct BrowserDiagnosticsDrawer: View {
             contentList
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(height: tab.diagnosticsDrawerHeight)
-        .background(AppTheme.background)
         .task(id: filterKey) {
             rebuildFilteredLists()
-        }
-        .onDisappear {
-            if isHoveringHandle {
-                isHoveringHandle = false
-                NSCursor.pop()
-            }
         }
     }
 
@@ -158,10 +211,10 @@ struct BrowserDiagnosticsDrawer: View {
                         Text("Send Errors")
                             .font(.caption2.weight(.medium))
                     }
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AppTheme.accent)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .background(AppTheme.accent.opacity(0.12), in: Capsule())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -285,33 +338,6 @@ struct BrowserDiagnosticsDrawer: View {
         guard !payload.isEmpty else { return }
         Task { await state.sendBrowserDiagnostics(tabID: tab.id, markdown: payload, to: target) }
     }
-
-    // MARK: - Resize handle
-
-    private var resizeHandle: some View {
-        ZStack(alignment: .top) {
-            Color.clear
-            Rectangle()
-                .fill(Color(nsColor: .separatorColor))
-                .frame(height: 1)
-        }
-        .frame(height: 7)
-        .contentShape(Rectangle())
-        .onHover { inside in
-            guard inside != isHoveringHandle else { return }
-            isHoveringHandle = inside
-            if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
-        }
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    let start = heightAtDragStart ?? tab.diagnosticsDrawerHeight
-                    if heightAtDragStart == nil { heightAtDragStart = start }
-                    tab.diagnosticsDrawerHeight = min(max(start - value.translation.height, Self.minHeight), Self.maxHeight)
-                }
-                .onEnded { _ in heightAtDragStart = nil }
-        )
-    }
 }
 
 private struct ConsoleEntryRow: View {
@@ -326,7 +352,7 @@ private struct ConsoleEntryRow: View {
         switch entry.level {
         case .error: return .red
         case .warn: return .orange
-        case .info: return .accentColor
+        case .info: return AppTheme.accent
         case .log: return .secondary
         }
     }

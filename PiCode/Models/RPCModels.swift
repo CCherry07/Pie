@@ -72,6 +72,50 @@ struct PiUsage: Equatable {
 
 // MARK: - Content
 
+/// Optional semantic phase attached to OpenAI Responses API text blocks via
+/// `textSignature` (`{"v":1,"id":"...","phase":"commentary"|"final_answer"}`)
+/// or a direct `phase` field.
+enum AssistantMessagePhase: String, Equatable, Hashable, Sendable {
+    case commentary
+    case finalAnswer = "final_answer"
+
+    init?(rawPhase: String?) {
+        guard let normalized = rawPhase?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+              !normalized.isEmpty else {
+            return nil
+        }
+        switch normalized {
+        case "commentary":
+            self = .commentary
+        case "final_answer", "finalanswer":
+            self = .finalAnswer
+        default:
+            return nil
+        }
+    }
+
+    static func parse(fromContentBlock json: JSONValue) -> AssistantMessagePhase? {
+        if let direct = AssistantMessagePhase(rawPhase: json.string("phase")) {
+            return direct
+        }
+        if let sigObj = json.object("textSignature") ?? json.object("text_signature"),
+           let phase = AssistantMessagePhase(rawPhase: sigObj.string("phase")) {
+            return phase
+        }
+        guard let sigRaw = json.string("textSignature") ?? json.string("text_signature"),
+              sigRaw.first == "{",
+              sigRaw.contains("phase"),
+              let data = sigRaw.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawPhase = dict["phase"] as? String else {
+            return nil
+        }
+        return AssistantMessagePhase(rawPhase: rawPhase)
+    }
+}
+
 struct PiContentBlock: Equatable {
     enum Kind: Equatable {
         case text
@@ -83,6 +127,8 @@ struct PiContentBlock: Equatable {
 
     var kind: Kind
     var text: String = ""
+    /// Optional Responses API semantic phase (`commentary` vs `final_answer`).
+    var messagePhase: AssistantMessagePhase?
     /// Thinking/reasoning text, when the provider exposes it.
     var thinking: String = ""
     var imageMimeType: String?
@@ -97,6 +143,7 @@ struct PiContentBlock: Equatable {
         case "text":
             kind = .text
             text = json.string("text") ?? ""
+            messagePhase = AssistantMessagePhase.parse(fromContentBlock: json)
         case "thinking", "reasoning":
             kind = .thinking
             thinking = json.string("thinking") ?? json.string("text") ?? ""
@@ -156,6 +203,8 @@ struct PiMessage: Equatable {
     var summary: String = ""
     var tokensBefore: Int?
     var fromId: String?
+    /// Optional durable `pi-rs` run id stamped from live RPC events (`message_end` / `agent_end`).
+    var runId: String?
 
     init(raw: JSONValue) {
         self.raw = raw
@@ -275,6 +324,7 @@ enum RPCCommand {
     case getCommands
     case getSessionStats
     case getEntries(since: String?)
+    case getRuns(since: String?)
     /// The session as a tree of entries. PiCode does not call this: it builds the
     /// tree locally from `get_tree`'s underlying entries (`PiTreeNode.buildTree`),
     /// because Pi walks the whole session here (measured ~32s for 787 entries) and
@@ -327,6 +377,7 @@ enum RPCCommand {
         case .getCommands: return "get_commands"
         case .getSessionStats: return "get_session_stats"
         case .getEntries: return "get_entries"
+        case .getRuns: return "get_runs"
         case .getTree: return "get_tree"
         case .getForkMessages: return "get_fork_messages"
         case .getLastAssistantText: return "get_last_assistant_text"
@@ -400,7 +451,7 @@ enum RPCCommand {
             if let outputPath { object["outputPath"] = .string(outputPath) }
         case .bash(let command):
             object["command"] = .string(command)
-        case .getEntries(let since):
+        case .getEntries(let since), .getRuns(let since):
             if let since { object["since"] = .string(since) }
         case .setPermissionMode(let mode):
             object["mode"] = .string(mode.rawValue)
@@ -479,6 +530,105 @@ struct PiCommand: Identifiable, Equatable, Hashable {
     }
 }
 
+// MARK: - Session Runs (`get_runs` & v4 JSONL `kind: "record"`)
+
+enum PiRunOutcome: String, Equatable, Hashable, Sendable {
+    case running
+    case completed
+    case aborted
+    case failed
+    case declined
+
+    init(raw: String?) {
+        switch (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "completed": self = .completed
+        case "aborted": self = .aborted
+        case "failed": self = .failed
+        case "declined": self = .declined
+        default: self = .running
+        }
+    }
+
+    var isTerminal: Bool {
+        self != .running
+    }
+}
+
+/// Durable execution run reconstructed from `pi-rs` v4 `kind: "record"` lines
+/// (`operation_started` / `step_attempt` / `tool_started` / `operation_finished`)
+/// or fetched via the `get_runs` RPC command.
+struct PiSessionRun: Identifiable, Equatable, Sendable {
+    var id: String { runId }
+    var runId: String
+    var lane: String = "main"
+    var kind: String = "run"
+    var sourceLeafId: String?
+    var startedAt: Date?
+    var finishedAt: Date?
+    var outcome: PiRunOutcome = .running
+    var entryIds: [String] = []
+    var toolStartTimes: [String: Date] = [:]
+
+    var duration: TimeInterval? {
+        guard let startedAt, let finishedAt, finishedAt >= startedAt else { return nil }
+        return finishedAt.timeIntervalSince(startedAt)
+    }
+
+    init(
+        runId: String,
+        lane: String = "main",
+        kind: String = "run",
+        sourceLeafId: String? = nil,
+        startedAt: Date? = nil,
+        finishedAt: Date? = nil,
+        outcome: PiRunOutcome = .running,
+        entryIds: [String] = [],
+        toolStartTimes: [String: Date] = [:]
+    ) {
+        self.runId = runId
+        self.lane = lane
+        self.kind = kind
+        self.sourceLeafId = sourceLeafId
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.outcome = outcome
+        self.entryIds = entryIds
+        self.toolStartTimes = toolStartTimes
+    }
+
+    init?(json: JSONValue) {
+        guard let runId = json.string("runId"), !runId.isEmpty else { return nil }
+        self.runId = runId
+        self.lane = json.string("lane") ?? "main"
+        self.kind = json.string("kind") ?? "run"
+        self.sourceLeafId = json.string("sourceLeafId")
+        self.startedAt = Self.decodeTimestamp(json["startedAt"])
+        self.finishedAt = Self.decodeTimestamp(json["finishedAt"])
+        self.outcome = PiRunOutcome(raw: json.string("outcome"))
+        self.entryIds = json.array("entryIds")?.compactMap(\.stringValue) ?? []
+        var toolTimes: [String: Date] = [:]
+        if let rawToolTimes = json.object("toolStartTimes")?.objectValue {
+            for (callId, rawTs) in rawToolTimes {
+                if let date = Self.decodeTimestamp(rawTs) {
+                    toolTimes[callId] = date
+                }
+            }
+        }
+        self.toolStartTimes = toolTimes
+    }
+
+    private static func decodeTimestamp(_ value: JSONValue?) -> Date? {
+        guard let value else { return nil }
+        if case .number(let millis) = value {
+            return Date(timeIntervalSince1970: millis / 1000.0)
+        }
+        if case .string(let iso) = value {
+            return PiCodeISO8601.date(from: iso)
+        }
+        return nil
+    }
+}
+
 // MARK: - Session state, stats, and tree
 
 struct PiSessionState: Equatable {
@@ -499,6 +649,9 @@ struct PiSessionState: Equatable {
     var permissionRules: PiPermissionRuleSet?
     var supportsPermissions = false
     var supportsEphemeralMCP = false
+    var supportsWorkspace = false
+    var supportsRuns = false
+    var workspace: SessionWorkspaceSnapshot? = nil
 
     init(json: JSONValue?) {
         model = json?.object("model").flatMap(PiModel.init(json:))
@@ -520,6 +673,11 @@ struct PiSessionState: Equatable {
         }
         supportsPermissions = json?.object("capabilities")?.bool("permissions") ?? (permissionMode != nil)
         supportsEphemeralMCP = json?.object("capabilities")?.bool("ephemeralMcp") ?? false
+        supportsWorkspace = json?.object("capabilities")?.bool("workspace") ?? false
+        supportsRuns = json?.object("capabilities")?.bool("runs") ?? false
+        if let wsJSON = json?.object("workspace") {
+            workspace = SessionWorkspaceSnapshot.decode(workspaceJSON: wsJSON)
+        }
     }
 }
 

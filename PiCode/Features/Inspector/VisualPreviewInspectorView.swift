@@ -21,9 +21,11 @@ struct VisualPreviewInspectorView: View {
     @State private var didCopy = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     var body: some View {
         let _ = locale
+        let _ = appearanceRevision
         VStack(spacing: 0) {
             headerBar
             Divider()
@@ -37,7 +39,7 @@ struct VisualPreviewInspectorView: View {
         HStack(spacing: 8) {
             HStack(spacing: 5) {
                 HugeIcon(name: "magic-wand-01", size: 12.5)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AppTheme.accent)
                 Text(verbatim: artifact.title)
                     .font(.system(size: 12.5, weight: .semibold))
                     .lineLimit(1)
@@ -163,7 +165,7 @@ struct VisualPreviewInspectorView: View {
         case .preview:
             VisualPreviewWebView(
                 artifact: artifact,
-                isDark: colorScheme == .dark,
+                palette: VisualReplyPalette.from(state.preferences.resolvedTheme(isDark: colorScheme == .dark)),
                 reloadToken: reloadToken
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -186,7 +188,7 @@ struct VisualPreviewInspectorView: View {
 
 private struct VisualPreviewWebView: NSViewRepresentable {
     let artifact: VisualReplyArtifact
-    let isDark: Bool
+    let palette: VisualReplyPalette
     let reloadToken: Int
 
     func makeCoordinator() -> Coordinator {
@@ -202,7 +204,7 @@ private struct VisualPreviewWebView: NSViewRepresentable {
         context.coordinator.load(
             in: webView,
             artifact: artifact,
-            isDark: isDark,
+            palette: palette,
             reloadToken: reloadToken
         )
         return webView
@@ -212,7 +214,7 @@ private struct VisualPreviewWebView: NSViewRepresentable {
         context.coordinator.update(
             webView: webView,
             artifact: artifact,
-            isDark: isDark,
+            palette: palette,
             reloadToken: reloadToken
         )
     }
@@ -221,16 +223,16 @@ private struct VisualPreviewWebView: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         private var loadedArtifactID: String?
         private var loadedCodeHash: String?
-        private var lastIsDark: Bool?
+        private var lastPalette: VisualReplyPalette?
         private var lastReloadToken: Int = 0
 
         func load(
             in webView: WKWebView,
             artifact: VisualReplyArtifact,
-            isDark: Bool,
+            palette: VisualReplyPalette,
             reloadToken: Int
         ) {
-            let palette: VisualReplyPalette = isDark ? .dark : .light
+            webView.appearance = NSAppearance(named: palette.isDark ? .darkAqua : .aqua)
             let html = VisualReplyClassifier.buildInspectorHostHTML(
                 code: artifact.code,
                 language: artifact.language,
@@ -239,7 +241,7 @@ private struct VisualPreviewWebView: NSViewRepresentable {
             )
             loadedArtifactID = artifact.id
             loadedCodeHash = VisualReplyClassifier.stableHash(artifact.code)
-            lastIsDark = isDark
+            lastPalette = palette
             lastReloadToken = reloadToken
             webView.loadHTMLString(html, baseURL: nil)
         }
@@ -247,21 +249,21 @@ private struct VisualPreviewWebView: NSViewRepresentable {
         func update(
             webView: WKWebView,
             artifact: VisualReplyArtifact,
-            isDark: Bool,
+            palette: VisualReplyPalette,
             reloadToken: Int
         ) {
             let hash = VisualReplyClassifier.stableHash(artifact.code)
             if loadedArtifactID != artifact.id || loadedCodeHash != hash {
-                load(in: webView, artifact: artifact, isDark: isDark, reloadToken: reloadToken)
+                load(in: webView, artifact: artifact, palette: palette, reloadToken: reloadToken)
                 return
             }
             if reloadToken != lastReloadToken {
                 lastReloadToken = reloadToken
                 webView.evaluateJavaScript("window.__pieReloadInspectorVisual && window.__pieReloadInspectorVisual();", completionHandler: nil)
             }
-            if lastIsDark != isDark {
-                lastIsDark = isDark
-                let palette: VisualReplyPalette = isDark ? .dark : .light
+            if lastPalette != palette {
+                lastPalette = palette
+                webView.appearance = NSAppearance(named: palette.isDark ? .darkAqua : .aqua)
                 let payload: [String: Any] = [
                     "isDark": palette.isDark,
                     "vars": [

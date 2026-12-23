@@ -629,6 +629,7 @@ private struct MarkdownDocumentPreviewView: View {
     var onSwitchToRaw: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     private var previewSlice: (content: String, truncated: Bool) {
         if text.utf8.count <= Self.maxPreviewBytes {
@@ -640,11 +641,13 @@ private struct MarkdownDocumentPreviewView: View {
     }
 
     private var previewOptions: FileHTMLPreviewDocument.MarkdownPreviewOptions {
-        FileHTMLPreviewDocument.MarkdownPreviewOptions(
-            isDark: colorScheme == .dark,
+        let _ = appearanceRevision
+        let isDark = colorScheme == .dark
+        let resolved = state?.preferences.resolvedTheme(isDark: isDark) ?? AppTheme.resolved(isDark: isDark)
+        return FileHTMLPreviewDocument.MarkdownPreviewOptions(
+            palette: resolved,
             baseFontSize: Double(Typography.baseSize),
             codeFontFamily: Typography.codeFontFamilyName,
-            syntaxPaletteID: state?.preferences.syntaxPalette.rawValue ?? SyntaxTheme.active.id,
             isCompact: isCompact,
             copyLabel: L10n.string("Copy"),
             copiedLabel: L10n.string("Copied")
@@ -824,6 +827,10 @@ private struct MarkdownWebPreviewView: NSViewRepresentable {
             guard lastMarkdown != markdown || lastOptions != options else { return }
             lastMarkdown = markdown
             lastOptions = options
+            let targetAppearance = NSAppearance(named: options.palette.isDark ? .darkAqua : .aqua)
+            if webView.appearance?.name != targetAppearance?.name {
+                webView.appearance = targetAppearance
+            }
             annotationController.clearSelection()
             let html = FileHTMLPreviewDocument.markdownDocument(markdown: markdown, options: options)
             webView.loadHTMLString(html, baseURL: nil)
@@ -990,9 +997,17 @@ private struct HTMLFilePreviewView: View {
 
     @State private var renderedHTML: String?
     @State private var webProxy = FilePreviewWebActionProxy()
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
+
+    private var resolvedPalette: ResolvedThemePalette {
+        let _ = appearanceRevision
+        let isDark = colorScheme == .dark
+        return state?.preferences.resolvedTheme(isDark: isDark) ?? AppTheme.resolved(isDark: isDark)
+    }
 
     private var renderKey: String {
-        "\(rawHTML.utf8.count)::\(rawHTML.hashValue)"
+        "\(rawHTML.utf8.count)::\(rawHTML.hashValue)::\(resolvedPalette.signature)"
     }
 
     var body: some View {
@@ -1045,7 +1060,7 @@ private struct HTMLFilePreviewView: View {
                     }
                     .buttonStyle(.borderless)
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AppTheme.accent)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -1076,8 +1091,9 @@ private struct HTMLFilePreviewView: View {
             .background(AppTheme.background)
             .task(id: renderKey) {
                 let raw = rawHTML
+                let palette = resolvedPalette
                 let html = await Task.detached(priority: .userInitiated) {
-                    FileHTMLPreviewDocument.staticHTMLDocument(rawHTML: raw)
+                    FileHTMLPreviewDocument.staticHTMLDocument(rawHTML: raw, palette: palette)
                 }.value
                 guard !Task.isCancelled else { return }
                 renderedHTML = html
@@ -1894,7 +1910,7 @@ private struct CSVTableRowView: View {
             } label: {
                 Text(verbatim: "\(row.index)")
                     .font(.caption2.monospacedDigit().weight(isRowNumberHovered && canAnnotate ? .semibold : .regular))
-                    .foregroundStyle(isRowNumberHovered && canAnnotate ? Color.accentColor : Color.secondary.opacity(0.65))
+                    .foregroundStyle(isRowNumberHovered && canAnnotate ? AppTheme.accent : Color.secondary.opacity(0.65))
                     .frame(width: 44, alignment: .trailing)
                     .padding(.trailing, 8)
                     .padding(.vertical, 5)
@@ -2252,7 +2268,7 @@ private func previewNoticeStrip(
         Button(actionTitle, action: action)
             .buttonStyle(.borderless)
             .font(.caption2.weight(.medium))
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(AppTheme.accent)
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 5)

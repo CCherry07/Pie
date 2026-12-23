@@ -58,13 +58,13 @@ struct DetectedDevServerPreviewChip: View {
             Text(verbatim: text)
                 .font(.system(size: 10.5, weight: .medium, design: .monospaced))
         }
-        .foregroundStyle(Color.accentColor)
+        .foregroundStyle(AppTheme.accent)
         .padding(.horizontal, 7)
         .padding(.vertical, 2.5)
-        .background(Color.accentColor.opacity(0.12), in: Capsule())
+        .background(AppTheme.accent.opacity(0.12), in: Capsule())
         .overlay(
             Capsule()
-                .stroke(Color.accentColor.opacity(0.28), lineWidth: 0.5)
+                .stroke(AppTheme.accent.opacity(0.28), lineWidth: 0.5)
         )
     }
 }
@@ -115,6 +115,7 @@ struct DualModeTerminalBody: View {
     }
 
     var body: some View {
+        let _ = state.preferences.appearanceRevision
         switch mode {
         case .shell:
             if let session = state.terminalSessions.existingSession(for: sessionKey) {
@@ -181,7 +182,7 @@ struct DualModeTerminalBody: View {
                     Button("Restart", action: onRestartShell)
                         .buttonStyle(.borderless)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(AppTheme.accent)
                 }
             }
             .padding(.horizontal, 12)
@@ -194,6 +195,9 @@ struct DualModeTerminalBody: View {
 // MARK: - Bottom Resizable Terminal Panel
 
 /// The resizable terminal panel under the conversation.
+/// Isolates live drag height in an outer shell so dragging the top splitter
+/// never re-evaluates `topBar`, `DualModeTerminalBody`, or `PTYTerminalView.updateNSView`
+/// on every pixel.
 struct TerminalPanel: View {
     @Bindable var state: AppState
     var controller: PiSessionController
@@ -201,10 +205,74 @@ struct TerminalPanel: View {
     private static let minHeight: CGFloat = 120
     private static let maxHeight: CGFloat = 420
 
+    @State private var heightAtDragStart: CGFloat?
+    @State private var liveDragHeight: CGFloat?
+    @State private var isHoveringHandle = false
+
+    var body: some View {
+        let _ = state.preferences.appearanceRevision
+        VStack(spacing: 0) {
+            resizeHandle
+            TerminalPanelContent(state: state, controller: controller)
+        }
+        .frame(height: liveDragHeight ?? state.terminalHeight)
+        .background(AppTheme.background)
+        .onDisappear {
+            if isHoveringHandle {
+                isHoveringHandle = false
+                NSCursor.pop()
+            }
+        }
+    }
+
+    private var resizeHandle: some View {
+        ZStack(alignment: .top) {
+            Color.clear
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 1)
+        }
+        .frame(height: 7)
+        .contentShape(Rectangle())
+        .onHover { inside in
+            guard inside != isHoveringHandle else { return }
+            isHoveringHandle = inside
+            if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    let start = heightAtDragStart ?? state.terminalHeight
+                    if heightAtDragStart == nil { heightAtDragStart = start }
+                    let clamped = Self.clamp(start - value.translation.height)
+                    if liveDragHeight != clamped {
+                        liveDragHeight = clamped
+                    }
+                }
+                .onEnded { value in
+                    if let start = heightAtDragStart {
+                        state.terminalHeight = Self.clamp(start - value.translation.height)
+                    } else if let liveDragHeight {
+                        state.terminalHeight = liveDragHeight
+                    }
+                    heightAtDragStart = nil
+                    liveDragHeight = nil
+                }
+        )
+        .help("Drag to resize the terminal")
+    }
+
+    private static func clamp(_ height: CGFloat) -> CGFloat {
+        min(max(height, minHeight), maxHeight)
+    }
+}
+
+private struct TerminalPanelContent: View {
+    @Bindable var state: AppState
+    var controller: PiSessionController
+
     @Environment(\.locale) private var locale
 
-    @State private var heightAtDragStart: CGFloat?
-    @State private var isHoveringHandle = false
     @State private var ptyFocusToken = 0
     @State private var shouldAutoFocusPTY = true
 
@@ -236,7 +304,6 @@ struct TerminalPanel: View {
     var body: some View {
         let _ = locale
         VStack(spacing: 0) {
-            resizeHandle
             topBar
             Rectangle()
                 .fill(AppTheme.cardStroke)
@@ -253,8 +320,6 @@ struct TerminalPanel: View {
                 onToggleTerminal: { state.isTerminalVisible = false }
             )
         }
-        .frame(height: state.terminalHeight)
-        .background(AppTheme.background)
         .task(id: "\(state.terminalPanelMode.rawValue)::\(sessionKey)") {
             guard state.terminalPanelMode == .shell else { return }
             _ = state.terminalSessions.session(
@@ -269,12 +334,6 @@ struct TerminalPanel: View {
             if newMode == .shell {
                 shouldAutoFocusPTY = true
                 ptyFocusToken += 1
-            }
-        }
-        .onDisappear {
-            if isHoveringHandle {
-                isHoveringHandle = false
-                NSCursor.pop()
             }
         }
     }
@@ -299,7 +358,7 @@ struct TerminalPanel: View {
                     .help(activeWorkingDirectory.abbreviatingHomeDirectory)
             } else {
                 if DualModeTerminalBody.isPiBashRunning(in: controller) {
-                    StatusPill(text: "running", tint: .accentColor, isProminent: true)
+                    StatusPill(text: "running", tint: AppTheme.accent, isProminent: true)
                 }
                 Text("Commands run through Pi's bash tool, in the project directory, and are appended to this session.")
                     .font(.caption2)
@@ -364,35 +423,5 @@ struct TerminalPanel: View {
             workingDirectory: activeWorkingDirectory
         )
         ptyFocusToken += 1
-    }
-
-    private var resizeHandle: some View {
-        ZStack(alignment: .top) {
-            Color.clear
-            Rectangle()
-                .fill(Color(nsColor: .separatorColor))
-                .frame(height: 1)
-        }
-        .frame(height: 7)
-        .contentShape(Rectangle())
-        .onHover { inside in
-            guard inside != isHoveringHandle else { return }
-            isHoveringHandle = inside
-            if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
-        }
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    let start = heightAtDragStart ?? state.terminalHeight
-                    if heightAtDragStart == nil { heightAtDragStart = start }
-                    state.terminalHeight = Self.clamp(start - value.translation.height)
-                }
-                .onEnded { _ in heightAtDragStart = nil }
-        )
-        .help("Drag to resize the terminal")
-    }
-
-    private static func clamp(_ height: CGFloat) -> CGFloat {
-        min(max(height, minHeight), maxHeight)
     }
 }

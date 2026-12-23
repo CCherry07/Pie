@@ -19,6 +19,7 @@ struct GitCommitPushPRSheet: View {
     var controller: PiSessionController
     var onFinish: () -> Void
 
+    @State private var selectedRepoRoot: String = ""
     @State private var commitMessage = ""
     @State private var stageAllChanges = true
     @State private var amendLastCommit = false
@@ -48,18 +49,34 @@ struct GitCommitPushPRSheet: View {
         GitHubCLIService()
     }
 
+    private var targetRepository: GitRepositoryEntry? {
+        if !selectedRepoRoot.isEmpty,
+           let match = controller.gitWorkspace.repository(forRoot: selectedRepoRoot) {
+            return match
+        }
+        return controller.gitWorkspace.activeRepository
+    }
+
+    private var targetDirectory: String {
+        targetRepository?.rootPath ?? controller.activeGitDirectory
+    }
+
+    private var targetGitState: GitRepositoryState {
+        targetRepository?.state ?? controller.git
+    }
+
     private var stagedCount: Int {
-        controller.git.changes.filter(\.hasStagedChanges).count
+        targetGitState.changes.filter(\.hasStagedChanges).count
     }
 
     private var unstagedCount: Int {
-        controller.git.changes.filter { $0.hasUnstagedChanges || $0.status == .untracked }.count
+        targetGitState.changes.filter { $0.hasUnstagedChanges || $0.status == .untracked }.count
     }
 
     private var canCommit: Bool {
         !isBusy
             && !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (stageAllChanges ? !controller.git.changes.isEmpty : stagedCount > 0 || amendLastCommit)
+            && (stageAllChanges ? !targetGitState.changes.isEmpty : stagedCount > 0 || amendLastCommit)
     }
 
     var body: some View {
@@ -110,43 +127,73 @@ struct GitCommitPushPRSheet: View {
         .padding(20)
         .frame(width: 520)
         .task {
+            if selectedRepoRoot.isEmpty {
+                selectedRepoRoot = controller.activeGitDirectory
+            }
             stageAllChanges = (stagedCount == 0)
             isCommitFieldFocused = true
             await refreshGitAndPRMetadata()
+        }
+        .onChange(of: selectedRepoRoot) { _, newRoot in
+            guard !newRoot.isEmpty else { return }
+            controller.selectGitRepository(newRoot)
+            stageAllChanges = (stagedCount == 0)
+            prBaseRef = ""
+            lastOutput = nil
+            errorMessage = nil
+            Task { await refreshGitAndPRMetadata() }
         }
     }
 
     // MARK: - Sections
 
     private var headerSection: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Source Control & Pull Request")
-                    .font(.title3.weight(.semibold))
-                HStack(spacing: 8) {
-                    if let branch = controller.git.branch, !branch.isEmpty {
-                        Label {
-                            Text(verbatim: branch)
-                                .font(.system(.caption, design: .monospaced))
-                        } icon: {
-                            HugeIcon(name: "git-branch", size: 11)
-                        }
-                        .foregroundStyle(.secondary)
-                    }
-                    if aheadBehind.hasUpstream {
-                        Text(verbatim: "↑\(aheadBehind.ahead) ↓\(aheadBehind.behind)")
-                            .font(.system(.caption, design: .monospaced))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Source Control & Pull Request")
+                        .font(.title3.weight(.semibold))
+                    HStack(spacing: 8) {
+                        if let branch = targetGitState.branch, !branch.isEmpty {
+                            Label {
+                                Text(verbatim: branch)
+                                    .font(.system(.caption, design: .monospaced))
+                            } icon: {
+                                HugeIcon(name: "git-branch", size: 11)
+                            }
                             .foregroundStyle(.secondary)
-                    } else if !isLoadingMetadata {
-                        Text("No upstream")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
+                        }
+                        if aheadBehind.hasUpstream {
+                            Text(verbatim: "↑\(aheadBehind.ahead) ↓\(aheadBehind.behind)")
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        } else if !isLoadingMetadata {
+                            Text("No upstream")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
                     }
                 }
+                Spacer(minLength: 0)
+                if isLoadingMetadata || isBusy {
+                    ProgressView().controlSize(.small)
+                }
             }
-            Spacer(minLength: 0)
-            if isLoadingMetadata || isBusy {
-                ProgressView().controlSize(.small)
+
+            if controller.gitWorkspace.isMultiRepository {
+                HStack(spacing: 8) {
+                    Text("Repository")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Dropdown(
+                        selection: $selectedRepoRoot,
+                        options: controller.gitWorkspace.repositories.map { repo in
+                            let suffix = repo.changedFileCount > 0 ? " (\(repo.changedFileCount))" : ""
+                            let branchPart = repo.branch.map { " · \($0)" } ?? ""
+                            return .init(label: "\(repo.displayName)\(branchPart)\(suffix)", value: repo.rootPath)
+                        }
+                    )
+                }
             }
         }
     }
@@ -223,7 +270,7 @@ struct GitCommitPushPRSheet: View {
                     HStack(spacing: 8) {
                         Text(verbatim: "#\(pr.number)")
                             .font(.system(.callout, design: .monospaced).weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(AppTheme.accent)
                         Text(verbatim: pr.title)
                             .font(.callout.weight(.medium))
                             .lineLimit(1)
@@ -362,10 +409,10 @@ struct GitCommitPushPRSheet: View {
 
     private func refreshGitAndPRMetadata() async {
         isLoadingMetadata = true
-        let dir = controller.projectPath
+        let dir = targetDirectory
         async let ab = writeService.aheadBehind(directory: dir)
         async let env = ghService.environmentInfo()
-        async let base = controller.resolveDefaultBaseRef()
+        async let base = controller.resolveDefaultBaseRef(in: dir)
         aheadBehind = await ab
         ghEnv = await env
         if prBaseRef.isEmpty {
@@ -386,12 +433,14 @@ struct GitCommitPushPRSheet: View {
         guard canCommit else { return }
         isBusy = true
         errorMessage = nil
+        let dir = targetDirectory
+        let currentBranch = targetGitState.branch
         let msg = commitMessage
         let doStageAll = stageAllChanges
         let doAmend = amendLastCommit
         Task {
             let result = await writeService.commit(
-                directory: controller.projectPath,
+                directory: dir,
                 message: msg,
                 amend: doAmend,
                 stageAll: doStageAll
@@ -406,8 +455,8 @@ struct GitCommitPushPRSheet: View {
             await controller.refreshGit(immediately: true)
             if andPush {
                 let pushResult = await writeService.push(
-                    directory: controller.projectPath,
-                    branch: controller.git.branch,
+                    directory: dir,
+                    branch: currentBranch,
                     setUpstream: !aheadBehind.hasUpstream
                 )
                 if !pushResult.output.isEmpty {
@@ -430,10 +479,12 @@ struct GitCommitPushPRSheet: View {
         guard !isBusy else { return }
         isBusy = true
         errorMessage = nil
+        let dir = targetDirectory
+        let currentBranch = targetGitState.branch
         Task {
             let res = await writeService.push(
-                directory: controller.projectPath,
-                branch: controller.git.branch,
+                directory: dir,
+                branch: currentBranch,
                 setUpstream: !aheadBehind.hasUpstream
             )
             lastOutput = res.output.isEmpty ? nil : res.output
@@ -451,8 +502,9 @@ struct GitCommitPushPRSheet: View {
         guard !isBusy else { return }
         isBusy = true
         errorMessage = nil
+        let dir = targetDirectory
         Task {
-            let res = await writeService.fetch(directory: controller.projectPath)
+            let res = await writeService.fetch(directory: dir)
             lastOutput = res.output.isEmpty ? nil : res.output
             if !res.success {
                 errorMessage = res.errorMessage
@@ -466,6 +518,8 @@ struct GitCommitPushPRSheet: View {
         guard !isBusy else { return }
         isBusy = true
         errorMessage = nil
+        let dir = targetDirectory
+        let currentBranch = targetGitState.branch
         let title = prTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = prBody
         let base = prBaseRef.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -474,8 +528,8 @@ struct GitCommitPushPRSheet: View {
             // Ensure branch is pushed before opening a PR when no upstream exists.
             if !aheadBehind.hasUpstream || aheadBehind.ahead > 0 {
                 let pushRes = await writeService.push(
-                    directory: controller.projectPath,
-                    branch: controller.git.branch,
+                    directory: dir,
+                    branch: currentBranch,
                     setUpstream: !aheadBehind.hasUpstream
                 )
                 if !pushRes.success {
@@ -485,7 +539,7 @@ struct GitCommitPushPRSheet: View {
                 }
             }
             let prRes = await ghService.createPR(
-                directory: controller.projectPath,
+                directory: dir,
                 title: title,
                 body: body,
                 baseRef: base.isEmpty ? nil : base,
@@ -513,6 +567,8 @@ struct WorkOnPRSheet: View {
     var project: ProjectGroup
     var onFinish: () -> Void
 
+    @State private var discoveredRepos: [GitRepositoryDiscoveryService.CandidateCheckout] = []
+    @State private var selectedRepoRoot: String = ""
     @State private var prs: [GitHubPullRequestSummary] = []
     @State private var query = ""
     @State private var isLoading = true
@@ -520,6 +576,10 @@ struct WorkOnPRSheet: View {
     @State private var errorMessage: String?
 
     @Environment(\.locale) private var locale
+
+    private var targetRepoDirectory: String {
+        selectedRepoRoot.isEmpty ? project.launchDirectory : selectedRepoRoot
+    }
 
     private var filteredPRs: [GitHubPullRequestSummary] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -542,6 +602,21 @@ struct WorkOnPRSheet: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if discoveredRepos.count > 1 {
+                HStack(spacing: 8) {
+                    Text("Repository")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Dropdown(
+                        selection: $selectedRepoRoot,
+                        options: discoveredRepos.map { candidate in
+                            let label = URL(fileURLWithPath: candidate.rootPath).lastPathComponent
+                            return .init(label: label, value: candidate.rootPath)
+                        }
+                    )
+                }
             }
 
             TextField("Filter pull requests by #number, title, or branch…", text: $query)
@@ -571,7 +646,7 @@ struct WorkOnPRSheet: View {
                                     HStack(spacing: 6) {
                                         Text(verbatim: "#\(pr.number)")
                                             .font(.system(.callout, design: .monospaced).weight(.semibold))
-                                            .foregroundStyle(Color.accentColor)
+                                            .foregroundStyle(AppTheme.accent)
                                         Text(verbatim: pr.title)
                                             .font(.callout.weight(.medium))
                                             .lineLimit(1)
@@ -633,7 +708,19 @@ struct WorkOnPRSheet: View {
         .padding(20)
         .frame(width: 560)
         .task {
+            let roots = project.effectiveRoots
+            let candidates = await Task.detached(priority: .userInitiated) {
+                GitRepositoryDiscoveryService().discoverCandidates(for: roots).candidates
+            }.value
+            discoveredRepos = candidates
+            if selectedRepoRoot.isEmpty {
+                selectedRepoRoot = candidates.first?.rootPath ?? project.launchDirectory
+            }
             await loadPRs()
+        }
+        .onChange(of: selectedRepoRoot) { _, newValue in
+            guard !newValue.isEmpty else { return }
+            Task { await loadPRs() }
         }
     }
 
@@ -647,17 +734,18 @@ struct WorkOnPRSheet: View {
             isLoading = false
             return
         }
-        prs = await gh.listOpenPRs(directory: project.launchDirectory, limit: 30)
+        prs = await gh.listOpenPRs(directory: targetRepoDirectory, limit: 30)
         isLoading = false
     }
 
     private func openPRWorktree(_ pr: GitHubPullRequestSummary) {
         launchingPRNumber = pr.number
         errorMessage = nil
+        let repoDir = targetRepoDirectory
         Task {
             let gh = GitHubCLIService()
             let fetchResult = await gh.fetchPRBranch(
-                directory: project.launchDirectory,
+                directory: repoDir,
                 pr: pr,
                 gitExecutable: state.preferences.resolvedGitExecutableURL
             )
@@ -667,7 +755,9 @@ struct WorkOnPRSheet: View {
                 launchingPRNumber = nil
             case .success(let localBranch):
                 let ok = await state.startNewWorktreeSession(
-                    projectPath: project.launchDirectory,
+                    projectPath: repoDir,
+                    workspacePresetName: project.workspacePresetName,
+                    workspaceRoots: project.effectiveRoots,
                     branchName: localBranch,
                     baseRef: nil
                 )

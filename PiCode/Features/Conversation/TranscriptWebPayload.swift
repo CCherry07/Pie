@@ -161,14 +161,100 @@ struct WebSyntaxPalette: Equatable, Codable, Sendable {
     var fn: String
     var prop: String
 
-    init(variant: SyntaxPaletteVariant) {
-        self.kw = SyntaxPaletteVariant.hex(variant.keyword)
-        self.str = SyntaxPaletteVariant.hex(variant.string)
-        self.num = SyntaxPaletteVariant.hex(variant.number)
-        self.com = SyntaxPaletteVariant.hex(variant.comment)
-        self.type = SyntaxPaletteVariant.hex(variant.type)
-        self.fn = SyntaxPaletteVariant.hex(variant.function)
-        self.prop = SyntaxPaletteVariant.hex(variant.attribute)
+    init(syntax: ThemeSyntaxColors) {
+        self.kw = syntax.keyword.hexString
+        self.str = syntax.string.hexString
+        self.num = syntax.number.hexString
+        self.com = syntax.comment.hexString
+        self.type = syntax.type.hexString
+        self.fn = syntax.function.hexString
+        self.prop = syntax.attribute.hexString
+    }
+}
+
+struct WebThemeColors: Equatable, Codable, Sendable {
+    var bg: String
+    var fg: String
+    var fg2: String
+    var fg3: String
+    var surface: String
+    var elevated: String
+    var bubble: String
+    var border: String
+    var borderSubtle: String
+    var hoverBg: String
+    var codeBg: String
+    var codeHeaderBg: String
+    var inlineCodeBg: String
+    var accent: String
+    var accentFg: String
+    var accentSoft: String
+    var selectionBg: String
+    var mdHeading: String
+    var mdLink: String
+    var mdLinkSoft: String
+    var mdCodeFg: String
+    var mdQuote: String
+    var mdQuoteBorder: String
+    var mdHr: String
+    var mdListBullet: String
+    var ctxPillBg: String
+    var ctxPillHover: String
+    var ctxQuoteFg: String
+    var ctxDetailBg: String
+    var added: String
+    var addedBg: String
+    var removed: String
+    var removedBg: String
+    var tooltipBg: String
+    var tooltipFg: String
+    var tooltipBorder: String
+    var shimmerHi: String
+    var shimmerLo: String
+
+    init(palette: ResolvedThemePalette) {
+        self.bg = palette.background.hexString
+        self.fg = palette.isDark
+            ? palette.foreground.cssRGBA(alpha: 0.92)
+            : palette.foreground.hexString
+        self.fg2 = palette.secondaryForegroundCSS
+        self.fg3 = palette.tertiaryForegroundCSS
+        self.surface = palette.elevated.hexString
+        self.elevated = palette.composerFill.hexString
+        self.bubble = palette.userBubbleCSS
+        self.border = palette.borderCSS
+        self.borderSubtle = palette.borderSubtleCSS
+        self.hoverBg = palette.hoverBgCSS
+        self.codeBg = palette.codeBg.hexString
+        self.codeHeaderBg = palette.codeHeaderBgCSS
+        self.inlineCodeBg = palette.inlineCodeBgCSS
+        self.accent = palette.accent.hexString
+        self.accentFg = palette.accentForeground.hexString
+        self.accentSoft = palette.accentSoftCSS
+        self.selectionBg = palette.selectionCSS
+        self.mdHeading = palette.markdown.heading.hexString
+        self.mdLink = palette.markdown.link.hexString
+        self.mdLinkSoft = palette.mdLinkSoftCSS
+        self.mdCodeFg = palette.markdown.inlineCode.hexString
+        self.mdQuote = palette.markdown.quote.hexString
+        self.mdQuoteBorder = palette.markdown.quoteBorder.hexString
+        self.mdHr = palette.markdown.hr.hexString
+        self.mdListBullet = palette.markdown.listBullet.hexString
+        self.ctxPillBg = (palette.isDark ? ThemeColor.white : ThemeColor.black).cssRGBA(alpha: palette.isDark ? 0.095 : 0.052)
+        self.ctxPillHover = (palette.isDark ? ThemeColor.white : ThemeColor.black).cssRGBA(alpha: palette.isDark ? 0.145 : 0.088)
+        self.ctxQuoteFg = palette.quoteTint.hexString
+        self.ctxDetailBg = palette.isDark
+            ? ThemeColor.black.cssRGBA(alpha: 0.24)
+            : palette.background.cssRGBA(alpha: 0.72)
+        self.added = palette.diffAdded.hexString
+        self.addedBg = palette.diffAddedBgCSS
+        self.removed = palette.diffRemoved.hexString
+        self.removedBg = palette.diffRemovedBgCSS
+        self.tooltipBg = palette.tooltipBg.hexString
+        self.tooltipFg = palette.foreground.cssRGBA(alpha: palette.isDark ? 0.94 : 0.88)
+        self.tooltipBorder = (palette.isDark ? ThemeColor.white : ThemeColor.black).cssRGBA(alpha: palette.isDark ? 0.14 : 0.10)
+        self.shimmerHi = palette.foreground.cssRGBA(alpha: palette.isDark ? 0.92 : 0.88)
+        self.shimmerLo = palette.foreground.cssRGBA(alpha: palette.isDark ? 0.44 : 0.42)
     }
 }
 
@@ -185,6 +271,8 @@ struct TranscriptWebTheme: Equatable, Codable, Sendable {
     var isSidecar: Bool
     var isReadOnly: Bool
     var reduceMotion: Bool
+    var locale: String? = nil
+    var colors: WebThemeColors
     var syntax: WebSyntaxPalette
     var strings: TranscriptWebStrings
 }
@@ -1040,7 +1128,7 @@ enum TranscriptWebPayloadBuilder {
         case .summary: modeString = "summary"
         case .expanded: modeString = "expanded"
         }
-        let paletteVariant = SyntaxPaletteSpec.spec(forID: preferences.syntaxPalette.rawValue).variant(isDark: isDark)
+        let resolvedPalette = preferences.resolvedTheme(isDark: isDark)
         return TranscriptWebTheme(
             isDark: isDark,
             baseFontSize: Double(Typography.baseSize),
@@ -1054,7 +1142,9 @@ enum TranscriptWebPayloadBuilder {
             isSidecar: controller.isSidecar,
             isReadOnly: controller.isReadOnlySubagent,
             reduceMotion: reduceMotion,
-            syntax: WebSyntaxPalette(variant: paletteVariant),
+            locale: preferences.effectiveLocale.identifier.replacingOccurrences(of: "_", with: "-"),
+            colors: WebThemeColors(palette: resolvedPalette),
+            syntax: WebSyntaxPalette(syntax: resolvedPalette.syntax),
             strings: TranscriptWebStrings.current()
         )
     }
@@ -1124,20 +1214,24 @@ enum TranscriptWebPayloadBuilder {
                 visibleEntries.append(.standard(.userPrompt(turnID: turn.id, item: prompt)))
             }
 
-            if let folded = extractFoldedTurnWork(
+            let foldedEntries = extractFoldedTurnWorks(
                 from: turn,
+                runsByID: controller.runsByID,
                 thinkingDisplayMode: thinkingDisplayMode,
                 isBusy: isBusy
-            ) {
-                for seg in turn.segments[..<folded.range.lowerBound] {
-                    appendVisibleSegment(seg, turnID: turn.id, hidingThinking: hidingThinking, into: &visibleEntries)
+            )
+            var segmentCursor = 0
+            for folded in foldedEntries {
+                if segmentCursor < folded.range.lowerBound {
+                    for seg in turn.segments[segmentCursor..<folded.range.lowerBound] {
+                        appendVisibleSegment(seg, turnID: turn.id, hidingThinking: hidingThinking, into: &visibleEntries)
+                    }
                 }
                 visibleEntries.append(.foldedTurnWork(folded.slice))
-                for seg in turn.segments[folded.range.upperBound...] {
-                    appendVisibleSegment(seg, turnID: turn.id, hidingThinking: hidingThinking, into: &visibleEntries)
-                }
-            } else {
-                for seg in turn.segments {
+                segmentCursor = folded.range.upperBound
+            }
+            if segmentCursor < turn.segments.count {
+                for seg in turn.segments[segmentCursor...] {
                     appendVisibleSegment(seg, turnID: turn.id, hidingThinking: hidingThinking, into: &visibleEntries)
                 }
             }
@@ -1415,13 +1509,15 @@ enum TranscriptWebPayloadBuilder {
         if groupID.hasPrefix("turn-work-") {
             let isBusy = controller.runtime.isBusy
             for turn in controller.turns {
-                guard let folded = extractFoldedTurnWork(
+                let foldedEntries = extractFoldedTurnWorks(
                     from: turn,
+                    runsByID: controller.runsByID,
                     thinkingDisplayMode: thinkingDisplayMode,
                     isBusy: isBusy
-                ), folded.slice.groupID == groupID else { continue }
+                )
+                guard let matched = foldedEntries.first(where: { $0.slice.groupID == groupID }) else { continue }
                 return buildFoldedTurnWorkRow(
-                    slice: folded.slice,
+                    slice: matched.slice,
                     subagents: subagents,
                     localeID: localeID,
                     subagentsFingerprint: subagentsFingerprint,
@@ -1480,99 +1576,328 @@ enum TranscriptWebPayloadBuilder {
         }
     }
 
-    /// Detects whether a finished turn's pre-final-reply CoT and intermediate work
-    /// (thinking blocks, tool/subagent runs, and transitional prose) should fold
-    /// into a single quiet Codex-style disclosure row (`Worked for 7m 2s >`) right
-    /// above the final assistant reply.
-    private static func extractFoldedTurnWork(
+    private struct FoldedTurnWorkEntry {
+        var range: Range<Int>
+        var slice: FoldedTurnWorkSlice
+    }
+
+    /// Detects completed response cycles within a `ConversationTurn` whose
+    /// pre-reply CoT and intermediate work (thinking blocks, tool/subagent runs,
+    /// and transitional commentary) should fold into a quiet Codex-style
+    /// disclosure row (`Worked for 7m 2s >`) right above that cycle's final
+    /// assistant reply.
+    ///
+    /// A single user-prompt `ConversationTurn` can contain multiple completed
+    /// replies when an async background subagent (`agent_settled` / `agent_message`)
+    /// or background task (`background_task_settled`) wakes the agent up after
+    /// it already finished replying. Each completed final reply acts as a barrier
+    /// and gets its own independent fold slice so an earlier user-facing reply is
+    /// never swallowed into a later follow-up's fold.
+    private static func extractFoldedTurnWorks(
         from turn: ConversationTurn,
+        runsByID: [String: PiSessionRun] = [:],
         thinkingDisplayMode: PreferencesStore.ThinkingDisplayMode,
         isBusy: Bool
-    ) -> (range: Range<Int>, slice: FoldedTurnWorkSlice)? {
-        guard thinkingDisplayMode == .summary,
-              !turn.isLive,
-              !(turn.isLastTurn && isBusy) else {
-            return nil
+    ) -> [FoldedTurnWorkEntry] {
+        guard thinkingDisplayMode == .summary, !turn.segments.isEmpty else {
+            return []
         }
 
-        // Never fold away turns that ended with an error notice.
-        for segment in turn.segments {
-            if case .notice(let item) = segment, item.kind == .error {
-                return nil
+        let turnIsActivelyLive = turn.isLive || (turn.isLastTurn && isBusy)
+        let segmentRuns: [String?] = turn.segments.map(segmentRunID)
+
+        func isRunSettled(_ runId: String?, at index: Int) -> Bool {
+            if let runId, let run = runsByID[runId], run.outcome.isTerminal {
+                return true
+            }
+            if !turnIsActivelyLive {
+                return true
+            }
+            if let runId {
+                // If a later segment already belongs to a different durable run, this run settled.
+                for later in (index + 1)..<segmentRuns.count {
+                    if let laterRun = segmentRuns[later], laterRun != runId {
+                        return true
+                    }
+                }
+            }
+            return index < turn.segments.count - 1
+        }
+
+        var anchorSet = Set<Int>()
+
+        // 1. Collect all explicitly completed user-facing replies in this turn.
+        //    While the turn is still live, only already-settled earlier replies
+        //    (or replies whose durable run already terminated) may fold.
+        for index in turn.segments.indices {
+            guard isCompletedFinalAssistantProse(at: index, in: turn.segments) else { continue }
+            if !turnIsActivelyLive || isRunSettled(segmentRuns[index], at: index) {
+                anchorSet.insert(index)
             }
         }
 
-        // Require a completed final assistant reply with visible content.
-        guard let lastAssistantIndex = turn.segments.lastIndex(where: { segment in
-            if case .assistantProse = segment { return true }
-            return false
-        }), lastAssistantIndex > 0 else {
-            return nil
+        // 2. Durable `runId` boundaries: for each distinct settled durable run in
+        //    this turn, anchor its final visible assistant prose (provided no
+        //    activity group ran later inside that same run) even if the provider
+        //    omitted `stopReason` and `phase`.
+        var lastAssistantByRun: [String: Int] = [:]
+        for (index, segment) in turn.segments.enumerated() {
+            guard let runId = segmentRuns[index] else { continue }
+            if case .assistantProse(let prose) = segment, hasVisibleAssistantContent(prose) {
+                lastAssistantByRun[runId] = index
+            }
         }
-        guard case .assistantProse(let finalProse) = turn.segments[lastAssistantIndex],
-              !finalProse.isStreaming,
-              (!finalProse.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !finalProse.images.isEmpty) else {
-            return nil
+        for (runId, index) in lastAssistantByRun {
+            guard isRunSettled(runId, at: index) else { continue }
+            let hasLaterActivityInSameRun = ((index + 1)..<turn.segments.count).contains { later in
+                guard segmentRuns[later] == runId else { return false }
+                if case .activityGroup = turn.segments[later] { return true }
+                return false
+            }
+            if !hasLaterActivityInSameRun {
+                anchorSet.insert(index)
+            }
         }
 
-        // If another activity group ran after the last assistant prose, that prose wasn't the final reply.
-        for segment in turn.segments[(lastAssistantIndex + 1)...] {
-            if case .activityGroup = segment { return nil }
+        // 3. When the turn has fully settled, always include the trailing visible
+        //    assistant reply even if its provider omitted `runId` / `stopReason` / `phase`
+        //    (or emitted only a `commentary` block with no later `final_answer`),
+        //    provided no activity group ran after it.
+        if !turnIsActivelyLive,
+           let lastAssistantIndex = turn.segments.lastIndex(where: { segment in
+               if case .assistantProse = segment { return true }
+               return false
+           }),
+           !anchorSet.contains(lastAssistantIndex),
+           case .assistantProse(let trailingProse) = turn.segments[lastAssistantIndex],
+           hasVisibleAssistantContent(trailingProse) {
+            let hasTrailingActivity = turn.segments[(lastAssistantIndex + 1)...].contains { segment in
+                if case .activityGroup = segment { return true }
+                return false
+            }
+            if !hasTrailingActivity {
+                anchorSet.insert(lastAssistantIndex)
+            }
         }
 
-        // Walk backward from the final reply to gather all foldable pre-answer work,
-        // stopping before barriers that must stay surfaced (errors, compactions, parent steer, visual media).
-        var foldStart = lastAssistantIndex
-        scan: while foldStart > 0 {
-            let candidate = turn.segments[foldStart - 1]
-            switch candidate {
-            case .activityGroup(let row):
-                if row.isLiveTurn || row.isLive { break scan }
-                foldStart -= 1
-            case .assistantProse(let item):
-                if item.isStreaming || proseHasVisualDeliverable(item) { break scan }
-                foldStart -= 1
-            case .notice(let item):
-                if item.kind == .error
-                    || item.kind == .compaction
-                    || (item.kind == .subagentEvent && item.subagentId == "parent") {
+        let anchorIndices = anchorSet.sorted()
+        guard !anchorIndices.isEmpty else { return [] }
+
+        var anchorCountByRun: [String: Int] = [:]
+        for anchorIndex in anchorIndices {
+            if let runId = segmentRuns[anchorIndex] {
+                anchorCountByRun[runId, default: 0] += 1
+            }
+        }
+
+        let isSingleCycle = anchorIndices.count == 1 && !turnIsActivelyLive
+        var results: [FoldedTurnWorkEntry] = []
+        results.reserveCapacity(anchorIndices.count)
+
+        for (cycleIndex, anchorIndex) in anchorIndices.enumerated() {
+            guard anchorIndex > 0,
+                  case .assistantProse(let finalProse) = turn.segments[anchorIndex] else {
+                continue
+            }
+
+            let anchorRunID = segmentRuns[anchorIndex]
+            let floorIndex = cycleIndex > 0 ? (anchorIndices[cycleIndex - 1] + 1) : 0
+            let nextAnchorIndex = (cycleIndex + 1 < anchorIndices.count)
+                ? anchorIndices[cycleIndex + 1]
+                : turn.segments.count
+
+            // Never fold a cycle that encountered an error notice or immediately
+            // ended with an error note attached to its reply.
+            let hasErrorInCycle = turn.segments[floorIndex..<anchorIndex].enumerated().contains { offset, segment in
+                let segIndex = floorIndex + offset
+                if let anchorRunID, let segRunID = segmentRuns[segIndex], segRunID != anchorRunID {
+                    return false
+                }
+                if case .notice(let item) = segment, item.kind == .error { return true }
+                return false
+            }
+            if hasErrorInCycle { continue }
+
+            var hasImmediateErrorAfterAnchor = false
+            for trailingIndex in (anchorIndex + 1)..<nextAnchorIndex {
+                if let anchorRunID, let trailingRun = segmentRuns[trailingIndex], trailingRun != anchorRunID {
+                    break
+                }
+                let trailing = turn.segments[trailingIndex]
+                switch trailing {
+                case .notice(let item) where item.kind == .error:
+                    hasImmediateErrorAfterAnchor = true
+                case .activityGroup, .assistantProse:
+                    break
+                default:
+                    continue
+                }
+                if hasImmediateErrorAfterAnchor { break }
+                if case .activityGroup = trailing { break }
+                if case .assistantProse = trailing { break }
+            }
+            if hasImmediateErrorAfterAnchor { continue }
+
+            // Walk backward from this cycle's final reply to gather all foldable
+            // pre-answer work, stopping before durable `runId` boundaries and
+            // barriers that must stay surfaced (errors, compactions, parent steer,
+            // visual media, or an earlier completed final reply).
+            var foldStart = anchorIndex
+            scan: while foldStart > floorIndex {
+                let candidateIndex = foldStart - 1
+                if let anchorRunID, let candidateRunID = segmentRuns[candidateIndex], candidateRunID != anchorRunID {
                     break scan
                 }
-                foldStart -= 1
-            }
-        }
-
-        let range = foldStart..<lastAssistantIndex
-        guard !range.isEmpty else { return nil }
-        let sliceSegments = Array(turn.segments[range])
-
-        var hasActivityGroup = false
-        var hasThinking = false
-        for segment in sliceSegments {
-            if case .activityGroup(let row) = segment {
-                hasActivityGroup = true
-                if !row.thinkingItems.isEmpty {
-                    hasThinking = true
+                let candidate = turn.segments[candidateIndex]
+                switch candidate {
+                case .activityGroup(let row):
+                    if row.isLiveTurn || row.isLive { break scan }
+                    foldStart -= 1
+                case .assistantProse(let item):
+                    if item.isStreaming
+                        || proseHasVisualDeliverable(item)
+                        || isCompletedFinalAssistantProse(at: candidateIndex, in: turn.segments) {
+                        break scan
+                    }
+                    foldStart -= 1
+                case .notice(let item):
+                    if item.kind == .error
+                        || item.kind == .compaction
+                        || (item.kind == .subagentEvent && item.subagentId == "parent") {
+                        break scan
+                    }
+                    foldStart -= 1
                 }
             }
-        }
-        guard hasActivityGroup else { return nil }
-        // Keep single non-thinking tool groups as their compact 1-line tool row;
-        // fold turns with CoT or multi-round work (e.g. tools + commentary + tools).
-        guard hasThinking || sliceSegments.count >= 2 else { return nil }
 
-        let duration = resolvedFoldedTurnDuration(
-            for: turn,
-            sliceSegments: sliceSegments,
-            finalProse: finalProse
-        )
-        let slice = FoldedTurnWorkSlice(
-            turnID: turn.id,
-            groupID: "turn-work-\(turn.id)",
-            segments: sliceSegments,
-            duration: duration
-        )
-        return (range, slice)
+            let range = foldStart..<anchorIndex
+            guard !range.isEmpty else { continue }
+            let sliceSegments = Array(turn.segments[range])
+
+            var hasActivityGroup = false
+            var hasThinking = false
+            var meaningfulSegmentCount = 0
+            for segment in sliceSegments {
+                switch segment {
+                case .activityGroup(let row):
+                    hasActivityGroup = true
+                    meaningfulSegmentCount += 1
+                    if !row.thinkingItems.isEmpty {
+                        hasThinking = true
+                    }
+                case .assistantProse(let item):
+                    if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        meaningfulSegmentCount += 1
+                    }
+                case .notice(let item):
+                    if item.kind != .turnDuration {
+                        meaningfulSegmentCount += 1
+                    }
+                }
+            }
+            guard hasActivityGroup else { continue }
+            // Keep single non-thinking tool/subagent groups as their compact 1-line row;
+            // fold cycles with CoT or multi-round work (e.g. tools + commentary + tools).
+            guard hasThinking || meaningfulSegmentCount >= 2 else { continue }
+
+            let durableRunDuration: TimeInterval?
+            if let anchorRunID,
+               (anchorCountByRun[anchorRunID] ?? 0) == 1,
+               let runDuration = runsByID[anchorRunID]?.duration,
+               runDuration >= 0.5 {
+                durableRunDuration = runDuration
+            } else {
+                durableRunDuration = nil
+            }
+
+            let duration = durableRunDuration ?? resolvedFoldedTurnDuration(
+                for: turn,
+                sliceSegments: sliceSegments,
+                finalProse: finalProse,
+                isSingleCycle: isSingleCycle,
+                isFirstCycle: cycleIndex == 0
+            )
+            let groupID = cycleIndex == 0
+                ? "turn-work-\(turn.id)"
+                : "turn-work-\(turn.id)--\(finalProse.id)"
+            let slice = FoldedTurnWorkSlice(
+                turnID: turn.id,
+                groupID: groupID,
+                segments: sliceSegments,
+                duration: duration
+            )
+            results.append(FoldedTurnWorkEntry(range: range, slice: slice))
+        }
+
+        return results
+    }
+
+    private static func segmentRunID(_ segment: TurnSegment) -> String? {
+        switch segment {
+        case .activityGroup(let row):
+            return row.items.first(where: { $0.runId != nil })?.runId
+        case .assistantProse(let item), .notice(let item):
+            return item.runId
+        }
+    }
+
+    private static func hasVisibleAssistantContent(_ item: TranscriptItem) -> Bool {
+        !item.isStreaming
+            && (!item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.images.isEmpty)
+    }
+
+    /// Identifies assistant prose that represents a completed user-facing reply
+    /// rather than mid-turn commentary before tool calls:
+    /// 1. Prose sharing a `PiMessage` with tool calls is always pre-tool commentary.
+    /// 2. Explicit OpenAI Responses API `phase` (`final_answer` vs `commentary`)
+    ///    takes precedence when present.
+    /// 3. Universal provider `stopReason` (`stop`/`end_turn`/`length` vs `toolUse`).
+    /// 4. Legacy/synthetic fallback (no `phase` and no `stopReason`): treat prose
+    ///    as a completed reply when immediately followed by an async wake-up
+    ///    (`agent_settled`/`agent_message` or `background_task_settled`).
+    private static func isCompletedFinalAssistantProse(
+        at index: Int,
+        in segments: [TurnSegment]
+    ) -> Bool {
+        guard case .assistantProse(let item) = segments[index],
+              hasVisibleAssistantContent(item) else {
+            return false
+        }
+        if item.hasSiblingToolCall {
+            return false
+        }
+        if let phase = item.messagePhase {
+            return phase == .finalAnswer
+        }
+        if let rawStop = item.stopReason?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawStop.isEmpty {
+            switch rawStop.lowercased() {
+            case "stop", "end_turn", "end", "stop_sequence", "length", "max_tokens":
+                return true
+            case "tooluse", "tool_use", "tool_calls", "function_call":
+                return false
+            default:
+                return false
+            }
+        }
+        if index + 1 < segments.count, isAsyncWakeUpSegment(segments[index + 1]) {
+            return true
+        }
+        return false
+    }
+
+    private static func isAsyncWakeUpSegment(_ segment: TurnSegment) -> Bool {
+        switch segment {
+        case .activityGroup(let row):
+            guard let firstNonThinking = row.items.first(where: { $0.kind != .thinking }) else {
+                return false
+            }
+            return firstNonThinking.kind == .subagentEvent && firstNonThinking.subagentId != "parent"
+        case .notice(let item):
+            return parseBackgroundTaskNotice(from: item) != nil
+        case .assistantProse:
+            return false
+        }
     }
 
     private static func proseHasVisualDeliverable(_ item: TranscriptItem) -> Bool {
@@ -1604,9 +1929,11 @@ enum TranscriptWebPayloadBuilder {
     private static func resolvedFoldedTurnDuration(
         for turn: ConversationTurn,
         sliceSegments: [TurnSegment],
-        finalProse: TranscriptItem
+        finalProse: TranscriptItem,
+        isSingleCycle: Bool,
+        isFirstCycle: Bool
     ) -> TimeInterval? {
-        if let summaryDuration = turn.summary?.duration, summaryDuration >= 0.8 {
+        if isSingleCycle, let summaryDuration = turn.summary?.duration, summaryDuration >= 0.8 {
             return summaryDuration
         }
         var timestamps: [Date] = []
@@ -1631,7 +1958,8 @@ enum TranscriptWebPayloadBuilder {
                 return delta
             }
         }
-        if let promptDate = turn.prompt?.timestamp,
+        if isFirstCycle,
+           let promptDate = turn.prompt?.timestamp,
            let endDate = finalProse.timestamp ?? timestamps.max(),
            endDate > promptDate {
             let delta = endDate.timeIntervalSince(promptDate)
@@ -1639,7 +1967,7 @@ enum TranscriptWebPayloadBuilder {
                 return delta
             }
         }
-        if let summaryDuration = turn.summary?.duration, summaryDuration >= 0.5 {
+        if isSingleCycle, let summaryDuration = turn.summary?.duration, summaryDuration >= 0.5 {
             return summaryDuration
         }
         return nil

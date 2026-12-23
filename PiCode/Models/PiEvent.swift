@@ -12,18 +12,18 @@
 import Foundation
 
 enum PiEvent: Equatable {
-    case agentStart
-    case agentEnd(messages: [PiMessage], willRetry: Bool)
-    case agentSettled
-    case turnStart
-    case turnEnd(message: PiMessage?, toolResults: [PiMessage])
-    case messageStart(PiMessage)
+    case agentStart(runId: String? = nil)
+    case agentEnd(messages: [PiMessage], willRetry: Bool, runId: String? = nil)
+    case agentSettled(runId: String? = nil)
+    case turnStart(runId: String? = nil)
+    case turnEnd(message: PiMessage?, toolResults: [PiMessage], runId: String? = nil)
+    case messageStart(PiMessage, runId: String? = nil)
     case messageUpdate(usage: PiUsage?, delta: AssistantDelta)
-    case messageEnd(PiMessage)
+    case messageEnd(PiMessage, runId: String? = nil)
     case bashExecutionUpdate(id: String?, delta: String)
-    case toolExecutionStart(toolCallId: String, toolName: String, args: JSONValue?)
+    case toolExecutionStart(toolCallId: String, toolName: String, args: JSONValue?, runId: String? = nil)
     case toolExecutionUpdate(toolCallId: String, toolName: String, partialResult: PiToolResult)
-    case toolExecutionEnd(toolCallId: String, toolName: String, result: PiToolResult?, isError: Bool, durationMs: Double? = nil)
+    case toolExecutionEnd(toolCallId: String, toolName: String, result: PiToolResult?, isError: Bool, durationMs: Double? = nil, runId: String? = nil)
     case queueUpdate(steering: [String], followUp: [String])
     case compactionStart(reason: String)
     case compactionEnd(reason: String, result: PiCompactionResult?, aborted: Bool, errorMessage: String?, willRetry: Bool)
@@ -41,39 +41,57 @@ enum PiEvent: Equatable {
 
     init(json: JSONValue) {
         let type = json.string("type") ?? "unknown"
+        let runId = json.string("runId")
         switch type {
         case "agent_start":
-            self = .agentStart
+            self = .agentStart(runId: runId)
         case "agent_end":
             self = .agentEnd(
-                messages: json.array("messages")?.map(PiMessage.init(raw:)) ?? [],
-                willRetry: json.bool("willRetry") ?? false
+                messages: json.array("messages")?.map { rawMsg in
+                    var msg = PiMessage(raw: rawMsg)
+                    if msg.runId == nil { msg.runId = runId }
+                    return msg
+                } ?? [],
+                willRetry: json.bool("willRetry") ?? false,
+                runId: runId
             )
         case "agent_settled":
-            self = .agentSettled
+            self = .agentSettled(runId: runId)
         case "turn_start":
-            self = .turnStart
+            self = .turnStart(runId: runId)
         case "turn_end":
+            var msg = json.object("message").map(PiMessage.init(raw:))
+            if msg?.runId == nil { msg?.runId = runId }
             self = .turnEnd(
-                message: json.object("message").map(PiMessage.init(raw:)),
-                toolResults: json.array("toolResults")?.map(PiMessage.init(raw:)) ?? []
+                message: msg,
+                toolResults: json.array("toolResults")?.map { rawRes in
+                    var res = PiMessage(raw: rawRes)
+                    if res.runId == nil { res.runId = runId }
+                    return res
+                } ?? [],
+                runId: runId
             )
         case "message_start":
-            self = .messageStart(PiMessage(raw: json.object("message") ?? .null))
+            var msg = PiMessage(raw: json.object("message") ?? .null)
+            if msg.runId == nil { msg.runId = runId }
+            self = .messageStart(msg, runId: runId)
         case "message_update":
             self = .messageUpdate(
                 usage: json.object("usage").map { PiUsage(json: $0) },
                 delta: AssistantDelta(json: json.object("assistantMessageEvent") ?? .null)
             )
         case "message_end":
-            self = .messageEnd(PiMessage(raw: json.object("message") ?? .null))
+            var msg = PiMessage(raw: json.object("message") ?? .null)
+            if msg.runId == nil { msg.runId = runId }
+            self = .messageEnd(msg, runId: runId)
         case "bash_execution_update":
             self = .bashExecutionUpdate(id: json.string("id"), delta: json.string("delta") ?? "")
         case "tool_execution_start":
             self = .toolExecutionStart(
                 toolCallId: json.string("toolCallId") ?? "",
                 toolName: json.string("toolName") ?? "",
-                args: json.object("args") ?? json["args"]
+                args: json.object("args") ?? json["args"],
+                runId: runId
             )
         case "tool_execution_update":
             self = .toolExecutionUpdate(
@@ -87,7 +105,8 @@ enum PiEvent: Equatable {
                 toolName: json.string("toolName") ?? "",
                 result: json.object("result").map { PiToolResult(json: $0) },
                 isError: json.bool("isError") ?? false,
-                durationMs: json.double("durationMs")
+                durationMs: json.double("durationMs"),
+                runId: runId
             )
         case "queue_update":
             self = .queueUpdate(

@@ -45,6 +45,7 @@ final class PiWebView: WKWebView {
     var onContextMenuAction: ((PiWebViewContextMenuAction) -> Void)?
 
     private var appliedColorScheme: ColorScheme?
+    private var appliedThemeSignature: String?
 
     override init(frame: CGRect, configuration: WKWebViewConfiguration) {
         super.init(frame: frame, configuration: configuration)
@@ -67,16 +68,15 @@ final class PiWebView: WKWebView {
     }
 
     func applyTheme(colorScheme: ColorScheme, force: Bool = false) {
-        guard force || appliedColorScheme != colorScheme else { return }
+        let resolved = AppTheme.resolved(for: colorScheme)
+        guard force || appliedColorScheme != colorScheme || appliedThemeSignature != resolved.signature else { return }
         appliedColorScheme = colorScheme
-        switch colorScheme {
-        case .dark:
-            underPageBackgroundColor = NSColor(srgbRed: 0x17 / 255.0, green: 0x17 / 255.0, blue: 0x17 / 255.0, alpha: 1)
-        case .light:
-            underPageBackgroundColor = .white
-        @unknown default:
-            underPageBackgroundColor = NSColor(srgbRed: 0x17 / 255.0, green: 0x17 / 255.0, blue: 0x17 / 255.0, alpha: 1)
+        appliedThemeSignature = resolved.signature
+        let targetAppearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
+        if appearance?.name != targetAppearance?.name {
+            appearance = targetAppearance
         }
+        underPageBackgroundColor = resolved.background.nsColor()
     }
 
     /// Preserves all native WebKit context-menu items (including Inspect Element,

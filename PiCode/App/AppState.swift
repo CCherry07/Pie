@@ -14,6 +14,7 @@ import AppKit
 import Foundation
 import Observation
 import PieCore
+import SwiftUI
 import UniformTypeIdentifiers
 
 /// Intercepted open request for a legacy v3 session that `pi-rs` cannot resume.
@@ -67,6 +68,10 @@ final class AppState {
     let systemNotifications = SystemNotificationService()
     /// Persistent registry of paired remote `pi-daemon` hosts and live supervisors.
     let remoteHosts: RemoteHostStore
+    /// Shared observable snapshot of remote hosts' workspaces, sessions, and approvals.
+    let remoteCatalog = RemoteHostsCatalog()
+    /// Bridge controlling this Mac's local `pi-daemon` Remote Gateway & multi-device pairing.
+    let localDaemon = LocalDaemonBridge()
     /// Single-channel scene router for main, standalone Settings, and popped-out Sidecar windows.
     let sceneRouter: AppSceneRouter
     /// Persisted per-main-session Sidecar bindings (`mainKey -> SidecarBinding`).
@@ -91,7 +96,7 @@ final class AppState {
     var providerModelRefreshes: [String: Date] = [:]
     var providersRefreshing: Set<String> = []
     var updateTasks: [HarnessID: Task<Void, Never>] = [:]
-    private let index = SessionIndex()
+    private let index: SessionIndex
     /// Fast, rebuildable cache of the session list. The sidebar reads it at
     /// launch so chats appear before the disk scan finishes.
     private let catalog: SessionCatalogDatabase
@@ -108,6 +113,11 @@ final class AppState {
     // MARK: - Index
 
     private(set) var projects: [ProjectGroup] = []
+    /// Named multi-root workspaces loaded from `<agent_dir>/workspaces.json`.
+    private(set) var workspacePresets: [WorkspacePreset] = []
+    /// Non-nil when `<agent_dir>/workspaces.json` exists on disk but failed validation.
+    private(set) var workspacesLoadError: String?
+    @ObservationIgnored private var lastWorkspacesFileMTime: Date?
     private(set) var isIndexing = false
     private(set) var lastIndexedAt: Date?
     private(set) var controllers: [String: PiSessionController] = [:]
@@ -120,6 +130,11 @@ final class AppState {
     /// so clicks on previously delivered notifications still resolve after migration.
     private var migratedControllerKeys: [String: String] = [:]
 
+    /// Selected project ID (`canonicalPath` for folders or `"workspace:<name>"` for presets).
+    var selectedProjectID: String?
+    /// Filesystem directory of the selected project (primary root for multi-root workspaces).
+    /// Kept synchronized so directory-oriented surfaces (`SkillsSettingsView`, `GitSettingsView`,
+    /// `NSSavePanel`, `BrowserCoordinator`) always receive a real local folder path.
     var selectedProjectPath: String?
     private(set) var selectedSessionKey: String?
     private(set) var sessionOpenRevision = 0
@@ -200,8 +215,11 @@ final class AppState {
 
     /// Window pane dimensions shared between `RootView` and split-diff width
     /// negotiation so narrow windows can auto-collapse the sidebar cleanly.
+    /// Widths are `@ObservationIgnored` so dragging split dividers or resizing
+    /// the window never triggers per-pixel SwiftUI body invalidation storms in
+    /// `RootView` or `InspectorView`.
     var isSidebarVisible = true
-    var sidebarWidth: CGFloat = 268
+    @ObservationIgnored var sidebarWidth: CGFloat = 268
     var inspectorWidth: CGFloat {
         get { inspector.width }
         set { inspector.width = newValue }
@@ -214,7 +232,7 @@ final class AppState {
     /// Set when an external trigger (menu bar or global hotkey) wants composer focus
     /// once the main window mounts or finishes opening a new chat.
     var pendingComposerFocus = false
-    var windowWidth: CGFloat = 1280
+    @ObservationIgnored var windowWidth: CGFloat = 1280
 
     static let minInspectorWidth = InspectorCoordinator.minWidth
     static let minCenterColumnWidth = InspectorCoordinator.minCenterColumnWidth
@@ -246,10 +264,18 @@ final class AppState {
 
     var isInspectorPresentedInDetail: Bool { inspector.isPresentedInDetail }
 
+    func updateSidebarWidth(_ width: CGFloat) {
+        guard width.isFinite, width > 0, abs(width - sidebarWidth) > 0.5 else { return }
+        sidebarWidth = width
+        inspector.clampWidth()
+        inspector.syncMaxThicknessToSplitView()
+    }
+
     func updateWindowWidth(_ width: CGFloat) {
         guard width.isFinite, width > 0, abs(width - windowWidth) > 0.5 else { return }
         windowWidth = width
         inspector.clampWidth()
+        inspector.syncMaxThicknessToSplitView()
     }
 
     func recordMeasuredInspectorWidth(_ newWidth: CGFloat) { inspector.recordMeasuredWidth(newWidth) }
@@ -339,6 +365,172 @@ final class AppState {
         return MenuBarStatusIndicator(attentionCount: attentionCount, runningCount: runningCount)
     }
 
+    /// One active/attention session surfaced in the dynamic sidebar `Active (N)` inbox.
+    struct ActiveSidebarEntry: Identifiable {
+        var id: String { session.controllerKey }
+        var session: SessionRef
+        var isEphemeral: Bool
+    }
+
+    /// Prioritized list of active/attention sessions across ALL projects (including
+    /// collapsed projects and sessions past the per-project 10-row cap) for the
+    /// active harness. Returns empty when everything is idle/read so the section
+    /// takes zero vertical space.
+    var activeSidebarEntries: [ActiveSidebarEntry] {
+        let harnessID = preferences.defaultHarnessID
+        var entryByKey: [String: ActiveSidebarEntry] = [:]
+        var candidateByKey: [String: AttentionCandidate] = [:]
+
+        // 1. Persisted sessions across all projects (including collapsed / capped ones)
+        for project in projects {
+            for session in project.sessions where session.harnessID == harnessID {
+                let att = attention(for: session)
+                let running = isRunning(session)
+                guard att != .none || running else { continue }
+                let key = session.controllerKey
+                entryByKey[key] = ActiveSidebarEntry(session: session, isEphemeral: false)
+                candidateByKey[key] = AttentionCandidate(
+                    controllerKey: key,
+                    attention: att,
+                    isRunning: running,
+                    updatedAt: lastAccess[key] ?? session.updatedAt
+                )
+            }
+        }
+
+        // 2. Live ephemeral controllers not yet indexed on disk
+        for (key, controller) in controllers {
+            guard key.hasPrefix("new:"), controller.harness.id == harnessID else { continue }
+            let att = controller.sessionAttention
+            let running = controller.hasPendingWork
+            guard att != .none || running else { continue }
+            let effectiveKey: String
+            if controller.harness.id == .pi, let sessionFile = controller.sessionFile {
+                effectiveKey = AppState.key(forSessionPath: sessionFile)
+            } else {
+                effectiveKey = key
+            }
+            if entryByKey[effectiveKey] != nil { continue }
+            let timestamp = lastAccess[key] ?? Date()
+            let ephemeral = SessionRef(
+                id: key,
+                sessionId: controller.sessionId,
+                filePath: nil,
+                name: controller.sessionName,
+                cwd: controller.projectPath,
+                createdAt: timestamp,
+                updatedAt: timestamp,
+                messageCount: controller.hasTranscriptItems ? 1 : 0,
+                firstUserMessage: controller.firstUserMessageText,
+                parentSession: nil,
+                isPinned: false,
+                isEphemeral: true,
+                harnessID: controller.harness.id,
+                mainRepositoryRoot: controller.worktreeIdentity?.mainRepositoryRoot,
+                worktreeBranch: controller.worktreeIdentity?.branch,
+                workspacePresetName: controller.workspacePresetName,
+                workspaceRoots: controller.workspaceRoots
+            )
+            entryByKey[effectiveKey] = ActiveSidebarEntry(session: ephemeral, isEphemeral: true)
+            candidateByKey[effectiveKey] = AttentionCandidate(
+                controllerKey: effectiveKey,
+                attention: att,
+                isRunning: running,
+                updatedAt: timestamp
+            )
+        }
+
+        let ordered = AttentionNavigationResolver.prioritizedActive(Array(candidateByKey.values))
+        return ordered.compactMap { entryByKey[$0.controllerKey] }
+    }
+
+    /// Jumps straight to the next session requiring user attention (`.needsInput` >
+    /// `.failed` > `.unreadDone`, falling back to running sessions), cycling cleanly
+    /// past the currently active session.
+    func jumpToNextAttentionSession() async {
+        let candidates: [AttentionCandidate] = activeSidebarEntries.map { entry in
+            AttentionCandidate(
+                controllerKey: entry.session.controllerKey,
+                attention: attention(for: entry.session),
+                isRunning: isRunning(entry.session),
+                updatedAt: lastAccess[entry.session.controllerKey] ?? entry.session.updatedAt
+            )
+        }
+        let currentKey: String? = {
+            if let controller = activeController,
+               controller.harness.id == .pi,
+               let file = controller.sessionFile {
+                return AppState.key(forSessionPath: file)
+            }
+            return selectedSessionKey
+        }()
+        guard let targetKey = AttentionNavigationResolver.nextTargetKey(
+            from: candidates,
+            currentSessionKey: currentKey
+        ) else {
+            showToast(L10n.string("All sessions are caught up."))
+            return
+        }
+        await openSession(forControllerKey: targetKey)
+    }
+
+    /// Promotes an empty main session whose `Local ⇄ Worktree` toggle was armed
+    /// into a fresh isolated Git worktree, preserves its model/thinking/permission
+    /// choices, retires the unused local controller, and immediately sends the first prompt.
+    @discardableResult
+    func promoteEmptySessionToWorktreeAndSend(
+        from sourceController: PiSessionController,
+        text: String,
+        attachments: [Attachment],
+        contexts: [PromptContext],
+        delivery: PiSessionController.PromptDelivery
+    ) async -> Bool {
+        let sourceKey = controllerKey(for: sourceController)
+        let projectPath = sourceController.mainProjectPath
+        let workspacePresetName = sourceController.workspacePresetName
+        let workspaceRoots = sourceController.workspaceRoots
+        let harness = sourceController.harness
+        let desiredModel = sourceController.state?.model
+        let desiredThinking = sourceController.thinkingLevel
+        let desiredPermissionMode = sourceController.supportsPermissions ? sourceController.permissionMode : nil
+
+        let created = await startNewWorktreeSession(
+            projectPath: projectPath,
+            workspacePresetName: workspacePresetName,
+            workspaceRoots: workspaceRoots,
+            harnessOverride: harness
+        )
+        guard created, let newController = activeController, newController !== sourceController else {
+            return false
+        }
+
+        // Clean up the unused empty local controller so no idle `pi` process leaks.
+        if let sourceKey, sourceKey.hasPrefix("new:") {
+            sourceController.stop()
+            controllers.removeValue(forKey: sourceKey)
+            lastAccess.removeValue(forKey: sourceKey)
+        }
+
+        if let desiredModel, newController.state?.model != desiredModel {
+            await newController.setModel(desiredModel)
+        }
+        if let desiredThinking, newController.thinkingLevel != desiredThinking {
+            await newController.setThinkingLevel(desiredThinking)
+        }
+        if let desiredPermissionMode,
+           newController.supportsPermissions,
+           newController.permissionMode != desiredPermissionMode {
+            await newController.setPermissionMode(desiredPermissionMode)
+        }
+
+        return await newController.send(
+            text: text,
+            attachments: attachments,
+            contexts: contexts,
+            delivery: delivery
+        )
+    }
+
     /// Aggregated, prioritized session snapshot for `MenuBarExtra`.
     var menuBarSummary: MenuBarSummary {
         var items: [MenuBarSessionItem] = []
@@ -361,6 +553,14 @@ final class AppState {
                 for: controller,
                 matchingSession: sessionsByKey[effectiveKey] ?? sessionsByKey[key]
             )
+            let pendingPermission: MenuBarPermissionPreview? = controller.activePermissionRequest.map { req in
+                MenuBarPermissionPreview(
+                    requestID: req.id,
+                    toolName: req.toolName,
+                    summary: (req.primaryDetail ?? req.summary).oneLinePreview(limit: 80),
+                    risk: req.risk
+                )
+            }
             items.append(
                 MenuBarSessionItem(
                     controllerKey: effectiveKey,
@@ -369,7 +569,8 @@ final class AppState {
                     attention: controller.sessionAttention,
                     isRunning: controller.hasPendingWork,
                     updatedAt: updatedAt,
-                    isEphemeral: controller.sessionFile == nil && key.hasPrefix("new:")
+                    isEphemeral: key.hasPrefix("new:") && sessionsByKey[effectiveKey] == nil,
+                    pendingPermission: pendingPermission
                 )
             )
         }
@@ -456,6 +657,11 @@ final class AppState {
     var sidecarComposerFocusTick: Int { sidecar.composerFocusTick }
     var transcriptScrollTargetMessageID: String? { sidecar.transcriptScrollTargetMessageID }
     var transcriptScrollRevision: Int { sidecar.transcriptScrollRevision }
+    private(set) var transcriptFindRequestTick = 0
+
+    func requestTranscriptFind() {
+        transcriptFindRequestTick += 1
+    }
     var activeQuickAnnotation: TextSelectionSnapshot? {
         get { sidecar.activeQuickAnnotation }
         set { sidecar.activeQuickAnnotation = newValue }
@@ -532,6 +738,12 @@ final class AppState {
     func closeInspectorTabsToRight(of anchorTab: InspectorTab) { inspector.closeTabsToRight(of: anchorTab) }
     func closeAllDynamicInspectorTabs() { inspector.closeAllDynamicTabs() }
     @discardableResult func closeActiveDynamicInspectorTab() -> Bool { inspector.closeActiveDynamicTab() }
+    @discardableResult func selectDynamicInspectorTab(at zeroBasedIndex: Int) -> Bool {
+        inspector.selectDynamicTab(atZeroBasedIndex: zeroBasedIndex)
+    }
+    @discardableResult func selectAdjacentDynamicInspectorTab(delta: Int) -> Bool {
+        inspector.selectAdjacentDynamicTab(delta: delta)
+    }
     func confirmDirtyCloseSave(_ explicitPending: PendingDirtyFileClose? = nil) { inspector.confirmDirtyCloseSave(explicitPending) }
     func confirmDirtyCloseDiscard(_ explicitPending: PendingDirtyFileClose? = nil) { inspector.confirmDirtyCloseDiscard(explicitPending) }
     func handleDirtyCloseAlertDismissed() { inspector.handleDirtyCloseAlertDismissed() }
@@ -548,6 +760,7 @@ final class AppState {
         inspector.resolveToolItem(id: itemId, in: mainController)
     }
     func toggleInspector() { inspector.toggle() }
+    func setInspectorVisible(_ visible: Bool, animated: Bool = true) { inspector.setVisible(visible, animated: animated) }
 
     // MARK: - Notifications
 
@@ -562,11 +775,15 @@ final class AppState {
     func toggleNotifications() {
         if isShowingNotifications {
             markNotificationsRead()
-            isNotificationsVisible = false
-            isInspectorVisible = false
+            withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+                isNotificationsVisible = false
+                isInspectorVisible = false
+            }
         } else {
-            isNotificationsVisible = true
-            isInspectorVisible = true
+            withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+                isNotificationsVisible = true
+                isInspectorVisible = true
+            }
             markNotificationsRead()
         }
     }
@@ -613,12 +830,29 @@ final class AppState {
     /// per-visit adjustment, and the default is the measured comfortable size.
     var terminalHeight: CGFloat = 220
 
-    func toggleTerminal() { isTerminalVisible.toggle() }
+    func setTerminalVisible(_ visible: Bool, animated: Bool = true) {
+        guard isTerminalVisible != visible else { return }
+        if animated {
+            withAnimation(InspectorCoordinator.tabTransitionAnimation()) {
+                isTerminalVisible = visible
+            }
+        } else {
+            isTerminalVisible = visible
+        }
+    }
+
+    func toggleTerminal() { setTerminalVisible(!isTerminalVisible) }
 
     /// Opens the standalone macOS Settings window on a specific tab.
     func openSettings(tab: SettingsTab) {
         settingsTab = tab
         sceneRouter.openSettings()
+    }
+
+    /// Opens Settings → Projects pre-focused on a specific project or multi-root workspace.
+    func openProjectInsights(for project: ProjectGroup) {
+        settingsInspectedProjectID = project.id
+        openSettings(tab: .projects)
     }
 
     /// Pi reads `models.json` and its model catalog when a process starts, so a
@@ -654,6 +888,10 @@ final class AppState {
     }
     /// Which settings tab is showing, so a command can open the relevant one.
     var settingsTab: SettingsTab = .general
+    /// Active sub-section inside Settings → Devices & Remote (`This Mac & Devices` vs `Remote Hosts`).
+    var settingsRemoteSection: RemoteSettingsSection = .thisMac
+    /// Optional project ID requested when jumping directly into Settings → Projects.
+    var settingsInspectedProjectID: String?
     var isOnboardingPresented = false
     struct PendingCheckpointRestore: Identifiable, Equatable {
         let id = UUID()
@@ -699,6 +937,7 @@ final class AppState {
         catalog: SessionCatalogDatabase = SessionCatalogDatabase(),
         sceneRouter: AppSceneRouter = AppSceneRouter(),
         sidecarStore: SidecarSessionStore = SidecarSessionStore(),
+        index: SessionIndex = SessionIndex(),
         remoteHosts: RemoteHostStore? = nil
     ) {
         self.preferences = preferences
@@ -706,6 +945,7 @@ final class AppState {
         self.catalog = catalog
         self.sceneRouter = sceneRouter
         self.sidecarStore = sidecarStore
+        self.index = index
         let defaultRemoteHostsURL = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?
@@ -731,6 +971,7 @@ final class AppState {
                 self?.clearCompletionBadge()
                 self?.checkExternalChangesForOpenDocuments()
                 self?.remoteHosts.notifyApplicationDidBecomeActive()
+                await self?.refreshWorkspacesIfModifiedExternally()
             }
         }
     }
@@ -795,6 +1036,60 @@ final class AppState {
         await openRemoteSession(host: host, sessionID: created.sessionId, cwd: cwd)
     }
 
+    /// Returns the paired `HostDescriptor` corresponding to this Mac's local
+    /// managed `pi-daemon`, if attached.
+    var localManagedDaemonHost: HostDescriptor? {
+        if let activeID = localDaemon.activePairReport?.hostId,
+           let matched = remoteHosts.hosts.first(where: { $0.id == activeID }) {
+            return matched
+        }
+        if let named = remoteHosts.hosts.first(where: { $0.displayName == "This Mac (Managed Daemon)" }) {
+            return named
+        }
+        return remoteHosts.hosts.first { host in
+            host.routes.contains { route in
+                let h = route.baseURL.host?.lowercased() ?? ""
+                return h == "127.0.0.1" || h == "localhost" || h == "::1"
+            }
+        }
+    }
+
+    /// Returns whether `host` corresponds to this Mac's own local managed `pi-daemon` attachment.
+    func isLocalManagedHost(_ host: HostDescriptor) -> Bool {
+        localManagedDaemonHost?.id == host.id
+    }
+
+    /// Paired remote hosts representing other machines (excluding this Mac's local managed sync attachment).
+    var externalRemoteHosts: [HostDescriptor] {
+        remoteHosts.hosts.filter { !isLocalManagedHost($0) }
+    }
+
+    /// Unpairs a remote host (revoking credentials remotely when reachable) and clears its cached catalog state.
+    func unpairRemoteHost(_ host: HostDescriptor) async {
+        await remoteHosts.removeHost(id: host.id, revokeRemotely: true)
+        remoteCatalog.clear(hostID: host.id)
+    }
+
+    /// Ensures this Mac's local `pi-daemon` Remote Gateway is running and attached
+    /// as a paired host in `remoteHosts` so new macOS sessions sync live to iPhone/iPad.
+    @discardableResult
+    func ensureLocalDaemonAttachedForSync() async -> HostDescriptor? {
+        await localDaemon.refreshStatus(installation: installation)
+        if localDaemon.status?.remoteGateway == nil {
+            await localDaemon.startLocalGateway(installation: installation)
+        }
+        guard localDaemon.status?.remoteGateway != nil else { return nil }
+        if let existing = localManagedDaemonHost {
+            return existing
+        }
+        return await localDaemon.attachThisMac(installation: installation, remoteHosts: remoteHosts)
+    }
+
+    func openRemoteHostsSettings(section: RemoteSettingsSection = .thisMac) {
+        settingsRemoteSection = section
+        openSettings(tab: .remoteHosts)
+    }
+
     #if DEBUG
     func configureForPreview(
         phase: LaunchPhase = .ready,
@@ -809,6 +1104,7 @@ final class AppState {
         self.activeHarness = activeHarness
         self.projects = projects
         self.preferences.expandedProjects = expandedProjects
+        self.selectedProjectID = selectedProjectPath
         self.selectedProjectPath = selectedProjectPath
         self.selectedSessionKey = selectedSessionKey
         self.controllers = controllers
@@ -933,8 +1229,8 @@ final class AppState {
     /// The project's chosen model as a `provider/model` id. A model picked from a
     /// custom provider arrives unqualified and is paired with its provider; a
     /// qualified id is passed through untouched.
-    func qualifiedModel(for path: String, harness: HarnessDescriptor) -> String? {
-        let settings = preferences.projectSettings(for: CanonicalPath.of(path))
+    func qualifiedModel(for projectKey: String, harness: HarnessDescriptor) -> String? {
+        let settings = preferences.projectSettings(for: ProjectIdentity.normalizeProjectKey(projectKey))
         guard let model = settings.modelID, !model.isEmpty else { return nil }
         if model.contains("/") { return model }
         guard let provider = settings.providerID, !provider.isEmpty else { return model }
@@ -964,9 +1260,12 @@ final class AppState {
             // Reconcile newly persisted sessions with their existing controllers.
             // Native IDs and file paths are different for Claude Code and Codex.
             for session in loaded.flatMap(\.sessions) {
+                let canonicalResume = session.resumeIdentifier.map(CanonicalPath.of)
                 guard let oldKey = controllers.first(where: {
                     $0.value.harness.id == session.harnessID
                         && ($0.value.sessionFile == session.resumeIdentifier
+                            || (canonicalResume != nil
+                                && $0.value.sessionFile.map(CanonicalPath.of) == canonicalResume)
                             || (session.sessionId != nil && $0.value.sessionId == session.sessionId))
                 })?.key, oldKey != session.controllerKey else { continue }
                 controllers[session.controllerKey] = controllers.removeValue(forKey: oldKey)
@@ -999,20 +1298,50 @@ final class AppState {
         projects = sort(decorate(cached))
     }
 
+    /// Reloads the project index when `<agent_dir>/workspaces.json` changed outside Pie.
+    func refreshWorkspacesIfModifiedExternally() async {
+        guard phase.isReady else { return }
+        let url = PiWorkspacesService.fileURL()
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let currentMTime = attrs?[.modificationDate] as? Date
+        if currentMTime != lastWorkspacesFileMTime {
+            await refreshIndex()
+        }
+    }
+
     /// Applies PiCode-owned decorations (pins, hidden flags, renames, launch
     /// folder, trust) to a freshly loaded or cached session list, and merges any
-    /// explicitly added empty folders that still exist on disk.
+    /// named `workspaces.json` presets and explicitly added empty folders.
     private func decorate(_ loaded: [ProjectGroup]) -> [ProjectGroup] {
+        let loadedWorkspaces = PiWorkspacesService.loadBestEffort()
+        workspacePresets = loadedWorkspaces.document.workspaces
+        workspacesLoadError = loadedWorkspaces.error
+        let wsAttrs = try? FileManager.default.attributesOfItem(atPath: PiWorkspacesService.fileURL().path)
+        lastWorkspacesFileMTime = wsAttrs?[.modificationDate] as? Date
+        let presetByName = Dictionary(
+            workspacePresets.map { ($0.name, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let trustService = ProjectTrustService()
+
         var result = loaded
-            .filter { !preferences.hiddenProjects.contains(CanonicalPath.of($0.path)) }
+            .filter { !preferences.hiddenProjects.contains(ProjectIdentity.normalizeProjectKey($0.id)) }
             .map { project in
             var project = project
-            project.isPinned = preferences.pinnedProjects.contains(project.path)
-            project.trustState = ProjectTrustService().state(for: project.path)
-            project.addedAt = preferences.addedProjectDates[project.path]
-            let settings = preferences.projectSettings(for: project.path)
+            if let presetName = project.workspacePresetName, let preset = presetByName[presetName] {
+                project.path = preset.resolvedPrimaryRoot()
+                project.roots = preset.resolvedRoots()
+                project.name = preset.name
+            }
+            let key = project.settingsKey
+            project.isPinned = preferences.pinnedProjects.contains(key)
+            project.trustState = trustService.state(for: project.path)
+            project.addedAt = preferences.addedProjectDates[key]
+            let settings = preferences.projectSettings(for: key)
             if !settings.name.isEmpty { project.name = settings.name }
-            if !settings.directory.isEmpty { project.workingDirectory = CanonicalPath.of(settings.directory) }
+            if !project.isWorkspace, !settings.directory.isEmpty {
+                project.workingDirectory = CanonicalPath.of(settings.directory)
+            }
             var sessions = project.sessions.filter { !preferences.hiddenSessions.contains($0.id) }
             for sessionIndex in sessions.indices {
                 sessions[sessionIndex].isPinned = preferences.pinnedSessions.contains(sessions[sessionIndex].id)
@@ -1021,21 +1350,48 @@ final class AppState {
             return project
         }
 
-        let existingPaths = Set(result.map(\.path))
+        let existingIDs = Set(result.map(\.id))
         let fm = FileManager.default
-        let trustService = ProjectTrustService()
-        for (path, addedAt) in preferences.addedProjectDates
-            where !existingPaths.contains(path) && !preferences.hiddenProjects.contains(CanonicalPath.of(path)) {
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { continue }
-            let settings = preferences.projectSettings(for: path)
+
+        // Merge named multi-root workspaces declared in `<agent_dir>/workspaces.json`
+        // even before they have any recorded sessions on disk.
+        for preset in workspacePresets {
+            let wsID = ProjectIdentity.workspaceProjectID(for: preset.name)
+            guard !existingIDs.contains(wsID),
+                  !preferences.hiddenProjects.contains(wsID) else { continue }
+            let primaryPath = preset.resolvedPrimaryRoot()
+            let settings = preferences.projectSettings(for: wsID)
             result.append(ProjectGroup(
-                id: path,
-                path: path,
-                name: settings.name.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : settings.name,
+                id: wsID,
+                path: primaryPath,
+                name: settings.name.isEmpty ? preset.name : settings.name,
                 sessions: [],
-                isPinned: preferences.pinnedProjects.contains(path),
-                trustState: trustService.state(for: path),
+                kind: .workspace(presetName: preset.name),
+                roots: preset.resolvedRoots(),
+                isPinned: preferences.pinnedProjects.contains(wsID),
+                trustState: trustService.state(for: primaryPath),
+                workingDirectory: nil,
+                addedAt: preferences.addedProjectDates[wsID]
+            ))
+        }
+
+        let mergedIDs = Set(result.map(\.id))
+        for (rawKey, addedAt) in preferences.addedProjectDates
+            where !ProjectIdentity.isWorkspaceProjectID(rawKey)
+                && !mergedIDs.contains(rawKey)
+                && !preferences.hiddenProjects.contains(CanonicalPath.of(rawKey)) {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: rawKey, isDirectory: &isDir), isDir.boolValue else { continue }
+            let settings = preferences.projectSettings(for: rawKey)
+            result.append(ProjectGroup(
+                id: rawKey,
+                path: rawKey,
+                name: settings.name.isEmpty ? URL(fileURLWithPath: rawKey).lastPathComponent : settings.name,
+                sessions: [],
+                kind: .folder,
+                roots: [],
+                isPinned: preferences.pinnedProjects.contains(rawKey),
+                trustState: trustService.state(for: rawKey),
                 workingDirectory: settings.directory.isEmpty ? nil : CanonicalPath.of(settings.directory),
                 addedAt: addedAt
             ))
@@ -1059,13 +1415,20 @@ final class AppState {
             }
     }
 
-    func project(for path: String) -> ProjectGroup? {
-        let canonical = CanonicalPath.of(path)
-        return projects.first { $0.path == canonical }
+    func project(for idOrPath: String) -> ProjectGroup? {
+        let normalized = ProjectIdentity.normalizeProjectKey(idOrPath)
+        if let exactID = projects.first(where: { $0.id == normalized }) {
+            return exactID
+        }
+        guard !ProjectIdentity.isWorkspaceProjectID(normalized) else { return nil }
+        return projects.first { $0.path == normalized }
     }
 
     var selectedProject: ProjectGroup? {
-        selectedProjectPath.flatMap(project(for:))
+        if let selectedProjectID, let hit = project(for: selectedProjectID) {
+            return hit
+        }
+        return selectedProjectPath.flatMap(project(for:))
     }
 
     var activeController: PiSessionController? {
@@ -1073,6 +1436,84 @@ final class AppState {
     }
 
     var isActiveSessionBusy: Bool { activeController?.hasPendingWork ?? false }
+
+    /// Returns in-memory `"new:..."` sessions belonging to `projectID` that have
+    /// already started (have transcript items or work in flight) and have not yet
+    /// appeared in `persistedSessions`.
+    ///
+    /// Empty, unsent `"new:..."` drafts are intentionally omitted from the sidebar
+    /// so landing on the empty composer or clicking "New chat" does not show a
+    /// placeholder `"New session · in memory"` row before a session actually exists.
+    ///
+    /// `pi-rs` allocates a deferred `sessionFile` path at process startup before the
+    /// `.jsonl` file is materialized on disk, so ephemerality must be determined by
+    /// whether the session is already present in `persistedSessions` rather than
+    /// `controller.sessionFile == nil`.
+    func ephemeralSessions(
+        forProjectID projectID: String,
+        projectPath: String,
+        persistedSessions: [SessionRef]
+    ) -> [SessionRef] {
+        let harnessID = preferences.defaultHarnessID
+        var result: [SessionRef] = []
+        for (key, controller) in controllers {
+            guard key.hasPrefix("new:"),
+                  controller.harness.id == harnessID,
+                  controller.groupingProjectID == projectID else { continue }
+            guard controller.hasTranscriptItems || controller.hasPendingWork else {
+                continue
+            }
+            if Self.isControllerIndexed(controller, in: persistedSessions) {
+                continue
+            }
+            let timestamp = lastAccess[key] ?? Date()
+            result.append(SessionRef(
+                id: key,
+                sessionId: controller.sessionId,
+                filePath: nil,
+                name: controller.sessionName,
+                cwd: controller.projectPath.isEmpty ? projectPath : controller.projectPath,
+                createdAt: timestamp,
+                updatedAt: timestamp,
+                messageCount: controller.hasTranscriptItems ? 1 : 0,
+                firstUserMessage: controller.firstUserMessageText,
+                parentSession: nil,
+                isPinned: false,
+                isEphemeral: true,
+                harnessID: controller.harness.id,
+                mainRepositoryRoot: controller.worktreeIdentity?.mainRepositoryRoot,
+                worktreeBranch: controller.worktreeIdentity?.branch,
+                workspacePresetName: controller.workspacePresetName,
+                workspaceRoots: controller.workspaceRoots
+            ))
+        }
+        result.sort { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.id < rhs.id
+        }
+        return result
+    }
+
+    private static func isControllerIndexed(
+        _ controller: PiSessionController,
+        in persistedSessions: [SessionRef]
+    ) -> Bool {
+        let canonicalFile = controller.sessionFile.flatMap { $0.isEmpty ? nil : CanonicalPath.of($0) }
+        let sessionId = controller.sessionId.flatMap { $0.isEmpty ? nil : $0 }
+        guard canonicalFile != nil || sessionId != nil else { return false }
+        return persistedSessions.contains { session in
+            guard session.harnessID == controller.harness.id else { return false }
+            if let canonicalFile,
+               let resume = session.resumeIdentifier, !resume.isEmpty,
+               CanonicalPath.of(resume) == canonicalFile {
+                return true
+            }
+            if let sessionId, session.sessionId == sessionId {
+                return true
+            }
+            return false
+        }
+    }
 
     // MARK: - Session lifecycle
 
@@ -1084,7 +1525,19 @@ final class AppState {
     static func key(forSessionPath path: String) -> String { "session:\(path)" }
 
     func open(session: SessionRef) async {
-        if session.isEphemeral, activeController?.harness.id == session.harnessID { return }
+        if session.isEphemeral {
+            if let existing = controllers[session.controllerKey] {
+                guard selectedSessionKey != session.controllerKey else { return }
+                recordNavigation(to: session.controllerKey)
+                selectedProjectID = existing.groupingProjectID
+                selectedProjectPath = CanonicalPath.of(existing.mainProjectPath)
+                selectedSessionKey = session.controllerKey
+                if NSApp.isActive { existing.markAttentionRead() }
+                lastAccess[session.controllerKey] = Date()
+                return
+            }
+            if activeController?.harness.id == session.harnessID { return }
+        }
         let switchSP = PiPerfSignpost.begin("session.open")
         defer { PiPerfSignpost.end("session.open", switchSP) }
 
@@ -1114,23 +1567,37 @@ final class AppState {
         sessionOpenRevision += 1
         let openingRevision = sessionOpenRevision
         sessionOpeningKey = key
+        let groupingProjectID = session.groupingProjectID
         let groupingProjectPath = CanonicalPath.of(session.mainRepositoryRoot ?? session.cwd)
+        let resolvedWorkspaceRoots: [WorkspaceRootDescriptor]
+        if !session.workspaceRoots.isEmpty {
+            resolvedWorkspaceRoots = session.workspaceRoots
+        } else if let presetName = session.workspacePresetName,
+                  let preset = workspacePresets.first(where: { $0.name == presetName }) {
+            resolvedWorkspaceRoots = preset.resolvedRoots()
+        } else {
+            resolvedWorkspaceRoots = []
+        }
         recordNavigation(to: key)
         // An existing session keeps the folder it was created in. Only the
         // system prompt is a property of the project rather than of the session,
         // so it follows the session when it is resumed.
-        let settings = preferences.projectSettings(for: groupingProjectPath)
+        let settings = preferences.projectSettings(for: groupingProjectID)
+        selectedProjectID = groupingProjectID
         selectedProjectPath = groupingProjectPath
         selectedSessionKey = key
         controllers[key]?.markAttentionRead()
-        if preferences.lastProjectPath != selectedProjectPath {
-            preferences.lastProjectPath = selectedProjectPath
+        if preferences.lastProjectPath != groupingProjectID {
+            preferences.lastProjectPath = groupingProjectID
             preferences.persist()
         }
         await activate(key: key,
                        projectPath: session.cwd,
-                       settingsProjectPath: groupingProjectPath,
+                       settingsProjectPath: groupingProjectID,
                        sessionFile: path,
+                       workspacePresetName: session.workspacePresetName,
+                       workspaceRoots: resolvedWorkspaceRoots,
+                       workspaceConfineToRoots: session.workspaceConfineToRoots,
                        systemPrompt: settings.systemPrompt,
                        harness: harness,
                        cancellableAsActiveOpen: true)
@@ -1145,6 +1612,46 @@ final class AppState {
             return
         }
         Task { await openSession(forControllerKey: key) }
+    }
+
+    /// Resolves a tool permission prompt directly from a macOS notification banner
+    /// action without activating or foregrounding the main window.
+    func handleNotificationPermissionAction(
+        controllerKey key: String,
+        requestID: String,
+        allow: Bool
+    ) {
+        respondToPermissionFromExternalTrigger(
+            controllerKey: key,
+            requestID: requestID,
+            decision: allow ? .allowOnce : .reject(reason: nil)
+        )
+    }
+
+    /// Resolves a pending permission prompt on a live controller (used by
+    /// MenuBarExtra inline buttons and macOS actionable notifications).
+    @discardableResult
+    func respondToPermissionFromExternalTrigger(
+        controllerKey key: String,
+        requestID: String,
+        decision: PiPermissionDecision
+    ) -> Bool {
+        let resolvedKey = resolveControllerKey(key)
+        let controller = controllers[resolvedKey]
+            ?? controllers[key]
+            ?? controllers.values.first(where: { candidate in
+                candidate.harness.id == .pi
+                    && candidate.sessionFile.map(AppState.key(forSessionPath:)) == resolvedKey
+            })
+            ?? controllers.values.first(where: { candidate in
+                candidate.pendingPermissionRequests.contains(where: { $0.id == requestID })
+            })
+        guard let controller,
+              let request = controller.pendingPermissionRequests.first(where: { $0.id == requestID }) else {
+            return false
+        }
+        controller.respondToPermission(request, decision: decision)
+        return true
     }
 
     private func recordControllerKeyMigration(from oldKey: String, to newKey: String) {
@@ -1173,6 +1680,7 @@ final class AppState {
             let activeKey = controllerKey(for: controller) ?? resolvedKey
             recordNavigation(to: activeKey)
             selectedSessionKey = activeKey
+            selectedProjectID = controller.groupingProjectID
             selectedProjectPath = CanonicalPath.of(controller.mainProjectPath)
             controller.markAttentionRead()
             lastAccess[activeKey] = Date()
@@ -1183,26 +1691,66 @@ final class AppState {
         GitWorktreeService(executable: preferences.resolvedGitExecutableURL)
     }
 
-    /// Starts a new chat. `harnessOverride` opens the chat on a specific runtime
-    /// instead of the project/app default — used when the user picks another
-    /// harness from the composer's model menu.
+    /// Starts a new chat in `project` (either a single-folder project or a named
+    /// multi-root workspace backed by `<agent_dir>/workspaces.json`).
+    func startNewSession(
+        project: ProjectGroup,
+        harnessOverride: HarnessDescriptor? = nil,
+        workspaceModeOverride: NewSessionWorkspaceMode? = nil
+    ) async {
+        await startNewSession(
+            projectPath: project.id,
+            harnessOverride: harnessOverride,
+            workspaceModeOverride: workspaceModeOverride
+        )
+    }
+
+    /// Starts a new chat. `projectPath` may be either a canonical folder path or
+    /// a named workspace project ID (`"workspace:<name>"`).
     func startNewSession(
         projectPath: String,
         harnessOverride: HarnessDescriptor? = nil,
         workspaceModeOverride: NewSessionWorkspaceMode? = nil
     ) async {
-        let canonical = CanonicalPath.of(projectPath)
-        guard let harness = harnessOverride ?? harness(forProject: canonical) else { return }
-        let settings = preferences.projectSettings(for: canonical)
-        // New chats honour the project's chosen folder; the sidebar still groups
-        // them under the project the user clicked.
-        let launchDirectory = settings.directory.isEmpty ? canonical : CanonicalPath.of(settings.directory)
+        let projectKey = ProjectIdentity.normalizeProjectKey(projectPath)
+        let workspacePresetName = ProjectIdentity.workspacePresetName(fromProjectID: projectKey)
+        let matchedPreset = workspacePresetName.flatMap { name in
+            workspacePresets.first(where: { $0.name == name })
+        }
+        let matchedProject = project(for: projectKey)
+
+        let canonicalPrimaryDir: String
+        let workspaceRoots: [WorkspaceRootDescriptor]
+        let confineToRoots: Bool
+        if let matchedPreset {
+            canonicalPrimaryDir = matchedPreset.resolvedPrimaryRoot()
+            workspaceRoots = matchedPreset.resolvedRoots()
+            confineToRoots = matchedPreset.confineToRoots
+        } else if let matchedProject, matchedProject.isWorkspace {
+            canonicalPrimaryDir = CanonicalPath.of(matchedProject.path)
+            workspaceRoots = matchedProject.effectiveRoots
+            confineToRoots = false
+        } else {
+            canonicalPrimaryDir = CanonicalPath.of(projectPath)
+            workspaceRoots = []
+            confineToRoots = false
+        }
+
+        guard let harness = harnessOverride ?? harness(forProject: projectKey) else { return }
+        let settings = preferences.projectSettings(for: projectKey)
+        // New chats honour the project's chosen folder; named workspaces always launch
+        // in their declared `primaryRoot`.
+        let launchDirectory = (workspacePresetName == nil && !settings.directory.isEmpty)
+            ? CanonicalPath.of(settings.directory)
+            : canonicalPrimaryDir
 
         let effectiveMode = workspaceModeOverride ?? preferences.defaultNewSessionWorkspaceMode
         if effectiveMode == .worktree,
            let mainRoot = await worktreeService.resolveMainRepositoryRoot(for: launchDirectory) {
             await startNewWorktreeSession(
                 projectPath: mainRoot,
+                workspacePresetName: workspacePresetName,
+                workspaceRoots: workspaceRoots,
                 branchName: nil,
                 baseRef: nil,
                 harnessOverride: harness
@@ -1210,24 +1758,52 @@ final class AppState {
             return
         }
 
-        let key = AppState.ephemeralKey(projectPath: canonical, id: UUID().uuidString.prefix(8).description)
+        // Managed Local Daemon Mode: route new Pi sessions through this Mac's local
+        // `pi-daemon` so iPhone/iPad can watch, approve, and hand off live.
+        if preferences.syncNewSessionsViaLocalDaemon,
+           harness.id == .pi,
+           workspacePresetName == nil {
+            if let daemonHost = await ensureLocalDaemonAttachedForSync() {
+                do {
+                    try await createAndOpenRemoteSession(host: daemonHost, cwd: launchDirectory)
+                    return
+                } catch {
+                    showToast(L10n.string("Local daemon unavailable (\(error.localizedDescription)); opened local session instead."))
+                }
+            } else {
+                showToast(L10n.string("Local daemon gateway is stopped; opened local session instead."))
+            }
+        }
+
+        let key = AppState.ephemeralKey(projectPath: projectKey, id: UUID().uuidString.prefix(8).description)
         activeOpenStartTask?.cancel()
         activeOpenStartTask = nil
         recordNavigation(to: key)
-        selectedProjectPath = canonical
+        selectedProjectID = projectKey
+        selectedProjectPath = canonicalPrimaryDir
         selectedSessionKey = key
         controllers[key]?.markAttentionRead()
-        if preferences.lastProjectPath != canonical {
-            preferences.lastProjectPath = canonical
+        var preferencesChanged = false
+        if preferences.expandedProjects.insert(projectKey).inserted {
+            preferencesChanged = true
+        }
+        if preferences.lastProjectPath != projectKey {
+            preferences.lastProjectPath = projectKey
+            preferencesChanged = true
+        }
+        if preferencesChanged {
             preferences.persist()
         }
-        if project(for: canonical) == nil {
+        if project(for: projectKey) == nil {
             await refreshIndex()
         }
         await activate(key: key,
                        projectPath: launchDirectory,
-                       settingsProjectPath: canonical,
+                       settingsProjectPath: projectKey,
                        sessionFile: nil,
+                       workspacePresetName: workspacePresetName,
+                       workspaceRoots: workspaceRoots,
+                       workspaceConfineToRoots: confineToRoots,
                        systemPrompt: settings.systemPrompt,
                        harness: harness,
                        cancellableAsActiveOpen: true)
@@ -1239,13 +1815,16 @@ final class AppState {
     @discardableResult
     func startNewWorktreeSession(
         projectPath: String,
+        workspacePresetName: String? = nil,
+        workspaceRoots: [WorkspaceRootDescriptor] = [],
         branchName: String? = nil,
         baseRef: String? = nil,
         harnessOverride: HarnessDescriptor? = nil,
         runSetupScripts: Bool = true
     ) async -> Bool {
         let canonical = CanonicalPath.of(projectPath)
-        guard let harness = harnessOverride ?? harness(forProject: canonical) else { return false }
+        let projectKey = workspacePresetName.map(ProjectIdentity.workspaceProjectID(for:)) ?? canonical
+        guard let harness = harnessOverride ?? harness(forProject: projectKey) else { return false }
 
         let result: GitWorktreeCreationResult
         do {
@@ -1261,30 +1840,47 @@ final class AppState {
         }
 
         let mainRoot = result.mainRepositoryRoot
-        let settings = preferences.projectSettings(for: mainRoot)
-        let bucketURL = PiPaths.sessionBucketDirectory(for: mainRoot)
+        let resolvedProjectKey = workspacePresetName.map(ProjectIdentity.workspaceProjectID(for:)) ?? mainRoot
+        let settings = preferences.projectSettings(for: resolvedProjectKey)
+        let bucketURL: URL
+        if let workspacePresetName, !workspacePresetName.isEmpty {
+            bucketURL = PiPaths.workspacePresetSessionBucketDirectory(for: workspacePresetName)
+        } else {
+            bucketURL = PiPaths.sessionBucketDirectory(for: mainRoot)
+        }
         try? FileManager.default.createDirectory(at: bucketURL, withIntermediateDirectories: true)
+
+        var effectiveRoots = workspaceRoots
+        if !effectiveRoots.isEmpty {
+            if let primaryIdx = effectiveRoots.firstIndex(where: \.isPrimary) {
+                effectiveRoots[primaryIdx].path = result.worktreePath
+            }
+        }
 
         let key = AppState.ephemeralKey(projectPath: result.worktreePath, id: UUID().uuidString.prefix(8).description)
         activeOpenStartTask?.cancel()
         activeOpenStartTask = nil
         recordNavigation(to: key)
+        selectedProjectID = resolvedProjectKey
         selectedProjectPath = mainRoot
         selectedSessionKey = key
-        preferences.expandedProjects.insert(mainRoot)
-        if preferences.lastProjectPath != mainRoot {
-            preferences.lastProjectPath = mainRoot
+        preferences.expandedProjects.insert(resolvedProjectKey)
+        if preferences.lastProjectPath != resolvedProjectKey {
+            preferences.lastProjectPath = resolvedProjectKey
         }
         preferences.persist()
-        if project(for: mainRoot) == nil {
+        if project(for: resolvedProjectKey) == nil {
             await refreshIndex()
         }
         await activate(
             key: key,
             projectPath: result.worktreePath,
-            settingsProjectPath: mainRoot,
+            settingsProjectPath: resolvedProjectKey,
             sessionFile: nil,
             sessionDirectory: bucketURL.path,
+            workspacePresetName: workspacePresetName,
+            workspaceRoots: effectiveRoots,
+            workingDirectoryOverride: workspacePresetName != nil ? result.worktreePath : nil,
             systemPrompt: settings.systemPrompt,
             harness: harness,
             cancellableAsActiveOpen: true
@@ -1297,7 +1893,7 @@ final class AppState {
             if !setupScripts.isEmpty {
                 if projectScriptsService.isTrustedToRunScripts(projectRoot: mainRoot) {
                     let terminal = terminalSessions.session(for: key, workingDirectory: result.worktreePath)
-                    isTerminalVisible = true
+                    setTerminalVisible(true)
                     let combined = setupScripts.map {
                         ProjectScriptsService.buildTerminalCommandLine(
                             for: $0,
@@ -1318,6 +1914,211 @@ final class AppState {
             }
         }
         return true
+    }
+
+    var worktreeGroupStore: WorktreeGroupCatalogStore {
+        WorktreeGroupCatalogStore()
+    }
+
+    /// Creates isolated linked worktrees across one or more selected repositories in a
+    /// multi-repo workspace (or non-Git parent folder), mounts unselected roots at their
+    /// original paths, persists the `WorktreeGroupRecord` for unified cleanup, and starts
+    /// a new session grouped under the project.
+    @discardableResult
+    func startNewMultiRepoWorktreeSession(
+        project: ProjectGroup,
+        targets: [GitWorktreeService.MultiRepoWorktreeTarget],
+        allProjectRoots: [WorkspaceRootDescriptor],
+        harnessOverride: HarnessDescriptor? = nil,
+        runSetupScripts: Bool = true
+    ) async -> Bool {
+        guard !targets.isEmpty else { return false }
+
+        // Single-repo fast path: preserve exact `--workspace <preset> --cwd <worktree>` semantics
+        // when isolating ONLY the primary root of a workspace preset or a single-repo folder.
+        if targets.count == 1 {
+            let only = targets[0]
+            let primaryCanonical = CanonicalPath.of(project.launchDirectory)
+            let onlyCanonical = CanonicalPath.of(only.repoDirectory)
+            let isPrimaryOnly = onlyCanonical == primaryCanonical
+            if !project.isMultiRoot && isPrimaryOnly {
+                return await startNewWorktreeSession(
+                    projectPath: only.repoDirectory,
+                    workspacePresetName: project.workspacePresetName,
+                    workspaceRoots: project.effectiveRoots,
+                    branchName: only.branchName,
+                    baseRef: only.baseRef,
+                    harnessOverride: harnessOverride,
+                    runSetupScripts: runSetupScripts
+                )
+            }
+            if project.isWorkspace && isPrimaryOnly {
+                return await startNewWorktreeSession(
+                    projectPath: only.repoDirectory,
+                    workspacePresetName: project.workspacePresetName,
+                    workspaceRoots: project.effectiveRoots,
+                    branchName: only.branchName,
+                    baseRef: only.baseRef,
+                    harnessOverride: harnessOverride,
+                    runSetupScripts: runSetupScripts
+                )
+            }
+        }
+
+        let resolvedProjectKey = project.id
+        guard let harness = harnessOverride ?? harness(forProject: resolvedProjectKey) else { return false }
+
+        let members: [WorktreeGroupMember]
+        do {
+            members = try await worktreeService.createWorktreeGroup(
+                targets: targets,
+                checkoutSubmodules: preferences.worktreeCheckoutSubmodules
+            )
+        } catch {
+            present(error: error.localizedDescription)
+            return false
+        }
+        guard let firstMember = members.first else { return false }
+
+        let worktreeByMainRoot = Dictionary(
+            members.map { ($0.mainRepositoryRoot, $0.worktreePath) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        // Build final mounted roots: isolated repos point to their new worktrees,
+        // non-isolated repos remain at their existing paths.
+        var effectiveRoots: [WorkspaceRootDescriptor] = []
+        var seenPaths: Set<String> = []
+        let primaryMainCanonical = CanonicalPath.of(project.launchDirectory)
+        let primaryCWD: String
+        if let isolatedPrimary = worktreeByMainRoot[primaryMainCanonical] {
+            primaryCWD = isolatedPrimary
+        } else {
+            primaryCWD = firstMember.worktreePath
+        }
+
+        // First add primaryCWD as the primary root descriptor.
+        seenPaths.insert(primaryCWD)
+        let primaryLabel = URL(fileURLWithPath: primaryCWD).lastPathComponent
+        effectiveRoots.append(WorkspaceRootDescriptor(
+            id: "primary",
+            name: primaryLabel.isEmpty ? "primary" : primaryLabel,
+            path: primaryCWD,
+            isPrimary: true
+        ))
+
+        for root in allProjectRoots {
+            let canonical = CanonicalPath.of(root.path)
+            let mapped = worktreeByMainRoot[canonical] ?? canonical
+            if seenPaths.insert(mapped).inserted {
+                effectiveRoots.append(WorkspaceRootDescriptor(
+                    id: root.id,
+                    name: root.name,
+                    path: mapped,
+                    description: root.description,
+                    isPrimary: false
+                ))
+            }
+        }
+        for member in members {
+            if seenPaths.insert(member.worktreePath).inserted {
+                effectiveRoots.append(WorkspaceRootDescriptor(
+                    id: ProjectIdentity.sanitizeRootID(member.repoDisplayName),
+                    name: member.repoDisplayName,
+                    path: member.worktreePath,
+                    isPrimary: false
+                ))
+            }
+        }
+
+        let additionalDirs = effectiveRoots
+            .filter { !$0.isPrimary }
+            .map(\.path)
+
+        let bucketURL: URL
+        if let presetName = project.workspacePresetName, !presetName.isEmpty {
+            bucketURL = PiPaths.workspacePresetSessionBucketDirectory(for: presetName)
+        } else {
+            bucketURL = PiPaths.sessionBucketDirectory(for: primaryMainCanonical)
+        }
+        try? FileManager.default.createDirectory(at: bucketURL, withIntermediateDirectories: true)
+
+        worktreeGroupStore.save(WorktreeGroupRecord(
+            primaryWorktreePath: primaryCWD,
+            workspacePresetName: project.workspacePresetName,
+            members: members,
+            createdAt: Date()
+        ))
+
+        let settings = preferences.projectSettings(for: resolvedProjectKey)
+        let key = AppState.ephemeralKey(projectPath: primaryCWD, id: UUID().uuidString.prefix(8).description)
+        activeOpenStartTask?.cancel()
+        activeOpenStartTask = nil
+        recordNavigation(to: key)
+        selectedProjectID = resolvedProjectKey
+        selectedProjectPath = primaryMainCanonical
+        selectedSessionKey = key
+        preferences.expandedProjects.insert(resolvedProjectKey)
+        if preferences.lastProjectPath != resolvedProjectKey {
+            preferences.lastProjectPath = resolvedProjectKey
+        }
+        preferences.persist()
+        if self.project(for: resolvedProjectKey) == nil {
+            await refreshIndex()
+        }
+
+        // Launch with `--cwd <primaryCWD>` + repeated `--add-dir <otherRoot>` (omitting
+        // `--workspace <preset>` so supplemental worktrees override the preset's main checkouts),
+        // while keeping `--session-dir` in the workspace's bucket so sidebar grouping stays unified.
+        await activate(
+            key: key,
+            projectPath: primaryCWD,
+            settingsProjectPath: resolvedProjectKey,
+            sessionFile: nil,
+            sessionDirectory: bucketURL.path,
+            workspacePresetName: nil,
+            workspaceRoots: effectiveRoots,
+            additionalDirectories: additionalDirs,
+            workingDirectoryOverride: primaryCWD,
+            systemPrompt: settings.systemPrompt,
+            harness: harness,
+            cancellableAsActiveOpen: true
+        )
+
+        let summary = members.count == 1
+            ? L10n.string("Worktree ready: \(firstMember.branch)")
+            : L10n.string("Created \(members.count) worktrees (\(firstMember.branch))")
+        showToast(summary)
+
+        if runSetupScripts {
+            var commands: [String] = []
+            for member in members {
+                let scriptsConfig = projectScriptsService.loadConfiguration(projectRoot: member.mainRepositoryRoot)
+                let setupScripts = scriptsConfig.worktree.autoRunSetup ? scriptsConfig.setupScripts : []
+                if !setupScripts.isEmpty,
+                   projectScriptsService.isTrustedToRunScripts(projectRoot: member.mainRepositoryRoot) {
+                    for script in setupScripts {
+                        let cmd = ProjectScriptsService.buildTerminalCommandLine(
+                            for: script,
+                            mainRepositoryRoot: member.mainRepositoryRoot,
+                            workingDirectory: member.worktreePath,
+                            branch: member.branch
+                        )
+                        commands.append("(cd \(shellEscaped(member.worktreePath)) && \(cmd))")
+                    }
+                }
+            }
+            if !commands.isEmpty {
+                let terminal = terminalSessions.session(for: key, workingDirectory: primaryCWD)
+                setTerminalVisible(true)
+                terminal.sendCommand(commands.joined(separator: " && "))
+            }
+        }
+        return true
+    }
+
+    private func shellEscaped(_ path: String) -> String {
+        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     func newWorktreeChatInCurrentProject() async {
@@ -1356,7 +2157,7 @@ final class AppState {
         }
         let resolvedKey = sessionKey ?? selectedSessionKey ?? "scripts::\(CanonicalPath.of(workingDirectory))"
         let terminal = terminalSessions.session(for: resolvedKey, workingDirectory: workingDirectory)
-        isTerminalVisible = true
+        setTerminalVisible(true)
         let commandLine = ProjectScriptsService.buildTerminalCommandLine(
             for: script,
             mainRepositoryRoot: mainRepositoryRoot,
@@ -1384,21 +2185,31 @@ final class AppState {
         }
     }
 
-    /// Counts other running sessions (excluding `excludingKey`) operating in the same
-    /// working directory so checkpoint restore can warn against clobbering parallel work.
+    /// Counts other running sessions (excluding `excludingKey`) operating in any of
+    /// `directories` so checkpoint restore can warn against clobbering parallel work.
     func concurrentActiveSessions(sharingDirectory directory: String, excluding excludingKey: String) -> Int {
-        let canonical = CanonicalPath.of(directory)
+        concurrentActiveSessions(sharingDirectories: [directory], excluding: excludingKey)
+    }
+
+    func concurrentActiveSessions(sharingDirectories directories: [String], excluding excludingKey: String) -> Int {
+        let targets = Set(directories.map(CanonicalPath.of))
+        guard !targets.isEmpty else { return 0 }
         return controllers.reduce(into: 0) { count, pair in
-            guard pair.key != excludingKey else { return }
-            if CanonicalPath.of(pair.value.projectPath) == canonical, pair.value.runtime.isBusy {
+            guard pair.key != excludingKey, pair.value.runtime.isBusy else { return }
+            let controllerDirs = Set(
+                [CanonicalPath.of(pair.value.projectPath)]
+                    + pair.value.effectiveWorkspaceRoots.map(\.path)
+                    + pair.value.gitWorkspace.repositories.map(\.rootPath)
+            )
+            if !targets.isDisjoint(with: controllerDirs) {
                 count += 1
             }
         }
     }
 
     /// Safely tears down any active controller/terminal/browser tied to `session`'s
-    /// worktree, runs configured trusted cleanup scripts while the folder still exists,
-    /// and removes the linked worktree from Git.
+    /// worktree (or multi-repo worktree group), runs configured trusted cleanup scripts
+    /// while folders still exist, and removes all linked worktrees from Git.
     func removeWorktree(
         for session: SessionRef,
         force: Bool,
@@ -1406,8 +2217,21 @@ final class AppState {
         runCleanupScripts: Bool = true
     ) async -> String? {
         let worktreePath = CanonicalPath.of(session.cwd)
+        let groupRecord = worktreeGroupStore.load(primaryWorktreePath: worktreePath)
+        let memberWorktreePaths: Set<String>
+        if let groupRecord, !groupRecord.members.isEmpty {
+            memberWorktreePaths = Set(groupRecord.members.map { CanonicalPath.of($0.worktreePath) }).union([worktreePath])
+        } else {
+            memberWorktreePaths = [worktreePath]
+        }
+
         let matchingKeys = controllers
-            .filter { CanonicalPath.of($0.value.projectPath) == worktreePath }
+            .filter { _, controller in
+                let controllerPaths = Set(
+                    [CanonicalPath.of(controller.projectPath)] + controller.effectiveWorkspaceRoots.map(\.path)
+                )
+                return !controllerPaths.isDisjoint(with: memberWorktreePaths)
+            }
             .map(\.key)
         for key in matchingKeys {
             guard confirmExclusiveDirtyBuffers(
@@ -1421,6 +2245,60 @@ final class AppState {
             ) else {
                 return L10n.string("Worktree removal cancelled.")
             }
+        }
+
+        if let groupRecord, groupRecord.members.count > 1 {
+            if runCleanupScripts {
+                for member in groupRecord.members where FileManager.default.fileExists(atPath: member.worktreePath) {
+                    let scriptsConfig = projectScriptsService.loadConfiguration(projectRoot: member.mainRepositoryRoot)
+                    let cleanupScripts = scriptsConfig.worktree.autoRunCleanup ? scriptsConfig.cleanupScripts : []
+                    guard !cleanupScripts.isEmpty,
+                          projectScriptsService.isTrustedToRunScripts(projectRoot: member.mainRepositoryRoot) else {
+                        continue
+                    }
+                    for script in cleanupScripts {
+                        do {
+                            let result = try await projectScriptsService.runScript(
+                                script,
+                                in: member.worktreePath,
+                                mainRepositoryRoot: member.mainRepositoryRoot,
+                                branch: member.branch,
+                                timeoutSeconds: 60
+                            )
+                            if !result.succeeded && !force {
+                                let detail = result.combinedOutput.isEmpty
+                                    ? L10n.string("Exit code \(result.exitCode)")
+                                    : result.combinedOutput
+                                return L10n.string("Cleanup script “\(script.name)” failed in \(member.repoDisplayName): \(detail)")
+                            }
+                        } catch {
+                            if !force {
+                                return error.localizedDescription
+                            }
+                        }
+                    }
+                }
+            }
+
+            for key in matchingKeys {
+                closeSession(key: key)
+                sidecar.teardown(for: key, deleteBinding: false)
+            }
+
+            do {
+                try await worktreeService.removeWorktreeGroup(
+                    members: groupRecord.members,
+                    force: force,
+                    deleteBranch: deleteBranch
+                )
+            } catch {
+                return error.localizedDescription
+            }
+
+            worktreeGroupStore.remove(primaryWorktreePath: worktreePath)
+            showToast(L10n.string("Removed \(groupRecord.members.count) worktrees"))
+            await refreshIndex()
+            return nil
         }
 
         if runCleanupScripts, FileManager.default.fileExists(atPath: worktreePath) {
@@ -1469,6 +2347,7 @@ final class AppState {
             return error.localizedDescription
         }
 
+        worktreeGroupStore.remove(primaryWorktreePath: worktreePath)
         showToast(L10n.string("Removed worktree \(session.worktreeBranch ?? URL(fileURLWithPath: worktreePath).lastPathComponent)"))
         await refreshIndex()
         return nil
@@ -1481,9 +2360,9 @@ final class AppState {
     /// project at all does this fall back to the folder picker, because a picker is
     /// a different action than the button promises.
     func newChatInCurrentProject() async {
-        if let path = selectedProjectPath ?? selectedProject?.path ?? activeController?.mainProjectPath
-            ?? landingProjectPath {
-            await startNewSession(projectPath: path)
+        if let key = selectedProject?.id ?? selectedProjectID ?? activeController?.groupingProjectID
+            ?? selectedProjectPath ?? landingProjectPath {
+            await startNewSession(projectPath: key)
         } else {
             await addProject()
         }
@@ -1493,11 +2372,11 @@ final class AppState {
     /// new one when the project has none yet. Selecting the project first means the
     /// sidebar and header follow even if the chat open fails.
     func open(project: ProjectGroup) async {
-        selectProject(project.path)
+        selectProject(project.id)
         if let mostRecent = project.sessions.first {
             await open(session: mostRecent)
         } else {
-            await startNewSession(projectPath: project.path)
+            await startNewSession(project: project)
         }
     }
 
@@ -1506,6 +2385,11 @@ final class AppState {
                           settingsProjectPath: String? = nil,
                           sessionFile: String?,
                           sessionDirectory: String? = nil,
+                          workspacePresetName: String? = nil,
+                          workspaceRoots: [WorkspaceRootDescriptor] = [],
+                          workspaceConfineToRoots: Bool = false,
+                          additionalDirectories: [String] = [],
+                          workingDirectoryOverride: String? = nil,
                           systemPrompt: String?,
                           harness: HarnessDescriptor,
                           cancellableAsActiveOpen: Bool = false) async {
@@ -1553,6 +2437,11 @@ final class AppState {
             projectPath: projectPath,
             sessionFile: sessionFile,
             sessionDirectory: sessionDirectory,
+            workspacePresetName: workspacePresetName,
+            workspaceRoots: workspaceRoots,
+            workspaceConfineToRoots: workspaceConfineToRoots,
+            additionalDirectories: additionalDirectories,
+            workingDirectoryOverride: workingDirectoryOverride,
             installation: installation,
             preferences: preferences,
             drafts: drafts,
@@ -1563,6 +2452,10 @@ final class AppState {
             harness: harness
         )
         wireAttentionCallbacks(for: controller)
+        controller.onWorkspaceChanged = { [weak self] _ in
+            guard let self else { return }
+            Task { await self.refreshIndex() }
+        }
         controller.onSubagentRegistryUpdated = { [weak self, weak controller] in
             guard let self, let controller else { return }
             self.subagents.refreshOpenTabs(for: controller)
@@ -1602,9 +2495,18 @@ final class AppState {
         pruneControllers()
     }
 
-    func selectProject(_ path: String) {
-        selectedProjectPath = CanonicalPath.of(path)
-        preferences.lastProjectPath = selectedProjectPath
+    func selectProject(_ idOrPath: String) {
+        let normalized = ProjectIdentity.normalizeProjectKey(idOrPath)
+        selectedProjectID = normalized
+        if let matched = project(for: normalized) {
+            selectedProjectPath = matched.path
+        } else if let presetName = ProjectIdentity.workspacePresetName(fromProjectID: normalized),
+                  let preset = workspacePresets.first(where: { $0.name == presetName }) {
+            selectedProjectPath = preset.resolvedPrimaryRoot()
+        } else if !ProjectIdentity.isWorkspaceProjectID(normalized) {
+            selectedProjectPath = normalized
+        }
+        preferences.lastProjectPath = normalized
         preferences.persist()
     }
 
@@ -1619,8 +2521,32 @@ final class AppState {
     /// or command palette.
     var pendingProjectDeletion: ProjectGroup?
 
+    /// Modal sheet for creating or editing a named multi-root workspace synced with
+    /// `<agent_dir>/workspaces.json`.
+    var pendingWorkspaceEditor: PendingWorkspaceEditor?
+
+    func presentWorkspaceEditor(_ request: PendingWorkspaceEditor) {
+        pendingWorkspaceEditor = request
+    }
+
+    func presentEditWorkspace(for project: ProjectGroup) {
+        if let presetName = project.workspacePresetName {
+            pendingWorkspaceEditor = PendingWorkspaceEditor(
+                editingPresetName: presetName,
+                openAfterSave: false
+            )
+        } else {
+            pendingWorkspaceEditor = PendingWorkspaceEditor(
+                promotingSourceProject: project,
+                initialName: project.name,
+                initialPrimaryRoot: project.launchDirectory,
+                openAfterSave: true
+            )
+        }
+    }
+
     func projectSettings(for project: ProjectGroup) -> ProjectSettings {
-        preferences.projectSettings(for: project.path)
+        preferences.projectSettings(for: project.settingsKey)
     }
 
     func presentProjectSettings(_ project: ProjectGroup) {
@@ -1634,8 +2560,73 @@ final class AppState {
     /// Saves the project's PiCode-only settings and rebuilds the index so the
     /// sidebar and header pick up the new name at once.
     func updateProjectSettings(_ settings: ProjectSettings, for project: ProjectGroup) async {
-        preferences.setProjectSettings(settings, for: project.path)
+        preferences.setProjectSettings(settings, for: project.settingsKey)
         await refreshIndex()
+    }
+
+    /// Creates or updates a named multi-root workspace preset inside
+    /// `<agent_dir>/workspaces.json` and optionally opens it right away.
+    @discardableResult
+    func saveWorkspacePreset(
+        _ preset: WorkspacePreset,
+        replacingName: String? = nil,
+        openAfterSave: Bool = false
+    ) async throws -> ProjectGroup? {
+        let updatedDoc = try PiWorkspacesService.upsert(
+            preset,
+            replacingName: replacingName
+        )
+        let savedName = preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newID = ProjectIdentity.workspaceProjectID(for: savedName)
+        if let replacingName, replacingName != savedName {
+            let oldID = ProjectIdentity.workspaceProjectID(for: replacingName)
+            let oldSettings = preferences.projectSettings(for: oldID)
+            if !oldSettings.isEmpty {
+                preferences.setProjectSettings(oldSettings, for: newID)
+                preferences.setProjectSettings(ProjectSettings(), for: oldID)
+            }
+            if preferences.pinnedProjects.remove(oldID) != nil {
+                preferences.pinnedProjects.insert(newID)
+            }
+            if preferences.expandedProjects.remove(oldID) != nil {
+                preferences.expandedProjects.insert(newID)
+            }
+            preferences.forgetAddedProject(oldID)
+        }
+        preferences.rememberAddedProject(newID)
+        preferences.expandedProjects.insert(newID)
+        preferences.persist()
+        workspacePresets = updatedDoc.workspaces
+        await refreshIndex()
+        let group = project(for: newID)
+        if openAfterSave {
+            selectProject(newID)
+            await startNewSession(projectPath: newID)
+        }
+        return group
+    }
+
+    /// Promotes a single-folder project (e.g., after adding additional folders or
+    /// auto-discovering sub-repositories) into a named `workspaces.json` preset.
+    /// Removes the original folder entry only if it had no historical sessions so
+    /// existing single-folder history is never lost.
+    @discardableResult
+    func promoteFolderToWorkspace(
+        sourceProject: ProjectGroup,
+        preset: WorkspacePreset,
+        openAfterSave: Bool = true
+    ) async throws -> ProjectGroup? {
+        let group = try await saveWorkspacePreset(
+            preset,
+            replacingName: nil,
+            openAfterSave: openAfterSave
+        )
+        if !sourceProject.isWorkspace && sourceProject.sessions.isEmpty {
+            preferences.forgetAddedProject(sourceProject.path)
+            await refreshIndex()
+        }
+        showToast(L10n.string("Saved workspace “\(preset.name)” to workspaces.json"))
+        return group
     }
 
     // MARK: - Session rename
@@ -1677,9 +2668,8 @@ final class AppState {
             }
             controller = controllers[key]
         } else {
-            // A session that exists only in memory is the one on screen; its row
-            // is only drawn while its controller is the active one.
-            controller = activeController
+            // A session that exists only in memory may be active or running in the background.
+            controller = controllers[session.controllerKey] ?? activeController
         }
         await controller?.setSessionName(trimmed)
         await refreshIndex()
@@ -1779,7 +2769,8 @@ final class AppState {
     /// the one on screen is, which is what stops every unloaded row from showing a
     /// spinner whenever any one session runs.
     private func liveController(for session: SessionRef) -> PiSessionController? {
-        session.isEphemeral ? activeController : controllers[session.controllerKey]
+        if let direct = controllers[session.controllerKey] { return direct }
+        return session.isEphemeral ? activeController : nil
     }
 
     func isRunning(_ session: SessionRef) -> Bool {
@@ -2047,7 +3038,11 @@ final class AppState {
     /// sheet that is no longer on screen, and the row returns by itself, because
     /// the rescan only drops what the file system no longer has.
     private func resolvedControllerKey(for session: SessionRef) -> String {
-        session.isEphemeral ? (selectedSessionKey ?? session.controllerKey) : session.controllerKey
+        if session.isEphemeral {
+            if controllers[session.controllerKey] != nil { return session.controllerKey }
+            return selectedSessionKey ?? session.controllerKey
+        }
+        return session.controllerKey
     }
 
     private func confirmExclusiveDirtyBuffers(
@@ -2129,8 +3124,13 @@ final class AppState {
             } catch {
                 present(error: L10n.string("Could not delete \(session.displayName): \(error.localizedDescription)"))
             }
+            let checkpointDirs = Set(
+                [cwd]
+                    + session.workspaceRoots.map(\.path)
+                    + catalogStore.load(sessionKey: path).flatMap(\.trackedDirectories)
+            )
             Task {
-                await checkpointService.deleteSessionRefs(directory: cwd, sessionKey: path)
+                await checkpointService.deleteSessionRefs(directories: Array(checkpointDirs), sessionKey: path)
                 catalogStore.remove(sessionKey: path)
                 await refreshIndex()
             }
@@ -2141,8 +3141,10 @@ final class AppState {
                 terminalSessions.terminate(key: session.controllerKey)
                 browserSessions.closeTabs(forSessionKey: session.controllerKey)
             }
-            preferences.hiddenSessions.insert(session.id)
-            preferences.persist()
+            if !session.isEphemeral {
+                preferences.hiddenSessions.insert(session.id)
+                preferences.persist()
+            }
             dropFromIndex(session.id)
             Task { await refreshIndex() }
         }
@@ -2181,17 +3183,18 @@ final class AppState {
     }
 
     func isCollapsed(project: ProjectGroup) -> Bool {
-        !preferences.expandedProjects.contains(project.path)
+        !preferences.expandedProjects.contains(project.settingsKey)
     }
 
     /// Fold a project's chats away, or bring them back. The sidebar is a
     /// projection of Pi's session directory, so this hides rows and nothing else:
     /// no session file is read, written or deleted, and the project row stays put.
     func toggleCollapsed(project: ProjectGroup) {
-        if preferences.expandedProjects.contains(project.path) {
-            preferences.expandedProjects.remove(project.path)
+        let key = project.settingsKey
+        if preferences.expandedProjects.contains(key) {
+            preferences.expandedProjects.remove(key)
         } else {
-            preferences.expandedProjects.insert(project.path)
+            preferences.expandedProjects.insert(key)
         }
         preferences.persist()
     }
@@ -2205,15 +3208,16 @@ final class AppState {
     }
 
     func togglePin(project: ProjectGroup) {
-        if preferences.pinnedProjects.contains(project.path) {
-            preferences.pinnedProjects.remove(project.path)
+        let key = project.settingsKey
+        if preferences.pinnedProjects.contains(key) {
+            preferences.pinnedProjects.remove(key)
         } else {
-            preferences.pinnedProjects.insert(project.path)
+            preferences.pinnedProjects.insert(key)
         }
         preferences.persist()
         projects = sort(projects.map { current in
             var copy = current
-            if copy.path == project.path { copy.isPinned = preferences.pinnedProjects.contains(project.path) }
+            if copy.id == project.id { copy.isPinned = preferences.pinnedProjects.contains(key) }
             return copy
         })
     }
@@ -2287,10 +3291,11 @@ final class AppState {
         options: ProjectDeletionOptions = ProjectDeletionOptions(),
         homeDirectory: String = NSHomeDirectory()
     ) async -> Bool {
+        let projectKey = project.settingsKey
         let canonical = CanonicalPath.of(project.path)
 
         var sessionKeys = Set<String>()
-        for (key, controller) in controllers where CanonicalPath.of(controller.projectPath) == canonical {
+        for (key, controller) in controllers where controller.groupingProjectID == projectKey {
             sessionKeys.insert(key)
         }
         for session in project.sessions {
@@ -2334,27 +3339,43 @@ final class AppState {
             }
         }
 
-        // Remove project from sidebar & remember it as hidden so auto-discovery won't resurrect it.
-        preferences.forgetAddedProject(canonical)
-        preferences.pinnedProjects.remove(canonical)
-        preferences.expandedProjects.remove(canonical)
-        if options.deleteSessions || options.moveFolderToTrash {
-            preferences.setProjectSettings(ProjectSettings(), for: canonical)
+        // For named multi-root workspaces, remove the preset from `workspaces.json`
+        // (and never move repository directories to Trash).
+        if let presetName = project.workspacePresetName {
+            do {
+                _ = try PiWorkspacesService.delete(named: presetName)
+            } catch PiWorkspacesError.presetNotFound {
+                // Already removed externally.
+            } catch {
+                errors.append(error.localizedDescription)
+            }
         }
-        preferences.hiddenProjects.insert(canonical)
-        if preferences.lastProjectPath.map(CanonicalPath.of) == canonical {
+
+        // Remove project from sidebar & remember it as hidden so auto-discovery won't resurrect it.
+        preferences.forgetAddedProject(projectKey)
+        preferences.pinnedProjects.remove(projectKey)
+        preferences.expandedProjects.remove(projectKey)
+        if options.deleteSessions || options.moveFolderToTrash || project.isWorkspace {
+            preferences.setProjectSettings(ProjectSettings(), for: projectKey)
+        }
+        if !project.isWorkspace || !options.deleteSessions {
+            preferences.hiddenProjects.insert(projectKey)
+        }
+        if preferences.lastProjectPath.map(ProjectIdentity.normalizeProjectKey) == projectKey {
             preferences.lastProjectPath = nil
         }
         preferences.persist()
 
-        projects.removeAll { CanonicalPath.of($0.path) == canonical }
-        if selectedProjectPath.map(CanonicalPath.of) == canonical {
-            selectedProjectPath = projects.first?.path
-            preferences.lastProjectPath = selectedProjectPath
+        projects.removeAll { $0.id == projectKey }
+        if selectedProjectID == projectKey || (!project.isWorkspace && selectedProjectPath.map(CanonicalPath.of) == canonical) {
+            let next = projects.first
+            selectedProjectID = next?.id
+            selectedProjectPath = next?.path
+            preferences.lastProjectPath = next?.id
             preferences.persist()
         }
 
-        if options.moveFolderToTrash {
+        if options.moveFolderToTrash && !project.isWorkspace {
             do {
                 _ = try ProjectDeletionPolicy.trashFolder(at: canonical, homeDirectory: homeDirectory)
             } catch {
@@ -2366,8 +3387,10 @@ final class AppState {
 
         if !errors.isEmpty {
             present(error: errors.joined(separator: "\n"))
-        } else if options.moveFolderToTrash {
+        } else if options.moveFolderToTrash && !project.isWorkspace {
             showToast(L10n.string("Moved “\(project.name)” to Trash."))
+        } else if project.isWorkspace {
+            showToast(L10n.string("Removed workspace “\(project.name)” from workspaces.json."))
         } else if options.deleteSessions {
             showToast(L10n.string("Removed “\(project.name)” and deleted its sessions."))
         } else {
@@ -2419,15 +3442,28 @@ final class AppState {
     /// previous chat ran in (kept across launches), as long as it still exists,
     /// otherwise the most recently used project.
     var landingProjectPath: String? {
-        if let last = preferences.lastProjectPath,
-           !preferences.hiddenProjects.contains(CanonicalPath.of(last)) {
-            var isDirectory: ObjCBool = false
-            if FileManager.default.fileExists(atPath: last, isDirectory: &isDirectory),
-               isDirectory.boolValue {
-                return last
+        if let last = preferences.lastProjectPath {
+            let normalized = ProjectIdentity.normalizeProjectKey(last)
+            if !preferences.hiddenProjects.contains(normalized) {
+                if let presetName = ProjectIdentity.workspacePresetName(fromProjectID: normalized) {
+                    if let preset = workspacePresets.first(where: { $0.name == presetName }) {
+                        let primary = preset.resolvedPrimaryRoot()
+                        var isDirectory: ObjCBool = false
+                        if FileManager.default.fileExists(atPath: primary, isDirectory: &isDirectory),
+                           isDirectory.boolValue {
+                            return normalized
+                        }
+                    }
+                } else {
+                    var isDirectory: ObjCBool = false
+                    if FileManager.default.fileExists(atPath: normalized, isDirectory: &isDirectory),
+                       isDirectory.boolValue {
+                        return normalized
+                    }
+                }
             }
         }
-        return projects.first(where: { !$0.sessions.isEmpty })?.path ?? projects.first?.path
+        return projects.first(where: { !$0.sessions.isEmpty })?.id ?? projects.first?.id
     }
 
     /// Launch lands on an empty chat in the last folder — the centred question
@@ -2500,7 +3536,8 @@ final class AppState {
         event: NotificationEventKind,
         for controller: PiSessionController,
         body: String,
-        turnDuration: TimeInterval?
+        turnDuration: TimeInterval?,
+        permissionRequestID: String? = nil
     ) {
         guard let fallbackKey = controllerKey(for: controller) else { return }
         let key: String
@@ -2522,7 +3559,8 @@ final class AppState {
                 enabled: enabled,
                 isAppActive: isAppActive,
                 isSelectedSession: isSelected,
-                turnDuration: turnDuration
+                turnDuration: turnDuration,
+                permissionRequestID: permissionRequestID
             )
         }
     }
@@ -2554,6 +3592,17 @@ final class AppState {
                 body: message.oneLinePreview(limit: 160),
                 turnDuration: nil
             )
+            if self.controllerKey(for: controller)?.hasPrefix("new:") == true {
+                Task { await self.refreshIndex() }
+            }
+        }
+        controller.onSessionMetadataChanged = { [weak self] in
+            guard let self else { return }
+            Task { await self.refreshIndex() }
+        }
+        controller.onSessionFileDiscovered = { [weak self, weak controller] _ in
+            guard let self, let controller, controller.hasTranscriptItems else { return }
+            Task { await self.refreshIndex() }
         }
         controller.onExtensionDialog = { [weak self, weak controller] dialog in
             guard let self, let controller else { return }
@@ -2574,7 +3623,8 @@ final class AppState {
                 event: .permissionRequest,
                 for: controller,
                 body: body,
-                turnDuration: nil
+                turnDuration: nil,
+                permissionRequestID: request.id
             )
         }
         controller.onDetectedLocalURLs = { [weak self, weak controller] urls in

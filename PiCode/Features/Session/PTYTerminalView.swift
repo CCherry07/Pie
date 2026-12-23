@@ -38,6 +38,7 @@ struct PTYTerminalView: NSViewRepresentable {
             session: session,
             coordinator: context.coordinator,
             colorScheme: colorScheme,
+            appearanceRevision: appearanceRevision,
             annotationRegistry: annotationRegistry,
             triggerOrigin: triggerOrigin,
             onSelectionAction: onSelectionAction,
@@ -48,13 +49,13 @@ struct PTYTerminalView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: PTYTerminalContainerView, context: Context) {
-        let _ = appearanceRevision
         let shouldFocus = context.coordinator.lastFocusToken != focusToken
         context.coordinator.lastFocusToken = focusToken
         nsView.attach(
             session: session,
             coordinator: context.coordinator,
             colorScheme: colorScheme,
+            appearanceRevision: appearanceRevision,
             annotationRegistry: annotationRegistry,
             triggerOrigin: triggerOrigin,
             onSelectionAction: onSelectionAction,
@@ -124,6 +125,7 @@ final class PTYTerminalContainerView: NSView {
     private var keyMonitor: Any?
     private var pendingFocus = false
     private var appliedColorScheme: ColorScheme?
+    private var appliedAppearanceRevision: Int?
     private var didRegisterAnnotationProvider = false
 
     override init(frame frameRect: NSRect) {
@@ -141,6 +143,7 @@ final class PTYTerminalContainerView: NSView {
         session: ManagedPTYSession,
         coordinator: PTYTerminalView.Coordinator,
         colorScheme: ColorScheme,
+        appearanceRevision: Int = 0,
         annotationRegistry: AnnotationSurfaceRegistry? = nil,
         triggerOrigin: SidecarTriggerOrigin = .mainSession,
         onSelectionAction: ((AnnotationRouteTarget?, TextSelectionSnapshot) -> Void)? = nil,
@@ -193,8 +196,9 @@ final class PTYTerminalContainerView: NSView {
             session.viewDelegate = coordinator
         }
 
-        if didReattach || appliedColorScheme != colorScheme {
+        if didReattach || appliedColorScheme != colorScheme || appliedAppearanceRevision != appearanceRevision {
             appliedColorScheme = colorScheme
+            appliedAppearanceRevision = appearanceRevision
             applyTheme(colorScheme: colorScheme)
         }
         if didReattach {
@@ -211,11 +215,14 @@ final class PTYTerminalContainerView: NSView {
     }
 
     func detach(coordinator: PTYTerminalView.Coordinator?) {
-        attachedTerminalView?.onSelectionContextAction = nil
+        if attachedTerminalView?.superview === self {
+            attachedTerminalView?.onSelectionContextAction = nil
+        }
         annotationRegistry?.unregisterStructuredProvider(id: annotationProviderID)
         annotationRegistry = nil
         didRegisterAnnotationProvider = false
         appliedColorScheme = nil
+        appliedAppearanceRevision = nil
         removeKeyMonitor()
         onToggleTerminal = nil
         pendingFocus = false
@@ -310,7 +317,7 @@ final class PTYTerminalContainerView: NSView {
     }
 
     private func layoutAttachedTerminal() {
-        guard let terminalView = attachedTerminalView else { return }
+        guard let terminalView = attachedTerminalView, terminalView.superview === self else { return }
         let width = max(0, bounds.width - Self.horizontalInset * 2)
         let height = max(0, bounds.height - Self.verticalInset * 2)
         guard width > 0, height > 0 else { return }
@@ -331,11 +338,9 @@ final class PTYTerminalContainerView: NSView {
            currentSession.viewDelegate === coordinator {
             currentSession.viewDelegate = nil
         }
-        if let currentView = attachedTerminalView {
+        if let currentView = attachedTerminalView, currentView.superview === self {
             currentView.onAppearanceChanged = nil
-            if currentView.superview === self {
-                currentView.removeFromSuperview()
-            }
+            currentView.removeFromSuperview()
         }
         attachedSession = nil
         attachedTerminalView = nil

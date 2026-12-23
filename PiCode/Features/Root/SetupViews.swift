@@ -26,20 +26,64 @@ struct LaunchingView: View {
 
 struct WelcomeView: View {
     @Bindable var state: AppState
+    @Environment(\.locale) private var locale
+
+    private var recentProjects: [ProjectGroup] {
+        Array(state.projects.prefix(4))
+    }
 
     var body: some View {
-        VStack(spacing: 22) {
-            BuildPromptHero(projectName: state.selectedProject?.name)
-            let buttonTitle: LocalizedStringKey = state.selectedProject == nil ? "Open a project folder" : "New chat"
-            Button(buttonTitle) {
-                if let project = state.selectedProject?.path {
-                    Task { await state.startNewSession(projectPath: project) }
-                } else {
-                    Task { await state.addProject() }
+        let _ = locale
+        let _ = state.preferences.appearanceRevision
+        ZStack {
+            RadialGradient(
+                colors: [AppTheme.accent.opacity(0.075), Color.clear],
+                center: .center,
+                startRadius: 24,
+                endRadius: 390
+            )
+            .allowsHitTesting(false)
+
+            VStack(spacing: 18) {
+                brandMark
+
+                VStack(spacing: 8) {
+                    BuildPromptHero(projectName: state.selectedProject?.name, titleSize: 27)
+
+                    Text(
+                        state.selectedProject == nil
+                            ? "Open a project to start a new session, or continue from a recent workspace."
+                            : "Start a new conversation in this project, or pick a recent workspace below."
+                    )
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: 470)
+
+                Button {
+                    if let project = state.selectedProject?.path {
+                        Task { await state.startNewSession(projectPath: project) }
+                    } else {
+                        Task { await state.addProject() }
+                    }
+                } label: {
+                    Label(
+                        state.selectedProject == nil ? "Open a project folder" : "New chat",
+                        systemImage: state.selectedProject == nil ? "folder" : "square.and.pencil"
+                    )
+                }
+                .buttonStyle(.settingsPillProminent)
+
+                if state.selectedProject == nil && !recentProjects.isEmpty {
+                    recentProjectsSection
+                        .padding(.top, 10)
                 }
             }
-            .buttonStyle(.settingsPillProminent)
-            .controlSize(.large)
+            .padding(.horizontal, 32)
+            .padding(.vertical, 40)
+            .frame(maxWidth: 520)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // With a folder to work in, there is nothing to ask: go straight to an
@@ -49,16 +93,111 @@ struct WelcomeView: View {
             await state.startNewSession(projectPath: path)
         }
     }
+
+    private var brandMark: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 17, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [AppTheme.accent, AppTheme.accent.opacity(0.72)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+
+            HugeIcon(name: "sparkles", size: 25)
+                .foregroundStyle(AppTheme.accentForeground)
+        }
+        .frame(width: 58, height: 58)
+        .overlay(
+            RoundedRectangle(cornerRadius: 17, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+        )
+        .shadow(color: AppTheme.accent.opacity(0.24), radius: 16, y: 7)
+    }
+
+    private var recentProjectsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Recent Projects")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 4)
+
+            VStack(spacing: 6) {
+                ForEach(recentProjects) { project in
+                    WelcomeRecentProjectButton(project: project) {
+                        Task { await state.open(project: project) }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: 430)
+    }
+}
+
+private struct WelcomeRecentProjectButton: View {
+    let project: ProjectGroup
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                HugeIcon(name: "folder-02", size: 15)
+                    .foregroundStyle(isHovered ? AppTheme.accent : Color.secondary)
+                    .frame(width: 22, height: 22)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: project.name)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(verbatim: project.displayPath)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isHovered ? AppTheme.sidebarRowHighlight : AppTheme.settingsCard.opacity(0.72))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        isHovered ? AppTheme.accent.opacity(0.35) : AppTheme.cardStroke.opacity(0.72),
+                        lineWidth: 0.8
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+    }
 }
 
 /// The landing line of an empty chat: one question that names the project the
 /// chat runs in.
 struct BuildPromptHero: View {
     var projectName: String?
+    var titleSize: CGFloat = 21
 
     var body: some View {
         title
-            .font(.system(size: 21, weight: .medium))
+            .font(.system(size: titleSize, weight: .medium))
             .multilineTextAlignment(.center)
             .lineLimit(2)
             .minimumScaleFactor(0.7)

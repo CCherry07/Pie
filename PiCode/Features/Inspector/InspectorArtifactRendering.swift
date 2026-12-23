@@ -12,8 +12,10 @@ struct InspectorToolArtifactView: View {
     var item: TranscriptItem
     var wrapsText: Bool
     var onOpenNestedDiff: ((String) -> Void)? = nil
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     var body: some View {
+        let _ = appearanceRevision
         switch InspectorArtifactRendering.content(for: item) {
         case .terminal(let command, let output):
             InspectorTerminalView(
@@ -70,6 +72,7 @@ private struct AsyncInlineDiffArtifactView: View {
     @State private var displayItems: [DiffDisplayItem] = []
     @State private var wordHighlights: [Int: [DiffUTF16Range]] = [:]
     @State private var isLoading = true
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     private var taskKey: String {
         "\(diff.utf8.count)::\(diff.hashValue)::\(language.family.rawValue)"
@@ -116,47 +119,46 @@ struct InspectorTerminalView: View {
     var wrapsText: Bool
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let command {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("$")
-                                .foregroundStyle(Color.green)
-                            Text(command)
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: !wrapsText, vertical: false)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(.bottom, output == nil && !isRunning ? 0 : 8)
-                    }
-
-                    if let output {
-                        Text(ANSIParser.attributed(
-                            output,
-                            scheme: colorScheme,
-                            baseFont: Typography.codeBlockCompact,
-                            defaultForeground: Color.primary.opacity(0.82)
-                        ))
-                            .textSelection(.enabled)
+        let _ = appearanceRevision
+        DiffViewportScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
+            VStack(alignment: .leading, spacing: 0) {
+                if let command {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("$")
+                            .foregroundStyle(Color.green)
+                        Text(command)
+                            .foregroundStyle(.primary)
                             .fixedSize(horizontal: !wrapsText, vertical: false)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-
-                    if isRunning {
-                        HStack(spacing: 7) {
-                            ProgressView().controlSize(.small)
-                            Text("Running…").foregroundStyle(.secondary)
-                        }
-                        .padding(.top, 8)
-                    }
+                    .padding(.bottom, output == nil && !isRunning ? 0 : 8)
                 }
-                .font(Typography.codeBlockCompact)
-                .padding(12)
-                .frame(minWidth: geometry.size.width, alignment: .topLeading)
+
+                if let output {
+                    Text(ANSIParser.attributed(
+                        output,
+                        scheme: colorScheme,
+                        baseFont: Typography.codeBlockCompact,
+                        defaultForeground: Color.primary.opacity(0.82)
+                    ))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: !wrapsText, vertical: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                if isRunning {
+                    HStack(spacing: 7) {
+                        ProgressView().controlSize(.small)
+                        Text("Running…").foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 8)
+                }
             }
+            .font(Typography.codeBlockCompact)
+            .padding(12)
         }
         .background(AppTheme.background)
     }
@@ -169,14 +171,11 @@ struct InspectorGenericToolView: View {
     var wrapsText: Bool
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
-                VStack(alignment: .leading, spacing: 0) {
-                    InspectorGenericSection(title: "Arguments", text: arguments, language: SyntaxLanguage(identifier: "json"), wrapsText: wrapsText)
-                    InspectorGenericSection(title: "Output", text: output, language: .plain, wrapsText: wrapsText)
-                    InspectorGenericSection(title: "Structured result", text: details, language: SyntaxLanguage(identifier: "json"), wrapsText: wrapsText)
-                }
-                .frame(minWidth: geometry.size.width, alignment: .leading)
+        DiffViewportScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
+            VStack(alignment: .leading, spacing: 0) {
+                InspectorGenericSection(title: "Arguments", text: arguments, language: SyntaxLanguage(identifier: "json"), wrapsText: wrapsText)
+                InspectorGenericSection(title: "Output", text: output, language: .plain, wrapsText: wrapsText)
+                InspectorGenericSection(title: "Structured result", text: details, language: SyntaxLanguage(identifier: "json"), wrapsText: wrapsText)
             }
         }
         .background(AppTheme.background)
@@ -215,57 +214,54 @@ struct InspectorCodemodeView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let run, !run.calls.isEmpty {
-                        nestedCallsSection(run)
-                    }
+        DiffViewportScrollView(wrapsText ? .vertical : [.vertical, .horizontal]) {
+            VStack(alignment: .leading, spacing: 0) {
+                if let run, !run.calls.isEmpty {
+                    nestedCallsSection(run)
+                }
 
-                    if let code, !code.isEmpty {
-                        collapsibleSection(
-                            title: "Script",
-                            icon: "code",
-                            isExpanded: $isScriptExpanded
-                        ) {
-                            Text(InspectorArtifactRendering.highlightedText(
-                                code,
-                                language: SyntaxLanguage(identifier: "javascript")
-                            ))
+                if let code, !code.isEmpty {
+                    collapsibleSection(
+                        title: "Script",
+                        icon: "code",
+                        isExpanded: $isScriptExpanded
+                    ) {
+                        Text(InspectorArtifactRendering.highlightedText(
+                            code,
+                            language: SyntaxLanguage(identifier: "javascript")
+                        ))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: !wrapsText, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 12)
+                    }
+                }
+
+                if let output, !output.isEmpty {
+                    collapsibleSection(
+                        title: "Output",
+                        icon: "terminal",
+                        isExpanded: $isOutputExpanded
+                    ) {
+                        Text(InspectorArtifactRendering.highlightedText(output, language: .plain))
                             .textSelection(.enabled)
                             .fixedSize(horizontal: !wrapsText, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 12)
                             .padding(.bottom, 12)
-                        }
-                    }
-
-                    if let output, !output.isEmpty {
-                        collapsibleSection(
-                            title: "Output",
-                            icon: "terminal",
-                            isExpanded: $isOutputExpanded
-                        ) {
-                            Text(InspectorArtifactRendering.highlightedText(output, language: .plain))
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: !wrapsText, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 12)
-                                .padding(.bottom, 12)
-                        }
-                    }
-
-                    if isRunning {
-                        HStack(spacing: 7) {
-                            ProgressView().controlSize(.small)
-                            Text("Running…")
-                                .font(Typography.notice)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(12)
                     }
                 }
-                .frame(minWidth: geometry.size.width, alignment: .leading)
+
+                if isRunning {
+                    HStack(spacing: 7) {
+                        ProgressView().controlSize(.small)
+                        Text("Running…")
+                            .font(Typography.notice)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(12)
+                }
             }
         }
         .background(AppTheme.background)
@@ -435,8 +431,10 @@ struct ActionCodeBlock: View {
     var text: String
     var language: SyntaxLanguage
     var isPlain: Bool = false
+    @Environment(\.piAppearanceRevision) private var appearanceRevision
 
     var body: some View {
+        let _ = appearanceRevision
         if isPlain {
             SyntaxText(text: text, language: language, font: Typography.codeBlockCompact)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -444,10 +442,10 @@ struct ActionCodeBlock: View {
             SyntaxText(text: text, language: language, font: Typography.codeBlockCompact)
                 .padding(9)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(AppTheme.codeBlockBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.06))
+                        .strokeBorder(AppTheme.cardStroke.opacity(0.7))
                 )
         }
     }
