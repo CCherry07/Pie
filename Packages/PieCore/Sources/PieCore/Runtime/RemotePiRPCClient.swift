@@ -98,7 +98,40 @@ public final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
 
     public func prepare() async {
         await supervisor.start()
-        let subscriber = RemoteSessionSubscriber(
+        let token = await supervisor.subscribe(sessionID: sessionID, subscriber: makeSubscriber())
+        lock.withLock {
+            subscriptionToken = token
+            isStopped = false
+        }
+    }
+
+    /// Re-subscribes the underlying WebSocket session channel from scratch (clearing
+    /// any previous background subscription cursor/stream) — used after taking over a
+    /// `.background` daemon session into `.interactive` RPC mode.
+    public func resubscribe() async {
+        let oldToken: UUID? = lock.withLock {
+            let t = subscriptionToken
+            subscriptionToken = nil
+            return t
+        }
+        if let oldToken {
+            await supervisor.unsubscribe(sessionID: sessionID, token: oldToken)
+        }
+        await supervisor.start()
+        let newToken = await supervisor.subscribe(
+            sessionID: sessionID,
+            initialEpoch: nil,
+            initialLastSeq: nil,
+            subscriber: makeSubscriber()
+        )
+        lock.withLock {
+            subscriptionToken = newToken
+            isStopped = false
+        }
+    }
+
+    private func makeSubscriber() -> RemoteSessionSubscriber {
+        RemoteSessionSubscriber(
             onSnapshot: { [weak self] profile, epoch, seq, snapshot in
                 guard let self else { return }
                 if profile == .interactive {
@@ -145,11 +178,6 @@ public final class RemotePiRPCClient: AgentRuntime, @unchecked Sendable {
                 self?.onConnectionStateChanged?(state)
             }
         )
-        let token = await supervisor.subscribe(sessionID: sessionID, subscriber: subscriber)
-        lock.withLock {
-            subscriptionToken = token
-            isStopped = false
-        }
     }
 
     public func start() throws {

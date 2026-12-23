@@ -295,6 +295,27 @@ public struct RemoteInteractiveSnapshot: Codable, Equatable, Sendable {
         self.pendingPermissions = try container.decodeIfPresent([RemoteJSONValue].self, forKey: .pendingPermissions) ?? []
         self.pendingExtensionUi = try container.decodeIfPresent([RemoteJSONValue].self, forKey: .pendingExtensionUi) ?? []
     }
+
+    /// Stack-safe initializer from an already-iteratively-decoded `JSONValue`.
+    public init?(json: JSONValue) {
+        guard let sessionId = json.string("sessionId"),
+              let profileRaw = json.string("profile"),
+              let profile = RemoteSessionProfile(rawValue: profileRaw),
+              let cwd = json.string("cwd") else {
+            return nil
+        }
+        self.sessionId = sessionId
+        self.profile = profile
+        self.sessionKind = json.string("sessionKind").flatMap(RemoteSessionKind.init(rawValue:)) ?? .main
+        self.parentSessionId = json.string("parentSessionId")
+        self.cwd = cwd
+        self.workspacePreset = json.string("workspacePreset")
+        self.jsonlPath = json.string("jsonlPath")
+        self.state = json["state"] ?? .object([:])
+        self.messages = json["messages"] ?? .array([])
+        self.pendingPermissions = json.array("pendingPermissions") ?? []
+        self.pendingExtensionUi = json.array("pendingExtensionUi") ?? []
+    }
 }
 
 public struct RemotePromoteSessionResponse: Codable, Equatable, Sendable {
@@ -325,6 +346,30 @@ public struct OpenRemoteSessionResponse: Codable, Equatable, Sendable {
         self.epoch = epoch
         self.seq = seq
         self.snapshot = snapshot
+    }
+
+    /// Decodes an `OpenRemoteSessionResponse` using the iterative `JSONScanner`
+    /// so arbitrarily deep nested session transcripts never overflow the call stack.
+    public static func decodeIteratively(from data: Data) throws -> OpenRemoteSessionResponse {
+        let root = try JSONValue.decode(from: data)
+        guard let sessionId = root.string("sessionId"),
+              let snapshotJSON = root["snapshot"],
+              let snapshot = RemoteInteractiveSnapshot(json: snapshotJSON) else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: [],
+                    debugDescription: "Malformed OpenRemoteSessionResponse payload"
+                )
+            )
+        }
+        let epoch = UInt64(max(0, root.int("epoch") ?? 0))
+        let seq = UInt64(max(0, root.int("seq") ?? 0))
+        return OpenRemoteSessionResponse(
+            sessionId: sessionId,
+            epoch: epoch,
+            seq: seq,
+            snapshot: snapshot
+        )
     }
 }
 
@@ -374,6 +419,7 @@ public struct RemoteGitBranchesResponse: Codable, Equatable, Sendable {
 public struct RemoteGitBranchFileChange: Codable, Equatable, Hashable, Sendable {
     public var path: String
     public var status: String
+    public var originalPath: String?
     public var staged: Bool
     public var unstaged: Bool
     public var additions: Int?
@@ -382,6 +428,7 @@ public struct RemoteGitBranchFileChange: Codable, Equatable, Hashable, Sendable 
     public init(
         path: String,
         status: String,
+        originalPath: String? = nil,
         staged: Bool = false,
         unstaged: Bool = true,
         additions: Int? = nil,
@@ -389,10 +436,22 @@ public struct RemoteGitBranchFileChange: Codable, Equatable, Hashable, Sendable 
     ) {
         self.path = path
         self.status = status
+        self.originalPath = originalPath
         self.staged = staged
         self.unstaged = unstaged
         self.additions = additions
         self.deletions = deletions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.status = try container.decode(String.self, forKey: .status)
+        self.originalPath = try container.decodeIfPresent(String.self, forKey: .originalPath)
+        self.staged = try container.decodeIfPresent(Bool.self, forKey: .staged) ?? false
+        self.unstaged = try container.decodeIfPresent(Bool.self, forKey: .unstaged) ?? true
+        self.additions = try container.decodeIfPresent(Int.self, forKey: .additions)
+        self.deletions = try container.decodeIfPresent(Int.self, forKey: .deletions)
     }
 }
 
@@ -527,6 +586,21 @@ public struct RemoteUnifiedApprovalItem: Identifiable, Codable, Equatable, Senda
         self.kind = kind
         self.payload = payload
     }
+
+    public init?(json: JSONValue) {
+        guard let id = json.string("id"),
+              let sessionId = json.string("sessionId"),
+              let profileRaw = json.string("profile"),
+              let profile = RemoteSessionProfile(rawValue: profileRaw),
+              let kind = json.string("kind") else {
+            return nil
+        }
+        self.id = id
+        self.sessionId = sessionId
+        self.profile = profile
+        self.kind = kind
+        self.payload = json["payload"] ?? .null
+    }
 }
 
 /// Typed pending approval record for a background `pi-daemon` session
@@ -590,10 +664,21 @@ public struct RemotePendingApproval: Identifiable, Equatable, Hashable, Sendable
 
 public struct RemoteApprovalsListResponse: Codable, Equatable, Sendable {
     public var approvals: [RemoteUnifiedApprovalItem]
+
+    public static func decodeIteratively(from data: Data) throws -> RemoteApprovalsListResponse {
+        let root = try JSONValue.decode(from: data)
+        let items = (root.array("approvals") ?? []).compactMap(RemoteUnifiedApprovalItem.init(json:))
+        return RemoteApprovalsListResponse(approvals: items)
+    }
 }
 
 public struct RemoteModelsResponse: Codable, Equatable, Sendable {
     public var models: RemoteJSONValue
+
+    public static func decodeIteratively(from data: Data) throws -> RemoteModelsResponse {
+        let root = try JSONValue.decode(from: data)
+        return RemoteModelsResponse(models: root["models"] ?? .array([]))
+    }
 }
 
 // MARK: - WebSocket Envelopes (`/v1/ws`)

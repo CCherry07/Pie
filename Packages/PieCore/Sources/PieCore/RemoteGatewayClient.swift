@@ -124,7 +124,11 @@ public final class RemoteGatewayClient: Sendable {
 
     public func createSession(_ payload: CreateRemoteSessionRequest) async throws -> OpenRemoteSessionResponse {
         let data = try await requestJSON(method: "POST", path: "/v1/sessions", body: payload)
-        return try decode(OpenRemoteSessionResponse.self, from: data)
+        do {
+            return try OpenRemoteSessionResponse.decodeIteratively(from: data)
+        } catch {
+            throw RemoteGatewayError.decodingError(error.localizedDescription)
+        }
     }
 
     public func deleteSession(_ sessionID: String) async throws -> DeleteRemoteSessionResponse {
@@ -136,7 +140,11 @@ public final class RemoteGatewayClient: Sendable {
     public func takeoverSession(_ sessionID: String) async throws -> OpenRemoteSessionResponse {
         let encoded = Self.encodePathSegment(sessionID)
         let data = try await request(method: "POST", path: "/v1/sessions/\(encoded)/takeover")
-        return try decode(OpenRemoteSessionResponse.self, from: data)
+        do {
+            return try OpenRemoteSessionResponse.decodeIteratively(from: data)
+        } catch {
+            throw RemoteGatewayError.decodingError(error.localizedDescription)
+        }
     }
 
     public func promoteSession(_ sessionID: String) async throws -> RemotePromoteSessionResponse {
@@ -277,12 +285,20 @@ public final class RemoteGatewayClient: Sendable {
 
     public func listApprovals() async throws -> [RemoteUnifiedApprovalItem] {
         let data = try await request(method: "GET", path: "/v1/approvals")
-        return try decode(RemoteApprovalsListResponse.self, from: data).approvals
+        do {
+            return try RemoteApprovalsListResponse.decodeIteratively(from: data).approvals
+        } catch {
+            throw RemoteGatewayError.decodingError(error.localizedDescription)
+        }
     }
 
     public func listModels() async throws -> RemoteJSONValue {
         let data = try await request(method: "GET", path: "/v1/models")
-        return try decode(RemoteModelsResponse.self, from: data).models
+        do {
+            return try RemoteModelsResponse.decodeIteratively(from: data).models
+        } catch {
+            throw RemoteGatewayError.decodingError(error.localizedDescription)
+        }
     }
 
     // MARK: - Internal HTTP Execution

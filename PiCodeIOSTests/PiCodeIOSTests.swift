@@ -572,4 +572,48 @@ final class PiCodeIOSTests: XCTestCase {
         }
         XCTAssertEqual(prose.text, "Everything is clean.")
     }
+
+    func testIOSDraftSubmitPreservesTextAndAttachmentsOnFailureAndClearsOnSuccess() async {
+        var draft = "Check this screenshot"
+        var attachments = [
+            IOSPendingImageAttachment(
+                fileName: "snap.jpg",
+                data: Data([0xFF, 0xD8, 0xFF]),
+                mimeType: "image/jpeg",
+                previewImage: nil
+            )
+        ]
+
+        // Failed send (e.g. /v1/blobs upload failed) must preserve both draft and attachments.
+        let failedSent = await IOSComposerDraftSubmitter.submit(
+            draftText: draft,
+            attachments: attachments,
+            performSend: { _, _ in false },
+            onSuccessClear: {
+                draft = ""
+                attachments = []
+            }
+        )
+        XCTAssertFalse(failedSent)
+        XCTAssertEqual(draft, "Check this screenshot")
+        XCTAssertEqual(attachments.count, 1)
+
+        // Successful send clears both draft and attachments.
+        let okSent = await IOSComposerDraftSubmitter.submit(
+            draftText: draft,
+            attachments: attachments,
+            performSend: { text, pieAttachments in
+                XCTAssertEqual(text, "Check this screenshot")
+                XCTAssertEqual(pieAttachments.count, 1)
+                return true
+            },
+            onSuccessClear: {
+                draft = ""
+                attachments = []
+            }
+        )
+        XCTAssertTrue(okSent)
+        XCTAssertEqual(draft, "")
+        XCTAssertTrue(attachments.isEmpty)
+    }
 }

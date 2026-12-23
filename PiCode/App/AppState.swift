@@ -1155,20 +1155,25 @@ final class AppState {
     }
 
     /// Returns the paired `HostDescriptor` corresponding to this Mac's local
-    /// managed `pi-daemon`, if attached.
+    /// managed `pi-daemon`, if attached. Never falls back to arbitrary loopback
+    /// (`127.0.0.1` / `localhost` / `::1`) routes so SSH-tunneled external remote
+    /// hosts remain strictly isolated on `RemoteWorkspaceBackend`.
     var localManagedDaemonHost: HostDescriptor? {
+        if let persistedID = preferences.localManagedDaemonHostID, !persistedID.isEmpty,
+           let matched = remoteHosts.hosts.first(where: { $0.id == persistedID }) {
+            return matched
+        }
         if let activeID = localDaemon.activePairReport?.hostId,
            let matched = remoteHosts.hosts.first(where: { $0.id == activeID }) {
             return matched
         }
-        if let named = remoteHosts.hosts.first(where: { $0.displayName == "This Mac (Managed Daemon)" }) {
-            return named
+        if let localPin = localDaemon.status?.remoteGateway?.certSpkiFingerprint, !localPin.isEmpty,
+           let matched = remoteHosts.hosts.first(where: { $0.certSPKIFingerprint == localPin }) {
+            return matched
         }
         return remoteHosts.hosts.first { host in
-            host.routes.contains { route in
-                let h = route.baseURL.host?.lowercased() ?? ""
-                return h == "127.0.0.1" || h == "localhost" || h == "::1"
-            }
+            host.displayName == "This Mac (Managed Daemon)"
+                && host.deviceName.hasSuffix("(Local Pie)")
         }
     }
 
@@ -1198,9 +1203,18 @@ final class AppState {
         }
         guard localDaemon.status?.remoteGateway != nil else { return nil }
         if let existing = localManagedDaemonHost {
+            if preferences.localManagedDaemonHostID != existing.id {
+                preferences.localManagedDaemonHostID = existing.id
+                preferences.persist()
+            }
             return existing
         }
-        return await localDaemon.attachThisMac(installation: installation, remoteHosts: remoteHosts)
+        let attached = await localDaemon.attachThisMac(installation: installation, remoteHosts: remoteHosts)
+        if let attached {
+            preferences.localManagedDaemonHostID = attached.id
+            preferences.persist()
+        }
+        return attached
     }
 
     func openRemoteHostsSettings(section: RemoteSettingsSection = .thisMac) {

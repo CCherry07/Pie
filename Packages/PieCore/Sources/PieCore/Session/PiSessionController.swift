@@ -112,6 +112,7 @@ public final class PiSessionController {
     public var isBackgroundDaemonSession: Bool { sessionProfile == .background }
     /// Pending background daemon approvals hydrated from `DaemonSessionSnapshot` / `DaemonLiveEvent`.
     public private(set) var pendingDaemonApprovals: [RemotePendingApproval] = []
+    @ObservationIgnored private var backgroundTransientItems: [TranscriptItem] = []
     /// Unified scope-gated permissions (always `true` for pure local sessions).
     public var canWriteSession: Bool { remoteTarget?.canWriteSession ?? true }
     public var canDecideApprovals: Bool { remoteTarget?.canDecideApprovals ?? true }
@@ -1350,6 +1351,7 @@ public final class PiSessionController {
     /// firing interactive `pi-rpc` requests.
     public func applyDaemonSnapshot(_ snapshot: JSONValue) {
         sessionProfile = .background
+        backgroundTransientItems = []
         let rawMessages = snapshot["messages"]?.array("messages") ?? snapshot.array("messages") ?? []
         let parsedMessages = rawMessages.map { PiMessage(raw: $0) }
         baseMessages = parsedMessages
@@ -1389,19 +1391,16 @@ public final class PiSessionController {
             finalizeBackgroundStreamingItems()
             if let err = event.string("error"), !err.isEmpty {
                 lastError = err
-                appendBackgroundTranscriptItem(TranscriptItem(
+                backgroundTransientItems.append(TranscriptItem(
                     id: "bg-err-\(UUID().uuidString)",
                     kind: .error,
                     text: err,
                     timestamp: Date()
                 ))
-            } else if let summary = event.string("summary") ?? event.string("output"), !summary.isEmpty {
-                appendBackgroundTranscriptItem(TranscriptItem(
-                    id: "bg-sum-\(UUID().uuidString)",
-                    kind: .assistant,
-                    text: summary,
-                    timestamp: Date()
-                ))
+                recomposeBackgroundTranscript(isStreaming: false)
+            } else if event.bool("deferredForApproval") == true {
+                // Run paused awaiting an inline approval decision; no error to report.
+                recomposeBackgroundTranscript(isStreaming: false)
             }
 
         case "textDelta", "assistant_delta", "text_delta":
@@ -1409,11 +1408,12 @@ public final class PiSessionController {
             guard !delta.isEmpty else { return }
             isStreaming = true
             runtime = .working
-            var current = transcript.allBaseItems
-            if let idx = current.indices.last, current[idx].kind == .assistant, current[idx].isStreaming {
-                current[idx].text += delta
+            if let idx = backgroundTransientItems.indices.last,
+               backgroundTransientItems[idx].kind == .assistant,
+               backgroundTransientItems[idx].isStreaming {
+                backgroundTransientItems[idx].text += delta
             } else {
-                current.append(TranscriptItem(
+                backgroundTransientItems.append(TranscriptItem(
                     id: "bg-assistant-\(UUID().uuidString)",
                     kind: .assistant,
                     text: delta,
@@ -1421,18 +1421,19 @@ public final class PiSessionController {
                     timestamp: Date()
                 ))
             }
-            transcript.updateBaseItems(current, optimisticUserItems: [], liveItems: [], isStreaming: true)
+            recomposeBackgroundTranscript(isStreaming: true)
 
         case "thinkingDelta", "thinking_delta":
             let delta = event.string("delta") ?? event.string("text") ?? ""
             guard !delta.isEmpty else { return }
             isStreaming = true
             runtime = .working
-            var current = transcript.allBaseItems
-            if let idx = current.indices.last, current[idx].kind == .thinking, current[idx].isStreaming {
-                current[idx].text += delta
+            if let idx = backgroundTransientItems.indices.last,
+               backgroundTransientItems[idx].kind == .thinking,
+               backgroundTransientItems[idx].isStreaming {
+                backgroundTransientItems[idx].text += delta
             } else {
-                current.append(TranscriptItem(
+                backgroundTransientItems.append(TranscriptItem(
                     id: "bg-thinking-\(UUID().uuidString)",
                     kind: .thinking,
                     text: delta,
@@ -1440,14 +1441,32 @@ public final class PiSessionController {
                     timestamp: Date()
                 ))
             }
-            transcript.updateBaseItems(current, optimisticUserItems: [], liveItems: [], isStreaming: true)
+            recomposeBackgroundTranscript(isStreaming: true)
 
         case "messageAdded":
             if let messageJSON = event["message"], !messageJSON.isNull {
                 let message = PiMessage(raw: messageJSON)
                 baseMessages.append(message)
                 let built = TranscriptBuilder.items(messages: baseMessages)
-                transcript.updateBaseItems(built, optimisticUserItems: [], liveItems: [], isStreaming: isStreaming)
+                let coveredToolIDs = Set(built.compactMap(\.toolCallId).filter { !$0.isEmpty })
+                // Drop transient streaming text/thinking deltas superseded by the committed message
+                // and any tool calls now represented in `baseMessages`, while preserving live/recent
+                // tool calls and errors not yet echoed into `baseMessages`.
+                backgroundTransientItems.removeAll { item in
+                    if item.kind == .assistant || item.kind == .thinking {
+                        return true
+                    }
+                    if item.kind == .toolCall, let tcID = item.toolCallId, coveredToolIDs.contains(tcID) {
+                        return true
+                    }
+                    return false
+                }
+                transcript.updateBaseItems(
+                    built + backgroundTransientItems,
+                    optimisticUserItems: [],
+                    liveItems: [],
+                    isStreaming: isStreaming
+                )
             }
 
         case "toolStart":
@@ -1456,13 +1475,12 @@ public final class PiSessionController {
             let args: JSONValue? = event.string("argsJson").flatMap { try? JSONValue.decode(from: Data($0.utf8)) }
             isStreaming = true
             runtime = .working
-            var current = transcript.allBaseItems
-            if let idx = current.lastIndex(where: { $0.kind == .toolCall && $0.toolCallId == toolCallID }) {
-                current[idx].toolName = toolName
-                if let args { current[idx].toolArguments = args }
-                current[idx].toolStatus = .running
+            if let idx = backgroundTransientItems.lastIndex(where: { $0.kind == .toolCall && $0.toolCallId == toolCallID }) {
+                backgroundTransientItems[idx].toolName = toolName
+                if let args { backgroundTransientItems[idx].toolArguments = args }
+                backgroundTransientItems[idx].toolStatus = .running
             } else {
-                current.append(TranscriptItem(
+                backgroundTransientItems.append(TranscriptItem(
                     id: "bg-tool-\(toolCallID)",
                     kind: .toolCall,
                     isStreaming: true,
@@ -1474,21 +1492,20 @@ public final class PiSessionController {
                     toolStartedAt: Date()
                 ))
             }
-            transcript.updateBaseItems(current, optimisticUserItems: [], liveItems: [], isStreaming: true)
+            recomposeBackgroundTranscript(isStreaming: true)
 
         case "toolEnd":
             let toolCallID = event.string("toolCallId") ?? ""
             let toolName = event.string("toolName") ?? "tool"
             let outputPreview = event.string("outputPreview") ?? ""
             let isError = event.bool("isError") ?? false
-            var current = transcript.allBaseItems
-            if let idx = current.lastIndex(where: { $0.kind == .toolCall && $0.toolCallId == toolCallID }) {
-                current[idx].isStreaming = false
-                current[idx].toolOutput = outputPreview
-                current[idx].toolStatus = isError ? .failure : .success
-                current[idx].toolEndedAt = Date()
+            if let idx = backgroundTransientItems.lastIndex(where: { $0.kind == .toolCall && $0.toolCallId == toolCallID }) {
+                backgroundTransientItems[idx].isStreaming = false
+                backgroundTransientItems[idx].toolOutput = outputPreview
+                backgroundTransientItems[idx].toolStatus = isError ? .failure : .success
+                backgroundTransientItems[idx].toolEndedAt = Date()
             } else {
-                current.append(TranscriptItem(
+                backgroundTransientItems.append(TranscriptItem(
                     id: "bg-tool-\(toolCallID.isEmpty ? UUID().uuidString : toolCallID)",
                     kind: .toolCall,
                     isStreaming: false,
@@ -1500,7 +1517,7 @@ public final class PiSessionController {
                     toolEndedAt: Date()
                 ))
             }
-            transcript.updateBaseItems(current, optimisticUserItems: [], liveItems: [], isStreaming: isStreaming)
+            recomposeBackgroundTranscript(isStreaming: isStreaming)
 
         case "approvalRequested":
             let approvalJSON = event["approval"] ?? event
@@ -1524,22 +1541,25 @@ public final class PiSessionController {
         }
     }
 
+    private func recomposeBackgroundTranscript(isStreaming: Bool) {
+        let built = TranscriptBuilder.items(messages: baseMessages)
+        transcript.updateBaseItems(
+            built + backgroundTransientItems,
+            optimisticUserItems: [],
+            liveItems: [],
+            isStreaming: isStreaming
+        )
+    }
+
     private func finalizeBackgroundStreamingItems() {
-        var current = transcript.allBaseItems
         var changed = false
-        for idx in current.indices where current[idx].isStreaming {
-            current[idx].isStreaming = false
+        for idx in backgroundTransientItems.indices where backgroundTransientItems[idx].isStreaming {
+            backgroundTransientItems[idx].isStreaming = false
             changed = true
         }
         if changed {
-            transcript.updateBaseItems(current, optimisticUserItems: [], liveItems: [], isStreaming: false)
+            recomposeBackgroundTranscript(isStreaming: false)
         }
-    }
-
-    private func appendBackgroundTranscriptItem(_ item: TranscriptItem) {
-        var current = transcript.allBaseItems
-        current.append(item)
-        transcript.updateBaseItems(current, optimisticUserItems: [], liveItems: [], isStreaming: isStreaming)
     }
 
     /// Hydrates any already-pending interactive tool permissions or extension UI
@@ -1590,7 +1610,8 @@ public final class PiSessionController {
     }
 
     /// Transitions a `.background` remote daemon session into a full `.interactive`
-    /// `pi-rpc` session via `POST /v1/sessions/:id/takeover`, then hydrates state.
+    /// `pi-rpc` session via `POST /v1/sessions/:id/takeover`, re-subscribes the
+    /// WebSocket onto the interactive hub stream, then hydrates state.
     @discardableResult
     public func takeoverBackgroundSession() async -> Bool {
         guard canWriteSession, let target = remoteTarget else {
@@ -1601,6 +1622,8 @@ public final class PiSessionController {
             _ = try await workspaceBackend.takeoverSession(target.sessionID)
             sessionProfile = .interactive
             pendingDaemonApprovals = []
+            backgroundTransientItems = []
+            await client?.resubscribe()
             record(kind: .sessionChange, title: PieCoreL10n.string("Took over remote session"))
             await refreshAll()
             return true
@@ -2223,6 +2246,7 @@ public final class PiSessionController {
     }
 
     public func abort() async {
+        guard canWriteSession else { return }
         guard runtime.isBusy || isSubmittingPrompt || isStreaming else { return }
         pendingSuspendRequested = false
         pendingSuspendReason = nil
@@ -2270,6 +2294,7 @@ public final class PiSessionController {
     }
 
     public func pause(reason: String? = nil) async {
+        guard canWriteSession else { return }
         guard (runtime.isBusy || isSubmittingPrompt), runtime != .stopping, supportsSuspend, !isSuspending else { return }
         isSuspending = true
         pendingSuspendReason = reason
@@ -2282,6 +2307,7 @@ public final class PiSessionController {
     }
 
     public func resumeSuspended() async {
+        guard canWriteSession else { return }
         guard !runtime.isBusy else { return }
         beginRunLifecycleTransition()
         hasReceivedAgentStartForCurrentRun = false
@@ -2304,6 +2330,7 @@ public final class PiSessionController {
     }
 
     public func continueStopped() async {
+        guard canWriteSession else { return }
         guard !runtime.isBusy else { return }
         beginRunLifecycleTransition()
         hasReceivedAgentStartForCurrentRun = false
@@ -2325,6 +2352,7 @@ public final class PiSessionController {
     }
 
     public func resumeInterrupted() async {
+        guard canWriteSession else { return }
         guard !runtime.isBusy else { return }
         beginRunLifecycleTransition()
         hasReceivedAgentStartForCurrentRun = false
@@ -2345,6 +2373,7 @@ public final class PiSessionController {
     }
 
     public func abandonInterrupted() async {
+        guard canWriteSession else { return }
         guard !runtime.isBusy else { return }
         do {
             _ = try await request(.abandonInterrupted)
@@ -2418,6 +2447,7 @@ public final class PiSessionController {
     // MARK: - Session commands
 
     public func newSession() async {
+        guard canWriteSession else { return }
         do {
             let response = try await request(.newSession(parentSession: sessionFile))
             if response.data?.bool("cancelled") == true {
@@ -2433,6 +2463,7 @@ public final class PiSessionController {
     }
 
     public func cloneSession() async {
+        guard canWriteSession else { return }
         do {
             let response = try await request(.clone)
             if response.data?.bool("cancelled") == true {
@@ -2746,6 +2777,7 @@ public final class PiSessionController {
     // MARK: - Model and thinking
 
     public func setModel(_ model: PiModel) async {
+        guard canWriteSession else { return }
         let previousState = state
         let previousThinkingLevels = thinkingLevels
         pendingInitialThinkingLevel = nil
@@ -2816,6 +2848,7 @@ public final class PiSessionController {
     }
 
     public func setThinkingLevel(_ level: String) async {
+        guard canWriteSession else { return }
         let previousLevel = state?.thinkingLevel
         pendingInitialThinkingLevel = nil
         state?.thinkingLevel = level
@@ -2891,6 +2924,7 @@ public final class PiSessionController {
     // MARK: - Interactive permissions
 
     public func setPermissionMode(_ mode: PiPermissionMode) async {
+        guard canChangePermissionMode else { return }
         guard supportsPermissions else { return }
         let previousMode = permissionMode
         let previousShowsPlanBanner = showsPlanExecuteBanner
@@ -2959,6 +2993,7 @@ public final class PiSessionController {
         to bucket: PiPermissionRuleBucket,
         persist: Bool = true
     ) async -> Bool {
+        guard canChangePermissionMode else { return false }
         let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
         guard supportsPermissions, !trimmed.isEmpty else { return false }
         do {
@@ -2986,6 +3021,7 @@ public final class PiSessionController {
         from bucket: PiPermissionRuleBucket,
         persist: Bool = true
     ) async -> Bool {
+        guard canChangePermissionMode else { return false }
         let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
         guard supportsPermissions, !trimmed.isEmpty else { return false }
         do {
@@ -3009,6 +3045,10 @@ public final class PiSessionController {
 
     /// Sends an inline, non-blocking approval decision to `pi --mode rpc` and pops the prompt.
     public func respondToPermission(_ request: PiPermissionApprovalRequest, decision: PiPermissionDecision) {
+        guard canDecideApprovals else {
+            lastError = PieCoreL10n.string("This device does not have permission to decide approvals.")
+            return
+        }
         client?.sendRaw(decision.responseJSON(requestId: request.id))
         pendingPermissionRequests.removeAll { $0.id == request.id }
 
@@ -3038,16 +3078,19 @@ public final class PiSessionController {
     // MARK: - Extension dialog responses
 
     public func respond(to dialog: ExtensionDialog, value: String) {
+        guard canWriteSession else { return }
         client?.sendRaw(dialog.request.valueResponse(value))
         dismiss(dialog.id)
     }
 
     public func confirm(_ dialog: ExtensionDialog, confirmed: Bool) {
+        guard canWriteSession else { return }
         client?.sendRaw(dialog.request.confirmResponse(confirmed))
         dismiss(dialog.id)
     }
 
     public func cancel(_ dialog: ExtensionDialog) {
+        guard canWriteSession else { return }
         client?.sendRaw(dialog.request.cancelResponse())
         dismiss(dialog.id)
     }

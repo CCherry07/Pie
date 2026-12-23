@@ -509,29 +509,32 @@ struct IOSConversationView: View {
     }
 
     private func sendCurrentDraft() {
+        guard !controller.isSubmittingPrompt else { return }
         if model.speechDictation.isListening(for: composerDictationTargetID) {
             model.speechDictation.stop()
         }
         let text = draftText
-        let pieAttachments: [PieCore.Attachment] = pendingAttachments.map { item in
-            PieCore.Attachment(
-                kind: .image,
-                fileName: item.fileName,
-                mimeType: item.mimeType,
-                byteSize: item.data.count,
-                imageData: item.data.base64EncodedString()
-            )
-        }
-        draftText = ""
-        pendingAttachments = []
-        selectedPhotoItems = []
+        let attachmentsSnapshot = pendingAttachments
         autoScrollPinned = true
         Task {
-            _ = await controller.send(
-                text: text,
-                attachments: pieAttachments,
-                delivery: .automatic,
-                clearComposerDraft: true
+            _ = await IOSComposerDraftSubmitter.submit(
+                draftText: text,
+                attachments: attachmentsSnapshot,
+                performSend: { body, pieAttachments in
+                    await controller.send(
+                        text: body,
+                        attachments: pieAttachments,
+                        delivery: .automatic,
+                        clearComposerDraft: true
+                    )
+                },
+                onSuccessClear: {
+                    if draftText == text {
+                        draftText = ""
+                    }
+                    pendingAttachments = []
+                    selectedPhotoItems = []
+                }
             )
         }
     }
@@ -554,6 +557,34 @@ struct IOSConversationView: View {
             }
         }
         pendingAttachments = loaded
+    }
+}
+
+// MARK: - Draft Preservation Helper (Clears Only After Confirmed Send / Blob Upload)
+
+@MainActor
+enum IOSComposerDraftSubmitter {
+    @discardableResult
+    static func submit(
+        draftText: String,
+        attachments: [IOSPendingImageAttachment],
+        performSend: (String, [PieCore.Attachment]) async -> Bool,
+        onSuccessClear: () -> Void
+    ) async -> Bool {
+        let pieAttachments: [PieCore.Attachment] = attachments.map { item in
+            PieCore.Attachment(
+                kind: .image,
+                fileName: item.fileName,
+                mimeType: item.mimeType,
+                byteSize: item.data.count,
+                imageData: item.data.base64EncodedString()
+            )
+        }
+        let sent = await performSend(draftText, pieAttachments)
+        if sent {
+            onSuccessClear()
+        }
+        return sent
     }
 }
 

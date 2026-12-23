@@ -29,6 +29,8 @@ private final class StubAgentRuntime: AgentRuntime, @unchecked Sendable {
     private let lock = NSLock()
     private var _sentCommands: [RPCCommand] = []
     private var _sentRaw: [JSONValue] = []
+    private var _resubscribeCalls = 0
+    private var _resubscribeBeforeFirstRPCCommand = false
     private var _onEvent: ((PiEvent, JSONValue) -> Void)?
     private var _onDisconnect: ((RuntimeDisconnectReason) -> Void)?
     private var _onConnectionStateChanged: ((RuntimeConnectionState) -> Void)?
@@ -41,6 +43,8 @@ private final class StubAgentRuntime: AgentRuntime, @unchecked Sendable {
 
     var sentCommands: [RPCCommand] { lock.withLock { _sentCommands } }
     var sentRaw: [JSONValue] { lock.withLock { _sentRaw } }
+    var resubscribeCalls: Int { lock.withLock { _resubscribeCalls } }
+    var resubscribeBeforeFirstRPCCommand: Bool { lock.withLock { _resubscribeBeforeFirstRPCCommand } }
 
     var onEvent: ((PiEvent, JSONValue) -> Void)? {
         get { lock.withLock { _onEvent } }
@@ -81,6 +85,14 @@ private final class StubAgentRuntime: AgentRuntime, @unchecked Sendable {
 
     func start() throws {}
     func stop() {}
+    func resubscribe() async {
+        lock.withLock {
+            _resubscribeCalls += 1
+            if _sentCommands.isEmpty {
+                _resubscribeBeforeFirstRPCCommand = true
+            }
+        }
+    }
 
     func send(_ command: RPCCommand, timeout: TimeInterval) async throws -> RPCResponse {
         lock.withLock { _sentCommands.append(command) }
@@ -479,5 +491,154 @@ struct UnifiedSessionControllerTests {
         #expect(controller.dialogs.count == 1)
         #expect(controller.dialogs.first?.id == "dlg-1")
         #expect(controller.dialogs.first?.title == "Proceed?")
+    }
+
+    @Test("Takeover re-subscribes runtime off background stream before hydrating interactive RPC")
+    @MainActor
+    func testTakeoverResubscribesRuntimeBeforeHydratingInteractiveState() async {
+        let target = makeRemoteTarget(profile: .background)
+        let runtime = StubAgentRuntime()
+        let factory = StubRuntimeFactory(remoteTarget: target, runtime: runtime)
+        let backend = StubWorkspaceBackend(
+            capabilities: [.gitStatusAndDiff, .backgroundTakeover],
+            remoteTarget: target
+        )
+        let drafts = DraftStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("drafts-\(UUID().uuidString).json"))
+        let controller = PiSessionController(
+            projectPath: target.cwd,
+            sessionFile: nil,
+            runtimeFactory: factory,
+            workspaceBackend: backend,
+            preferences: StubPreferencesPort(),
+            drafts: drafts
+        )
+
+        await controller.start()
+        #expect(runtime.resubscribeCalls == 0)
+
+        let tookOver = await controller.takeoverBackgroundSession()
+        #expect(tookOver == true)
+        #expect(runtime.resubscribeCalls == 1)
+        #expect(runtime.resubscribeBeforeFirstRPCCommand == true)
+    }
+
+    @Test("Controller mutation methods enforce canDecideApprovals, canChangePermissionMode, and canWriteSession")
+    @MainActor
+    func testControllerMutationMethodsEnforceRemoteScopes() async {
+        let observerTarget = makeRemoteTarget(profile: .interactive, scopes: [.hostRead, .sessionRead, .gitRead, .filesRead])
+        let runtime = StubAgentRuntime()
+        let factory = StubRuntimeFactory(remoteTarget: observerTarget, runtime: runtime)
+        let backend = StubWorkspaceBackend(
+            capabilities: [.gitStatusAndDiff, .fileTreeAndRead],
+            remoteTarget: observerTarget
+        )
+        let drafts = DraftStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("drafts-\(UUID().uuidString).json"))
+        let controller = PiSessionController(
+            projectPath: observerTarget.cwd,
+            sessionFile: nil,
+            runtimeFactory: factory,
+            workspaceBackend: backend,
+            preferences: StubPreferencesPort(),
+            drafts: drafts
+        )
+        await controller.start()
+
+        // Seed a pending permission + dialog via interactive snapshot.
+        controller.applyInteractiveSnapshotInteractions(.object([
+            "pendingPermissions": .array([
+                .object([
+                    "id": .string("perm-obs-1"),
+                    "toolCallId": .string("tc-1"),
+                    "toolName": .string("bash"),
+                    "summary": .string("Run rm"),
+                    "risk": .string("high"),
+                    "mode": .string("default"),
+                ]),
+            ]),
+            "pendingExtensionUi": .array([
+                .object([
+                    "id": .string("dlg-obs-1"),
+                    "method": .string("confirm"),
+                    "title": .string("Delete?"),
+                ]),
+            ]),
+        ]))
+        let rawBefore = runtime.sentRaw.count
+        let cmdBefore = runtime.sentCommands.count
+        let modeBefore = controller.permissionMode
+
+        // Observer cannot decide permissions, change permission mode, answer dialogs, or mutate session.
+        let perm = try! #require(controller.pendingPermissionRequests.first)
+        controller.respondToPermission(perm, decision: .allowOnce)
+        #expect(controller.pendingPermissionRequests.count == 1)
+        #expect(runtime.sentRaw.count == rawBefore)
+
+        await controller.setPermissionMode(.bypass)
+        #expect(controller.permissionMode == modeBefore)
+        #expect(runtime.sentCommands.count == cmdBefore)
+
+        let dlg = try! #require(controller.dialogs.first)
+        controller.confirm(dlg, confirmed: true)
+        #expect(controller.dialogs.count == 1)
+        #expect(runtime.sentRaw.count == rawBefore)
+
+        await controller.setThinkingLevel("high")
+        await controller.newSession()
+        #expect(runtime.sentCommands.count == cmdBefore)
+    }
+
+    @Test("Background messageAdded preserves transient tool/error items and runFinished handles deferredForApproval")
+    @MainActor
+    func testBackgroundMessageAddedPreservesTransientItemsAndDeferredApproval() async {
+        let target = makeRemoteTarget(profile: .background)
+        let runtime = StubAgentRuntime()
+        let factory = StubRuntimeFactory(remoteTarget: target, runtime: runtime)
+        let backend = StubWorkspaceBackend(
+            capabilities: [.gitStatusAndDiff, .backgroundTakeover],
+            remoteTarget: target
+        )
+        let drafts = DraftStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("drafts-\(UUID().uuidString).json"))
+        let controller = PiSessionController(
+            projectPath: target.cwd,
+            sessionFile: nil,
+            runtimeFactory: factory,
+            workspaceBackend: backend,
+            preferences: StubPreferencesPort(),
+            drafts: drafts
+        )
+
+        await controller.start()
+        controller.applyDaemonEvent(.object([
+            "event": .string("toolStart"),
+            "toolCallId": .string("tc-bg-1"),
+            "toolName": .string("bash"),
+            "argsJson": .string(#"{"command":"cargo check"}"#),
+        ]))
+        controller.applyDaemonEvent(.object([
+            "event": .string("toolEnd"),
+            "toolCallId": .string("tc-bg-1"),
+            "toolName": .string("bash"),
+            "outputPreview": .string("Finished"),
+            "isError": .bool(false),
+        ]))
+        // Next messageAdded (e.g. assistant prose without embedded toolCall block) must NOT erase bg-tool-tc-bg-1!
+        controller.applyDaemonEvent(.object([
+            "event": .string("messageAdded"),
+            "message": .object([
+                "role": .string("assistant"),
+                "content": .string("Checked the build."),
+            ]),
+        ]))
+        #expect(controller.items.contains(where: { $0.kind == .toolCall && $0.toolCallId == "tc-bg-1" }))
+        #expect(controller.items.contains(where: { $0.kind == .assistant && $0.text == "Checked the build." }))
+
+        // runFinished with deferredForApproval: true settles streaming cleanly without crashing or fabricating fake summary prose.
+        controller.applyDaemonEvent(.object([
+            "event": .string("runFinished"),
+            "claimId": .string("claim-1"),
+            "deferredForApproval": .bool(true),
+        ]))
+        #expect(controller.isStreaming == false)
+        #expect(controller.lastError == nil)
     }
 }

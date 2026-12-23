@@ -266,6 +266,9 @@ final class PreferencesStore: SessionPreferencesPort {
     /// Whether new Pi sessions created from the macOS sidebar route through this
     /// Mac's local `pi-daemon` Remote Gateway so iPhone/iPad can join live.
     var syncNewSessionsViaLocalDaemon: Bool
+    /// Persisted `hostId` of this Mac's local managed `pi-daemon` attachment so
+    /// SSH-tunneled loopback remote hosts are never misclassified as local.
+    var localManagedDaemonHostID: String?
     var recordRPCPayloads: Bool
     var extraLaunchArguments: String
     var pinnedProjects: Set<String>
@@ -350,6 +353,7 @@ final class PreferencesStore: SessionPreferencesPort {
         var browserAgentAutomationEnabled: Bool
         var visualRepliesPromptHintEnabled: Bool
         var syncNewSessionsViaLocalDaemon: Bool
+        var localManagedDaemonHostID: String?
         var recordRPCPayloads: Bool
         var extraLaunchArguments: String
         var pinnedProjects: Set<String>
@@ -499,6 +503,7 @@ final class PreferencesStore: SessionPreferencesPort {
         browserAgentAutomationEnabled = defaults.object(forKey: Keys.browserAgentAutomationEnabled) as? Bool ?? true
         visualRepliesPromptHintEnabled = defaults.object(forKey: Keys.visualRepliesPromptHintEnabled) as? Bool ?? false
         syncNewSessionsViaLocalDaemon = defaults.object(forKey: Keys.syncNewSessionsViaLocalDaemon) as? Bool ?? false
+        localManagedDaemonHostID = defaults.string(forKey: Keys.localManagedDaemonHostID)
         recordRPCPayloads = defaults.bool(forKey: Keys.recordPayloads)
         extraLaunchArguments = defaults.string(forKey: Keys.extraArguments) ?? ""
         pinnedProjects = Set(defaults.stringArray(forKey: Keys.pinnedProjects) ?? [])
@@ -648,6 +653,7 @@ final class PreferencesStore: SessionPreferencesPort {
             browserAgentAutomationEnabled: browserAgentAutomationEnabled,
             visualRepliesPromptHintEnabled: visualRepliesPromptHintEnabled,
             syncNewSessionsViaLocalDaemon: syncNewSessionsViaLocalDaemon,
+            localManagedDaemonHostID: localManagedDaemonHostID,
             recordRPCPayloads: recordRPCPayloads,
             extraLaunchArguments: extraLaunchArguments,
             pinnedProjects: pinnedProjects,
@@ -857,6 +863,7 @@ final class PreferencesStore: SessionPreferencesPort {
         if prev?.browserAgentAutomationEnabled != next.browserAgentAutomationEnabled { defaults.set(next.browserAgentAutomationEnabled, forKey: Keys.browserAgentAutomationEnabled); writes += 1 }
         if prev?.visualRepliesPromptHintEnabled != next.visualRepliesPromptHintEnabled { defaults.set(next.visualRepliesPromptHintEnabled, forKey: Keys.visualRepliesPromptHintEnabled); writes += 1 }
         if prev?.syncNewSessionsViaLocalDaemon != next.syncNewSessionsViaLocalDaemon { defaults.set(next.syncNewSessionsViaLocalDaemon, forKey: Keys.syncNewSessionsViaLocalDaemon); writes += 1 }
+        if prev?.localManagedDaemonHostID != next.localManagedDaemonHostID { defaults.set(next.localManagedDaemonHostID, forKey: Keys.localManagedDaemonHostID); writes += 1 }
         if prev?.recordRPCPayloads != next.recordRPCPayloads { defaults.set(next.recordRPCPayloads, forKey: Keys.recordPayloads); writes += 1 }
         if prev?.extraLaunchArguments != next.extraLaunchArguments { defaults.set(next.extraLaunchArguments, forKey: Keys.extraArguments); writes += 1 }
         if prev?.pinnedProjects != next.pinnedProjects { defaults.set(Array(next.pinnedProjects), forKey: Keys.pinnedProjects); writes += 1 }
@@ -1027,6 +1034,7 @@ final class PreferencesStore: SessionPreferencesPort {
         static let browserAgentAutomationEnabled = "browserAgentAutomationEnabled"
         static let visualRepliesPromptHintEnabled = "visualRepliesPromptHintEnabled"
         static let syncNewSessionsViaLocalDaemon = "syncNewSessionsViaLocalDaemon"
+        static let localManagedDaemonHostID = "localManagedDaemonHostID"
         static let recordPayloads = "recordRPCPayloads"
         static let extraArguments = "extraLaunchArguments"
         static let pinnedProjects = "pinnedProjects"

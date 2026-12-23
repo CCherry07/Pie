@@ -585,6 +585,56 @@ final class RemoteModeTests: XCTestCase {
         XCTAssertFalse(remoteSidecarHookCalled)
     }
 
+    func testSSHTunneledLoopbackExternalHostIsNotMisclassifiedAsLocalManagedDaemon() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("picode-ssh-tunnel-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = RemoteHostStore(
+            storageURL: tempDir.appendingPathComponent("hosts.json"),
+            tokenStore: InMemoryTokenStore()
+        )
+        // External Linux host accessed via SSH local port forwarding (`127.0.0.1:17432`).
+        let tunneledHost = HostDescriptor(
+            id: "host-remote-ssh-tunnel",
+            displayName: "Prod GPU Box (SSH Tunnel)",
+            hostname: "gpu-box-01",
+            os: "linux",
+            arch: "x86_64",
+            serverVersion: "1.0.6",
+            routes: [HostRoute(kind: .lanDirect, baseURL: URL(string: "https://127.0.0.1:17432")!, priority: 10)],
+            capabilities: [.remoteTransport, .interactiveRPC, .gitRead, .gitWrite, .filesRead, .blobs],
+            deviceId: "dev_tunnel",
+            deviceName: "My Mac",
+            role: .owner,
+            scopes: [.hostRead, .sessionRead, .sessionWrite, .gitRead, .gitWrite, .filesRead]
+        )
+        store.upsertHost(tunneledHost)
+
+        let suiteName = "RemoteModeTests-SSHTunnel-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let appState = AppState(
+            preferences: PreferencesStore(defaults: defaults),
+            remoteHosts: store
+        )
+
+        XCTAssertNil(appState.localManagedDaemonHost)
+        XCTAssertFalse(appState.isLocalManagedHost(tunneledHost))
+        XCTAssertEqual(appState.externalRemoteHosts.map(\.id), ["host-remote-ssh-tunnel"])
+
+        let backends = appState.resolveSessionBackends(
+            for: tunneledHost,
+            cwd: tempDir.path,
+            sessionID: "sess_tunnel_1",
+            initialProfile: .interactive
+        )
+        XCTAssertTrue(backends.workspaceBackend is RemoteWorkspaceBackend)
+        XCTAssertFalse(backends.workspaceBackend.capabilities.contains(.localFilesystem))
+        XCTAssertEqual(backends.runtimeFactory.remoteTarget?.isLocalManagedDaemon, false)
+    }
+
     private func makeTestExternalHost() -> HostDescriptor {
         HostDescriptor(
             id: "host-linux",

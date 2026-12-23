@@ -248,7 +248,7 @@ public final class RemoteWorkspaceBackend: WorkspaceBackend, @unchecked Sendable
             return response.files.map { file in
                 GitFileChange(
                     path: file.path,
-                    oldPath: nil,
+                    oldPath: file.originalPath,
                     repositoryRoot: repoRoot,
                     status: Self.mapBranchChangeStatus(file.status),
                     hasStagedChanges: file.staged,

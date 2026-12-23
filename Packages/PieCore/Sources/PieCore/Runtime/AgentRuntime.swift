@@ -41,6 +41,7 @@ public protocol AgentRuntime: AnyObject, Sendable {
     /// Work to finish before `start`, off the main actor — reading a resumed
     /// chat's saved history, which for a long session is megabytes of JSON.
     func prepare() async
+    func resubscribe() async
     func start() throws
     func stop()
     func send(_ command: RPCCommand, timeout: TimeInterval) async throws -> RPCResponse
@@ -49,6 +50,7 @@ public protocol AgentRuntime: AnyObject, Sendable {
 
 extension AgentRuntime {
     public func prepare() async {}
+    public func resubscribe() async {}
 }
 
 public enum PiRPCDefaults {

@@ -382,4 +382,75 @@ struct RemoteWorkspaceBackendTests {
         #expect(promoted.sessionKind == .main)
         #expect(promoted.jsonlPath == "/remote/.pi/agent/sessions/sess_sidecar_99.jsonl")
     }
+
+    @Test("Decodes exact Rust pi-rs GitBranchChangesResponse wire format without staged/unstaged and preserves originalPath")
+    func testDecodesExactRustGitBranchChangesWireFormat() async {
+        let (target, client) = makeStubTarget()
+        StubGatewayURLProtocol.configure { req in
+            if req.method == "GET", req.path == "/v1/workspaces/ws_demo/git/branch-changes" {
+                // Exact JSON emitted by `pi-rs` `GitBranchChangesResponse` (`protocol.rs:206-225`):
+                // NO `staged` / `unstaged` fields, optional `originalPath` on renames.
+                return .init(statusCode: 200, jsonBody: """
+                {
+                  "workspaceId": "ws_demo",
+                  "baseRef": "main",
+                  "files": [
+                    { "path": "src/renamed.rs", "status": "R", "originalPath": "src/old.rs", "additions": 10, "deletions": 2 },
+                    { "path": "src/added.rs", "status": "A", "additions": 40, "deletions": 0 }
+                  ]
+                }
+                """)
+            }
+            return .init(statusCode: 404, jsonBody: #"{"error":{"code":"not_found","message":"nope"}}"#)
+        }
+
+        let backend = RemoteWorkspaceBackend(target: target, clientProvider: { client })
+        let changes = await backend.branchChanges(directory: target.cwd, baseRef: "main")
+        #expect(changes.count == 2)
+        #expect(changes[0].path == "src/renamed.rs")
+        #expect(changes[0].oldPath == "src/old.rs")
+        #expect(changes[0].status == .renamed)
+        #expect(changes[0].additions == 10)
+        #expect(changes[0].deletions == 2)
+        #expect(changes[1].path == "src/added.rs")
+        #expect(changes[1].oldPath == nil)
+        #expect(changes[1].status == .added)
+    }
+
+    @Test("Decodes deeply nested OpenRemoteSessionResponse iteratively via JSONValue without stack overflow")
+    func testDecodesDeeplyNestedOpenRemoteSessionResponseIteratively() async throws {
+        let (target, client) = makeStubTarget()
+        // Build a depth-120 nested JSON object inside `snapshot.messages`
+        let depth = 120
+        let nestedOpen = String(repeating: #"{"n":"#, count: depth)
+        let nestedClose = String(repeating: "}", count: depth)
+        let payload = """
+        {
+          "sessionId": "sess_deep_1",
+          "epoch": 7,
+          "seq": 42,
+          "snapshot": {
+            "sessionId": "sess_deep_1",
+            "profile": "interactive",
+            "sessionKind": "main",
+            "cwd": "/remote/repos/demo",
+            "state": { "thinkingLevel": "high" },
+            "messages": [\(nestedOpen)"leaf"\(nestedClose)],
+            "pendingPermissions": [],
+            "pendingExtensionUi": []
+          }
+        }
+        """
+        StubGatewayURLProtocol.configure { _ in
+            .init(statusCode: 200, jsonBody: payload)
+        }
+        let decoded = try await client.takeoverSession("sess_deep_1")
+        #expect(decoded.sessionId == "sess_deep_1")
+        #expect(decoded.epoch == 7)
+        #expect(decoded.seq == 42)
+        #expect(decoded.snapshot.cwd == "/remote/repos/demo")
+        // Verify iterative initializer exists directly on OpenRemoteSessionResponse
+        let viaIterative = try OpenRemoteSessionResponse.decodeIteratively(from: Data(payload.utf8))
+        #expect(viaIterative == decoded)
+    }
 }
