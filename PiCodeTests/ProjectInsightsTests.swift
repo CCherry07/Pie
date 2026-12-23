@@ -455,5 +455,69 @@ final class ProjectInsightsTests: XCTestCase {
         XCTAssertGreaterThan(textView.frame.width, 600, "Wrapped NSTextView must fill the scroll viewport width")
         XCTAssertGreaterThan(textView.frame.height, 400, "Wrapped NSTextView must have non-zero height instead of collapsing blank")
         XCTAssertEqual(textView.frame.width, scrollView.contentSize.width, accuracy: 2.0)
+
+        // Verify glyphs are actually rendered onto the dark canvas (not blank background).
+        let darkWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 520),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let darkHost = NSHostingView(
+            rootView: CodeViewer(
+                text: sampleMarkdown,
+                language: SyntaxLanguage(family: .markdown, label: "Markdown"),
+                highlightLine: nil,
+                wrapsText: true,
+                annotationFilePath: nil,
+                state: nil
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .frame(width: 520, height: 520)
+            .preferredColorScheme(.dark)
+        )
+        darkHost.frame = NSRect(x: 0, y: 0, width: 520, height: 520)
+        darkWindow.contentView = darkHost
+        darkWindow.makeKeyAndOrderFront(nil)
+        defer { darkWindow.orderOut(nil) }
+
+        darkHost.layoutSubtreeIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+        darkHost.layoutSubtreeIfNeeded()
+
+        // Verify both the line-number gutter and the text canvas render visible glyphs
+        // in Dark Mode inside a rounded clipShape (regression test for macOS 27
+        // NSRulerView / NSScrollPocket occlusion).
+        let darkSV = try XCTUnwrap(findScrollView(in: darkHost))
+        let darkTV = try XCTUnwrap(darkSV.documentView as? NSTextView)
+        XCTAssertFalse(darkSV.hasVerticalRuler, "CodeViewer must avoid NSScrollView.hasVerticalRuler on macOS 27")
+        XCTAssertEqual(darkTV.string, sampleMarkdown)
+
+        let rep = try XCTUnwrap(darkHost.bitmapImageRepForCachingDisplay(in: darkHost.bounds))
+        darkHost.cacheDisplay(in: darkHost.bounds, to: rep)
+
+        let scaleX = max(1, rep.pixelsWide / max(1, Int(darkHost.bounds.width)))
+        let gutterEndX = min(rep.pixelsWide, 36 * scaleX)
+        let textStartX = min(rep.pixelsWide, 46 * scaleX)
+        let textEndX = max(textStartX, rep.pixelsWide - 24 * scaleX)
+
+        var gutterBrightPixels = 0
+        var textBrightPixels = 0
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<gutterEndX {
+                if let c = rep.colorAt(x: x, y: y),
+                   c.redComponent > 0.25 || c.greenComponent > 0.25 || c.blueComponent > 0.25 {
+                    gutterBrightPixels += 1
+                }
+            }
+            for x in textStartX..<textEndX {
+                if let c = rep.colorAt(x: x, y: y),
+                   c.redComponent > 0.35 || c.greenComponent > 0.35 || c.blueComponent > 0.35 {
+                    textBrightPixels += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(gutterBrightPixels, 20, "Line-number gutter must render visible digits in Dark Mode")
+        XCTAssertGreaterThan(textBrightPixels, 500, "CodeViewer document canvas must render visible text glyphs (not blank background)")
     }
 }

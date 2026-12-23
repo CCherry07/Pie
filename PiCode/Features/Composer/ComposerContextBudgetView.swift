@@ -225,7 +225,7 @@ struct ComposerContextBudgetPopover: View {
                 .onHover { isHoveringOpenContext = $0 }
                 .pointerStyle(.link)
                 .animation(.easeOut(duration: 0.12), value: isHoveringOpenContext)
-                .accessibilityLabel(L10n.string("Open Session Settings"))
+                .accessibilityLabel(L10n.string("Open Session Info"))
             }
         }
     }

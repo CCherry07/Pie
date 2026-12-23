@@ -371,6 +371,17 @@ public final class PiSessionController {
     @ObservationIgnored private var needsAnotherEntriesRefresh = false
     @ObservationIgnored private var entriesRefreshGeneration = 0
     public private(set) var stats: PiSessionStats?
+    public private(set) var sessionInspect: PiSessionInspect?
+    public private(set) var isLoadingSessionInspect = false
+    public private(set) var sessionInspectError: String?
+    public private(set) var isSessionInspectUnsupported = false
+    public private(set) var sessionInspectUpdatedAt: Date?
+    @ObservationIgnored private var lastSessionInspectKey: String?
+    @ObservationIgnored public var cachedSessionInfoSnapshot: SessionInfoSnapshot?
+    @ObservationIgnored public var cachedSessionInfoSignature: String?
+    @ObservationIgnored public var sessionInfoSelectedSectionRaw: String = "overview"
+    @ObservationIgnored public var sessionInfoPromptModeRaw: String = "sections"
+    @ObservationIgnored public var sessionInfoExpandedPromptSections: Set<String> = ["preamble"]
     public private(set) var availableModels: [PiModel] = []
     public private(set) var modelCatalogError: String?
     public private(set) var thinkingLevels: [String] = []
@@ -3406,6 +3417,40 @@ public final class PiSessionController {
         stats = PiSessionStats(json: response.data)
     }
 
+    public func refreshSessionInspect(force: Bool = false) async {
+        if isLoadingSessionInspect { return }
+        if !force, isSessionInspectUnsupported { return }
+        guard connection.isConnected else { return }
+
+        let currentKey = "\(sessionId ?? sessionFile ?? "")|\(model?.qualifiedID ?? "")|\(thinkingLevel ?? "")"
+        if !force, sessionInspect != nil, lastSessionInspectKey == currentKey {
+            return
+        }
+
+        isLoadingSessionInspect = true
+        sessionInspectError = nil
+        defer { isLoadingSessionInspect = false }
+
+        do {
+            let response = try await request(.getSessionInspect, timeout: 15)
+            if let decoded = PiSessionInspect(json: response.data) {
+                sessionInspect = decoded
+                lastSessionInspectKey = currentKey
+                isSessionInspectUnsupported = false
+                sessionInspectUpdatedAt = Date()
+            }
+        } catch {
+            let message = error.localizedDescription
+            if message.localizedCaseInsensitiveContains("Unknown command")
+                || message.localizedCaseInsensitiveContains("get_session_inspect") {
+                isSessionInspectUnsupported = true
+                sessionInspectError = nil
+            } else {
+                sessionInspectError = message
+            }
+        }
+    }
+
     /// Loads the session's entries and active leaf id.
     ///
     /// PiCode deliberately never calls `get_tree`: `get_tree` walks the whole
@@ -5980,6 +6025,15 @@ public final class PiSessionController {
         lastSettledRunCursor = nil
         lastEntryId = nil
         stats = nil
+        sessionInspect = nil
+        isLoadingSessionInspect = false
+        sessionInspectError = nil
+        isSessionInspectUnsupported = false
+        sessionInspectUpdatedAt = nil
+        lastSessionInspectKey = nil
+        cachedSessionInfoSnapshot = nil
+        cachedSessionInfoSignature = nil
+        sessionInfoExpandedPromptSections = ["preamble"]
         forkPoints = []
         queue = QueueSnapshot()
         lastAssistantText = nil
@@ -6073,6 +6127,25 @@ public final class PiSessionController {
         ContextBudgetSnapshot.resolve(
             stats: stats,
             modelContextWindow: resolvedContextWindow
+        )
+    }
+
+    public var sessionInfoSnapshot: SessionInfoSnapshot {
+        SessionInfoSnapshot.build(
+            inspect: sessionInspect,
+            state: state,
+            stats: stats,
+            budget: contextBudgetSnapshot,
+            commands: commands,
+            items: items,
+            subagents: Array(subagentsByID.values),
+            projectPath: projectPath,
+            fallbackSessionId: sessionId,
+            fallbackSessionFile: sessionFile,
+            fallbackSessionName: sessionName,
+            modelDisplayName: model?.displayName,
+            permissionMode: supportsPermissions ? permissionMode : state?.permissionMode,
+            permissionRules: supportsPermissions ? permissionRules : state?.permissionRules
         )
     }
 

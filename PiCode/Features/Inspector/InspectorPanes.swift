@@ -9,8 +9,13 @@ import AppKit
 import SwiftUI
 
 /// Line-numbered, syntax-highlighted, read-only file view backed by AppKit's
-/// `NSTextView` + `NSRulerView` for native cross-line selection, clickable
-/// gutter line annotation, context menus, and Tier 1 `StructuredProvider` capture.
+/// `NSTextView` + a synchronized side-by-side line-number gutter view for native
+/// cross-line selection, clickable gutter line annotation, context menus, and
+/// Tier 1 `StructuredProvider` capture.
+///
+/// Uses a sibling gutter `NSView` rather than `NSScrollView.verticalRulerView`
+/// because macOS 27's `NSScrollPocket` / `NSHardPocketView` ruler compositing
+/// occludes the `NSClipView` document canvas when embedded in SwiftUI.
 struct CodeViewer: View {
     var text: String
     var language: SyntaxLanguage
@@ -244,8 +249,13 @@ private final class CodeViewerNSTextView: NSTextView {
     }
 }
 
-private final class CodeViewerLineNumberRulerView: NSRulerView {
+private final class CodeViewerLineNumberGutterView: NSView {
+    override var isFlipped: Bool { true }
+
+    weak var scrollView: NSScrollView?
     weak var textView: NSTextView?
+    var preferredWidth: CGFloat = 42
+    var onPreferredWidthChange: (() -> Void)?
     var highlightLine: Int? {
         didSet {
             if oldValue != highlightLine { needsDisplay = true }
@@ -270,10 +280,9 @@ private final class CodeViewerLineNumberRulerView: NSRulerView {
     private var lineStartOffsets: [Int] = [0]
 
     init(scrollView: NSScrollView, textView: NSTextView) {
+        self.scrollView = scrollView
         self.textView = textView
-        super.init(scrollView: scrollView, orientation: .verticalRuler)
-        self.clientView = textView
-        self.ruleThickness = 42
+        super.init(frame: .zero)
     }
 
     @available(*, unavailable)
@@ -296,8 +305,9 @@ private final class CodeViewerLineNumberRulerView: NSRulerView {
         lineStartOffsets = starts
         let digits = max(2, String(starts.count).count)
         let desiredWidth = CGFloat(max(38, digits * 8 + 18))
-        if abs(ruleThickness - desiredWidth) > 0.5 {
-            ruleThickness = desiredWidth
+        if abs(preferredWidth - desiredWidth) > 0.5 {
+            preferredWidth = desiredWidth
+            onPreferredWidthChange?()
         }
         needsDisplay = true
     }
@@ -440,7 +450,15 @@ private final class CodeViewerLineNumberRulerView: NSRulerView {
         return max(1, hi + 1)
     }
 
-    override func drawHashMarksAndLabels(in rect: NSRect) {
+    override func scrollWheel(with event: NSEvent) {
+        if let scrollView {
+            scrollView.scrollWheel(with: event)
+        } else {
+            super.scrollWheel(with: event)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
         guard let textView,
               let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer else {
@@ -449,19 +467,35 @@ private final class CodeViewerLineNumberRulerView: NSRulerView {
 
         let bgColor = palette.background.nsColor()
         bgColor.setFill()
-        rect.fill()
+        dirtyRect.fill()
 
         let sepColor = (palette.isDark ? ThemeColor.white : ThemeColor.black)
             .nsColor(alpha: palette.isDark ? 0.08 : 0.07)
         sepColor.setFill()
-        NSRect(x: bounds.maxX - 0.5, y: rect.minY, width: 0.5, height: rect.height).fill()
+        NSRect(x: bounds.maxX - 0.5, y: dirtyRect.minY, width: 0.5, height: dirtyRect.height).fill()
 
         let visibleTextRect = textView.visibleRect
         let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleTextRect, in: textContainer)
         let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
 
         let startLine = lineNumber(forCharacterOffset: charRange.location)
-        let endLine = lineNumber(forCharacterOffset: NSMaxRange(charRange))
+        let endLine = min(lineNumber(forCharacterOffset: NSMaxRange(charRange)), lineStartOffsets.count)
+        guard startLine <= endLine else { return }
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+
+        if let contentView = scrollView?.contentView {
+            let contentInGutter = convert(contentView.bounds, from: contentView)
+            let clipRect = NSRect(
+                x: 0,
+                y: contentInGutter.minY,
+                width: max(0, bounds.width - 0.5),
+                height: max(0, contentInGutter.height)
+            ).intersection(bounds)
+            if clipRect.isEmpty { return }
+            clipRect.clip()
+        }
 
         let font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
         let accentFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
@@ -476,7 +510,7 @@ private final class CodeViewerLineNumberRulerView: NSRulerView {
         let ns = textView.string as NSString
         let totalLength = ns.length
 
-        for line in startLine...min(endLine, lineStartOffsets.count) {
+        for line in startLine...endLine {
             let charOffset = lineStartOffsets[line - 1]
             let lineRect: CGRect
             if totalLength == 0 || charOffset >= totalLength {
@@ -490,7 +524,7 @@ private final class CodeViewerLineNumberRulerView: NSRulerView {
             }
 
             let yInTextView = lineRect.minY + textView.textContainerOrigin.y
-            let yInRuler = convert(NSPoint(x: 0, y: yInTextView), from: textView).y
+            let yInGutter = convert(NSPoint(x: 0, y: yInTextView), from: textView).y
 
             let isHighlighted = (highlightLine == line)
                 || (allowsGutterAnnotation && hoveredLine == line)
@@ -498,7 +532,7 @@ private final class CodeViewerLineNumberRulerView: NSRulerView {
 
             if isHighlighted {
                 accentColor.withAlphaComponent(0.10).setFill()
-                NSRect(x: 0, y: yInRuler, width: bounds.width - 0.5, height: lineRect.height).fill()
+                NSRect(x: 0, y: yInGutter, width: bounds.width - 0.5, height: lineRect.height).fill()
             }
 
             let label = "\(line)" as NSString
@@ -509,7 +543,7 @@ private final class CodeViewerLineNumberRulerView: NSRulerView {
             let size = label.size(withAttributes: attrs)
             let drawPoint = NSPoint(
                 x: bounds.width - size.width - 8,
-                y: yInRuler + (lineRect.height - size.height) / 2
+                y: yInGutter + (lineRect.height - size.height) / 2
             )
             label.draw(at: drawPoint, withAttributes: attrs)
         }
@@ -521,6 +555,7 @@ private final class CodeViewerLineNumberRulerView: NSRulerView {
 /// initial mount from `.zero` bounds with `wrapsText == true`).
 private final class CodeViewerScrollView: NSScrollView {
     var wrapsText = false
+    weak var gutterView: CodeViewerLineNumberGutterView?
     private var isSyncingLayout = false
     private var lastSyncedContentSize: CGSize = .zero
 
@@ -553,6 +588,12 @@ private final class CodeViewerScrollView: NSScrollView {
         let inset = textView.textContainerInset
         if wrapsText {
             let containerWidth = max(1, visibleSize.width - inset.width * 2)
+            if abs(textView.frame.width - visibleSize.width) > 0.5 {
+                textView.setFrameSize(NSSize(
+                    width: visibleSize.width,
+                    height: max(visibleSize.height, textView.frame.height)
+                ))
+            }
             if abs(container.containerSize.width - containerWidth) > 0.5
                 || container.containerSize.height < CGFloat.greatestFiniteMagnitude / 2 {
                 container.containerSize = NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude)
@@ -588,7 +629,54 @@ private final class CodeViewerScrollView: NSScrollView {
         }
         reflectScrolledClipView(contentView)
         textView.needsDisplay = true
-        verticalRulerView?.needsDisplay = true
+        gutterView?.needsDisplay = true
+    }
+}
+
+private final class CodeViewerContainerView: NSView {
+    override var isFlipped: Bool { true }
+
+    let gutterView: CodeViewerLineNumberGutterView
+    let scrollView: CodeViewerScrollView
+
+    init(scrollView: CodeViewerScrollView, gutterView: CodeViewerLineNumberGutterView) {
+        self.scrollView = scrollView
+        self.gutterView = gutterView
+        super.init(frame: .zero)
+        addSubview(gutterView)
+        addSubview(scrollView)
+        gutterView.onPreferredWidthChange = { [weak self] in
+            guard let self else { return }
+            self.updateSubviewFrames()
+            self.needsLayout = true
+        }
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func updateSubviewFrames() {
+        let width = bounds.width
+        let height = bounds.height
+        guard width > 0, height > 0 else { return }
+        let gutterWidth = min(max(0, gutterView.preferredWidth), width)
+        let gutterFrame = NSRect(x: 0, y: 0, width: gutterWidth, height: height)
+        let scrollFrame = NSRect(x: gutterWidth, y: 0, width: max(0, width - gutterWidth), height: height)
+        if gutterView.frame != gutterFrame {
+            gutterView.frame = gutterFrame
+        }
+        if scrollView.frame != scrollFrame {
+            scrollView.frame = scrollFrame
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        updateSubviewFrames()
+        scrollView.syncDocumentLayout(force: false)
+        gutterView.needsDisplay = true
     }
 }
 
@@ -608,7 +696,7 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
         Coordinator()
     }
 
-    func makeNSView(context: Context) -> CodeViewerScrollView {
+    func makeNSView(context: Context) -> CodeViewerContainerView {
         let scrollView = CodeViewerScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = !wrapsText
@@ -633,18 +721,17 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
 
         scrollView.documentView = textView
 
-        let ruler = CodeViewerLineNumberRulerView(scrollView: scrollView, textView: textView)
-        scrollView.verticalRulerView = ruler
-        scrollView.hasVerticalRuler = true
-        scrollView.rulersVisible = true
+        let gutterView = CodeViewerLineNumberGutterView(scrollView: scrollView, textView: textView)
+        scrollView.gutterView = gutterView
+        let containerView = CodeViewerContainerView(scrollView: scrollView, gutterView: gutterView)
 
         let coordinator = context.coordinator
-        coordinator.attach(scrollView: scrollView, textView: textView, rulerView: ruler)
-        updateNSView(scrollView, context: context)
-        return scrollView
+        coordinator.attach(containerView: containerView, scrollView: scrollView, textView: textView, gutterView: gutterView)
+        updateNSView(containerView, context: context)
+        return containerView
     }
 
-    func updateNSView(_ scrollView: CodeViewerScrollView, context: Context) {
+    func updateNSView(_ containerView: CodeViewerContainerView, context: Context) {
         let coordinator = context.coordinator
         let renderKey = CodeViewerRenderKey(
             textLength: text.utf8.count,
@@ -669,16 +756,17 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
         )
     }
 
-    static func dismantleNSView(_ scrollView: CodeViewerScrollView, coordinator: Coordinator) {
+    static func dismantleNSView(_ containerView: CodeViewerContainerView, coordinator: Coordinator) {
         coordinator.detach()
     }
 
     @MainActor
     final class Coordinator {
         private let providerID = UUID()
+        private weak var containerView: CodeViewerContainerView?
         private weak var scrollView: CodeViewerScrollView?
         private weak var textView: CodeViewerNSTextView?
-        private weak var rulerView: CodeViewerLineNumberRulerView?
+        private weak var gutterView: CodeViewerLineNumberGutterView?
         private weak var registeredRegistry: AnnotationSurfaceRegistry?
         private weak var state: AppState?
 
@@ -688,31 +776,49 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
         private var lastHighlightLine: Int?
         private var highlightTask: Task<Void, Never>?
         private var boundsObserver: NSObjectProtocol?
+        private var frameObserver: NSObjectProtocol?
 
         func attach(
+            containerView: CodeViewerContainerView,
             scrollView: CodeViewerScrollView,
             textView: CodeViewerNSTextView,
-            rulerView: CodeViewerLineNumberRulerView
+            gutterView: CodeViewerLineNumberGutterView
         ) {
+            self.containerView = containerView
             self.scrollView = scrollView
             self.textView = textView
-            self.rulerView = rulerView
+            self.gutterView = gutterView
 
             scrollView.contentView.postsBoundsChangedNotifications = true
+            scrollView.contentView.postsFrameChangedNotifications = true
+            let markGutterNeedsDisplay: @Sendable (Notification) -> Void = { [weak gutterView] _ in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        gutterView?.needsDisplay = true
+                    }
+                } else {
+                    Task { @MainActor in
+                        gutterView?.needsDisplay = true
+                    }
+                }
+            }
             boundsObserver = NotificationCenter.default.addObserver(
                 forName: NSView.boundsDidChangeNotification,
                 object: scrollView.contentView,
-                queue: .main
-            ) { [weak rulerView] _ in
-                Task { @MainActor in
-                    rulerView?.needsDisplay = true
-                }
-            }
+                queue: nil,
+                using: markGutterNeedsDisplay
+            )
+            frameObserver = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: scrollView.contentView,
+                queue: nil,
+                using: markGutterNeedsDisplay
+            )
 
             textView.onContextMenuAction = { [weak self] action, targetRange in
                 self?.handleContextMenuAction(action, targetRange: targetRange)
             }
-            rulerView.onAnnotateLines = { [weak self] startLine, endLine in
+            gutterView.onAnnotateLines = { [weak self] startLine, endLine in
                 self?.annotateGutterLines(startLine: startLine, endLine: endLine)
             }
         }
@@ -724,10 +830,14 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
                 NotificationCenter.default.removeObserver(boundsObserver)
                 self.boundsObserver = nil
             }
+            if let frameObserver {
+                NotificationCenter.default.removeObserver(frameObserver)
+                self.frameObserver = nil
+            }
             registeredRegistry?.unregisterStructuredProvider(id: providerID)
             registeredRegistry = nil
             textView?.onContextMenuAction = nil
-            rulerView?.onAnnotateLines = nil
+            gutterView?.onAnnotateLines = nil
         }
 
         func update(
@@ -748,15 +858,15 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
             let canAnnotate = (annotationFilePath != nil && state != nil)
             textView?.supportsFileAnnotations = canAnnotate
             textView?.allowsSidecarAction = state?.activeController?.canWriteSession ?? true
-            rulerView?.allowsGutterAnnotation = canAnnotate
-            rulerView?.palette = palette
-            rulerView?.highlightLine = highlightLine
+            gutterView?.allowsGutterAnnotation = canAnnotate
+            gutterView?.palette = palette
+            gutterView?.highlightLine = highlightLine
 
             updateProviderRegistration(canAnnotate: canAnnotate, registry: state?.annotationSurfaces)
 
             let targetAppearance = NSAppearance(named: palette.isDark ? .darkAqua : .aqua)
-            if scrollView?.appearance?.name != targetAppearance?.name {
-                scrollView?.appearance = targetAppearance
+            if containerView?.appearance?.name != targetAppearance?.name {
+                containerView?.appearance = targetAppearance
             }
             let bgColor = palette.background.nsColor()
             scrollView?.backgroundColor = bgColor
@@ -818,10 +928,10 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
         }
 
         private var scrollScreenRect: CGRect {
-            guard let scrollView, let window = scrollView.window, !scrollView.isHiddenOrHasHiddenAncestor else {
+            guard let containerView, let window = containerView.window, !containerView.isHiddenOrHasHiddenAncestor else {
                 return .zero
             }
-            return window.convertToScreen(scrollView.convert(scrollView.bounds, to: nil))
+            return window.convertToScreen(containerView.convert(containerView.bounds, to: nil))
         }
 
         private func applyWrapMode(_ wrapsText: Bool) {
@@ -854,7 +964,7 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
                 )
             }
             scrollView.syncDocumentLayout(force: true)
-            rulerView?.needsDisplay = true
+            gutterView?.needsDisplay = true
         }
 
         private func applyText(
@@ -878,8 +988,8 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
                     codeFontFamily: family
                 )
                 textView.textStorage?.setAttributedString(attributed)
+                gutterView?.rebuildLineIndex(for: text)
                 scrollView?.syncDocumentLayout(force: true)
-                rulerView?.rebuildLineIndex(for: text)
                 if let highlightLine = lastHighlightLine {
                     scrollToLine(highlightLine)
                 }
@@ -895,8 +1005,8 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
                 codeFontFamily: family
             )
             textView.textStorage?.setAttributedString(plain)
+            gutterView?.rebuildLineIndex(for: text)
             scrollView?.syncDocumentLayout(force: true)
-            rulerView?.rebuildLineIndex(for: text)
 
             let expectedKey = lastRenderKey
             highlightTask = Task { @MainActor [weak self] in
@@ -930,15 +1040,15 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
                     sv.contentView.scroll(to: savedOrigin)
                     sv.reflectScrolledClipView(sv.contentView)
                 }
-                self.rulerView?.needsDisplay = true
+                self.gutterView?.needsDisplay = true
             }
         }
 
         private func scrollToLine(_ line: Int) {
             guard let textView,
-                  let range = rulerView?.characterRange(forLines: line, through: line) else { return }
+                  let range = gutterView?.characterRange(forLines: line, through: line) else { return }
             textView.scrollRangeToVisible(range)
-            rulerView?.needsDisplay = true
+            gutterView?.needsDisplay = true
         }
 
         private func captureCurrentSelection(pointerScreenPoint: CGPoint?) -> TextSelectionSnapshot? {
@@ -984,7 +1094,7 @@ private struct CodeViewerRepresentable: NSViewRepresentable {
                   let textView,
                   let window = textView.window,
                   let filePath = annotationFilePath,
-                  let range = rulerView?.characterRange(forLines: startLine, through: endLine) else {
+                  let range = gutterView?.characterRange(forLines: startLine, through: endLine) else {
                 return
             }
             let ns = textView.string as NSString

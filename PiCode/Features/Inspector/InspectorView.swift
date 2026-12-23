@@ -131,6 +131,11 @@ struct InspectorView: View {
                         RepoFilesPane(state: state, controller: controller)
                             .transition(standardTabContentTransition)
                     }
+                case .sessionInfo:
+                    SessionInfoTabView(state: state, controller: controller)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(standardTabContentTransition)
+                        .id("\(ObjectIdentifier(controller))::sessionInfo")
                 case .terminal(let tabID):
                     InspectorTerminalTabView(tabID: tabID, state: state, controller: controller)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -333,7 +338,7 @@ struct InspectorView: View {
                     .foregroundStyle(.tertiary)
                 Text("No tabs open")
                     .font(.headline)
-                Text("Use + in the tab bar to open a Sidecar chat, Terminal, Review, Files, or Browser tab.")
+                Text("Use + in the tab bar to open a Sidecar chat, Terminal, Review, Files, Browser, or Session Info tab.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -360,6 +365,9 @@ struct InspectorView: View {
                         quickCreatePill("Browser", icon: "globe") {
                             _ = state.openBrowserTab()
                         }
+                        quickCreatePill("Session Info", icon: "information-circle") {
+                            state.openSessionInfoTab()
+                        }
                     }
 
                     VStack(spacing: 8) {
@@ -382,6 +390,9 @@ struct InspectorView: View {
                             }
                             quickCreatePill("Browser", icon: "globe") {
                                 _ = state.openBrowserTab()
+                            }
+                            quickCreatePill("Session Info", icon: "information-circle") {
+                                state.openSessionInfoTab()
                             }
                         }
                     }
@@ -667,6 +678,14 @@ struct InspectorTabBar: View {
             } label: {
                 Label("Browser", huge: "globe")
             }
+
+            Divider()
+
+            Button {
+                state.openSessionInfoTab()
+            } label: {
+                Label("Session Info", huge: "information-circle")
+            }
         } label: {
             HugeIcon(name: "add-01", size: 13)
                 .foregroundStyle(isAddMenuHovered ? Color.primary : Color.secondary)
@@ -679,12 +698,13 @@ struct InspectorTabBar: View {
                 )
                 .contentShape(Circle())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
         .onHover { isAddMenuHovered = $0 }
         .animation(InspectorCoordinator.tabChromeAnimation(reduceMotion: reduceMotion), value: isAddMenuHovered)
-        .help("New tab (Sidecar, Terminal, Review, Browser)")
+        .help("New tab (Sidecar, Terminal, Review, Files, Browser, Session Info)")
         .accessibilityLabel("New tab")
     }
 
@@ -726,7 +746,8 @@ struct InspectorTabBar: View {
                 )
                 .contentShape(Circle())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
         .onHover { isTabMenuHovered = $0 }
@@ -791,6 +812,7 @@ struct InspectorTabBar: View {
         switch tab {
         case .changes: return L10n.string("Review")
         case .files: return L10n.string("Files")
+        case .sessionInfo: return L10n.string("Session Info")
         case .terminal(let id): return state.inspectorTerminalTitle(for: id)
         case .sidecar(let threadID): return state.sidecarTitle(for: threadID)
         case .subagent(let agentID): return state.subagentTitle(for: agentID)
@@ -884,7 +906,7 @@ struct InspectorTabBar: View {
                 return dir.abbreviatingHomeDirectory
             }
             return tabTitle(tab)
-        case .changes, .files, .sidecar:
+        case .changes, .files, .sessionInfo, .sidecar:
             return tabTitle(tab)
         }
     }
@@ -893,6 +915,7 @@ struct InspectorTabBar: View {
         switch tab {
         case .changes: return "edit-02"
         case .files: return "folder-02"
+        case .sessionInfo: return "information-circle"
         case .terminal: return "terminal"
         case .sidecar: return "message-multiple-01"
         case .subagent: return "user-multiple"
@@ -917,7 +940,7 @@ struct InspectorTabBar: View {
         case .diff(let path, _): return path
         case .toolDiff(let itemId, let nestedCallId):
             return state.resolveToolScopedDiff(itemId: itemId, nestedCallId: nestedCallId, in: controller)?.filePath
-        case .changes, .files, .turnReview, .terminal, .sidecar, .subagent, .tool, .browser, .visualPreview: return nil
+        case .changes, .files, .sessionInfo, .turnReview, .terminal, .sidecar, .subagent, .tool, .browser, .visualPreview: return nil
         }
     }
 
@@ -936,7 +959,7 @@ struct InspectorTabBar: View {
                 return nil
             }
             return InspectorPathHelper.absolutePath(for: rawPath, projectPath: controller.projectPath)
-        case .changes, .files, .turnReview, .terminal, .sidecar, .subagent, .browser, .visualPreview:
+        case .changes, .files, .sessionInfo, .turnReview, .terminal, .sidecar, .subagent, .browser, .visualPreview:
             return nil
         }
     }
