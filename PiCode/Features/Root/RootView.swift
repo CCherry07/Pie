@@ -713,6 +713,16 @@ struct RootView: View {
         case .interrupt:
             Task { await controller?.interrupt() }
 
+        case .pauseRun:
+            if let controller, controller.supportsSuspend {
+                Task { await controller.pause() }
+            } else {
+                state.showToast(L10n.string("The connected Pi runtime does not support cooperative pause."))
+            }
+
+        case .resumeRun:
+            Task { await controller?.resumeOrContinue() }
+
         case .abortRun:
             Task { await controller?.abort() }
 

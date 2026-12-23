@@ -5768,6 +5768,32 @@
         }
       }
     },
+    "Continue" : {
+
+    },
+    "Continue stopped run" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续上次停止的运行"
+          }
+        }
+      }
+    },
+    "Continued stopped run" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已继续之前的运行"
+          }
+        }
+      }
+    },
+    "Continuing run failed" : {
+
+    },
     "Control how model reasoning appears in the chat transcript." : {
       "localizations" : {
         "zh-Hans" : {
@@ -7707,6 +7733,9 @@
         }
       }
     },
+    "Discard" : {
+
+    },
     "Discard Changes" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7726,6 +7755,9 @@
           }
         }
       }
+    },
+    "Discarding interrupted run failed" : {
+
     },
     "Disconnected" : {
       "localizations" : {
@@ -10322,11 +10354,22 @@
       }
     },
     "Hide PiCode" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "隐藏 PiCode"
+          }
+        }
+      }
+    },
+    "Hide Pie" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏 Pie"
           }
         }
       }
@@ -11374,12 +11417,72 @@
         }
       }
     },
+    "Interrupted branch summary" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分支摘要生成被中断"
+          }
+        }
+      }
+    },
+    "Interrupted compaction" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上下文压缩被中断"
+          }
+        }
+      }
+    },
+    "Interrupted deferred response" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "后台响应等待被中断"
+          }
+        }
+      }
+    },
+    "Interrupted model response" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型响应被中断"
+          }
+        }
+      }
+    },
     "Interrupted subagent" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "中断子代理"
+          }
+        }
+      }
+    },
+    "Interrupted tool batch" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工具执行批次被中断"
+          }
+        }
+      }
+    },
+    "Interrupted tools: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "被中断的工具：%@"
           }
         }
       }
@@ -15441,6 +15544,7 @@
       }
     },
     "Open PiCode" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -16071,6 +16175,67 @@
         }
       }
     },
+    "Pause After Current Step" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在当前步骤后暂停"
+          }
+        }
+      }
+    },
+    "Pause cleanly after the current step (⌥⌘P; Esc to stop immediately)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在当前步骤完成后安全暂停 (⌥⌘P；按 Esc 立即停止)"
+          }
+        }
+      }
+    },
+    "Pause cleanly after the current step (⌥⌘P)" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在当前步骤完成后安全暂停 (⌥⌘P)"
+          }
+        }
+      }
+    },
+    "Pause subagent at next safepoint" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在下一个安全点暂停子代理"
+          }
+        }
+      }
+    },
+    "Paused" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已暂停"
+          }
+        }
+      }
+    },
+    "Paused — click ▶ to resume, or type a new message…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已暂停 — 点击 ▶ 恢复，或输入新消息…"
+          }
+        }
+      }
+    },
     "Paused subagent" : {
       "localizations" : {
         "zh-Hans" : {
@@ -16081,6 +16246,39 @@
         }
       }
     },
+    "Pausing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂停中"
+          }
+        }
+      }
+    },
+    "Pausing after current step — click again to stop immediately (esc)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待当前步骤结束并暂停 — 再次点击立即强制停止 (Esc)"
+          }
+        }
+      }
+    },
+    "Pausing after current step…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待当前步骤完成后暂停…"
+          }
+        }
+      }
+    },
+    "Pausing failed" : {
+
+    },
     "Pausing subagent · %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -16090,6 +16288,9 @@
           }
         }
       }
+    },
+    "Pausing subagent failed" : {
+
     },
     "Pausing subagent…" : {
       "localizations" : {
@@ -16704,6 +16905,7 @@
       }
     },
     "PiCode, %lld running" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -16714,6 +16916,7 @@
       }
     },
     "PiCode, %lld session(s) need attention" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -16728,6 +16931,26 @@
     },
     "pie-pair://v1?host=...&code=...&route=..." : {
       "shouldTranslate" : false
+    },
+    "Pie, %lld running" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pie，%lld 个正在运行"
+          }
+        }
+      }
+    },
+    "Pie, %lld session(s) need attention" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pie，%lld 个会话需要处理"
+          }
+        }
+      }
     },
     "pie/<auto-generated>" : {
       "shouldTranslate" : false
@@ -17738,11 +17961,22 @@
       }
     },
     "Quit PiCode" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "退出 PiCode"
+          }
+        }
+      }
+    },
+    "Quit Pie" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出 Pie"
           }
         }
       }
@@ -19545,12 +19779,75 @@
         }
       }
     },
+    "Resume" : {
+
+    },
     "Resume Agent" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "恢复智能体"
+          }
+        }
+      }
+    },
+    "Resume interrupted run" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复中断的运行"
+          }
+        }
+      }
+    },
+    "Resume Paused or Interrupted Run" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复暂停或中断的运行"
+          }
+        }
+      }
+    },
+    "Resume paused run" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复暂停的运行"
+          }
+        }
+      }
+    },
+    "Resume paused run (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复暂停的运行（%@）"
+          }
+        }
+      }
+    },
+    "Resume paused subagent" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复已暂停的子代理"
+          }
+        }
+      }
+    },
+    "Resumed paused run" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已恢复暂停的运行"
           }
         }
       }
@@ -19565,6 +19862,12 @@
         }
       }
     },
+    "Resuming interrupted run failed" : {
+
+    },
+    "Resuming paused run failed" : {
+
+    },
     "Resuming subagent · %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -19574,6 +19877,9 @@
           }
         }
       }
+    },
+    "Resuming subagent failed" : {
+
     },
     "Resuming subagent…" : {
       "localizations" : {
@@ -20006,6 +20312,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "移除前运行清理脚本（%@）"
+          }
+        }
+      }
+    },
+    "Run interrupted" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运行已中断"
           }
         }
       }
@@ -21952,6 +22268,7 @@
       }
     },
     "Show PiCode" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -21967,6 +22284,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在菜单栏显示 PiCode"
+          }
+        }
+      }
+    },
+    "Show Pie" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示 Pie"
           }
         }
       }
@@ -23047,6 +23374,16 @@
         }
       }
     },
+    "Stopped before finishing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在完成前已停止"
+          }
+        }
+      }
+    },
     "Stopping" : {
       "localizations" : {
         "zh-Hans" : {
@@ -23179,6 +23516,16 @@
         }
       }
     },
+    "Subagent pause requested" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已请求暂停子代理"
+          }
+        }
+      }
+    },
     "Subagent permission request" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23197,6 +23544,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "子 Agent 请求 `%@` 权限审批"
+          }
+        }
+      }
+    },
+    "Subagent resumed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已恢复子代理"
           }
         }
       }
@@ -23814,6 +24171,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "当前连接的 Pi 运行时未声明交互式 RPC 权限能力。下方保存的规则将在升级 Pi 后生效。"
+          }
+        }
+      }
+    },
+    "The connected Pi runtime does not support cooperative pause." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前连接的 Pi 运行时不支持协作式暂停。"
           }
         }
       }

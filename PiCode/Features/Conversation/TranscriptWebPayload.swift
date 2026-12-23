@@ -555,6 +555,12 @@ struct WebActivityStep: Equatable, Codable, Sendable {
     var codemode: WebCodemodePayload?
     var toolDetail: WebToolDetailPayload?
     var subSteps: [WebActivityStep]? = nil
+    /// True when heavy step detail (`toolDetail`, `codemode`, `nestedCalls`,
+    /// `thinkingBlocks`, or `subSteps`) was deferred until the user expands
+    /// this specific step via `hydrateStep`.
+    var detailDeferred: Bool? = nil
+    var hasExpandableBody: Bool? = nil
+    var deferredDiffAction: WebGroupDiffAction? = nil
 }
 
 struct WebSingleStepAction: Equatable, Codable, Sendable {
@@ -870,6 +876,7 @@ final class TranscriptWebRowCache {
         var subagentsFingerprint: Int
         var gitChangesFingerprint: Int
         var isDeferred: Bool
+        var hydratedStepsFingerprint: Int
         var row: TranscriptWebRow?
         var imageAssets: [TranscriptCachedImageAssetRef]
     }
@@ -888,6 +895,7 @@ final class TranscriptWebRowCache {
         var localeID: String
         var subagentsFingerprint: Int
         var isDeferred: Bool
+        var hydratedStepsFingerprint: Int
         var row: TranscriptWebRow?
         var imageAssets: [TranscriptCachedImageAssetRef]
     }
@@ -895,6 +903,17 @@ final class TranscriptWebRowCache {
     private var entries: [String: CachedEntry] = [:]
     private var foldedTurnEntries: [String: CachedFoldedTurnEntry] = [:]
     private var stepEntries: [String: CachedStepEntry] = [:]
+    private var shallowStepEntries: [String: CachedStepEntry] = [:]
+
+    static func fingerprint(stepIDs: Set<String>) -> Int {
+        guard !stepIDs.isEmpty else { return 0 }
+        var hasher = Hasher()
+        hasher.combine(stepIDs.count)
+        for id in stepIDs.sorted() {
+            hasher.combine(id)
+        }
+        return hasher.finalize()
+    }
 
     static func fingerprint(subagents: [String: SubagentSessionSummary]) -> Int {
         guard !subagents.isEmpty else { return 0 }
@@ -931,11 +950,35 @@ final class TranscriptWebRowCache {
         for item: TranscriptItem,
         localeID: String,
         subagentsFingerprint: Int,
+        shallow: Bool = false,
         build: () -> WebActivityStep
     ) -> WebActivityStep {
         let isSettled = !item.isStreaming
             && item.toolStatus != .running
             && item.toolStatus != .pending
+        if shallow {
+            if isSettled,
+               let cached = shallowStepEntries[item.id],
+               cached.localeID == localeID,
+               cached.subagentsFingerprint == subagentsFingerprint,
+               cached.source == item {
+                return cached.step
+            }
+            let built = build()
+            if isSettled {
+                if shallowStepEntries.count > 2_048 {
+                    shallowStepEntries.removeAll(keepingCapacity: true)
+                }
+                shallowStepEntries[item.id] = CachedStepEntry(
+                    source: item,
+                    localeID: localeID,
+                    subagentsFingerprint: subagentsFingerprint,
+                    step: built,
+                    imageAssets: []
+                )
+            }
+            return built
+        }
         if isSettled,
            let cached = stepEntries[item.id],
            cached.localeID == localeID,
@@ -969,6 +1012,7 @@ final class TranscriptWebRowCache {
         subagentsFingerprint: Int,
         gitChangesFingerprint: Int = 0,
         isDeferred: Bool = false,
+        hydratedStepsFingerprint: Int = 0,
         build: () -> TranscriptWebRow?
     ) -> TranscriptWebRow? {
         // Scope invalidation keys strictly to row kinds that depend on them:
@@ -979,6 +1023,7 @@ final class TranscriptWebRowCache {
         let relevantThinkingMode: PreferencesStore.ThinkingDisplayMode
         let relevantShowTurnMetadata: Bool
         let relevantIsDeferred: Bool
+        let relevantHydratedStepsFingerprint: Int
         switch entry {
         case .activityGroup:
             relevantSubagentsFingerprint = subagentsFingerprint
@@ -986,18 +1031,21 @@ final class TranscriptWebRowCache {
             relevantThinkingMode = thinkingMode
             relevantShowTurnMetadata = false
             relevantIsDeferred = isDeferred
+            relevantHydratedStepsFingerprint = isDeferred ? 0 : hydratedStepsFingerprint
         case .turnFooter:
             relevantSubagentsFingerprint = 0
             relevantGitChangesFingerprint = gitChangesFingerprint
             relevantThinkingMode = .summary
             relevantShowTurnMetadata = showTurnMetadata
             relevantIsDeferred = false
+            relevantHydratedStepsFingerprint = 0
         case .userPrompt, .assistantProse, .notice:
             relevantSubagentsFingerprint = 0
             relevantGitChangesFingerprint = 0
             relevantThinkingMode = .summary
             relevantShowTurnMetadata = false
             relevantIsDeferred = false
+            relevantHydratedStepsFingerprint = 0
         }
 
         // Never cache live streaming/running entries that mutate every tick.
@@ -1010,6 +1058,7 @@ final class TranscriptWebRowCache {
            cached.subagentsFingerprint == relevantSubagentsFingerprint,
            cached.gitChangesFingerprint == relevantGitChangesFingerprint,
            cached.isDeferred == relevantIsDeferred,
+           cached.hydratedStepsFingerprint == relevantHydratedStepsFingerprint,
            cached.source == entry {
             reRegisterImages(cached.imageAssets)
             return cached.row
@@ -1025,6 +1074,7 @@ final class TranscriptWebRowCache {
                 subagentsFingerprint: relevantSubagentsFingerprint,
                 gitChangesFingerprint: relevantGitChangesFingerprint,
                 isDeferred: relevantIsDeferred,
+                hydratedStepsFingerprint: relevantHydratedStepsFingerprint,
                 row: built,
                 imageAssets: TranscriptWebPayloadBuilder.imageAssetRefs(for: entry)
             )
@@ -1038,13 +1088,16 @@ final class TranscriptWebRowCache {
         localeID: String,
         subagentsFingerprint: Int,
         isDeferred: Bool,
+        hydratedStepsFingerprint: Int = 0,
         build: () -> TranscriptWebRow?
     ) -> TranscriptWebRow? {
+        let relevantStepsFingerprint = isDeferred ? 0 : hydratedStepsFingerprint
         if let cached = foldedTurnEntries[slice.groupID],
            cached.localeID == localeID,
            abs(cached.bottomGap - bottomGap) < 0.1,
            cached.subagentsFingerprint == subagentsFingerprint,
            cached.isDeferred == isDeferred,
+           cached.hydratedStepsFingerprint == relevantStepsFingerprint,
            cached.source == slice {
             reRegisterImages(cached.imageAssets)
             return cached.row
@@ -1056,6 +1109,7 @@ final class TranscriptWebRowCache {
             localeID: localeID,
             subagentsFingerprint: subagentsFingerprint,
             isDeferred: isDeferred,
+            hydratedStepsFingerprint: relevantStepsFingerprint,
             row: built,
             imageAssets: TranscriptWebPayloadBuilder.imageAssetRefs(for: slice)
         )
@@ -1102,6 +1156,7 @@ final class TranscriptWebRowCache {
         entries.removeAll(keepingCapacity: true)
         foldedTurnEntries.removeAll(keepingCapacity: true)
         stepEntries.removeAll(keepingCapacity: true)
+        shallowStepEntries.removeAll(keepingCapacity: true)
     }
 }
 
@@ -1158,7 +1213,8 @@ enum TranscriptWebPayloadBuilder {
         showsThinking: Bool? = nil,
         rowCache: TranscriptWebRowCache? = nil,
         deferCollapsedDetails: Bool = false,
-        hydratedGroupIDs: Set<String> = []
+        hydratedGroupIDs: Set<String> = [],
+        hydratedStepIDs: Set<String> = []
     ) -> [TranscriptWebRow] {
         let hidingThinking = thinkingDisplayMode == .hidden
         let isBusy = controller.runtime.isBusy
@@ -1167,6 +1223,9 @@ enum TranscriptWebPayloadBuilder {
         let localeID = AppLocalization.effectiveLocale.identifier
         let subagentsFingerprint = TranscriptWebRowCache.fingerprint(subagents: subagents)
         let gitChangesFingerprint = TranscriptWebRowCache.fingerprint(gitChanges: gitChanges)
+        let hydratedStepsFingerprint = deferCollapsedDetails
+            ? TranscriptWebRowCache.fingerprint(stepIDs: hydratedStepIDs)
+            : 0
         let projectPath = controller.projectPath
         let spacing = Double(rowSpacing)
 
@@ -1280,6 +1339,7 @@ enum TranscriptWebPayloadBuilder {
             switch displayEntry {
             case .foldedTurnWork(let slice):
                 let entryIsDeferred = deferCollapsedDetails && !hydratedGroupIDs.contains(slice.groupID)
+                let deferSteps = deferCollapsedDetails && !entryIsDeferred
                 let buildFolded: () -> TranscriptWebRow? = {
                     buildFoldedTurnWorkRow(
                         slice: slice,
@@ -1288,7 +1348,9 @@ enum TranscriptWebPayloadBuilder {
                         subagentsFingerprint: subagentsFingerprint,
                         bottomGap: gap,
                         rowCache: rowCache,
-                        deferCollapsedDetails: entryIsDeferred
+                        deferCollapsedDetails: entryIsDeferred,
+                        deferStepDetails: deferSteps,
+                        hydratedStepIDs: hydratedStepIDs
                     )
                 }
                 if let rowCache {
@@ -1298,6 +1360,7 @@ enum TranscriptWebPayloadBuilder {
                         localeID: localeID,
                         subagentsFingerprint: subagentsFingerprint,
                         isDeferred: entryIsDeferred,
+                        hydratedStepsFingerprint: deferSteps ? hydratedStepsFingerprint : 0,
                         build: buildFolded
                     )
                 } else {
@@ -1306,10 +1369,13 @@ enum TranscriptWebPayloadBuilder {
 
             case .standard(let entry):
                 let entryIsDeferred: Bool
+                let deferSteps: Bool
                 if deferCollapsedDetails, case .activityGroup(_, let row) = entry {
                     entryIsDeferred = !row.isLiveTurn && !hydratedGroupIDs.contains(row.id)
+                    deferSteps = !row.isLiveTurn && !entryIsDeferred
                 } else {
                     entryIsDeferred = false
+                    deferSteps = false
                 }
 
                 let buildBlock: () -> TranscriptWebRow? = {
@@ -1326,7 +1392,9 @@ enum TranscriptWebPayloadBuilder {
                             subagentsFingerprint: subagentsFingerprint,
                             bottomGap: gap,
                             rowCache: rowCache,
-                            deferCollapsedDetails: entryIsDeferred
+                            deferCollapsedDetails: entryIsDeferred,
+                            deferStepDetails: deferSteps,
+                            hydratedStepIDs: hydratedStepIDs
                         )
                     case .assistantProse(let turnID, let item):
                         return buildAssistantProseRow(turnID: turnID, item: item, bottomGap: gap)
@@ -1353,6 +1421,7 @@ enum TranscriptWebPayloadBuilder {
                         subagentsFingerprint: subagentsFingerprint,
                         gitChangesFingerprint: gitChangesFingerprint,
                         isDeferred: entryIsDeferred,
+                        hydratedStepsFingerprint: deferSteps ? hydratedStepsFingerprint : 0,
                         build: buildBlock
                     )
                 } else {
@@ -1494,38 +1563,70 @@ enum TranscriptWebPayloadBuilder {
         )
     }
 
-    /// Builds a single fully-populated `WebActivityGroupPayload` on demand when
-    /// the user expands a previously deferred collapsed activity group.
+    /// Finds the single turn owning a `turn-work-<turnID>[--<proseID>]` group ID
+    /// without running `extractFoldedTurnWorks` across every earlier turn.
+    private static func resolveFoldedTurnSlice(
+        groupID: String,
+        controller: PiSessionController,
+        thinkingDisplayMode: PreferencesStore.ThinkingDisplayMode
+    ) -> FoldedTurnWorkSlice? {
+        guard groupID.hasPrefix("turn-work-") else { return nil }
+        let suffix = String(groupID.dropFirst("turn-work-".count))
+        let isBusy = controller.runtime.isBusy
+
+        // Fast path: match the owning turn directly by `turn.id` prefix.
+        for turn in controller.turns {
+            guard suffix == turn.id || suffix.hasPrefix(turn.id + "--") else { continue }
+            let foldedEntries = extractFoldedTurnWorks(
+                from: turn,
+                runsByID: controller.runsByID,
+                thinkingDisplayMode: thinkingDisplayMode,
+                isBusy: isBusy
+            )
+            if let matched = foldedEntries.first(where: { $0.slice.groupID == groupID }) {
+                return matched.slice
+            }
+        }
+        return nil
+    }
+
+    /// Builds a single `WebActivityGroupPayload` on demand when the user expands
+    /// (or hover-prefetches) a previously deferred collapsed activity group.
+    ///
+    /// Pass `deferStepDetails: true` for two-stage lazy hydration: multi-step
+    /// groups and `turnSummary` folds emit lightweight step/subGroup skeletons
+    /// immediately (skipping heavy diffs, tool outputs, codemode scripts, and
+    /// collapsed thinking markdown) while single-step direct groups still emit
+    /// their single step in full.
     static func buildHydratedActivityGroup(
         groupID: String,
         controller: PiSessionController,
         thinkingDisplayMode: PreferencesStore.ThinkingDisplayMode,
-        rowCache: TranscriptWebRowCache? = nil
+        rowCache: TranscriptWebRowCache? = nil,
+        deferStepDetails: Bool = false,
+        hydratedStepIDs: Set<String> = []
     ) -> WebActivityGroupPayload? {
         let subagents = controller.subagentsByID
         let localeID = AppLocalization.effectiveLocale.identifier
         let subagentsFingerprint = TranscriptWebRowCache.fingerprint(subagents: subagents)
 
-        if groupID.hasPrefix("turn-work-") {
-            let isBusy = controller.runtime.isBusy
-            for turn in controller.turns {
-                let foldedEntries = extractFoldedTurnWorks(
-                    from: turn,
-                    runsByID: controller.runsByID,
-                    thinkingDisplayMode: thinkingDisplayMode,
-                    isBusy: isBusy
-                )
-                guard let matched = foldedEntries.first(where: { $0.slice.groupID == groupID }) else { continue }
-                return buildFoldedTurnWorkRow(
-                    slice: matched.slice,
-                    subagents: subagents,
-                    localeID: localeID,
-                    subagentsFingerprint: subagentsFingerprint,
-                    bottomGap: 0,
-                    rowCache: rowCache,
-                    deferCollapsedDetails: false
-                )?.activityGroup
-            }
+        if groupID.hasPrefix("turn-work-"),
+           let slice = resolveFoldedTurnSlice(
+               groupID: groupID,
+               controller: controller,
+               thinkingDisplayMode: thinkingDisplayMode
+           ) {
+            return buildFoldedTurnWorkRow(
+                slice: slice,
+                subagents: subagents,
+                localeID: localeID,
+                subagentsFingerprint: subagentsFingerprint,
+                bottomGap: 0,
+                rowCache: rowCache,
+                deferCollapsedDetails: false,
+                deferStepDetails: deferStepDetails,
+                hydratedStepIDs: hydratedStepIDs
+            )?.activityGroup
         }
 
         for entry in controller.renderEntries {
@@ -1539,8 +1640,72 @@ enum TranscriptWebPayloadBuilder {
                 subagentsFingerprint: subagentsFingerprint,
                 bottomGap: 0,
                 rowCache: rowCache,
-                deferCollapsedDetails: false
+                deferCollapsedDetails: false,
+                deferStepDetails: deferStepDetails,
+                hydratedStepIDs: hydratedStepIDs
             )?.activityGroup
+        }
+        return nil
+    }
+
+    /// Hydrates a single deferred step (either a `subGroup` row or a leaf
+    /// tool/codemode/thinking step) on demand when expanded or hover-prefetched.
+    static func buildHydratedActivityStep(
+        groupID: String,
+        stepID: String,
+        controller: PiSessionController,
+        thinkingDisplayMode: PreferencesStore.ThinkingDisplayMode,
+        rowCache: TranscriptWebRowCache? = nil,
+        deferNestedStepDetails: Bool = true,
+        hydratedStepIDs: Set<String> = []
+    ) -> WebActivityStep? {
+        let subagents = controller.subagentsByID
+        let localeID = AppLocalization.effectiveLocale.identifier
+        let subagentsFingerprint = TranscriptWebRowCache.fingerprint(subagents: subagents)
+
+        func buildFullStep(_ item: TranscriptItem) -> WebActivityStep {
+            if let rowCache {
+                return rowCache.step(for: item, localeID: localeID, subagentsFingerprint: subagentsFingerprint, shallow: false) {
+                    serializeActivityStep(item, subagents: subagents)
+                }
+            }
+            return serializeActivityStep(item, subagents: subagents)
+        }
+
+        if groupID.hasPrefix("turn-work-"),
+           let slice = resolveFoldedTurnSlice(
+               groupID: groupID,
+               controller: controller,
+               thinkingDisplayMode: thinkingDisplayMode
+           ) {
+            for segment in slice.segments {
+                guard case .activityGroup(let row) = segment else { continue }
+                if row.id == stepID {
+                    return serializeSubGroupStep(
+                        row,
+                        subagents: subagents,
+                        localeID: localeID,
+                        subagentsFingerprint: subagentsFingerprint,
+                        rowCache: rowCache,
+                        deferChildren: false,
+                        deferChildDetails: deferNestedStepDetails,
+                        hydratedStepIDs: hydratedStepIDs
+                    )
+                }
+                if let matched = row.steps(includingThinking: true).first(where: { $0.id == stepID }) {
+                    return buildFullStep(matched)
+                }
+            }
+            return nil
+        }
+
+        let includesThinking = thinkingDisplayMode != .hidden
+        for entry in controller.renderEntries {
+            guard case .activityGroup(_, let row) = entry, row.id == groupID else { continue }
+            if let matched = row.steps(includingThinking: includesThinking).first(where: { $0.id == stepID }) {
+                return buildFullStep(matched)
+            }
+            return nil
         }
         return nil
     }
@@ -1980,7 +2145,9 @@ enum TranscriptWebPayloadBuilder {
         subagentsFingerprint: Int,
         bottomGap: Double,
         rowCache: TranscriptWebRowCache? = nil,
-        deferCollapsedDetails: Bool = false
+        deferCollapsedDetails: Bool = false,
+        deferStepDetails: Bool = false,
+        hydratedStepIDs: Set<String> = []
     ) -> TranscriptWebRow? {
         var allProcessItems: [TranscriptItem] = []
         var hasCommentary = false
@@ -2090,24 +2257,44 @@ enum TranscriptWebPayloadBuilder {
             switch segment {
             case .activityGroup(let row):
                 if usesSubGroups {
+                    let deferSubGroupChildren = deferStepDetails && !hydratedStepIDs.contains(row.id)
                     if let subGroup = serializeSubGroupStep(
                         row,
                         subagents: subagents,
                         localeID: localeID,
                         subagentsFingerprint: subagentsFingerprint,
-                        rowCache: rowCache
+                        rowCache: rowCache,
+                        deferChildren: deferSubGroupChildren,
+                        deferChildDetails: deferStepDetails,
+                        hydratedStepIDs: hydratedStepIDs
                     ) {
                         serializedSteps.append(subGroup)
                     }
                 } else {
-                    for item in row.steps(includingThinking: true) {
+                    let items = row.steps(includingThinking: true)
+                    // A single-thinking turnSummary renders its thinking blocks directly
+                    // on expand (`groupHasDirectThinkingDetail`), so keep it hydrated.
+                    let directSingleThinking = items.count == 1 && items[0].kind == .thinking
+                    for item in items {
+                        let useShallow = deferStepDetails
+                            && !directSingleThinking
+                            && !hydratedStepIDs.contains(item.id)
                         let step: WebActivityStep
                         if let rowCache {
-                            step = rowCache.step(for: item, localeID: localeID, subagentsFingerprint: subagentsFingerprint) {
-                                serializeActivityStep(item, subagents: subagents)
+                            step = rowCache.step(
+                                for: item,
+                                localeID: localeID,
+                                subagentsFingerprint: subagentsFingerprint,
+                                shallow: useShallow
+                            ) {
+                                useShallow
+                                    ? serializeShallowActivityStep(item, subagents: subagents)
+                                    : serializeActivityStep(item, subagents: subagents)
                             }
                         } else {
-                            step = serializeActivityStep(item, subagents: subagents)
+                            step = useShallow
+                                ? serializeShallowActivityStep(item, subagents: subagents)
+                                : serializeActivityStep(item, subagents: subagents)
                         }
                         serializedSteps.append(step)
                     }
@@ -2163,18 +2350,13 @@ enum TranscriptWebPayloadBuilder {
         subagents: [String: SubagentSessionSummary],
         localeID: String,
         subagentsFingerprint: Int,
-        rowCache: TranscriptWebRowCache?
+        rowCache: TranscriptWebRowCache?,
+        deferChildren: Bool = false,
+        deferChildDetails: Bool = false,
+        hydratedStepIDs: Set<String> = []
     ) -> WebActivityStep? {
         let items = row.steps(includingThinking: true)
         guard !items.isEmpty else { return nil }
-        let children: [WebActivityStep] = items.map { item in
-            if let rowCache {
-                return rowCache.step(for: item, localeID: localeID, subagentsFingerprint: subagentsFingerprint) {
-                    serializeActivityStep(item, subagents: subagents)
-                }
-            }
-            return serializeActivityStep(item, subagents: subagents)
-        }
 
         let summary = ProcessFocusNarrator.compactSubGroupSummary(
             for: row,
@@ -2189,6 +2371,62 @@ enum TranscriptWebPayloadBuilder {
         }
 
         let status: String = row.failedStepCount > 0 ? "failure" : "success"
+        if deferChildren && directSubagentID == nil {
+            return WebActivityStep(
+                id: row.id,
+                kind: "subGroup",
+                icon: summary.icon,
+                fileIcon: nil,
+                label: summary.title,
+                summary: nil,
+                directoryHint: nil,
+                metaBadge: nil,
+                isCommand: false,
+                status: status,
+                durationText: nil,
+                additions: nil,
+                deletions: nil,
+                isStreaming: false,
+                thinkingBlocks: [],
+                images: [],
+                subagentId: nil,
+                opensToolDiff: false,
+                diffPaths: [],
+                filePath: nil,
+                startLine: nil,
+                nestedCalls: [],
+                nestedOmitted: 0,
+                codemode: nil,
+                toolDetail: nil,
+                subSteps: nil,
+                detailDeferred: true,
+                hasExpandableBody: true
+            )
+        }
+
+        // A single-thinking subGroup renders its thinking blocks directly on expand.
+        let directSingleThinking = items.count == 1 && items[0].kind == .thinking
+        let children: [WebActivityStep] = items.map { item in
+            let useShallow = deferChildDetails
+                && !directSingleThinking
+                && !hydratedStepIDs.contains(item.id)
+            if let rowCache {
+                return rowCache.step(
+                    for: item,
+                    localeID: localeID,
+                    subagentsFingerprint: subagentsFingerprint,
+                    shallow: useShallow
+                ) {
+                    useShallow
+                        ? serializeShallowActivityStep(item, subagents: subagents)
+                        : serializeActivityStep(item, subagents: subagents)
+                }
+            }
+            return useShallow
+                ? serializeShallowActivityStep(item, subagents: subagents)
+                : serializeActivityStep(item, subagents: subagents)
+        }
+
         return WebActivityStep(
             id: row.id,
             kind: "subGroup",
@@ -2353,7 +2591,9 @@ enum TranscriptWebPayloadBuilder {
         subagentsFingerprint: Int,
         bottomGap: Double,
         rowCache: TranscriptWebRowCache? = nil,
-        deferCollapsedDetails: Bool = false
+        deferCollapsedDetails: Bool = false,
+        deferStepDetails: Bool = false,
+        hydratedStepIDs: Set<String> = []
     ) -> TranscriptWebRow? {
         let includesThinking = thinkingDisplayMode != .hidden
         let steps = row.steps(includingThinking: includesThinking)
@@ -2434,13 +2674,29 @@ enum TranscriptWebPayloadBuilder {
             )
         }
 
+        let allowShallowSteps = deferStepDetails
+            && !focus.isActive
+            && !defaultExpanded
+            && steps.count > 1
         let serializedSteps: [WebActivityStep] = steps.map { item in
+            let useShallow = allowShallowSteps
+                && !hydratedStepIDs.contains(item.id)
+                && !(thinkingDisplayMode == .expanded && item.kind == .thinking)
             if let rowCache {
-                return rowCache.step(for: item, localeID: localeID, subagentsFingerprint: subagentsFingerprint) {
-                    serializeActivityStep(item, subagents: subagents)
+                return rowCache.step(
+                    for: item,
+                    localeID: localeID,
+                    subagentsFingerprint: subagentsFingerprint,
+                    shallow: useShallow
+                ) {
+                    useShallow
+                        ? serializeShallowActivityStep(item, subagents: subagents)
+                        : serializeActivityStep(item, subagents: subagents)
                 }
             }
-            return serializeActivityStep(item, subagents: subagents)
+            return useShallow
+                ? serializeShallowActivityStep(item, subagents: subagents)
+                : serializeActivityStep(item, subagents: subagents)
         }
 
         // Reuse the already-built `thinkingBlocks` from the serialized streaming
@@ -2591,6 +2847,172 @@ enum TranscriptWebPayloadBuilder {
             return (WebGroupDiffAction(kind: "groupReview", itemId: nil, nestedId: nil), allPaths)
         }
         return (stepActions.first, allPaths)
+    }
+
+    /// Lightweight step skeleton used during Stage 1 group expansion so opening a
+    /// folded turn/group never serializes heavy diffs, tool outputs, codemode
+    /// scripts, or collapsed thinking markdown until the user opens that step.
+    private static func serializeShallowActivityStep(
+        _ item: TranscriptItem,
+        subagents: [String: SubagentSessionSummary]
+    ) -> WebActivityStep {
+        if item.kind == .thinking {
+            let preview = item.thinkingPreview(limit: 110)
+            let expandable = !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return WebActivityStep(
+                id: item.id,
+                kind: "thinking",
+                icon: "bulb",
+                fileIcon: nil,
+                label: L10n.string("Thinking"),
+                summary: preview.isEmpty ? nil : preview,
+                directoryHint: nil,
+                metaBadge: nil,
+                isCommand: false,
+                status: item.isStreaming ? "running" : "success",
+                durationText: nil,
+                additions: nil,
+                deletions: nil,
+                isStreaming: item.isStreaming,
+                thinkingBlocks: [],
+                images: [],
+                subagentId: nil,
+                opensToolDiff: false,
+                diffPaths: [],
+                filePath: nil,
+                startLine: nil,
+                nestedCalls: [],
+                nestedOmitted: 0,
+                codemode: nil,
+                toolDetail: nil,
+                detailDeferred: expandable ? true : nil,
+                hasExpandableBody: expandable
+            )
+        }
+
+        let family = QuietFamily.of(item)
+        let subID = openableSubagentID(for: item, subagents: subagents)
+        let lifecycle = SubagentSessionParser.settledLifecycle(for: item, subagentsByID: subagents)
+
+        let statusString: String
+        if item.toolStatus == .failure || lifecycle == .failed || lifecycle == .timedOut {
+            statusString = "failure"
+        } else if item.toolStatus == .cancelled || lifecycle == .interrupted {
+            statusString = "cancelled"
+        } else if item.toolStatus == .running || item.isStreaming {
+            statusString = "running"
+        } else if item.toolStatus == .pending {
+            statusString = "pending"
+        } else {
+            statusString = "success"
+        }
+
+        let summary: String?
+        switch family {
+        case .read, .edit:
+            summary = item.toolFileDisplayName
+        case .subagent:
+            let s = SubagentSessionParser.foldedStepSummary(for: item, subagentsByID: subagents)
+            summary = s.isEmpty ? nil : s
+        default:
+            let s = item.foldedSummary
+            summary = s.isEmpty ? nil : s
+        }
+
+        let changes = item.fileChanges.filter { $0.kind != .read }
+        let additions = changes.compactMap(\.additions).reduce(0, +)
+        let deletions = changes.compactMap(\.deletions).reduce(0, +)
+        let hasDiff = additions > 0 || deletions > 0
+
+        let isProgramTool = CodemodeNestedParser.isProgramTool(item.toolName)
+        let isCodemode = isProgramTool && (
+            !item.nestedCalls.isEmpty
+            || item.scriptCode != nil
+            || item.toolOutput?.isEmpty == false
+            || item.toolStatus == .running
+            || item.isStreaming
+        )
+
+        let durationText: String?
+        if let dur = item.duration, item.toolStatus.isTerminal, dur >= 0.01 {
+            durationText = Format.duration(dur)
+        } else {
+            durationText = nil
+        }
+
+        let fileIcon: String?
+        if let path = item.toolFilePath, !path.isEmpty, family == .read || family == .edit {
+            fileIcon = FileIconResolver.iconName(for: path)
+        } else {
+            fileIcon = nil
+        }
+
+        let stepOpensToolDiff = subID == nil && !isCodemode && SessionWriteDiffBuilder.isFileWriteTool(item.toolName)
+        var stepDiffPaths: [String] = []
+        var seenDiffPaths = Set<String>()
+        for change in changes where !change.path.isEmpty {
+            if seenDiffPaths.insert(change.path).inserted {
+                stepDiffPaths.append(change.path)
+            }
+        }
+        var deferredDiffAction: WebGroupDiffAction? = nil
+        if isCodemode {
+            let run = item.nestedRun
+            let writeCalls = (run?.calls ?? []).filter { SessionWriteDiffBuilder.isFileWriteTool($0.name) }
+            for call in writeCalls {
+                if let path = call.filePath, !path.isEmpty, seenDiffPaths.insert(path).inserted {
+                    stepDiffPaths.append(path)
+                }
+            }
+            if writeCalls.count == 1 && stepDiffPaths.count <= 1 && (run?.omitted ?? 0) == 0 {
+                deferredDiffAction = WebGroupDiffAction(kind: "toolDiff", itemId: item.id, nestedId: writeCalls[0].id)
+            } else if !stepDiffPaths.isEmpty {
+                deferredDiffAction = WebGroupDiffAction(kind: "stepReview", itemId: nil, nestedId: nil)
+            } else if let first = writeCalls.first {
+                deferredDiffAction = WebGroupDiffAction(kind: "toolDiff", itemId: item.id, nestedId: first.id)
+            }
+        } else if stepOpensToolDiff, let path = item.toolFilePath, !path.isEmpty,
+                  seenDiffPaths.insert(path).inserted {
+            stepDiffPaths.append(path)
+        }
+
+        let stepIsCommand = family == .command || item.commandText != nil
+        let stepOpenablePath = openableFilePath(for: item, allowRead: family == .read || stepOpensToolDiff)
+        let stepStartLine = startLine(for: item.toolArguments)
+        let stepDirectoryHint = (family == .read || family == .edit) ? compactDirectoryHint(for: item.toolFilePath) : nil
+        let stepMetaBadge = standaloneMetaBadge(for: item, family: family)
+        let expandable = subID == nil && hasDeferredExpandableBody(steps: [item])
+
+        return WebActivityStep(
+            id: item.id,
+            kind: isCodemode ? "codemode" : "tool",
+            icon: QuietFamily.stepIcon(for: item),
+            fileIcon: fileIcon,
+            label: QuietFamily.stepLabel(for: item),
+            summary: summary,
+            directoryHint: stepDirectoryHint,
+            metaBadge: stepMetaBadge,
+            isCommand: stepIsCommand,
+            status: statusString,
+            durationText: durationText,
+            additions: hasDiff ? additions : nil,
+            deletions: hasDiff ? deletions : nil,
+            isStreaming: item.isStreaming,
+            thinkingBlocks: [],
+            images: [],
+            subagentId: subID,
+            opensToolDiff: stepOpensToolDiff,
+            diffPaths: stepDiffPaths,
+            filePath: stepOpenablePath,
+            startLine: stepStartLine,
+            nestedCalls: [],
+            nestedOmitted: 0,
+            codemode: nil,
+            toolDetail: nil,
+            detailDeferred: expandable ? true : nil,
+            hasExpandableBody: expandable,
+            deferredDiffAction: deferredDiffAction
+        )
     }
 
     private static func serializeActivityStep(

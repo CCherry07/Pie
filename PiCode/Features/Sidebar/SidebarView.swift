@@ -77,14 +77,22 @@ enum SidebarStyle {
     /// The highlight pill's corners. Shared by both row types through
     /// `sidebarRow(fill:)`, so a project's pill and a chat's cannot be two shapes.
     static let rowHighlightRadius: CGFloat = 9
-    /// The floor under a row's content, so both row types are one height.
-    ///
-    /// The list holds a row to `defaultMinListRowHeight` — 20pt here, measured —
-    /// so a pill is `max(23, content) + 8` — a 31pt pitch — whatever the row holds. Set explicitly
-    /// rather than leaning on the list, because "a project's highlight is a chat's
-    /// highlight" is an invariant of this design and not a coincidence of the
-    /// platform: if that minimum ever changes, it changes for both.
+    /// Inner leading padding inside the highlight pill so leading icons land on
+    /// `trafficLightColumn` (`rowHighlightInset + rowContentLeading == trafficLightColumn`).
+    static var rowContentLeading: CGFloat { trafficLightColumn - rowHighlightInset }
+    /// Resting trailing padding inside the highlight pill, symmetric with leading.
+    static let rowContentTrailing: CGFloat = 10
+    /// Trailing inset for hover action controls inside the highlight pill.
+    static let rowTrailingActionInset: CGFloat = 6
+    /// The floor under a row's content, kept for reference metrics.
     static let rowMinHeight: CGFloat = 23
+    /// Exact painted & interactive height of every sidebar row pill. Together with
+    /// `rowPillVerticalInset` (1pt top + 1pt bottom), every row sits on a uniform
+    /// 32pt vertical pitch with a 2pt gap between touching highlights, and the
+    /// clickable button, `.onHover` region, and visual pill share identical bounds.
+    static let rowPillHeight: CGFloat = 30
+    /// 1pt outer vertical margin on each side of a pill (2pt gap between rows).
+    static let rowPillVerticalInset: CGFloat = 1
     /// Air above a group heading ("Pinned", "Projects"). A heading has to read as
     /// the start of a group, and air is the only thing that can say that without a
     /// rule or a weight; 24pt is enough to break the list's pitch and leave the
@@ -136,42 +144,50 @@ enum SidebarStyle {
 /// project's highlight and a chat's can only differ in colour — which is the point:
 /// the two are the same rank of information and must hover alike.
 ///
-/// `listRowBackground` fills the row's whole cell — measured, the full column width
-/// and the full cell height, any padding and `listRowInsets` included — so **nothing
-/// here may pad the row vertically**: a row that pads itself inside also makes its
-/// own pill taller. The project row did, and its highlight came out 37pt against a
-/// chat's 28pt, which made one of them look like a heading.
-///
-/// The horizontal inset is on the *shape*: the pill has to sit on the sidebar's
-/// margin (where the folder glyph is) while the row itself runs the full width.
-/// Vertical padding on the *row* stays absent for the reason above; the half-point
-/// on the shape below is different — it shrinks the pill rather than growing the
-/// cell, which is what gives two rows a one-point gap. `SidebarClickTest` measures
-/// the pills against each other.
+/// The background pill, the `Button` hit area (`.sidebarRowHitArea`), `.onHover`,
+/// and `.contextMenu` all share this exact `RoundedRectangle` frame (`rowPillHeight`
+/// tall, full width inside `.sidebarRowOuterPadding()`), so the clickable region
+/// and painted highlight match pixel-for-pixel on every edge.
 struct SidebarRowChrome: ViewModifier {
     var fill: Color
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: SidebarStyle.rowHighlightRadius, style: .continuous)
         content
-            .frame(minHeight: SidebarStyle.rowMinHeight)
-            .listRowBackground(
-                RoundedRectangle(cornerRadius: SidebarStyle.rowHighlightRadius, style: .continuous)
-                    .fill(fill)
-                    .padding(.horizontal, SidebarStyle.rowHighlightInset)
-                    // A point at each end of the pill. The rows themselves are
-                    // still one cell tall and so still one pitch; the fill simply
-                    // stops short, which leaves a two-point gap between two
-                    // touching highlights and lets the sidebar show through.
-                    .padding(.vertical, 1)
-            )
+            .frame(maxWidth: .infinity, minHeight: SidebarStyle.rowPillHeight, alignment: .leading)
+            .background(shape.fill(fill))
+            .contentShape(shape)
+            .pointerStyle(.link)
     }
 }
 
 extension View {
+    /// Expands a sidebar row's `Button` label to fill the entire highlight pill so
+    /// clicking any pixel inside the pill triggers the row action.
+    func sidebarRowHitArea(
+        leading: CGFloat = SidebarStyle.rowContentLeading,
+        trailing: CGFloat = SidebarStyle.rowContentTrailing
+    ) -> some View {
+        self
+            .padding(.leading, leading)
+            .padding(.trailing, trailing)
+            .frame(maxWidth: .infinity, minHeight: SidebarStyle.rowPillHeight, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: SidebarStyle.rowHighlightRadius, style: .continuous))
+    }
+
     /// Give a sidebar row its highlight: `SidebarStyle.rowHighlightFill` while it is
     /// hovered or active, `.clear` otherwise. See `SidebarRowChrome`.
     func sidebarRow(fill: Color) -> some View {
         modifier(SidebarRowChrome(fill: fill))
+    }
+
+    /// Outer horizontal margin and 1pt vertical gap around a sidebar row pill.
+    /// Apply *after* `.onHover` / `.contextMenu` so hover, click, and painted pill
+    /// all share identical bounds.
+    func sidebarRowOuterPadding() -> some View {
+        self
+            .padding(.horizontal, SidebarStyle.rowHighlightInset)
+            .padding(.vertical, SidebarStyle.rowPillVerticalInset)
     }
 }
 
@@ -355,71 +371,75 @@ struct SidebarView: View {
                     .frame(width: SidebarStyle.projectIconSize,
                            height: SidebarStyle.projectIconSize,
                            alignment: .leading)
-                    .offset(x: -SidebarStyle.projectIconOffset)
                 Text("New chat")
                     .font(SidebarStyle.rowFont)
                     .foregroundStyle(.primary)
                 Spacer(minLength: 0)
             }
-            .contentShape(Rectangle())
+            .sidebarRowHitArea()
         }
         .buttonStyle(.plain)
         .sidebarRow(fill: isNewChatHovering ? SidebarStyle.rowHighlightFill : .clear)
         .onHover { isNewChatHovering = $0 }
         .help("Start a chat in the current project (⌘N)")
+        .sidebarRowOuterPadding()
     }
 
     // MARK: - List
 
     private var list: some View {
-        List {
-            newChatRow
-            SidebarActiveSessionsGroup(state: state)
-            // Pinned projects get their own group above the rest, and only when
-            // there is one: an empty "Pinned" heading would be a section that says
-            // nothing. Projects keep one heading of their own either way. Each
-            // heading draws `SidebarStyle.visibleRowLimit` projects — the list is
-            // sorted newest-first, so those are the ten most recently worked in —
-            // and puts the rest behind one "Show more…" row.
-            if !state.projects.isEmpty {
-                let partitioned = partitionedProjects
-                if !partitioned.pinned.isEmpty {
-                    let pinned = capped(partitioned.pinned, showingAll: showsAllPinnedProjects)
-                    sectionLabel(
-                        L10n.string("Pinned"),
-                        showHelp: "Show Pinned",
-                        hideHelp: "Hide Pinned",
-                        isCollapsed: $isPinnedCollapsed
-                    )
-                    if !isPinnedCollapsed {
-                        ForEach(pinned.rows) { project in
-                            ProjectRow(state: state, project: project, showsPin: false)
+        ScrollView(.vertical) {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                newChatRow
+                SidebarActiveSessionsGroup(state: state)
+                // Pinned projects get their own group above the rest, and only when
+                // there is one: an empty "Pinned" heading would be a section that says
+                // nothing. Projects keep one heading of their own either way. Each
+                // heading draws `SidebarStyle.visibleRowLimit` projects — the list is
+                // sorted newest-first, so those are the ten most recently worked in —
+                // and puts the rest behind one "Show more…" row.
+                if !state.projects.isEmpty {
+                    let partitioned = partitionedProjects
+                    if !partitioned.pinned.isEmpty {
+                        let pinned = capped(partitioned.pinned, showingAll: showsAllPinnedProjects)
+                        sectionLabel(
+                            L10n.string("Pinned"),
+                            showHelp: "Show Pinned",
+                            hideHelp: "Hide Pinned",
+                            isCollapsed: $isPinnedCollapsed
+                        )
+                        if !isPinnedCollapsed {
+                            ForEach(pinned.rows) { project in
+                                ProjectRow(state: state, project: project, showsPin: false)
+                                chats(of: project)
+                            }
+                        }
+                        if pinned.hidden > 0 && !isPinnedCollapsed {
+                            ShowMoreRow(hiddenCount: pinned.hidden, noun: .projects) {
+                                showsAllPinnedProjects = true
+                            }
+                        }
+                    }
+                    let rest = capped(partitioned.unpinned, showingAll: showsAllProjects)
+                    projectsSectionLabel
+                    if !isProjectsCollapsed {
+                        ForEach(rest.rows) { project in
+                            ProjectRow(state: state, project: project)
                             chats(of: project)
                         }
                     }
-                    if pinned.hidden > 0 && !isPinnedCollapsed {
-                        ShowMoreRow(hiddenCount: pinned.hidden, noun: .projects) {
-                            showsAllPinnedProjects = true
+                    if rest.hidden > 0 && !isProjectsCollapsed {
+                        ShowMoreRow(hiddenCount: rest.hidden, noun: .projects) {
+                            showsAllProjects = true
                         }
                     }
                 }
-                let rest = capped(partitioned.unpinned, showingAll: showsAllProjects)
-                projectsSectionLabel
-                if !isProjectsCollapsed {
-                    ForEach(rest.rows) { project in
-                        ProjectRow(state: state, project: project)
-                        chats(of: project)
-                    }
-                }
-                if rest.hidden > 0 && !isProjectsCollapsed {
-                    ShowMoreRow(hiddenCount: rest.hidden, noun: .projects) {
-                        showsAllProjects = true
-                    }
-                }
+                SidebarRemoteHostsGroup(state: state)
             }
-            SidebarRemoteHostsGroup(state: state)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .listStyle(.sidebar)
         // A fold forgets the expansion, so clicking a project away and back shows
         // its first ten chats again — the fold is what says "not now" to the whole
         // group, including the part that was opened. Read from the expanded set
@@ -448,8 +468,10 @@ struct SidebarView: View {
                         Button("New Project…") { state.run(.createProject) }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
+                            .pointerStyle(.link)
                         Button("Open Project Folder…") { Task { await state.addProject() } }
                             .controlSize(.small)
+                            .pointerStyle(.link)
                     }
                 }
                 .padding(16)
@@ -493,10 +515,17 @@ struct SidebarView: View {
         hideHelp: LocalizedStringKey,
         isCollapsed: Binding<Bool>
     ) -> some View {
-        collapseToggle(title, showHelp: showHelp, hideHelp: hideHelp, isCollapsed: isCollapsed)
-            .padding(.top, SidebarStyle.sectionLabelTopPadding)
-            .padding(.bottom, SidebarStyle.sectionLabelBottomPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        collapseToggle(
+            title,
+            showHelp: showHelp,
+            hideHelp: hideHelp,
+            isCollapsed: isCollapsed
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, SidebarStyle.trafficLightColumn)
+        .padding(.trailing, SidebarStyle.rowHighlightInset + SidebarStyle.rowTrailingActionInset)
+        .padding(.top, SidebarStyle.sectionLabelTopPadding)
+        .padding(.bottom, SidebarStyle.sectionLabelBottomPadding)
     }
 
     /// The heading text with a chevron; clicking it folds or unfolds its group.
@@ -519,10 +548,12 @@ struct SidebarView: View {
             .fontWeight(.regular)
             .foregroundStyle(.secondary)
             .opacity(0.90)
-            .offset(x: -SidebarStyle.projectIconOffset)
+            .padding(.trailing, 4)
+            .frame(minHeight: 22, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .pointerStyle(.link)
         .accessibilityAddTraits(.isHeader)
         .accessibilityLabel(isCollapsed.wrappedValue
             ? L10n.string("\(title), collapsed")
@@ -533,7 +564,7 @@ struct SidebarView: View {
     /// The refresh action belongs to the project collection, so it sits at the
     /// trailing end of that collection's label instead of occupying a footer row.
     private var projectsSectionLabel: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 2) {
             collapseToggle(
                 L10n.string("Projects"),
                 showHelp: "Show Projects",
@@ -546,6 +577,7 @@ struct SidebarView: View {
             if state.isIndexing {
                 ProgressView()
                     .controlSize(.small)
+                    .padding(.trailing, 4)
             }
 
             Menu {
@@ -567,7 +599,7 @@ struct SidebarView: View {
             } label: {
                 Text(hugeIconImage("add-01"))
                     .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
-                    .frame(width: 18, height: 18)
+                    .frame(width: SidebarStyle.topBarButtonSize, height: SidebarStyle.topBarButtonSize)
                     .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
@@ -576,6 +608,7 @@ struct SidebarView: View {
             .foregroundStyle(.primary)
             .opacity(isAddProjectHovering ? 1 : SidebarStyle.actionIdleOpacity)
             .onHover { isAddProjectHovering = $0 }
+            .pointerStyle(.link)
             .help("New or open project (⇧⌘N / ⇧⌘O)")
             .accessibilityLabel("Add project")
 
@@ -583,14 +616,20 @@ struct SidebarView: View {
                 Task { await state.refreshIndex() }
             } label: {
                 HugeIcon(name: "refresh")
+                    .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
+                    .frame(width: SidebarStyle.topBarButtonSize, height: SidebarStyle.topBarButtonSize)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.plain)
             .foregroundStyle(.primary)
             .opacity(isRefreshHovering ? 1 : SidebarStyle.actionIdleOpacity)
             .onHover { isRefreshHovering = $0 }
+            .pointerStyle(.link)
             .help("Reload sessions from disk (⌘R)")
             .accessibilityLabel("Reload sessions from disk")
         }
+        .padding(.leading, SidebarStyle.trafficLightColumn)
+        .padding(.trailing, SidebarStyle.rowHighlightInset + SidebarStyle.rowTrailingActionInset)
         .padding(.top, SidebarStyle.sectionLabelTopPadding)
         .padding(.bottom, SidebarStyle.sectionLabelBottomPadding)
         .frame(maxWidth: .infinity)
@@ -684,18 +723,22 @@ private struct SidebarActiveSessionsGroup: View {
                 .fontWeight(.regular)
                 .foregroundStyle(.secondary)
                 .opacity(0.90)
-                .offset(x: -SidebarStyle.projectIconOffset)
+                .padding(.trailing, 4)
+                .frame(minHeight: 22, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .pointerStyle(.link)
             .accessibilityAddTraits(.isHeader)
             .accessibilityLabel(isCollapsed
                 ? L10n.string("\(title), collapsed")
                 : L10n.string("\(title), expanded"))
             .help(isCollapsed ? "Show Active" : "Hide Active")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, SidebarStyle.trafficLightColumn)
+            .padding(.trailing, SidebarStyle.rowHighlightInset + SidebarStyle.rowTrailingActionInset)
             .padding(.top, SidebarStyle.sectionLabelTopPadding)
             .padding(.bottom, SidebarStyle.sectionLabelBottomPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
 
             if !isCollapsed {
                 ForEach(entries) { entry in
@@ -740,8 +783,10 @@ private struct ProjectEphemeralRow: View {
             Text("No sessions yet")
                 .font(SidebarStyle.rowFont)
                 .foregroundStyle(.tertiary)
-                .padding(.leading, SidebarStyle.titleIndent)
-                .padding(.bottom, 4)
+                .padding(.leading, SidebarStyle.trafficLightColumn + SidebarStyle.titleIndent)
+                .padding(.trailing, SidebarStyle.trafficLightColumn)
+                .frame(maxWidth: .infinity, minHeight: SidebarStyle.rowPillHeight, alignment: .leading)
+                .padding(.vertical, SidebarStyle.rowPillVerticalInset)
         }
     }
 }
@@ -808,9 +853,6 @@ struct ProjectRow: View {
                     .frame(width: SidebarStyle.projectIconSize,
                            height: SidebarStyle.projectIconSize,
                            alignment: .leading)
-                    // Drawing-only, so the name stays put while the glyph moves to
-                    // its own mark beside the search field.
-                    .offset(x: -SidebarStyle.projectIconOffset)
                 Text(project.name)
                     .font(SidebarStyle.rowFont)
                     .lineLimit(1)
@@ -832,13 +874,16 @@ struct ProjectRow: View {
                 }
                 Spacer(minLength: 0)
             }
+            .foregroundStyle(.primary)
             // The two trailing controls are drawn only while the pointer is on
             // the row, so the room they need is reserved only then: a quiet
             // project's name (and its pin) run to the row's own trailing edge
             // instead of stopping a two-button gap short of it. See `SessionRow`.
-            .padding(.trailing, isHovering ? SidebarStyle.topBarButtonSize * 2 : 0)
-            .foregroundStyle(.primary)
-            .contentShape(Rectangle())
+            .sidebarRowHitArea(
+                trailing: isHovering
+                    ? SidebarStyle.topBarButtonSize * 2 + SidebarStyle.rowTrailingActionInset
+                    : SidebarStyle.rowContentTrailing
+            )
         }
         .buttonStyle(.plain)
         .overlay(alignment: .trailing) {
@@ -847,17 +892,13 @@ struct ProjectRow: View {
                     Menu {
                         ProjectRowMenu(state: state, project: project)
                     } label: {
-                        // `Text(Image(…))`, not a bare `Image`: a sidebar `List`
-                        // draws a `borderlessButton` menu by snapshotting its label,
-                        // and an image-only label comes out of that snapshot empty —
-                        // a text-wrapped one draws. Measured in a render lab: the
-                        // same menu beside the same sidebar list shows nothing with
-                        // an `Image` label and a visible glyph with this one.
+                        // `Text(Image(…))`, not a bare `Image`: keeps the glyph
+                        // crisply rendered across AppKit menu button snapshots.
                         Text(hugeIconImage("more-horizontal"))
                             .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
                             .frame(
                                 width: SidebarStyle.topBarButtonSize,
-                                height: SidebarStyle.rowMinHeight
+                                height: SidebarStyle.rowPillHeight
                             )
                             .contentShape(Rectangle())
                     }
@@ -867,6 +908,7 @@ struct ProjectRow: View {
                     .foregroundStyle(.primary)
                     .opacity(isMenuHovering ? 1 : SidebarStyle.actionIdleOpacity)
                     .onHover { isMenuHovering = $0 }
+                    .pointerStyle(.link)
                     .help("Project actions")
                     .accessibilityLabel("Project actions for \(project.name)")
 
@@ -877,17 +919,19 @@ struct ProjectRow: View {
                             .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
                             .frame(
                                 width: SidebarStyle.topBarButtonSize,
-                                height: SidebarStyle.rowMinHeight
+                                height: SidebarStyle.rowPillHeight
                             )
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.plain)
                     .foregroundStyle(.primary)
                     .opacity(isNewChatHovering ? 1 : SidebarStyle.actionIdleOpacity)
                     .onHover { isNewChatHovering = $0 }
+                    .pointerStyle(.link)
                     .help("New chat in \(project.name)")
                     .accessibilityLabel("New chat in \(project.name)")
                 }
+                .padding(.trailing, SidebarStyle.rowTrailingActionInset)
             }
         }
         // A project is highlighted exactly like a chat: one fill, one shape, one
@@ -901,6 +945,7 @@ struct ProjectRow: View {
         .accessibilityValue(state.isCollapsed(project: project) ? LocalizedStringKey("chats hidden") : LocalizedStringKey("chats shown"))
         .contextMenu { ProjectRowMenu(state: state, project: project) }
         .help(helpText)
+        .sidebarRowOuterPadding()
     }
 
     private var helpText: String {
@@ -984,7 +1029,6 @@ struct SessionRow: View {
                 .frame(width: SidebarStyle.projectIconSize,
                        height: SidebarStyle.projectIconSize,
                        alignment: .center)
-                .offset(x: -SidebarStyle.projectIconOffset)
 
                 // A name too long for the row ends in an ellipsis rather than
                 // running to the row's edge and stopping mid-letter: one line is
@@ -1054,9 +1098,12 @@ struct SessionRow: View {
             // The actions' room is reserved only while the actions are drawn, so
             // a quiet chat's title — and the pin beside it — reach the row's own
             // trailing edge. See `ProjectRow`.
-            .padding(.trailing, isHovering ? actionWidth : 0)
-            .padding(.leading, CGFloat(depth) * BranchGuides.step)
-            .contentShape(Rectangle())
+            .sidebarRowHitArea(
+                leading: SidebarStyle.rowContentLeading + CGFloat(depth) * BranchGuides.step,
+                trailing: isHovering
+                    ? actionWidth + SidebarStyle.rowTrailingActionInset
+                    : SidebarStyle.rowContentTrailing
+            )
         }
         .buttonStyle(.plain)
         .overlay(alignment: .trailing) {
@@ -1065,17 +1112,13 @@ struct SessionRow: View {
                     Menu {
                         SessionRowMenu(state: state, session: session, isEphemeral: isEphemeral)
                     } label: {
-                        // `Text(Image(…))`, not a bare `Image`: a sidebar `List`
-                        // draws a `borderlessButton` menu by snapshotting its label,
-                        // and an image-only label comes out of that snapshot empty —
-                        // a text-wrapped one draws. Measured in a render lab: the
-                        // same menu beside the same sidebar list shows nothing with
-                        // an `Image` label and a visible glyph with this one.
+                        // `Text(Image(…))`, not a bare `Image`: keeps the glyph
+                        // crisply rendered across AppKit menu button snapshots.
                         Text(hugeIconImage("more-horizontal"))
                             .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
                             .frame(
                                 width: SidebarStyle.topBarButtonSize,
-                                height: SidebarStyle.rowMinHeight
+                                height: SidebarStyle.rowPillHeight
                             )
                             .contentShape(Rectangle())
                     }
@@ -1085,6 +1128,7 @@ struct SessionRow: View {
                     .foregroundStyle(.primary)
                     .opacity(isMenuHovering ? 1 : SidebarStyle.actionIdleOpacity)
                     .onHover { isMenuHovering = $0 }
+                    .pointerStyle(.link)
                     .help("Chat actions")
                     .accessibilityLabel("Chat actions for \(session.displayName)")
 
@@ -1102,24 +1146,23 @@ struct SessionRow: View {
                                 .font(.system(size: SidebarStyle.projectIconSize, weight: .regular))
                                 .frame(
                                     width: SidebarStyle.topBarButtonSize,
-                                    height: SidebarStyle.rowMinHeight
+                                    height: SidebarStyle.rowPillHeight
                                 )
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.plain)
                         .foregroundStyle(.primary)
                         .opacity(isTrashHovering ? 1 : SidebarStyle.actionIdleOpacity)
                         .onHover { isTrashHovering = $0 }
+                        .pointerStyle(.link)
                         .help("Delete this chat")
                         .accessibilityLabel("Delete \(session.displayName)")
                     }
                 }
+                .padding(.trailing, SidebarStyle.rowTrailingActionInset)
             }
         }
         .sidebarRow(fill: (resolvedIsSelected || isHovering) ? SidebarStyle.rowHighlightFill : .clear)
-        .background(alignment: .leading) {
-            if depth > 0 { BranchGuides(guides: guides).allowsHitTesting(false) }
-        }
         .onHover { hover.set(rowToken, hovering: $0) }
         .onDisappear { hover.release(rowToken) }
         .onChange(of: isHovering) { _, now in
@@ -1129,6 +1172,10 @@ struct SessionRow: View {
             SessionRowMenu(state: state, session: session, isEphemeral: isEphemeral)
         }
         .help(helpText)
+        .sidebarRowOuterPadding()
+        .background(alignment: .leading) {
+            if depth > 0 { BranchGuides(guides: guides).allowsHitTesting(false) }
+        }
     }
 
     /// The room the trailing controls take on the row while they are drawn: the
@@ -1189,8 +1236,7 @@ struct ShowMoreRow: View {
             }
             // The names' column, not the rows': this row continues the list above
             // it, so it has to start where those titles start.
-            .padding(.leading, SidebarStyle.titleIndent)
-            .contentShape(Rectangle())
+            .sidebarRowHitArea(leading: SidebarStyle.rowContentLeading + SidebarStyle.titleIndent)
         }
         .buttonStyle(.plain)
         .sidebarRow(fill: isHovering ? SidebarStyle.rowHighlightFill : .clear)
@@ -1199,6 +1245,7 @@ struct ShowMoreRow: View {
         .help(noun == .projects
             ? LocalizedStringKey("Show all \(hiddenCount) more projects")
             : LocalizedStringKey("Show all \(hiddenCount) more chats"))
+        .sidebarRowOuterPadding()
     }
 }
 
@@ -1271,7 +1318,7 @@ struct BranchGuides: View {
             let radius: CGFloat = 6
             for (level, continues) in guides.enumerated() {
                 // Entry `level` is the line one step right of the ancestor's title.
-                let x = SidebarStyle.titleIndent + 4 + CGFloat(level) * Self.step
+                let x = SidebarStyle.trafficLightColumn + SidebarStyle.titleIndent + 4 + CGFloat(level) * Self.step
                 if level == guides.count - 1 {
                     var path = Path()
                     path.move(to: CGPoint(x: x, y: 0))

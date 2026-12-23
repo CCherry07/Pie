@@ -25,6 +25,7 @@ struct MenuBarSessionItem: Identifiable, Equatable, Sendable {
     var projectName: String
     var attention: SessionAttention
     var isRunning: Bool
+    var isPaused: Bool = false
     var updatedAt: Date
     var isEphemeral: Bool
     var pendingPermission: MenuBarPermissionPreview? = nil
@@ -146,6 +147,7 @@ struct MenuBarSummary: Equatable, Sendable {
             projectName: primary.projectName.isEmpty ? secondary.projectName : primary.projectName,
             attention: max(lhs.attention, rhs.attention),
             isRunning: lhs.isRunning || rhs.isRunning,
+            isPaused: lhs.isPaused || rhs.isPaused,
             updatedAt: max(lhs.updatedAt, rhs.updatedAt),
             isEphemeral: lhs.isEphemeral && rhs.isEphemeral,
             pendingPermission: primary.pendingPermission ?? secondary.pendingPermission

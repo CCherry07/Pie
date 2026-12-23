@@ -152,6 +152,15 @@ public final class RemoteSessionStore {
         isSending = true
         defer { isSending = false }
 
+        let prevSuspended = transcript.isSuspended
+        let prevSuspendReason = transcript.suspendReason
+        let prevCanContinueStopped = transcript.canContinueStopped
+        let prevPendingRecovery = transcript.pendingRecovery
+        transcript.isSuspended = false
+        transcript.suspendReason = nil
+        transcript.canContinueStopped = false
+        transcript.pendingRecovery = nil
+
         do {
             var blobIDs: [String] = []
             if !attachments.isEmpty {
@@ -176,8 +185,15 @@ public final class RemoteSessionStore {
             if !blobIDs.isEmpty {
                 obj["blobIds"] = .array(blobIDs.map(RemoteJSONValue.string))
             }
-            _ = try await supervisor.sendRPCCommand(sessionID: sessionID, command: .object(obj))
+            let response = try await supervisor.sendRPCCommand(sessionID: sessionID, command: .object(obj))
+            if (response["data"]?.string("disposition") ?? response.string("disposition")) == "started" {
+                transcript.isStreaming = true
+            }
         } catch {
+            transcript.isSuspended = prevSuspended
+            transcript.suspendReason = prevSuspendReason
+            transcript.canContinueStopped = prevCanContinueStopped
+            transcript.pendingRecovery = prevPendingRecovery
             actionError = error.localizedDescription
         }
     }
@@ -219,6 +235,111 @@ public final class RemoteSessionStore {
             )
         } catch {
             actionError = error.localizedDescription
+        }
+    }
+
+    public func pause(reason: String? = nil) async {
+        guard canWriteSession else {
+            actionError = "This device does not have session:write permission."
+            return
+        }
+        actionError = nil
+        var obj: [String: RemoteJSONValue] = ["type": .string("suspend")]
+        if let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+            obj["reason"] = .string(reason)
+        }
+        transcript.isSuspending = true
+        do {
+            let response = try await supervisor.sendRPCCommand(
+                sessionID: sessionID,
+                command: .object(obj)
+            )
+            if response["data"]?.bool("isSuspending") == true
+                || response.bool("isSuspending") == true
+                || response["data"]?.bool("accepted") == true
+            {
+                transcript.isSuspending = true
+            } else {
+                transcript.isSuspending = false
+            }
+        } catch {
+            transcript.isSuspending = false
+            actionError = error.localizedDescription
+        }
+    }
+
+    public func resumeSuspended() async {
+        guard canWriteSession else {
+            actionError = "This device does not have session:write permission."
+            return
+        }
+        actionError = nil
+        do {
+            _ = try await supervisor.sendRPCCommand(
+                sessionID: sessionID,
+                command: .object(["type": .string("continue_suspended")])
+            )
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    public func continueStopped() async {
+        guard canWriteSession else {
+            actionError = "This device does not have session:write permission."
+            return
+        }
+        actionError = nil
+        do {
+            _ = try await supervisor.sendRPCCommand(
+                sessionID: sessionID,
+                command: .object(["type": .string("continue_stopped")])
+            )
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    public func resumeInterrupted() async {
+        guard canWriteSession else {
+            actionError = "This device does not have session:write permission."
+            return
+        }
+        actionError = nil
+        do {
+            _ = try await supervisor.sendRPCCommand(
+                sessionID: sessionID,
+                command: .object(["type": .string("resume_interrupted")])
+            )
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    public func abandonInterrupted() async {
+        guard canWriteSession else {
+            actionError = "This device does not have session:write permission."
+            return
+        }
+        actionError = nil
+        do {
+            _ = try await supervisor.sendRPCCommand(
+                sessionID: sessionID,
+                command: .object(["type": .string("abandon_interrupted")])
+            )
+            transcript.pendingRecovery = nil
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    public func resumeOrContinue() async {
+        if transcript.pendingRecovery != nil {
+            await resumeInterrupted()
+        } else if transcript.isSuspended {
+            await resumeSuspended()
+        } else if transcript.canContinueStopped {
+            await continueStopped()
         }
     }
 

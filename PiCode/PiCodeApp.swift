@@ -336,6 +336,17 @@ struct PiCodeCommands: Commands {
                 .disabled(state.activeController == nil)
             Button(PaletteCommand.interrupt.title) { state.run(.interrupt) }
                 .disabled(state.activeController == nil)
+            Button(PaletteCommand.pauseRun.title) { state.run(.pauseRun) }
+                .keyboardShortcut("p", modifiers: [.command, .option])
+                .disabled(state.activeController?.runtime.isBusy != true || state.activeController?.supportsSuspend != true)
+            Button(PaletteCommand.resumeRun.title) { state.run(.resumeRun) }
+                .disabled(
+                    state.activeController == nil
+                        || state.activeController?.runtime.isBusy == true
+                        || (state.activeController?.isSuspended != true
+                            && state.activeController?.pendingRecovery == nil
+                            && state.activeController?.canContinueStopped != true)
+                )
             Button(PaletteCommand.abortRun.title) { state.run(.abortRun) }
                 .keyboardShortcut(".", modifiers: .command)
                 .disabled(state.activeController == nil)

@@ -64,15 +64,17 @@ struct ComposerContextBudgetChip: View {
                     .foregroundStyle(isActive ? activeLabelTint : chipTint)
                     .lineLimit(1)
             }
-            .padding(.horizontal, isCompact ? 4.5 : 7.5)
+            .padding(.horizontal, isCompact ? 7 : 9)
             .frame(height: 28)
-            .background(
-                Capsule()
-                    .fill(
-                        hasSemanticAlert
-                            ? ringTint.opacity(isActive ? 0.16 : 0.10)
-                            : (isActive ? AppTheme.composerGhostHoverFill : .clear)
-                    )
+            .piGlassSurface(
+                in: Capsule(),
+                interactive: true,
+                fallbackFill: hasSemanticAlert
+                    ? ringTint.opacity(isActive ? 0.18 : 0.12)
+                    : (isActive ? AppTheme.composerControlHoverFill : AppTheme.composerControlFill),
+                fallbackStroke: hasSemanticAlert
+                    ? ringTint.opacity(0.38)
+                    : (isActive ? AppTheme.composerControlHoverStroke : AppTheme.composerControlStroke)
             )
             .contentShape(Capsule())
         }

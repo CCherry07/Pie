@@ -346,6 +346,11 @@ enum RPCCommand {
     case steer(message: String, images: [PiImagePayload])
     case followUp(message: String, images: [PiImagePayload])
     case abort
+    case suspend(reason: String?)
+    case continueSuspended
+    case continueStopped
+    case resumeInterrupted(restartLimit: Int?)
+    case abandonInterrupted
     case abortRetry
     case abortBash
     case clearQueue
@@ -394,6 +399,11 @@ enum RPCCommand {
         case .steer: return "steer"
         case .followUp: return "follow_up"
         case .abort: return "abort"
+        case .suspend: return "suspend"
+        case .continueSuspended: return "continue_suspended"
+        case .continueStopped: return "continue_stopped"
+        case .resumeInterrupted: return "resume_interrupted"
+        case .abandonInterrupted: return "abandon_interrupted"
         case .abortRetry: return "abort_retry"
         case .abortBash: return "abort_bash"
         case .clearQueue: return "clear_queue"
@@ -423,6 +433,12 @@ enum RPCCommand {
         case .steer(let message, let images), .followUp(let message, let images):
             object["message"] = .string(message)
             if !images.isEmpty { object["images"] = .array(images.map(\.json)) }
+        case .suspend(let reason):
+            if let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+                object["reason"] = .string(reason)
+            }
+        case .resumeInterrupted(let restartLimit):
+            if let restartLimit { object["restartLimit"] = .number(Double(restartLimit)) }
         case .setModel(let provider, let modelId):
             object["provider"] = .string(provider)
             object["modelId"] = .string(modelId)
@@ -535,6 +551,7 @@ struct PiCommand: Identifiable, Equatable, Hashable {
 enum PiRunOutcome: String, Equatable, Hashable, Sendable {
     case running
     case completed
+    case suspended
     case aborted
     case failed
     case declined
@@ -542,6 +559,7 @@ enum PiRunOutcome: String, Equatable, Hashable, Sendable {
     init(raw: String?) {
         switch (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "completed": self = .completed
+        case "suspended": self = .suspended
         case "aborted": self = .aborted
         case "failed": self = .failed
         case "declined": self = .declined
@@ -631,11 +649,81 @@ struct PiSessionRun: Identifiable, Equatable, Sendable {
 
 // MARK: - Session state, stats, and tree
 
+struct PiSuspendReason: Equatable, Hashable, Sendable {
+    var kind: String
+    var summary: String
+    var suspendId: String?
+
+    init(kind: String = "user_paused", summary: String = "Paused", suspendId: String? = nil) {
+        self.kind = kind
+        self.summary = summary
+        self.suspendId = suspendId
+    }
+
+    init?(json: JSONValue?) {
+        guard let json else { return nil }
+        let kind = json.string("kind")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let summary = json.string("summary")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !kind.isEmpty || !summary.isEmpty else { return nil }
+        self.kind = kind.isEmpty ? "user_paused" : kind
+        self.summary = summary.isEmpty ? "Paused" : summary
+        self.suspendId = json.string("suspendId")
+    }
+}
+
+struct PiPendingRecovery: Equatable, Hashable, Sendable {
+    var runId: String
+    var phaseType: String
+    var unresolvedToolNames: [String]
+    var consecutiveRestarts: Int
+
+    init(runId: String, phaseType: String, unresolvedToolNames: [String] = [], consecutiveRestarts: Int = 0) {
+        self.runId = runId
+        self.phaseType = phaseType
+        self.unresolvedToolNames = unresolvedToolNames
+        self.consecutiveRestarts = consecutiveRestarts
+    }
+
+    init?(json: JSONValue?) {
+        guard let json, let runId = json.string("runId"), !runId.isEmpty else { return nil }
+        self.runId = runId
+        self.phaseType = json.object("phase")?.string("type") ?? "model_step"
+        self.unresolvedToolNames = (json.array("unresolvedTools") ?? []).compactMap { tool in
+            guard tool.bool("resultExists") != true else { return nil }
+            return tool.string("toolName")
+        }
+        self.consecutiveRestarts = json.int("consecutiveRestarts") ?? 0
+    }
+
+    var summaryText: String {
+        switch phaseType {
+        case "tool_batch":
+            if unresolvedToolNames.isEmpty {
+                return L10n.string("Interrupted tool batch")
+            }
+            return L10n.string("Interrupted tools: \(unresolvedToolNames.joined(separator: ", "))")
+        case "deferred_poll":
+            return L10n.string("Interrupted deferred response")
+        case "compaction":
+            return L10n.string("Interrupted compaction")
+        case "navigation":
+            return L10n.string("Interrupted branch summary")
+        default:
+            return L10n.string("Interrupted model response")
+        }
+    }
+}
+
 struct PiSessionState: Equatable {
     var model: PiModel?
     var thinkingLevel: String?
     var isStreaming = false
     var isCompacting = false
+    var isSuspending = false
+    var isSuspended = false
+    var suspendReason: PiSuspendReason?
+    var canContinueStopped = false
+    var pendingRecovery: PiPendingRecovery?
     var steeringMode: String = "one-at-a-time"
     var followUpMode: String = "one-at-a-time"
     var sessionFile: String?
@@ -651,6 +739,7 @@ struct PiSessionState: Equatable {
     var supportsEphemeralMCP = false
     var supportsWorkspace = false
     var supportsRuns = false
+    var supportsSuspend = false
     var workspace: SessionWorkspaceSnapshot? = nil
 
     init(json: JSONValue?) {
@@ -658,6 +747,11 @@ struct PiSessionState: Equatable {
         thinkingLevel = json?.string("thinkingLevel")
         isStreaming = json?.bool("isStreaming") ?? false
         isCompacting = json?.bool("isCompacting") ?? false
+        isSuspending = json?.bool("isSuspending") ?? false
+        isSuspended = json?.bool("isSuspended") ?? false
+        suspendReason = PiSuspendReason(json: json?.object("suspendReason"))
+        canContinueStopped = json?.bool("canContinueStopped") ?? false
+        pendingRecovery = PiPendingRecovery(json: json?.object("pendingRecovery"))
         steeringMode = json?.string("steeringMode") ?? "one-at-a-time"
         followUpMode = json?.string("followUpMode") ?? "one-at-a-time"
         sessionFile = json?.string("sessionFile")
@@ -675,6 +769,7 @@ struct PiSessionState: Equatable {
         supportsEphemeralMCP = json?.object("capabilities")?.bool("ephemeralMcp") ?? false
         supportsWorkspace = json?.object("capabilities")?.bool("workspace") ?? false
         supportsRuns = json?.object("capabilities")?.bool("runs") ?? false
+        supportsSuspend = json?.object("capabilities")?.bool("suspend") ?? false
         if let wsJSON = json?.object("workspace") {
             workspace = SessionWorkspaceSnapshot.decode(workspaceJSON: wsJSON)
         }

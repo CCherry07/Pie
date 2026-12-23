@@ -67,6 +67,7 @@ struct SidebarHeader: View {
             // geometry) around. Capped so it never crowds the trailing buttons.
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: 160, alignment: .leading)
+            .pointerStyle(.link)
             .help("\(currentHarness.displayName) — the harness new chats run on")
         } else {
             Text(verbatim: currentHarness.displayName)
@@ -98,6 +99,7 @@ struct SidebarHeader: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
+        .pointerStyle(.link)
         .help(help)
         .accessibilityLabel(help)
     }

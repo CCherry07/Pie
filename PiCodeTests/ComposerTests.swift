@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import PieCore
 import SwiftUI
 import XCTest
 @testable import Pie
@@ -1575,5 +1576,704 @@ final class ComposerTests: XCTestCase {
             throw NSError(domain: "ComposerTests", code: 2)
         }
         return data
+    }
+
+    func testPauseResumeRPCProtocolModelsAndSubagentStates() {
+        let suspendCmd = RPCCommand.suspend(reason: "Checking diff").json(id: "req-1")
+        XCTAssertEqual(suspendCmd.string("type"), "suspend")
+        XCTAssertEqual(suspendCmd.string("reason"), "Checking diff")
+
+        let continueCmd = RPCCommand.continueSuspended.json(id: "req-2")
+        XCTAssertEqual(continueCmd.string("type"), "continue_suspended")
+
+        let continueStoppedCmd = RPCCommand.continueStopped.json(id: "req-3")
+        XCTAssertEqual(continueStoppedCmd.string("type"), "continue_stopped")
+
+        let resumeCmd = RPCCommand.resumeInterrupted(restartLimit: 3).json(id: "req-4")
+        XCTAssertEqual(resumeCmd.string("type"), "resume_interrupted")
+        XCTAssertEqual(resumeCmd.int("restartLimit"), 3)
+
+        let abandonCmd = RPCCommand.abandonInterrupted.json(id: "req-5")
+        XCTAssertEqual(abandonCmd.string("type"), "abandon_interrupted")
+
+        let state = PiSessionState(json: .object([
+            "isStreaming": .bool(false),
+            "isSuspending": .bool(false),
+            "isSuspended": .bool(true),
+            "suspendReason": .object([
+                "kind": .string("user_paused"),
+                "summary": .string("Inspecting changes"),
+            ]),
+            "canContinueStopped": .bool(false),
+            "pendingRecovery": .object([
+                "runId": .string("run-7"),
+                "phase": .object(["type": .string("tool_batch")]),
+                "unresolvedTools": .array([
+                    .object([
+                        "toolName": .string("bash"),
+                        "resultExists": .bool(false),
+                    ]),
+                ]),
+            ]),
+            "capabilities": .object(["suspend": .bool(true)]),
+        ]))
+        XCTAssertTrue(state.supportsSuspend)
+        XCTAssertTrue(state.isSuspended)
+        XCTAssertEqual(state.suspendReason?.summary, "Inspecting changes")
+        XCTAssertEqual(state.pendingRecovery?.runId, "run-7")
+        XCTAssertEqual(state.pendingRecovery?.unresolvedToolNames, ["bash"])
+
+        let reqEv = PiEvent(json: .object([
+            "type": .string("suspend_requested"),
+            "runId": .string("run-1"),
+            "reason": .object([
+                "kind": .string("user_paused"),
+                "summary": .string("Hold on"),
+            ]),
+        ]))
+        if case .suspendRequested(let reason, let runId) = reqEv {
+            XCTAssertEqual(reason?.summary, "Hold on")
+            XCTAssertEqual(runId, "run-1")
+        } else {
+            XCTFail("Expected suspendRequested event")
+        }
+
+        let suspEv = PiEvent(json: .object([
+            "type": .string("session_suspended"),
+            "runId": .string("run-1"),
+            "reason": .object([
+                "kind": .string("user_paused"),
+                "summary": .string("Hold on"),
+            ]),
+        ]))
+        if case .sessionSuspended(let reason, let runId) = suspEv {
+            XCTAssertEqual(reason?.summary, "Hold on")
+            XCTAssertEqual(runId, "run-1")
+        } else {
+            XCTFail("Expected sessionSuspended event")
+        }
+
+        XCTAssertEqual(PiRunOutcome(raw: "suspended"), .suspended)
+        XCTAssertEqual(SubagentLifecycleState(rawState: "suspending"), .suspending)
+        XCTAssertEqual(SubagentLifecycleState(rawState: "suspended"), .suspended)
+        XCTAssertEqual(SubagentLifecycleState(rawState: nil, outcome: "suspended"), .suspended)
+        XCTAssertTrue(SubagentLifecycleState.suspended.isPaused)
+        XCTAssertFalse(SubagentLifecycleState.suspended.isLive)
+        XCTAssertTrue(SubagentLifecycleState.running.canPause)
+    }
+
+    // MARK: - Composer Responsiveness & Metadata Priority
+
+    private final class ComposerMockRuntime: AgentRuntime, @unchecked Sendable {
+        var descriptor: HarnessDescriptor = .descriptor(for: .pi)
+        var onEvent: ((PiEvent, JSONValue) -> Void)?
+        var onDisconnect: ((RuntimeDisconnectReason) -> Void)?
+        var onConnectionStateChanged: ((RuntimeConnectionState) -> Void)?
+        var onStderr: ((String) -> Void)?
+        var onProtocolError: ((String) -> Void)?
+        var onResponseWithoutID: ((RPCResponse) -> Void)?
+        var onPayloadRecord: ((String) -> Void)?
+        var recordsPayloads = false
+
+        private let lock = NSLock()
+        private var _recordedCommands: [String] = []
+        var recordedCommands: [String] { lock.withLock { _recordedCommands } }
+        var handler: (@Sendable (RPCCommand) async throws -> RPCResponse)?
+
+        func start() throws {}
+        func stop() {}
+        func sendRaw(_ payload: JSONValue) {}
+
+        func send(_ command: RPCCommand, timeout: TimeInterval) async throws -> RPCResponse {
+            lock.withLock { _recordedCommands.append(command.name) }
+            if let handler {
+                return try await handler(command)
+            }
+            return RPCResponse(json: .object([
+                "command": .string(command.name),
+                "success": .bool(true)
+            ]))
+        }
+    }
+
+    private final class MockWaveState: @unchecked Sendable {
+        let lock = NSLock()
+        var currentThinking = "medium"
+        var messagesRelease: CheckedContinuation<Void, Never>?
+        var messagesEntered: CheckedContinuation<Void, Never>?
+    }
+
+    private final class MockGateState: @unchecked Sendable {
+        let lock = NSLock()
+        var gate: CheckedContinuation<Void, Error>?
+        var arrived: CheckedContinuation<Void, Never>?
+    }
+
+    func testRefreshAllPrioritizesComposerMetadataBeforeHeavyMessages() async throws {
+        PiSessionController.debugResetWarmMetadataCache()
+        defer { PiSessionController.debugResetWarmMetadataCache() }
+
+        let defaults = UserDefaults(suiteName: "composer-wave-priority-\(UUID().uuidString)")!
+        let preferences = PreferencesStore(defaults: defaults)
+        preferences.defaultThinkingLevel = "max"
+        let drafts = DraftStore()
+        let installation = HarnessInstallation(
+            harnessID: .pi,
+            executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+            version: "1.0.0",
+            origin: "test"
+        )
+        let controller = PiSessionController(
+            projectPath: "/tmp/composer-wave-test",
+            sessionFile: nil,
+            installation: installation,
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+
+        let mock = ComposerMockRuntime()
+        let state = MockWaveState()
+
+        mock.handler = { command in
+            let currentLevel: String = state.lock.withLock { state.currentThinking }
+            switch command {
+            case .getState:
+                return RPCResponse(json: .object([
+                    "command": .string("get_state"),
+                    "success": .bool(true),
+                    "data": .object([
+                        "sessionId": .string("s-wave-1"),
+                        "thinkingLevel": .string(currentLevel),
+                        "permissionMode": .string("bypass"),
+                        "capabilities": .object(["permissions": .bool(true)]),
+                        "model": .object([
+                            "id": .string("gpt-6.2-sol"),
+                            "name": .string("gpt-6.2-sol 7.5x"),
+                            "provider": .string("ark"),
+                            "reasoning": .bool(true),
+                            "contextWindow": .number(200_000),
+                            "thinking": .object([
+                                "efforts": .array([.string("low"), .string("medium"), .string("high"), .string("max")])
+                            ])
+                        ])
+                    ])
+                ]))
+            case .getSessionStats:
+                return RPCResponse(json: .object([
+                    "command": .string("get_session_stats"),
+                    "success": .bool(true),
+                    "data": .object([
+                        "contextUsage": .object([
+                            "tokens": .number(48_000),
+                            "contextWindow": .number(200_000),
+                            "percent": .number(24.0)
+                        ])
+                    ])
+                ]))
+            case .getAvailableModels:
+                return RPCResponse(json: .object([
+                    "command": .string("get_available_models"),
+                    "success": .bool(true),
+                    "data": .object([
+                        "models": .array([
+                            .object([
+                                "id": .string("gpt-6.2-sol"),
+                                "name": .string("gpt-6.2-sol 7.5x"),
+                                "provider": .string("ark"),
+                                "reasoning": .bool(true),
+                                "contextWindow": .number(200_000),
+                                "thinking": .object([
+                                    "efforts": .array([.string("low"), .string("medium"), .string("high"), .string("max")])
+                                ])
+                            ])
+                        ])
+                    ])
+                ]))
+            case .getCommands:
+                return RPCResponse(json: .object([
+                    "command": .string("get_commands"),
+                    "success": .bool(true),
+                    "data": .object([
+                        "commands": .array([
+                            .object(["name": .string("compact"), "description": .string("Compact context"), "source": .string("session")])
+                        ])
+                    ])
+                ]))
+            case .setThinkingLevel(let level):
+                state.lock.withLock { state.currentThinking = level }
+                return RPCResponse(json: .object(["command": .string("set_thinking_level"), "success": .bool(true)]))
+            case .getMessages:
+                await withCheckedContinuation { cont in
+                    let enter: CheckedContinuation<Void, Never>? = state.lock.withLock {
+                        state.messagesRelease = cont
+                        let e = state.messagesEntered
+                        state.messagesEntered = nil
+                        return e
+                    }
+                    enter?.resume()
+                }
+                return RPCResponse(json: .object([
+                    "command": .string("get_messages"),
+                    "success": .bool(true),
+                    "data": .object(["messages": .array([])])
+                ]))
+            default:
+                return RPCResponse(json: .object([
+                    "command": .string(command.name),
+                    "success": .bool(true),
+                    "data": .object([:])
+                ]))
+            }
+        }
+        controller.debugAttachMockRuntime(mock)
+
+        let refreshTask = Task {
+            await controller.refreshAll(applyDefaultThinking: true)
+        }
+
+        // Wait until Wave 2 `get_messages` has started (meaning Wave 1 + default thinking finished).
+        await withCheckedContinuation { cont in
+            let alreadyStarted: Bool = state.lock.withLock {
+                if state.messagesRelease != nil { return true }
+                state.messagesEntered = cont
+                return false
+            }
+            if alreadyStarted { cont.resume() }
+        }
+
+        // Before `get_messages` even finishes, composer chrome must ALREADY be fully hydrated!
+        XCTAssertEqual(controller.model?.displayName, "gpt-6.2-sol 7.5x")
+        XCTAssertEqual(controller.thinkingLevel, "max")
+        XCTAssertEqual(controller.contextBudgetSnapshot?.roundedPercent, 24)
+        XCTAssertEqual(controller.permissionMode, .bypass)
+        XCTAssertTrue(controller.supportsPermissions)
+        XCTAssertEqual(controller.commands.map(\.name), ["compact"])
+
+        let commandsSoFar = mock.recordedCommands
+        let messagesIndex = try XCTUnwrap(commandsSoFar.firstIndex(of: "get_messages"))
+        for fastCmd in ["get_state", "get_session_stats", "get_available_models", "get_commands", "set_thinking_level"] {
+            let idx = try XCTUnwrap(commandsSoFar.firstIndex(of: fastCmd), "Missing \(fastCmd)")
+            XCTAssertLessThan(idx, messagesIndex, "\(fastCmd) must dispatch in Wave 1 ahead of heavy get_messages")
+        }
+
+        // Release `get_messages` and let Wave 2 finish cleanly.
+        let release: CheckedContinuation<Void, Never>? = state.lock.withLock {
+            let r = state.messagesRelease
+            state.messagesRelease = nil
+            return r
+        }
+        release?.resume()
+        await refreshTask.value
+
+        // A brand-new controller on the same harness should pre-seed warm composer metadata on Frame 0!
+        preferences.defaultModelByHarness[HarnessID.pi.rawValue] = "ark/gpt-6.2-sol"
+        let warmController = PiSessionController(
+            projectPath: "/tmp/composer-wave-test",
+            sessionFile: nil,
+            installation: installation,
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        XCTAssertEqual(warmController.model?.displayName, "gpt-6.2-sol 7.5x")
+        XCTAssertEqual(warmController.thinkingLevel, "max")
+        XCTAssertEqual(warmController.thinkingLevels, ["low", "medium", "high", "max"])
+        XCTAssertTrue(warmController.supportsPermissions)
+        XCTAssertEqual(warmController.permissionMode, .bypass)
+        XCTAssertEqual(warmController.commands.map(\.name), ["compact"])
+    }
+
+    func testOptimisticModelThinkingAndPermissionUpdatesApplyImmediatelyAndRollbackOnError() async throws {
+        PiSessionController.debugResetWarmMetadataCache()
+        defer { PiSessionController.debugResetWarmMetadataCache() }
+
+        let defaults = UserDefaults(suiteName: "composer-optimistic-\(UUID().uuidString)")!
+        let preferences = PreferencesStore(defaults: defaults)
+        let drafts = DraftStore()
+        let installation = HarnessInstallation(
+            harnessID: .pi,
+            executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+            version: "1.0.0",
+            origin: "test"
+        )
+        let modelA = try XCTUnwrap(PiModel(json: .object([
+            "id": .string("model-a"),
+            "name": .string("Model A"),
+            "provider": .string("p"),
+            "reasoning": .bool(true),
+            "thinking": .object(["efforts": .array([.string("low"), .string("high")])])
+        ])))
+        let modelB = try XCTUnwrap(PiModel(json: .object([
+            "id": .string("model-b"),
+            "name": .string("Model B"),
+            "provider": .string("p"),
+            "reasoning": .bool(true),
+            "thinking": .object(["efforts": .array([.string("low"), .string("medium"), .string("max")])])
+        ])))
+
+        let controller = PiSessionController(
+            projectPath: "/tmp/composer-optimistic-test",
+            sessionFile: nil,
+            installation: installation,
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        controller.configureForPreview(
+            model: modelA,
+            availableModels: [modelA, modelB],
+            thinkingLevel: "low",
+            thinkingLevels: ["low", "high"],
+            supportsPermissions: true,
+            permissionMode: .default
+        )
+
+        let mock = ComposerMockRuntime()
+        let gateState = MockGateState()
+
+        mock.handler = { command in
+            switch command {
+            case .setModel, .setThinkingLevel, .setPermissionMode:
+                try await withCheckedThrowingContinuation { cont in
+                    let enter: CheckedContinuation<Void, Never>? = gateState.lock.withLock {
+                        gateState.gate = cont
+                        let a = gateState.arrived
+                        gateState.arrived = nil
+                        return a
+                    }
+                    enter?.resume()
+                }
+                return RPCResponse(json: .object(["command": .string(command.name), "success": .bool(true)]))
+            default:
+                return RPCResponse(json: .object(["command": .string(command.name), "success": .bool(true)]))
+            }
+        }
+        controller.debugAttachMockRuntime(mock)
+
+        func waitForGate() async {
+            await withCheckedContinuation { cont in
+                let ready: Bool = gateState.lock.withLock {
+                    if gateState.gate != nil { return true }
+                    gateState.arrived = cont
+                    return false
+                }
+                if ready { cont.resume() }
+            }
+        }
+
+        func failGate() {
+            let g: CheckedContinuation<Void, Error>? = gateState.lock.withLock {
+                let current = gateState.gate
+                gateState.gate = nil
+                return current
+            }
+            g?.resume(throwing: PiRPCError.commandFailed(command: "test", message: "boom"))
+        }
+
+        // 1. Optimistic setModel + rollback on error
+        let modelTask = Task { await controller.setModel(modelB) }
+        await waitForGate()
+        XCTAssertEqual(controller.model?.id, "model-b", "setModel must update composer model optimistically before RPC returns")
+        XCTAssertEqual(controller.thinkingLevels, ["low", "medium", "max"])
+        failGate()
+        await modelTask.value
+        XCTAssertEqual(controller.model?.id, "model-a", "Failed setModel must roll back to previous model")
+        XCTAssertEqual(controller.thinkingLevels, ["low", "high"])
+
+        // 2. Optimistic setThinkingLevel + rollback on error
+        let thinkingTask = Task { await controller.setThinkingLevel("high") }
+        await waitForGate()
+        XCTAssertEqual(controller.thinkingLevel, "high", "setThinkingLevel must update optimistically before RPC returns")
+        failGate()
+        await thinkingTask.value
+        XCTAssertEqual(controller.thinkingLevel, "low", "Failed setThinkingLevel must roll back to previous level")
+
+        // 3. Optimistic setPermissionMode + rollback on error
+        let permTask = Task { await controller.setPermissionMode(.bypass) }
+        await waitForGate()
+        XCTAssertEqual(controller.permissionMode, .bypass, "setPermissionMode must update optimistically before RPC returns")
+        failGate()
+        await permTask.value
+        XCTAssertEqual(controller.permissionMode, .default, "Failed setPermissionMode must roll back to previous mode")
+    }
+
+    func testPlainProseTypingSkipsCaretScreenRectLayoutWhileTriggersComputeIt() throws {
+        let scrollView = ComposerSTTextView.scrollableTextView()
+        let textView = scrollView.documentView as! ComposerSTTextView
+        textView.allowsUndo = true
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.font = .systemFont(ofSize: ComposerTextView.fontSize)
+
+        var textBinding = ""
+        var emittedContexts: [ComposerCaretContext] = []
+        let representable = ComposerTextView(
+            text: Binding(get: { textBinding }, set: { textBinding = $0 }),
+            placeholder: "Do anything",
+            focusTick: 0,
+            sendKey: .returnKey,
+            suggestionsActive: false,
+            isEnabled: true,
+            onSend: {},
+            onFollowUp: {},
+            onEscape: {},
+            onMoveSuggestion: { _ in },
+            onAcceptSuggestion: {},
+            onCaretContextChange: { emittedContexts.append($0) }
+        )
+        let coordinator = representable.makeCoordinator()
+        coordinator.textView = textView
+        textView.textDelegate = coordinator
+
+        let window = KeyTestWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 480, height: 180),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = scrollView
+        scrollView.frame = NSRect(x: 0, y: 0, width: 480, height: 180)
+        scrollView.layoutSubtreeIfNeeded()
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(textView)
+
+        textView.text = ""
+        textView.textSelection = NSRange(location: 0, length: 0)
+        emittedContexts.removeAll()
+        textView.insertText("hello world", replacementRange: .notFound)
+        let proseContext = try XCTUnwrap(emittedContexts.last)
+        XCTAssertEqual(proseContext.text, "hello world")
+        XCTAssertEqual(proseContext.utf16Offset, 11)
+        XCTAssertEqual(proseContext.caretScreenRect, .zero, "Plain prose typing must skip TextKit 2 caretScreenRect projection")
+
+        emittedContexts.removeAll()
+        textView.insertText(" @file", replacementRange: .notFound)
+        let triggerContext = try XCTUnwrap(emittedContexts.last)
+        XCTAssertNotEqual(triggerContext.caretScreenRect, .zero, "Active @ trigger must compute exact caretScreenRect for popover placement")
+    }
+
+    func testPromptSubmissionActivatesImmediatelySupportsEarlyPauseAbortAndResistsStaleRefreshState() async throws {
+        PiSessionController.debugResetWarmMetadataCache()
+        defer { PiSessionController.debugResetWarmMetadataCache() }
+
+        let defaults = UserDefaults(suiteName: "composer-immediate-stop-\(UUID().uuidString)")!
+        let preferences = PreferencesStore(defaults: defaults)
+        preferences.checkpointEnabled = false
+        let drafts = DraftStore()
+        let installation = HarnessInstallation(
+            harnessID: .pi,
+            executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+            version: "1.0.0",
+            origin: "test"
+        )
+        let controller = PiSessionController(
+            projectPath: "/tmp/composer-immediate-stop-test",
+            sessionFile: nil,
+            installation: installation,
+            preferences: preferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+
+        final class SubmissionMockBox: @unchecked Sendable {
+            let lock = NSLock()
+            var promptGate: CheckedContinuation<RPCResponse, Error>?
+            var promptArrived: CheckedContinuation<Void, Never>?
+            var getStateGate: CheckedContinuation<RPCResponse, Error>?
+            var getStateArrived: CheckedContinuation<Void, Never>?
+            var gateGetState = true
+            var commands: [String] = []
+            var suspendAccepts = false
+        }
+        let box = SubmissionMockBox()
+        let mock = ComposerMockRuntime()
+        mock.handler = { command in
+            box.lock.withLock { box.commands.append(command.name) }
+            switch command {
+            case .getState:
+                let shouldGate = box.lock.withLock { box.gateGetState }
+                guard shouldGate else {
+                    return RPCResponse(json: .object([
+                        "command": .string("get_state"),
+                        "success": .bool(true),
+                        "data": .object([
+                            "isStreaming": .bool(false),
+                            "isCompacting": .bool(false),
+                            "isSuspending": .bool(false),
+                            "isSuspended": .bool(false),
+                            "capabilities": .object(["suspend": .bool(true)])
+                        ])
+                    ]))
+                }
+                return try await withCheckedThrowingContinuation { cont in
+                    let enter: CheckedContinuation<Void, Never>? = box.lock.withLock {
+                        box.getStateGate = cont
+                        let a = box.getStateArrived
+                        box.getStateArrived = nil
+                        return a
+                    }
+                    enter?.resume()
+                }
+            case .prompt:
+                return try await withCheckedThrowingContinuation { cont in
+                    let enter: CheckedContinuation<Void, Never>? = box.lock.withLock {
+                        box.promptGate = cont
+                        let a = box.promptArrived
+                        box.promptArrived = nil
+                        return a
+                    }
+                    enter?.resume()
+                }
+            case .suspend:
+                let accepts = box.lock.withLock { box.suspendAccepts }
+                return RPCResponse(json: .object([
+                    "command": .string("suspend"),
+                    "success": .bool(true),
+                    "data": .object([
+                        "accepted": .bool(accepts),
+                        "isSuspending": .bool(accepts),
+                        "isSuspended": .bool(false)
+                    ])
+                ]))
+            case .abort:
+                return RPCResponse(json: .object(["command": .string("abort"), "success": .bool(true)]))
+            default:
+                return RPCResponse(json: .object(["command": .string(command.name), "success": .bool(true)]))
+            }
+        }
+        controller.debugAttachMockRuntime(mock)
+
+        func waitForGetState() async {
+            await withCheckedContinuation { cont in
+                let ready: Bool = box.lock.withLock {
+                    if box.getStateGate != nil { return true }
+                    box.getStateArrived = cont
+                    return false
+                }
+                if ready { cont.resume() }
+            }
+        }
+
+        func finishGetState(isStreaming: Bool, supportsSuspend: Bool = true) {
+            let g: CheckedContinuation<RPCResponse, Error>? = box.lock.withLock {
+                let current = box.getStateGate
+                box.getStateGate = nil
+                return current
+            }
+            g?.resume(returning: RPCResponse(json: .object([
+                "command": .string("get_state"),
+                "success": .bool(true),
+                "data": .object([
+                    "isStreaming": .bool(isStreaming),
+                    "isCompacting": .bool(false),
+                    "isSuspending": .bool(false),
+                    "isSuspended": .bool(false),
+                    "capabilities": .object(["suspend": .bool(supportsSuspend)])
+                ])
+            ])))
+        }
+
+        func waitForPrompt() async {
+            await withCheckedContinuation { cont in
+                let ready: Bool = box.lock.withLock {
+                    if box.promptGate != nil { return true }
+                    box.promptArrived = cont
+                    return false
+                }
+                if ready { cont.resume() }
+            }
+        }
+
+        func finishPrompt(disposition: String = "started") {
+            let g: CheckedContinuation<RPCResponse, Error>? = box.lock.withLock {
+                let current = box.promptGate
+                box.promptGate = nil
+                return current
+            }
+            g?.resume(returning: RPCResponse(json: .object([
+                "command": .string("prompt"),
+                "success": .bool(true),
+                "data": .object(["disposition": .string(disposition)])
+            ])))
+        }
+
+        // Seed capabilities (`supportsSuspend = true`) via an initial get_state.
+        let initialRefresh = Task { await controller.refreshState() }
+        await waitForGetState()
+        finishGetState(isStreaming: false, supportsSuspend: true)
+        await initialRefresh.value
+        XCTAssertTrue(controller.supportsSuspend)
+
+        // 1. Start a post-abort stale `refreshState()` BEFORE the user sends a new prompt.
+        let staleRefresh = Task { await controller.refreshState() }
+        await waitForGetState()
+
+        // 2. Synchronously begin submission (what ComposerView.send() does on Return):
+        // controller must immediately appear active so Pause/Stop & Esc work with zero delay.
+        controller.beginPendingSubmissionIfIdle()
+        XCTAssertTrue(controller.isSubmittingPrompt)
+        XCTAssertTrue(controller.isActiveOrSubmitting)
+        XCTAssertTrue(controller.hasPendingWork)
+
+        let sendTask = Task { await controller.send(text: "123123") }
+        await waitForPrompt()
+
+        // 3. Stale `get_state` (`isStreaming: false`) resolves while prompt is in flight:
+        // must be ignored and must NOT clobber submission/active state.
+        finishGetState(isStreaming: false)
+        await staleRefresh.value
+        XCTAssertTrue(controller.isSubmittingPrompt)
+        XCTAssertTrue(controller.isActiveOrSubmitting)
+
+        // 4. User clicks Pause BEFORE `prompt` RPC even finishes:
+        // `isSuspending` flips true immediately (button turns into red Stop for instant force-abort).
+        await controller.pause(reason: "Wait a sec")
+        XCTAssertTrue(controller.isSuspending)
+
+        // 5. `prompt` is admitted (`disposition: "started"`), while `before_agent_start` has not
+        // emitted `agent_start` yet. Even if `suspend` initially returns `accepted: false`,
+        // `isSuspending` stays armed until `agent_start` retries it.
+        finishPrompt(disposition: "started")
+        let delivered = await sendTask.value
+        XCTAssertTrue(delivered)
+        XCTAssertEqual(controller.runtime, .working)
+        XCTAssertTrue(controller.isStreaming)
+        XCTAssertTrue(controller.isSuspending)
+
+        // 6. Another `refreshState()` returning `isStreaming: false` during the pre-`agent_start`
+        // `before_agent_start` gap must NOT clobber `.working` back to `.idle`.
+        let preAgentStartRefresh = Task { await controller.refreshState() }
+        await waitForGetState()
+        finishGetState(isStreaming: false)
+        await preAgentStartRefresh.value
+        XCTAssertEqual(controller.runtime, .working)
+        XCTAssertTrue(controller.isStreaming)
+        XCTAssertTrue(controller.isActiveOrSubmitting)
+
+        // 7. Once `agent_start` arrives, deferred `suspend` retries and succeeds.
+        box.lock.withLock { box.suspendAccepts = true }
+        controller.debugHandleEvent(.agentStart(runId: "run-1"))
+        try await Task.sleep(for: .milliseconds(30))
+        let suspendCount = box.lock.withLock { box.commands.filter { $0 == "suspend" }.count }
+        XCTAssertGreaterThanOrEqual(suspendCount, 1)
+        XCTAssertTrue(controller.isSuspending)
+
+        // 8. Settling returns to idle cleanly; a subsequent immediate pre-dispatch abort
+        // (before `.prompt` reaches RPC) cancels in 0ms without emitting an error.
+        box.lock.withLock { box.gateGetState = false }
+        controller.debugHandleEvent(.agentSettled(aborted: false, runId: "run-1"))
+        XCTAssertEqual(controller.runtime, .idle)
+        XCTAssertFalse(controller.isActiveOrSubmitting)
+
+        controller.beginPendingSubmissionIfIdle()
+        XCTAssertTrue(controller.isActiveOrSubmitting)
+        await controller.abort()
+        XCTAssertFalse(controller.isSubmittingPrompt)
+        XCTAssertFalse(controller.isActiveOrSubmitting)
+        XCTAssertEqual(controller.runtime, .idle)
+        XCTAssertNil(controller.lastError)
     }
 }

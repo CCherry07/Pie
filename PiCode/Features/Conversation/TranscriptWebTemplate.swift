@@ -234,48 +234,74 @@ enum TranscriptWebTemplate {
     'LEFT','RIGHT','INNER','ON','GROUP','BY','ORDER','LIMIT','INSERT','INTO','VALUES','UPDATE','SET','DELETE','CREATE','TABLE'
   ]);
 
+  const HIGHLIGHT_CACHE = new Map();
+  const HIGHLIGHT_CACHE_MAX = 160;
+  const MARKDOWN_CACHE = new Map();
+  const MARKDOWN_CACHE_MAX = 256;
+
+  function cacheGet(map, key) {
+    if (!map.has(key)) return undefined;
+    const val = map.get(key);
+    map.delete(key);
+    map.set(key, val);
+    return val;
+  }
+
+  function cacheSet(map, key, val, limit) {
+    if (map.has(key)) map.delete(key);
+    else if (map.size >= limit) map.delete(map.keys().next().value);
+    map.set(key, val);
+  }
+
   function highlightCode(code, lang) {
+    if (!code) return '';
     const l = (lang || '').toLowerCase();
+    const canCache = code.length <= 48000;
+    const cacheKey = canCache ? (l + '\u0000' + code) : '';
+    if (canCache) {
+      const hit = cacheGet(HIGHLIGHT_CACHE, cacheKey);
+      if (hit !== undefined) return hit;
+    }
+    let out = '';
     if (l === 'diff' || l === 'patch') {
-      return code.split('\n').map(line => {
+      out = code.split('\n').map(line => {
         const esc = escapeHtml(line);
         if (line.startsWith('+') && !line.startsWith('+++')) return '<span class="tok-diff-add">' + esc + '</span>';
         if (line.startsWith('-') && !line.startsWith('---')) return '<span class="tok-diff-del">' + esc + '</span>';
         if (line.startsWith('@@') || line.startsWith('diff ')) return '<span class="tok-diff-hdr">' + esc + '</span>';
         return esc;
       }).join('\n');
-    }
-    if (!l || l === 'plain' || l === 'text' || l === 'txt') {
-      return escapeHtml(code);
-    }
-
-    const tokenRe = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b0x[0-9a-fA-F_]+\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
-    let out = '';
-    let last = 0;
-    let m;
-    while ((m = tokenRe.exec(code)) !== null) {
-      if (m.index > last) out += escapeHtml(code.slice(last, m.index));
-      const tok = m[0];
-      const esc = escapeHtml(tok);
-      const ch = tok.charCodeAt(0);
-      if (tok.startsWith('//') || tok.startsWith('/*') || (tok.startsWith('#') && (l === 'py' || l === 'python' || l === 'sh' || l === 'bash' || l === 'zsh' || l === 'yaml' || l === 'yml' || l === 'toml' || l === 'rb'))) {
-        out += '<span class="tok-com">' + esc + '</span>';
-      } else if (ch === 34 || ch === 39 || ch === 96) {
-        out += '<span class="tok-str">' + esc + '</span>';
-      } else if (ch >= 48 && ch <= 57) {
-        out += '<span class="tok-num">' + esc + '</span>';
-      } else if (KW_SET.has(tok)) {
-        out += '<span class="tok-kw">' + esc + '</span>';
-      } else if (ch >= 65 && ch <= 90 && tok.length > 1) {
-        out += '<span class="tok-type">' + esc + '</span>';
-      } else if (code.charCodeAt(tokenRe.lastIndex) === 40) {
-        out += '<span class="tok-fn">' + esc + '</span>';
-      } else {
-        out += esc;
+    } else if (!l || l === 'plain' || l === 'text' || l === 'txt') {
+      out = escapeHtml(code);
+    } else {
+      const tokenRe = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b0x[0-9a-fA-F_]+\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+      let last = 0;
+      let m;
+      while ((m = tokenRe.exec(code)) !== null) {
+        if (m.index > last) out += escapeHtml(code.slice(last, m.index));
+        const tok = m[0];
+        const esc = escapeHtml(tok);
+        const ch = tok.charCodeAt(0);
+        if (tok.startsWith('//') || tok.startsWith('/*') || (tok.startsWith('#') && (l === 'py' || l === 'python' || l === 'sh' || l === 'bash' || l === 'zsh' || l === 'yaml' || l === 'yml' || l === 'toml' || l === 'rb'))) {
+          out += '<span class="tok-com">' + esc + '</span>';
+        } else if (ch === 34 || ch === 39 || ch === 96) {
+          out += '<span class="tok-str">' + esc + '</span>';
+        } else if (ch >= 48 && ch <= 57) {
+          out += '<span class="tok-num">' + esc + '</span>';
+        } else if (KW_SET.has(tok)) {
+          out += '<span class="tok-kw">' + esc + '</span>';
+        } else if (ch >= 65 && ch <= 90 && tok.length > 1) {
+          out += '<span class="tok-type">' + esc + '</span>';
+        } else if (code.charCodeAt(tokenRe.lastIndex) === 40) {
+          out += '<span class="tok-fn">' + esc + '</span>';
+        } else {
+          out += esc;
+        }
+        last = tokenRe.lastIndex;
       }
-      last = tokenRe.lastIndex;
+      if (last < code.length) out += escapeHtml(code.slice(last));
     }
-    if (last < code.length) out += escapeHtml(code.slice(last));
+    if (canCache) cacheSet(HIGHLIGHT_CACHE, cacheKey, out, HIGHLIGHT_CACHE_MAX);
     return out;
   }
 
@@ -358,6 +384,12 @@ enum TranscriptWebTemplate {
 
   function renderMarkdown(md) {
     if (!md) return '';
+    const canCache = md.length <= 32000;
+    const cacheKey = canCache ? (str('copy', 'Copy') + '\u0000' + md) : '';
+    if (canCache) {
+      const hit = cacheGet(MARKDOWN_CACHE, cacheKey);
+      if (hit !== undefined) return hit;
+    }
     const lines = md.replace(/\r\n/g, '\n').split('\n');
     let html = '';
     let i = 0;
@@ -506,6 +538,7 @@ enum TranscriptWebTemplate {
       html += '<p>' + paraLines.map(renderInline).join('<br>') + '</p>';
     }
 
+    if (canCache) cacheSet(MARKDOWN_CACHE, cacheKey, html, MARKDOWN_CACHE_MAX);
     return html;
   }
 """#
@@ -932,22 +965,22 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
   min-width: 0;
   opacity: 0;
   transition:
-    grid-template-rows 0.22s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.12s ease-out;
+    grid-template-rows 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.11s ease-out;
 }
 .pie-collapse.open {
   grid-template-rows: 1fr;
   opacity: 1;
   transition:
-    grid-template-rows 0.22s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.2s ease;
+    grid-template-rows 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.16s ease;
 }
 .pie-collapse > .pie-collapse-inner {
   overflow: hidden;
   min-width: 0;
   min-height: 0;
   transform: translateY(-4px);
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .pie-collapse.open > .pie-collapse-inner {
   transform: translateY(0);
@@ -955,6 +988,19 @@ html.reduce-motion .md-block.is-streaming { animation: none; }
 .pie-collapse.open:not(.is-animating) > .pie-collapse-inner {
   overflow: visible;
   transform: none;
+}
+/* Single-frame layout + GPU-composited reveal for large groups/code panels */
+.pie-collapse.pie-fast-reveal {
+  transition: none;
+}
+.pie-collapse.pie-fast-reveal > .pie-collapse-inner {
+  overflow: visible;
+  transform: none;
+  transition: none;
+  animation: pie-fade-in 0.14s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+html.reduce-motion .pie-collapse.pie-fast-reveal > .pie-collapse-inner {
+  animation: none;
 }
 @keyframes pie-fade-in {
   from { opacity: 0; transform: translateY(-3px); }
@@ -2521,6 +2567,10 @@ mark.pie-find-hit.pie-find-current {
     editRequestSeq: 0,
     pendingEditCallbacks: new Map(),
     pendingHydrateGroups: new Set(),
+    pendingExpandGroups: new Set(),
+    pendingHydrateSteps: new Set(),
+    pendingExpandSteps: new Set(),
+    hoverPrefetchTimer: 0,
     hasEstimatedRows: false,
     hydrateTimer: 0,
     hydrateCursor: -1,
@@ -2650,10 +2700,11 @@ mark.pie-find-hit.pie-find-current {
   }
 
   function toolBadgeHtml(name, stateCls) {
-    const meta = TOOL_TONES[name] || TOOL_TONES['wrench-01'];
+    const iconKey = name || 'wrench-01';
+    const meta = TOOL_TONES[iconKey] || TOOL_TONES['wrench-01'];
     const cls = stateCls ? (' ' + stateCls) : '';
     const style = stateCls === 'error' ? '' : (' style="--ti:var(' + meta.tone + ')"');
-    return '<span class="tool-badge' + cls + '"' + style + '>' + toolSvgHtml(name) + '</span>';
+    return '<span class="tool-badge' + cls + '" data-icon-name="' + escapeAttr(iconKey) + '"' + style + '>' + toolSvgHtml(iconKey) + '</span>';
   }
 
   function toolGlyphHtml(name, stateCls) {
@@ -3242,10 +3293,23 @@ mark.pie-find-hit.pie-find-current {
       if (el._blockKey === key && el._rawMd === b.markdown) {
         continue;
       }
-      el.className = 'md-block' + (b.isStreaming ? ' is-streaming' : '');
+      const nextCls = 'md-block' + (b.isStreaming ? ' is-streaming' : '');
+      if (el.className !== nextCls) el.className = nextCls;
       el._blockKey = key;
       el._rawMd = b.markdown;
       syncBlockContent(el, b.markdown, slotPrefix, !!b.isStreaming, allowVisualReplies);
+    }
+  }
+
+  function seedMarkdownBlockCache(container, blocks) {
+    if (!container || !blocks || !blocks.length) return;
+    const count = Math.min(container.children.length, blocks.length);
+    for (let i = 0; i < count; i++) {
+      const el = container.children[i];
+      const b = blocks[i];
+      if (!el || !b) continue;
+      el._blockKey = b.id + ':' + (b.isStreaming ? 'live' : 's');
+      el._rawMd = b.markdown;
     }
   }
 
@@ -3262,6 +3326,15 @@ mark.pie-find-hit.pie-find-current {
 
   function resolveStepDiffAction(step) {
     if (!step) return null;
+    if (step.deferredDiffAction) {
+      const da = step.deferredDiffAction;
+      if (da.kind === 'toolDiff' && da.itemId) {
+        return { kind: 'toolDiff', itemId: da.itemId, nestedId: da.nestedId || null };
+      }
+      if (da.kind === 'stepReview') {
+        return { kind: 'stepReview', stepId: step.id };
+      }
+    }
     if (step.opensToolDiff) {
       return { kind: 'toolDiff', itemId: step.id, nestedId: null };
     }
@@ -3627,6 +3700,16 @@ mark.pie-find-hit.pie-find-current {
     const inner = collapseEl.querySelector(':scope > .pie-collapse-inner');
     if (!inner) return false;
 
+    // Fast no-op when collapsing a panel that is already closed and empty:
+    // avoids a wasted forced synchronous layout (`offsetHeight`) + 260ms timer.
+    if (!nextOpen && !collapseEl.classList.contains('open') && inner.childElementCount === 0 && !inner.textContent) {
+      collapseEl.classList.remove('is-animating', 'pie-fast-reveal');
+      if (chevronEl) chevronEl.classList.remove('open');
+      if (opts && opts.ariaToggleEl) opts.ariaToggleEl.setAttribute('aria-expanded', 'false');
+      if (opts && opts.onCollapsed) opts.onCollapsed();
+      return false;
+    }
+
     const token = (collapseEl._animToken || 0) + 1;
     collapseEl._animToken = token;
     const instant = !!(state.theme.reduceMotion || (opts && opts.instant));
@@ -3637,19 +3720,38 @@ mark.pie-find-hit.pie-find-current {
     }
 
     if (nextOpen) {
-      inner.innerHTML = buildInnerHtml ? buildInnerHtml(!instant) : '';
+      const preferFast = !instant && !!( (opts && opts.fastReveal) || state.rows.length > 80 );
+      const html = buildInnerHtml ? buildInnerHtml(!instant && !preferFast) : '';
+      const useFastReveal = !instant && (preferFast || html.length > 5500);
+      inner.innerHTML = html;
+      if (opts && opts.onRendered) opts.onRendered(inner);
+
+      const clearStagger = () => {
+        for (const el of inner.querySelectorAll('.pie-stagger')) {
+          el.classList.remove('pie-stagger');
+        }
+      };
+
       if (instant) {
-        collapseEl.classList.remove('is-animating');
+        clearStagger();
+        collapseEl.classList.remove('is-animating', 'pie-fast-reveal');
         collapseEl.classList.add('open');
         syncPinnedAfterLayoutChange();
+      } else if (useFastReveal) {
+        clearStagger();
+        collapseEl.classList.remove('is-animating');
+        collapseEl.classList.add('pie-fast-reveal', 'open');
+        setTimeout(() => {
+          if (collapseEl._animToken !== token) return;
+          collapseEl.classList.remove('pie-fast-reveal');
+          syncPinnedAfterLayoutChange();
+        }, 150);
       } else {
+        collapseEl.classList.remove('pie-fast-reveal');
         collapseEl.classList.add('is-animating');
         collapseEl.classList.remove('open');
         void collapseEl.offsetHeight;
         collapseEl.classList.add('open');
-        requestAnimationFrame(() => {
-          if (collapseEl._animToken === token) syncPinnedAfterLayoutChange();
-        });
         let settled = false;
         const finishOpen = () => {
           if (settled || collapseEl._animToken !== token) return;
@@ -3663,16 +3765,27 @@ mark.pie-find-hit.pie-find-current {
           finishOpen();
         };
         collapseEl.addEventListener('transitionend', onOpenEnd);
-        setTimeout(finishOpen, 260);
+        setTimeout(finishOpen, 220);
+        // Remove `.pie-stagger` once initial stagger fade-ins complete so future
+        // streaming DOM updates inside `.group-steps` never replay `pie-fade-in`.
+        setTimeout(() => {
+          if (collapseEl._animToken !== token) return;
+          clearStagger();
+        }, 360);
       }
     } else {
-      if (instant) {
-        collapseEl.classList.remove('is-animating');
+      const fastCollapse = instant
+        || state.rows.length > 80
+        || (opts && opts.fastReveal)
+        || collapseEl.offsetHeight > 420;
+      if (fastCollapse) {
+        collapseEl.classList.remove('is-animating', 'pie-fast-reveal');
         collapseEl.classList.remove('open');
         inner.textContent = '';
         if (opts && opts.onCollapsed) opts.onCollapsed();
         syncPinnedAfterLayoutChange();
       } else {
+        collapseEl.classList.remove('pie-fast-reveal');
         collapseEl.classList.add('is-animating');
         void collapseEl.offsetHeight;
         collapseEl.classList.remove('open');
@@ -3693,7 +3806,7 @@ mark.pie-find-hit.pie-find-current {
           finish();
         };
         collapseEl.addEventListener('transitionend', onEnd);
-        setTimeout(finish, 260);
+        setTimeout(finish, 220);
       }
     }
     return true;
@@ -3740,8 +3853,29 @@ mark.pie-find-hit.pie-find-current {
     return null;
   }
 
+  function replaceStepInGroup(group, nextStep) {
+    if (!group || !group.steps || !nextStep) return false;
+    for (let i = 0; i < group.steps.length; i++) {
+      if (group.steps[i].id === nextStep.id) {
+        group.steps[i] = nextStep;
+        return true;
+      }
+      const subs = group.steps[i].subSteps;
+      if (subs && subs.length) {
+        for (let j = 0; j < subs.length; j++) {
+          if (subs[j].id === nextStep.id) {
+            subs[j] = nextStep;
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   function stepHasInlineBody(step) {
     if (!step) return false;
+    if (step.detailDeferred) return step.hasExpandableBody !== false;
     if (step.kind === 'subGroup') return !!(step.subSteps && step.subSteps.length);
     if (step.kind === 'thinking' || step.kind === 'commentary') return !!(step.thinkingBlocks && step.thinkingBlocks.length);
     if (step.kind === 'codemode') {
@@ -3749,6 +3883,14 @@ mark.pie-find-hit.pie-find-current {
       return !!((cm && cm.code) || (step.nestedCalls && step.nestedCalls.length) || step.nestedOmitted > 0 || codemodeHasOutput(cm) || (step.images && step.images.length));
     }
     return !!(step.toolDetail || (step.images && step.images.length));
+  }
+
+  function renderStepBodyHtml(step, stagger) {
+    if (!step) return '';
+    if (step.kind === 'subGroup') return renderSubGroupBodyInnerHtml(step, stagger);
+    if (step.kind === 'codemode') return renderCodemodeBodyInnerHtml(step, stagger);
+    if (step.kind === 'thinking') return renderThinkingBodyInnerHtml(step);
+    return renderToolBodyInnerHtml(step, false);
   }
 
   function groupHasExpandableBody(g, isSingleDirect) {
@@ -3792,14 +3934,316 @@ mark.pie-find-hit.pie-find-current {
     return html;
   }
 
+  function patchGroupHeader(headerEl, g, expanded, isSingleDirect) {
+    const canExpand = groupHasExpandableBody(g, isSingleDirect);
+    const isTurnSummary = g.headerStyle === 'turnSummary';
+    const isDirect = !isTurnSummary && (isSingleDirect || (g.stepsDeferred ? !!g.isDirectStyle : (groupHasDirectToolDetail(g) || groupHasDirectCodemodeSubtitle(g))));
+    const titleEl = headerEl.querySelector(':scope > .group-title');
+    if (!titleEl) {
+      headerEl.innerHTML = renderGroupHeaderInnerHtml(g, expanded, isSingleDirect);
+      headerEl._lastDiffHtml = isTurnSummary ? '' : renderDiffStatHtml(g.additions, g.deletions, resolveGroupDiffAction(g));
+      return;
+    }
+
+    let badgeEl = headerEl.querySelector(':scope > .tool-badge');
+    if (!isTurnSummary) {
+      const iconKey = g.icon || 'wrench-01';
+      const badgeState = g.isActive ? 'active' : (g.failedCount > 0 ? 'error' : '');
+      const meta = TOOL_TONES[iconKey] || TOOL_TONES['wrench-01'];
+      if (!badgeEl) {
+        badgeEl = document.createElement('span');
+        headerEl.insertBefore(badgeEl, titleEl);
+      }
+      const nextBadgeCls = 'tool-badge' + (badgeState ? ' ' + badgeState : '');
+      if (badgeEl.className !== nextBadgeCls) badgeEl.className = nextBadgeCls;
+      if (badgeState === 'error') {
+        badgeEl.style.removeProperty('--ti');
+      } else {
+        const nextTi = 'var(' + meta.tone + ')';
+        if (badgeEl.style.getPropertyValue('--ti') !== nextTi) {
+          badgeEl.style.setProperty('--ti', nextTi);
+        }
+      }
+      if (badgeEl.dataset.iconName !== iconKey) {
+        badgeEl.dataset.iconName = iconKey;
+        badgeEl.innerHTML = toolSvgHtml(iconKey);
+      }
+    } else if (badgeEl) {
+      badgeEl.remove();
+    }
+
+    titleEl.classList.toggle('shimmer-text', !!g.isActive);
+    const nextTitle = g.title || '';
+    if (titleEl.textContent !== nextTitle) titleEl.textContent = nextTitle;
+
+    let cursor = titleEl;
+
+    let subEl = headerEl.querySelector(':scope > .group-subtitle');
+    if (g.subtitle) {
+      const subText = (isDirect ? '' : '· ') + g.subtitle;
+      if (!subEl) {
+        subEl = document.createElement('span');
+        subEl.className = 'group-subtitle';
+        cursor.insertAdjacentElement('afterend', subEl);
+      }
+      subEl.classList.toggle('code', !!isDirect);
+      if (subEl.textContent !== subText) subEl.textContent = subText;
+      cursor = subEl;
+    } else if (subEl) {
+      subEl.remove();
+    }
+
+    let durEl = headerEl.querySelector(':scope > .group-dur');
+    if (!isTurnSummary && g.isActive && g.liveStartMs) {
+      const startMsStr = String(g.liveStartMs);
+      const elapsed = formatCompactDuration((Date.now() - g.liveStartMs) / 1000);
+      if (!durEl) {
+        durEl = document.createElement('span');
+        durEl.className = 'group-dur live-timer';
+        cursor.insertAdjacentElement('afterend', durEl);
+      }
+      durEl.classList.add('live-timer');
+      if (durEl.dataset.startMs !== startMsStr) durEl.dataset.startMs = startMsStr;
+      if (durEl.textContent !== elapsed) durEl.textContent = elapsed;
+      cursor = durEl;
+    } else if (!isTurnSummary && g.settledDurationText) {
+      if (!durEl) {
+        durEl = document.createElement('span');
+        durEl.className = 'group-dur';
+        cursor.insertAdjacentElement('afterend', durEl);
+      }
+      durEl.classList.remove('live-timer');
+      delete durEl.dataset.startMs;
+      if (durEl.textContent !== g.settledDurationText) durEl.textContent = g.settledDurationText;
+      cursor = durEl;
+    } else if (durEl) {
+      durEl.remove();
+    }
+
+    let chevEl = headerEl.querySelector(':scope > .group-chevron');
+    if (canExpand) {
+      if (!chevEl) {
+        chevEl = document.createElement('span');
+        chevEl.className = 'group-chevron';
+        chevEl.innerHTML = iconHtml('chevron-right', 'ico-xs');
+        cursor.insertAdjacentElement('afterend', chevEl);
+      }
+      chevEl.classList.toggle('open', !!expanded);
+      cursor = chevEl;
+    } else if (chevEl) {
+      chevEl.remove();
+    }
+
+    let failEl = headerEl.querySelector(':scope > .fail-pill');
+    if (!isTurnSummary && g.failedCount > 0) {
+      const failText = str('failedCountFormat', '%d failed').replace('%d', String(g.failedCount));
+      if (!failEl) {
+        failEl = document.createElement('span');
+        failEl.className = 'fail-pill';
+        failEl.innerHTML = iconHtml('cancel-circle', 'ico-xs') + '<span></span>';
+        cursor.insertAdjacentElement('afterend', failEl);
+      }
+      const failTextEl = failEl.querySelector(':scope > span:last-child');
+      if (failTextEl && failTextEl.textContent !== failText) failTextEl.textContent = failText;
+      cursor = failEl;
+    } else if (failEl) {
+      failEl.remove();
+    }
+
+    let spacerEl = headerEl.querySelector(':scope > .group-spacer');
+    if (!spacerEl) {
+      spacerEl = document.createElement('span');
+      spacerEl.className = 'group-spacer';
+      cursor.insertAdjacentElement('afterend', spacerEl);
+    }
+
+    const nextDiffHtml = isTurnSummary ? '' : renderDiffStatHtml(g.additions, g.deletions, resolveGroupDiffAction(g));
+    const existingDiff = headerEl.querySelector(':scope > .diff-stat');
+    if (!nextDiffHtml) {
+      if (existingDiff) existingDiff.remove();
+      headerEl._lastDiffHtml = '';
+    } else if (!existingDiff || headerEl._lastDiffHtml !== nextDiffHtml) {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = nextDiffHtml;
+      if (tmp.firstElementChild) {
+        if (existingDiff) {
+          headerEl.replaceChild(tmp.firstElementChild, existingDiff);
+        } else {
+          headerEl.appendChild(tmp.firstElementChild);
+        }
+      }
+      headerEl._lastDiffHtml = nextDiffHtml;
+    }
+  }
+
   function renderLivePreviewInnerHtml(g) {
     if (!g.liveThinkingPreviewBlocks || !g.liveThinkingPreviewBlocks.length) return '';
     let html = '<div class="live-thought-preview">';
     for (const b of g.liveThinkingPreviewBlocks) {
-      html += '<div class="md-block">' + renderMarkdown(b.markdown) + '</div>';
+      html += '<div class="md-block' + (b.isStreaming ? ' is-streaming' : '') + '">' + renderMarkdown(b.markdown) + '</div>';
     }
     html += '</div>';
     return html;
+  }
+
+  function stableStringify(val) {
+    if (val === null || val === undefined) return 'null';
+    const t = typeof val;
+    if (t !== 'object') return JSON.stringify(val);
+    if (Array.isArray(val)) {
+      let out = '[';
+      for (let i = 0; i < val.length; i++) {
+        if (i > 0) out += ',';
+        out += stableStringify(val[i]);
+      }
+      return out + ']';
+    }
+    const keys = Object.keys(val).sort();
+    let out = '{';
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (val[k] === undefined) continue;
+      if (out.length > 1) out += ',';
+      out += JSON.stringify(k) + ':' + stableStringify(val[k]);
+    }
+    return out + '}';
+  }
+
+  function stepPayloadSig(step) {
+    try {
+      return stableStringify(step);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function seedStepElementDom(stepEl, step) {
+    if (!stepEl || !step) return;
+    if (step.kind === 'thinking') {
+      const bodyEl = stepEl.querySelector(':scope > .pie-collapse[data-collapse-kind="step-body"] > .pie-collapse-inner > .step-rail > .thinking-body');
+      if (bodyEl) seedMarkdownBlockCache(bodyEl, step.thinkingBlocks || []);
+      return;
+    }
+    if (step.kind === 'commentary') {
+      seedMarkdownBlockCache(stepEl, step.thinkingBlocks || []);
+      return;
+    }
+    stepEl._payloadSig = stepPayloadSig(step);
+  }
+
+  function seedStepBodyContainer(innerEl, step) {
+    if (!innerEl || !step || step.kind !== 'thinking') return;
+    const bodyEl = innerEl.querySelector(':scope > .step-rail > .thinking-body');
+    if (bodyEl) seedMarkdownBlockCache(bodyEl, step.thinkingBlocks || []);
+  }
+
+  function seedLivePreviewContainer(innerEl, g) {
+    if (!innerEl || !g || !g.liveThinkingPreviewBlocks || !g.liveThinkingPreviewBlocks.length) return;
+    const box = innerEl.querySelector(':scope > .live-thought-preview');
+    if (box) seedMarkdownBlockCache(box, g.liveThinkingPreviewBlocks);
+  }
+
+  function seedGroupStepsContainer(stepsInner, g) {
+    if (!stepsInner || !g) return;
+    if (groupHasDirectThinkingDetail(g)) {
+      const bodyEl = stepsInner.querySelector(':scope > .step-rail > .thinking-body');
+      if (bodyEl) seedMarkdownBlockCache(bodyEl, g.steps[0].thinkingBlocks || []);
+      return;
+    }
+    const listEl = stepsInner.querySelector(':scope > .group-steps');
+    if (!listEl || !g.steps) return;
+    const byId = new Map();
+    for (const s of g.steps) {
+      if (s && s.id) byId.set(s.id, s);
+    }
+    for (const child of Array.from(listEl.children)) {
+      const sid = child.dataset ? child.dataset.stepRow : null;
+      const step = sid ? byId.get(sid) : null;
+      if (step) seedStepElementDom(child, step);
+    }
+  }
+
+  function seedActivityGroupDom(wrapper, g) {
+    if (!wrapper || !g) return;
+    const headerEl = wrapper.querySelector(':scope > .group-wrap > .group-header');
+    if (headerEl) {
+      const isTurnSummary = g.headerStyle === 'turnSummary';
+      headerEl._lastDiffHtml = isTurnSummary ? '' : renderDiffStatHtml(g.additions, g.deletions, resolveGroupDiffAction(g));
+    }
+    const previewInner = wrapper.querySelector(':scope > .group-wrap > .pie-collapse[data-collapse-kind="live-preview"] > .pie-collapse-inner');
+    if (previewInner) seedLivePreviewContainer(previewInner, g);
+    const stepsInner = wrapper.querySelector(':scope > .group-wrap > .pie-collapse[data-collapse-kind="group-steps"] > .pie-collapse-inner');
+    if (stepsInner) seedGroupStepsContainer(stepsInner, g);
+  }
+
+  function patchThinkingStepElement(stepEl, step) {
+    const open = state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : isStepOpenByDefault(step);
+    const hasBlocks = !!(step.thinkingBlocks && step.thinkingBlocks.length);
+    const shouldShowBody = open && hasBlocks;
+
+    const stepBtn = stepEl.querySelector(':scope > .step-btn');
+    if (stepBtn) {
+      stepBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      const glyphEl = stepBtn.querySelector(':scope > .tool-glyph');
+      if (glyphEl) {
+        glyphEl.classList.toggle('active', !!step.isStreaming);
+      }
+      const labelEl = stepBtn.querySelector(':scope > .step-label');
+      const nextLabel = step.label || '';
+      if (labelEl && labelEl.textContent !== nextLabel) {
+        labelEl.textContent = nextLabel;
+      }
+      let summaryEl = stepBtn.querySelector(':scope > .step-summary');
+      if (step.summary) {
+        if (!summaryEl) {
+          summaryEl = document.createElement('span');
+          summaryEl.className = 'step-summary';
+          const spacerEl = stepBtn.querySelector(':scope > .group-spacer');
+          stepBtn.insertBefore(summaryEl, spacerEl || null);
+        }
+        if (summaryEl.textContent !== step.summary) {
+          summaryEl.textContent = step.summary;
+        }
+        summaryEl.style.display = open ? 'none' : '';
+      } else if (summaryEl) {
+        summaryEl.remove();
+      }
+      const chevronEl = stepBtn.querySelector(':scope > .group-chevron');
+      if (chevronEl) {
+        chevronEl.classList.toggle('open', open);
+      }
+    }
+
+    const bodyCollapse = stepEl.querySelector(':scope > .pie-collapse[data-collapse-kind="step-body"]');
+    if (!bodyCollapse) return;
+    const bodyInner = bodyCollapse.querySelector(':scope > .pie-collapse-inner');
+    const wasOpen = bodyCollapse.classList.contains('open');
+    const isAnimating = bodyCollapse.classList.contains('is-animating');
+
+    if (shouldShowBody) {
+      if (!wasOpen && !isAnimating) {
+        bodyCollapse.classList.add('open');
+      }
+      if (bodyInner) {
+        let railEl = bodyInner.querySelector(':scope > .step-rail');
+        let bodyEl = railEl ? railEl.querySelector(':scope > .thinking-body') : null;
+        if (!bodyEl) {
+          railEl = document.createElement('div');
+          railEl.className = 'step-rail';
+          bodyEl = document.createElement('div');
+          bodyEl.className = 'thinking-body';
+          railEl.appendChild(bodyEl);
+          bodyInner.textContent = '';
+          bodyInner.appendChild(railEl);
+        }
+        syncMarkdownBlocks(bodyEl, step.thinkingBlocks || []);
+      }
+    } else if (wasOpen && !isAnimating) {
+      const chevronEl = stepBtn ? stepBtn.querySelector(':scope > .group-chevron') : null;
+      animateCollapseToggle(bodyCollapse, chevronEl, false, () => '', { ariaToggleEl: stepBtn });
+    } else if (!wasOpen && !isAnimating && bodyInner && bodyInner.childElementCount > 0) {
+      bodyInner.textContent = '';
+    }
   }
 
   function renderGroupStepsInnerHtml(g, stagger) {
@@ -3866,38 +4310,37 @@ mark.pie-find-hit.pie-find-current {
         if (wasExpanded !== expanded || isAnimatingCollapse) {
           wrapper.dataset.expanded = expanded ? '1' : '0';
           headerEl.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-          const nextHeaderHtml = renderGroupHeaderInnerHtml(g, wasExpanded !== expanded ? wasExpanded : expanded, false);
-          if (headerEl._lastHtml !== nextHeaderHtml) {
-            headerEl._lastHtml = nextHeaderHtml;
-            headerEl.innerHTML = nextHeaderHtml;
-          }
+          patchGroupHeader(headerEl, g, wasExpanded !== expanded ? wasExpanded : expanded, false);
           const chevronEl = headerEl.querySelector('.group-chevron');
           if (wasExpanded !== expanded) {
             animateCollapseToggle(
               stepsCollapse,
               chevronEl,
               expanded,
-              (stagger) => renderGroupStepsInnerHtml(g, stagger)
+              (stagger) => renderGroupStepsInnerHtml(g, stagger),
+              {
+                fastReveal: !!(g.steps && g.steps.length > 10),
+                onRendered: (inner) => seedGroupStepsContainer(inner, g)
+              }
             );
             if (previewCollapse) {
               const showPreview = !expanded && g.liveThinkingPreviewBlocks && g.liveThinkingPreviewBlocks.length > 0;
-              animateCollapseToggle(
-                previewCollapse,
-                null,
-                showPreview,
-                () => renderLivePreviewInnerHtml(g)
-              );
+              if (showPreview || previewCollapse.classList.contains('open')) {
+                animateCollapseToggle(
+                  previewCollapse,
+                  null,
+                  showPreview,
+                  () => renderLivePreviewInnerHtml(g),
+                  { onRendered: (inner) => seedLivePreviewContainer(inner, g) }
+                );
+              }
             }
           }
           return;
         }
 
-        // Surgical in-place update during steady-state streaming (avoids nuking the whole group DOM 30x/sec!).
-        const nextHeaderHtml = renderGroupHeaderInnerHtml(g, expanded, false);
-        if (headerEl._lastHtml !== nextHeaderHtml) {
-          headerEl._lastHtml = nextHeaderHtml;
-          headerEl.innerHTML = nextHeaderHtml;
-        }
+        // Surgical in-place update during steady-state streaming (preserves header animations & thinking DOM!).
+        patchGroupHeader(headerEl, g, expanded, false);
 
         if (!expanded) {
           if (previewCollapse) {
@@ -3930,32 +4373,43 @@ mark.pie-find-hit.pie-find-current {
           }
         }
 
-        // Expanded multi-step group: patch only new/mutated steps in-place.
+        // Expanded multi-step group: patch thinking steps in-place and only replace genuinely mutated non-thinking steps.
         if (!groupHasDirectToolDetail(g) && !groupHasDirectCodemodeDetail(g) && !groupHasDirectThinkingDetail(g) && stepsInner) {
           const listEl = stepsInner.querySelector(':scope > .group-steps');
           if (listEl) {
-            const needed = g.steps.length;
+            const renderableSteps = g.steps.filter(s => !(s.kind === 'commentary' && (!s.thinkingBlocks || !s.thinkingBlocks.length)));
+            const needed = renderableSteps.length;
             while (listEl.children.length > needed) {
               listEl.removeChild(listEl.lastElementChild);
             }
             for (let i = 0; i < needed; i++) {
-              const step = g.steps[i];
-              const stepHtml = renderActivityStepHtml(step, false, i);
+              const step = renderableSteps[i];
               let stepEl = listEl.children[i];
+              if (stepEl && step.kind === 'thinking' && stepEl.dataset.stepRow === step.id && stepEl.dataset.stepKind === 'thinking') {
+                patchThinkingStepElement(stepEl, step);
+                continue;
+              }
+              if (stepEl && step.kind === 'commentary' && stepEl.dataset.stepRow === step.id && stepEl.dataset.stepKind === 'commentary') {
+                syncMarkdownBlocks(stepEl, step.thinkingBlocks || []);
+                continue;
+              }
+              const nextSig = step.kind === 'thinking' || step.kind === 'commentary' ? null : stepPayloadSig(step);
+              if (stepEl && nextSig !== null && stepEl.dataset.stepRow === step.id && stepEl._payloadSig === nextSig) {
+                continue;
+              }
+              const stepHtml = renderActivityStepHtml(step, false, i);
+              const tmp = document.createElement('div');
+              tmp.innerHTML = stepHtml;
+              const nextEl = tmp.firstElementChild;
+              if (!nextEl) continue;
+              seedStepElementDom(nextEl, step);
+              if (listEl.classList.contains('pie-stagger')) {
+                listEl.classList.remove('pie-stagger');
+              }
               if (!stepEl) {
-                const tmp = document.createElement('div');
-                tmp.innerHTML = stepHtml;
-                if (tmp.firstElementChild) {
-                  tmp.firstElementChild._lastHtml = stepHtml;
-                  listEl.appendChild(tmp.firstElementChild);
-                }
-              } else if (stepEl._lastHtml !== stepHtml) {
-                const tmp = document.createElement('div');
-                tmp.innerHTML = stepHtml;
-                if (tmp.firstElementChild) {
-                  tmp.firstElementChild._lastHtml = stepHtml;
-                  listEl.replaceChild(tmp.firstElementChild, stepEl);
-                }
+                listEl.appendChild(nextEl);
+              } else {
+                listEl.replaceChild(nextEl, stepEl);
               }
             }
             return;
@@ -3998,13 +4452,14 @@ mark.pie-find-hit.pie-find-current {
 
     html += '</div>';
     wrapper.innerHTML = html;
+    seedActivityGroupDom(wrapper, g);
   }
 
   function renderThinkingBodyInnerHtml(step, isDirect) {
     if (!step.thinkingBlocks || !step.thinkingBlocks.length) return '';
     let h = '<div class="step-rail' + (isDirect ? ' is-direct' : '') + '"><div class="thinking-body">';
     for (const b of step.thinkingBlocks) {
-      h += '<div class="md-block">' + renderMarkdown(b.markdown) + '</div>';
+      h += '<div class="md-block' + (b.isStreaming ? ' is-streaming' : '') + '">' + renderMarkdown(b.markdown) + '</div>';
     }
     h += '</div></div>';
     return h;
@@ -4347,17 +4802,17 @@ mark.pie-find-hit.pie-find-current {
     const sAttr = staggerAttr(stagger, index || 0);
     if (step.kind === 'commentary') {
       if (!step.thinkingBlocks || !step.thinkingBlocks.length) return '';
-      let h = '<div class="step-commentary" data-step-row="' + escapeAttr(step.id) + '"' + sAttr + '>';
+      let h = '<div class="step-commentary" data-step-row="' + escapeAttr(step.id) + '" data-step-kind="commentary"' + sAttr + '>';
       for (const b of step.thinkingBlocks) {
-        h += '<div class="md-block">' + renderMarkdown(b.markdown) + '</div>';
+        h += '<div class="md-block' + (b.isStreaming ? ' is-streaming' : '') + '">' + renderMarkdown(b.markdown) + '</div>';
       }
       h += '</div>';
       return h;
     }
     if (step.kind === 'subGroup') {
       const isDirectSubagent = !!step.subagentId;
-      const hasBody = !isDirectSubagent && !!(step.subSteps && step.subSteps.length);
-      const open = hasBody && (state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : false);
+      const hasBody = !isDirectSubagent && (!!step.detailDeferred || !!(step.subSteps && step.subSteps.length));
+      const open = hasBody && !step.detailDeferred && (state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : false);
       const action = isDirectSubagent ? 'open-subagent' : (hasBody ? 'toggle-step' : '');
       let h = '<div class="step-row sub-group-row" data-step-row="' + escapeAttr(step.id) + '"' + sAttr + '>';
       h += '<button type="button" class="sub-group-btn"' +
@@ -4382,7 +4837,7 @@ mark.pie-find-hit.pie-find-current {
     if (step.kind === 'thinking') {
       const open = state.expandedSteps.has(step.id) ? state.expandedSteps.get(step.id) : isStepOpenByDefault(step);
       const hasBlocks = !!(step.thinkingBlocks && step.thinkingBlocks.length);
-      let h = '<div class="step-row" data-step-row="' + escapeAttr(step.id) + '"' + sAttr + '>';
+      let h = '<div class="step-row" data-step-row="' + escapeAttr(step.id) + '" data-step-kind="thinking"' + sAttr + '>';
       h += '<button type="button" class="step-btn" data-action="toggle-step" data-step-id="' + escapeAttr(step.id) + '" aria-expanded="' + (open ? 'true' : 'false') + '">';
       h += toolGlyphHtml('bulb', step.isStreaming ? 'active' : '');
       h += '<span class="step-label">' + escapeHtml(step.label) + '</span>';
@@ -5174,8 +5629,17 @@ mark.pie-find-hit.pie-find-current {
       const cur = state.expandedGroups.has(gid) ? state.expandedGroups.get(gid) : g.defaultExpanded;
       const next = !cur;
 
-      // Lazy on-demand hydration: fetch full step details from Swift before expanding.
+      const stepsCollapse = found.el.querySelector(':scope > .group-wrap > .pie-collapse[data-collapse-kind="group-steps"]');
+      const previewCollapse = found.el.querySelector(':scope > .group-wrap > .pie-collapse[data-collapse-kind="live-preview"]');
+      const headerEl = found.el.querySelector(':scope > .group-wrap > .group-header');
+      const chevronEl = headerEl ? headerEl.querySelector('.group-chevron') : null;
+
+      // Lazy on-demand hydration: rotate chevron immediately for instant feedback
+      // and fetch lightweight step skeleton from Swift (or wait for in-flight hover prefetch).
       if (next && g.stepsDeferred) {
+        if (chevronEl) chevronEl.classList.add('open');
+        if (headerEl) headerEl.setAttribute('aria-expanded', 'true');
+        state.pendingExpandGroups.add(gid);
         if (!state.pendingHydrateGroups.has(gid)) {
           state.pendingHydrateGroups.add(gid);
           post('hydrateGroup', { groupId: gid, rowId: found.row.id });
@@ -5186,27 +5650,29 @@ mark.pie-find-hit.pie-find-current {
       state.expandedGroups.set(gid, next);
       found.el.dataset.expanded = next ? '1' : '0';
 
-      const stepsCollapse = found.el.querySelector(':scope > .group-wrap > .pie-collapse[data-collapse-kind="group-steps"]');
-      const previewCollapse = found.el.querySelector(':scope > .group-wrap > .pie-collapse[data-collapse-kind="live-preview"]');
-      const headerEl = found.el.querySelector(':scope > .group-wrap > .group-header');
-      const chevronEl = headerEl ? headerEl.querySelector('.group-chevron') : null;
-
       if (stepsCollapse) {
         animateCollapseToggle(
           stepsCollapse,
           chevronEl,
           next,
           (stagger) => renderGroupStepsInnerHtml(g, stagger),
-          { ariaToggleEl: headerEl }
+          {
+            ariaToggleEl: headerEl,
+            fastReveal: !!(g.steps && g.steps.length > 10),
+            onRendered: (inner) => seedGroupStepsContainer(inner, g)
+          }
         );
         if (previewCollapse) {
           const showPreview = !next && g.liveThinkingPreviewBlocks && g.liveThinkingPreviewBlocks.length > 0;
-          animateCollapseToggle(
-            previewCollapse,
-            null,
-            showPreview,
-            () => renderLivePreviewInnerHtml(g)
-          );
+          if (showPreview || previewCollapse.classList.contains('open')) {
+            animateCollapseToggle(
+              previewCollapse,
+              null,
+              showPreview,
+              () => renderLivePreviewInnerHtml(g),
+              { onRendered: (inner) => seedLivePreviewContainer(inner, g) }
+            );
+          }
         }
       } else {
         renderActivityGroup(found.el, g);
@@ -5233,17 +5699,32 @@ mark.pie-find-hit.pie-find-current {
       const rid = rowEl?.dataset.rowId;
       const found = findRowBy(r => r.id === rid);
       if (!found || !found.row.activityGroup) return;
-      const step = findStepInGroup(found.row.activityGroup, sid);
+      const g = found.row.activityGroup;
+      const step = findStepInGroup(g, sid);
       if (!step) return;
       const defaultOpen = isStepOpenByDefault(step);
       const cur = state.expandedSteps.has(sid) ? state.expandedSteps.get(sid) : defaultOpen;
       const next = !cur;
-      state.expandedSteps.set(sid, next);
 
       const stepRowEl = actionEl.closest('.step-row');
       const bodyCollapse = stepRowEl ? stepRowEl.querySelector(':scope > .pie-collapse[data-collapse-kind="step-body"]') : null;
       const stepBtn = stepRowEl ? stepRowEl.querySelector(':scope > .step-btn, :scope > .sub-group-btn') : null;
       const chevronEl = stepBtn ? stepBtn.querySelector('.group-chevron') : null;
+
+      // Stage 2 lazy step hydration: fetch only this single step / subGroup detail.
+      if (next && step.detailDeferred) {
+        if (chevronEl) chevronEl.classList.add('open');
+        if (stepBtn) stepBtn.setAttribute('aria-expanded', 'true');
+        const stepKey = g.groupId + '::' + sid;
+        state.pendingExpandSteps.add(stepKey);
+        if (!state.pendingHydrateSteps.has(stepKey)) {
+          state.pendingHydrateSteps.add(stepKey);
+          post('hydrateStep', { groupId: g.groupId, rowId: found.row.id, stepId: sid });
+        }
+        return;
+      }
+
+      state.expandedSteps.set(sid, next);
 
       if (bodyCollapse) {
         if (step.kind === 'thinking' && stepBtn) {
@@ -5261,15 +5742,15 @@ mark.pie-find-hit.pie-find-current {
           bodyCollapse,
           chevronEl,
           next,
-          (stagger) => step.kind === 'subGroup'
-            ? renderSubGroupBodyInnerHtml(step, stagger)
-            : (step.kind === 'codemode'
-              ? renderCodemodeBodyInnerHtml(step, stagger)
-              : (step.kind === 'thinking' ? renderThinkingBodyInnerHtml(step) : renderToolBodyInnerHtml(step, false))),
-          { ariaToggleEl: stepBtn }
+          (stagger) => renderStepBodyHtml(step, stagger),
+          {
+            ariaToggleEl: stepBtn,
+            fastReveal: !!(step.kind === 'subGroup' && step.subSteps && step.subSteps.length > 10),
+            onRendered: (inner) => seedStepBodyContainer(inner, step)
+          }
         );
       } else {
-        renderActivityGroup(found.el, found.row.activityGroup);
+        renderActivityGroup(found.el, g);
       }
       return;
     }
@@ -5654,6 +6135,64 @@ mark.pie-find-hit.pie-find-current {
     if (ta && state.editingUser) state.editingUser.text = ta.value;
   });
 
+  // Speculative hover pre-hydration (45ms debounce): warm up deferred groups and
+  // deferred steps before the pointer clicks down so first-time expand feels instant.
+  rowsHost.addEventListener('mouseover', (e) => {
+    const trigger = e.target.closest('[data-action="toggle-group"], [data-action="toggle-step"]');
+    if (!trigger || trigger.contains(e.relatedTarget)) return;
+    if (state.hoverPrefetchTimer) {
+      clearTimeout(state.hoverPrefetchTimer);
+      state.hoverPrefetchTimer = 0;
+    }
+    const action = trigger.dataset.action;
+    if (action === 'toggle-group') {
+      const gid = trigger.dataset.groupId;
+      if (!gid || state.pendingHydrateGroups.has(gid)) return;
+      const found = findRowBy(r => r.kind === 'activityGroup' && r.activityGroup?.groupId === gid);
+      if (!found || !found.row.activityGroup?.stepsDeferred) return;
+      const rid = found.row.id;
+      state.hoverPrefetchTimer = setTimeout(() => {
+        state.hoverPrefetchTimer = 0;
+        const cur = findRowBy(r => r.kind === 'activityGroup' && r.activityGroup?.groupId === gid);
+        if (!cur || !cur.row.activityGroup?.stepsDeferred || state.pendingHydrateGroups.has(gid)) return;
+        state.pendingHydrateGroups.add(gid);
+        post('prefetchGroup', { groupId: gid, rowId: rid });
+      }, 45);
+      return;
+    }
+    if (action === 'toggle-step') {
+      const sid = trigger.dataset.stepId;
+      const rowEl = trigger.closest('.pie-row');
+      const rid = rowEl?.dataset.rowId;
+      if (!sid || !rid) return;
+      const found = findRowBy(r => r.id === rid);
+      const g = found?.row.activityGroup;
+      if (!g) return;
+      const step = findStepInGroup(g, sid);
+      if (!step || !step.detailDeferred) return;
+      const gid = g.groupId;
+      const stepKey = gid + '::' + sid;
+      if (state.pendingHydrateSteps.has(stepKey)) return;
+      state.hoverPrefetchTimer = setTimeout(() => {
+        state.hoverPrefetchTimer = 0;
+        const cur = findRowBy(r => r.id === rid);
+        const curStep = findStepInGroup(cur?.row.activityGroup, sid);
+        if (!curStep || !curStep.detailDeferred || state.pendingHydrateSteps.has(stepKey)) return;
+        state.pendingHydrateSteps.add(stepKey);
+        post('prefetchStep', { groupId: gid, rowId: rid, stepId: sid });
+      }, 45);
+    }
+  });
+
+  rowsHost.addEventListener('mouseout', (e) => {
+    if (!state.hoverPrefetchTimer) return;
+    const trigger = e.target.closest('[data-action="toggle-group"], [data-action="toggle-step"]');
+    if (trigger && !trigger.contains(e.relatedTarget)) {
+      clearTimeout(state.hoverPrefetchTimer);
+      state.hoverPrefetchTimer = 0;
+    }
+  });
+
   function triggerStepReviewAction(el) {
     const sid = el.dataset.stepId;
     const gid = el.dataset.groupId;
@@ -5665,7 +6204,7 @@ mark.pie-find-hit.pie-find-current {
     const g = found?.row.activityGroup;
     if (!g) return;
     if (sid) {
-      const step = (g.steps || []).find(s => s.id === sid);
+      const step = findStepInGroup(g, sid);
       const paths = collectStepDiffPaths(step);
       if (paths.length > 0) {
         post('openTurnReview', { paths, prompt: step?.summary || step?.label || null });
@@ -5913,6 +6452,7 @@ mark.pie-find-hit.pie-find-current {
           const row = state.rows[i];
           if (!el || !row || el.dataset.virtualized === '1') continue;
           el._renderedSig = '';
+          delete el.dataset.messageId;
           renderRowInto(el, row);
         }
         syncTimerLoop();
@@ -5954,6 +6494,13 @@ mark.pie-find-hit.pie-find-current {
         state.editingUser = null;
         state.pendingEditCallbacks.clear();
         state.pendingHydrateGroups.clear();
+        state.pendingExpandGroups.clear();
+        state.pendingHydrateSteps.clear();
+        state.pendingExpandSteps.clear();
+        if (state.hoverPrefetchTimer) {
+          clearTimeout(state.hoverPrefetchTimer);
+          state.hoverPrefetchTimer = 0;
+        }
         state.visualModeOverrides.clear();
         state.visualExpanded.clear();
       }
@@ -6139,15 +6686,19 @@ mark.pie-find-hit.pie-find-current {
       matchEl.classList.add('flash-highlight');
     },
 
-    hydrateGroup(rowId, hydratedGroup) {
+    hydrateGroup(rowId, hydratedGroup, autoExpand) {
       if (!hydratedGroup) return;
       const gid = hydratedGroup.groupId;
+      const shouldExpand = autoExpand !== false || state.pendingExpandGroups.has(gid);
       state.pendingHydrateGroups.delete(gid);
+      state.pendingExpandGroups.delete(gid);
       const found = findRowBy(r =>
         (rowId && r.id === rowId) || (r.kind === 'activityGroup' && r.activityGroup?.groupId === gid)
       );
       if (!found || found.row.kind !== 'activityGroup') return;
       found.row.activityGroup = hydratedGroup;
+      if (!shouldExpand) return;
+
       if (found.el.dataset.virtualized === '1') {
         unvirtualizeRowAt(found.index);
       }
@@ -6165,15 +6716,62 @@ mark.pie-find-hit.pie-find-current {
           chevronEl,
           true,
           (stagger) => renderGroupStepsInnerHtml(hydratedGroup, stagger),
-          { ariaToggleEl: headerEl }
+          {
+            ariaToggleEl: headerEl,
+            fastReveal: !!(hydratedGroup.steps && hydratedGroup.steps.length > 10),
+            onRendered: (inner) => seedGroupStepsContainer(inner, hydratedGroup)
+          }
         );
-        if (previewCollapse) {
+        if (previewCollapse && previewCollapse.classList.contains('open')) {
           animateCollapseToggle(previewCollapse, null, false, () => '');
         }
       } else {
         renderActivityGroup(found.el, hydratedGroup);
       }
       syncTimerLoop();
+    },
+
+    hydrateStep(rowId, groupId, hydratedStep, autoExpand) {
+      if (!hydratedStep || !groupId) return;
+      const sid = hydratedStep.id;
+      const stepKey = groupId + '::' + sid;
+      const shouldExpand = autoExpand !== false || state.pendingExpandSteps.has(stepKey);
+      state.pendingHydrateSteps.delete(stepKey);
+      state.pendingExpandSteps.delete(stepKey);
+
+      const found = findRowBy(r =>
+        (rowId && r.id === rowId) || (r.kind === 'activityGroup' && r.activityGroup?.groupId === groupId)
+      );
+      if (!found || found.row.kind !== 'activityGroup' || !found.row.activityGroup) return;
+      if (!replaceStepInGroup(found.row.activityGroup, hydratedStep)) return;
+      if (!shouldExpand) return;
+
+      state.expandedSteps.set(sid, true);
+      const stepRowEl = Array.from(found.el.querySelectorAll('.step-row'))
+        .find(el => el.dataset.stepRow === sid);
+      const bodyCollapse = stepRowEl ? stepRowEl.querySelector(':scope > .pie-collapse[data-collapse-kind="step-body"]') : null;
+      const stepBtn = stepRowEl ? stepRowEl.querySelector(':scope > .step-btn, :scope > .sub-group-btn') : null;
+      const chevronEl = stepBtn ? stepBtn.querySelector('.group-chevron') : null;
+
+      if (bodyCollapse) {
+        if (hydratedStep.kind === 'thinking' && stepBtn) {
+          const summaryEl = stepBtn.querySelector('.step-summary');
+          if (summaryEl) summaryEl.style.display = 'none';
+        }
+        animateCollapseToggle(
+          bodyCollapse,
+          chevronEl,
+          true,
+          (stagger) => renderStepBodyHtml(hydratedStep, stagger),
+          {
+            ariaToggleEl: stepBtn,
+            fastReveal: !!(hydratedStep.kind === 'subGroup' && hydratedStep.subSteps && hydratedStep.subSteps.length > 10),
+            onRendered: (inner) => seedStepBodyContainer(inner, hydratedStep)
+          }
+        );
+      } else {
+        renderActivityGroup(found.el, found.row.activityGroup);
+      }
     },
 
     resolveEdit(requestId, ok, errorMessage) {

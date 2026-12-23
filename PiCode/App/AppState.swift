@@ -568,6 +568,7 @@ final class AppState {
                     projectName: controller.projectName,
                     attention: controller.sessionAttention,
                     isRunning: controller.hasPendingWork,
+                    isPaused: controller.isSuspended,
                     updatedAt: updatedAt,
                     isEphemeral: key.hasPrefix("new:") && sessionsByKey[effectiveKey] == nil,
                     pendingPermission: pendingPermission
@@ -2838,6 +2839,20 @@ final class AppState {
     func refreshSubagentSession(_ agentID: String) { subagents.refreshSession(agentID) }
     func sendSubagentReportToMain(_ explicitText: String? = nil, from agentID: String) {
         subagents.sendReportToMain(explicitText, from: agentID)
+    }
+    func pauseSubagent(_ agentID: String) async {
+        guard let controller = activeController else { return }
+        if await controller.pauseSubagent(agentID: agentID) {
+            subagents.refreshSession(agentID)
+            showToast(L10n.string("Subagent pause requested"), duration: 2.5)
+        }
+    }
+    func resumeSubagent(_ agentID: String) async {
+        guard let controller = activeController else { return }
+        if await controller.resumeSubagent(agentID: agentID) {
+            subagents.refreshSession(agentID)
+            showToast(L10n.string("Subagent resumed"), duration: 2.5)
+        }
     }
 
     func visualArtifact(for id: String) -> VisualReplyArtifact? {

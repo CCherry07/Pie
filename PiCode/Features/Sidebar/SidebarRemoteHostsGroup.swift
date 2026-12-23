@@ -42,7 +42,7 @@ struct SidebarRemoteHostsGroup: View {
     }
 
     private var sectionHeader: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 2) {
             Button {
                 isCollapsed.toggle()
             } label: {
@@ -55,10 +55,12 @@ struct SidebarRemoteHostsGroup: View {
                 .font(SidebarStyle.rowFont)
                 .foregroundStyle(.secondary)
                 .opacity(0.90)
-                .offset(x: -SidebarStyle.projectIconOffset)
+                .padding(.trailing, 4)
+                .frame(minHeight: 22, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .pointerStyle(.link)
             .accessibilityAddTraits(.isHeader)
             .help(isCollapsed ? "Show Remote Hosts" : "Hide Remote Hosts")
 
@@ -75,6 +77,7 @@ struct SidebarRemoteHostsGroup: View {
             }
             .buttonStyle(.plain)
             .onHover { isAddHovering = $0 }
+            .pointerStyle(.link)
             .help(L10n.string("Add Remote Host…"))
 
             Button {
@@ -93,8 +96,11 @@ struct SidebarRemoteHostsGroup: View {
             }
             .buttonStyle(.plain)
             .onHover { isRefreshHovering = $0 }
+            .pointerStyle(.link)
             .help(L10n.string("Refresh remote hosts"))
         }
+        .padding(.leading, SidebarStyle.trafficLightColumn)
+        .padding(.trailing, SidebarStyle.rowHighlightInset + SidebarStyle.rowTrailingActionInset)
         .padding(.top, SidebarStyle.sectionLabelTopPadding)
         .padding(.bottom, SidebarStyle.sectionLabelBottomPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -127,15 +133,19 @@ struct SidebarRemoteHostsGroup: View {
                     .font(SidebarStyle.captionFont)
                     .foregroundStyle(.tertiary)
             }
-            .padding(.leading, SidebarStyle.titleIndent)
+            .padding(.leading, SidebarStyle.trafficLightColumn + SidebarStyle.titleIndent)
+            .padding(.trailing, SidebarStyle.trafficLightColumn)
             .padding(.vertical, 3)
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else if let error, sessions.isEmpty {
             Text(error)
                 .font(SidebarStyle.captionFont)
                 .foregroundStyle(.orange)
                 .lineLimit(2)
-                .padding(.leading, SidebarStyle.titleIndent)
+                .padding(.leading, SidebarStyle.trafficLightColumn + SidebarStyle.titleIndent)
+                .padding(.trailing, SidebarStyle.trafficLightColumn)
                 .padding(.vertical, 3)
+                .frame(maxWidth: .infinity, alignment: .leading)
         } else if !sessions.isEmpty {
             ForEach(sessions.prefix(8)) { session in
                 SidebarRemoteSessionRow(
@@ -153,8 +163,10 @@ struct SidebarRemoteHostsGroup: View {
             Text(L10n.string("No sessions yet"))
                 .font(SidebarStyle.rowFont)
                 .foregroundStyle(.tertiary)
-                .padding(.leading, SidebarStyle.titleIndent)
-                .padding(.bottom, 4)
+                .padding(.leading, SidebarStyle.trafficLightColumn + SidebarStyle.titleIndent)
+                .padding(.trailing, SidebarStyle.trafficLightColumn)
+                .frame(maxWidth: .infinity, minHeight: SidebarStyle.rowPillHeight, alignment: .leading)
+                .padding(.vertical, SidebarStyle.rowPillVerticalInset)
         }
     }
 }
@@ -172,38 +184,46 @@ private struct SidebarRemoteHostRow: View {
         let projects = state.remoteCatalog.projects(for: host.id)
         let approvals = state.remoteCatalog.approvals(for: host.id)
 
-        HStack(spacing: SidebarStyle.iconTextSpacing) {
-            Image(systemName: RemoteUIStyle.hostSymbol(os: host.os))
-                .font(.system(size: SidebarStyle.projectIconSize + 1, weight: .regular))
-                .foregroundStyle(.secondary)
-                .frame(
-                    width: SidebarStyle.projectIconSize,
-                    height: SidebarStyle.projectIconSize,
-                    alignment: .leading
-                )
-                .offset(x: -SidebarStyle.projectIconOffset)
+        Button(action: onToggleExpand) {
+            HStack(spacing: SidebarStyle.iconTextSpacing) {
+                Image(systemName: RemoteUIStyle.hostSymbol(os: host.os))
+                    .font(.system(size: SidebarStyle.projectIconSize + 1, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .frame(
+                        width: SidebarStyle.projectIconSize,
+                        height: SidebarStyle.projectIconSize,
+                        alignment: .leading
+                    )
 
-            Text(host.displayName)
-                .font(SidebarStyle.rowFont)
-                .foregroundStyle(.primary.opacity(SidebarStyle.rowTextOpacity))
-                .lineLimit(1)
-                .truncationMode(.tail)
+                Text(host.displayName)
+                    .font(SidebarStyle.rowFont)
+                    .foregroundStyle(.primary.opacity(SidebarStyle.rowTextOpacity))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-            Circle()
-                .fill(RemoteUIStyle.statusColor(for: diag))
-                .frame(width: 6, height: 6)
+                Circle()
+                    .fill(RemoteUIStyle.statusColor(for: diag))
+                    .frame(width: 6, height: 6)
 
-            Spacer(minLength: 4)
+                Spacer(minLength: 4)
 
-            if !approvals.isEmpty {
-                Text("\(approvals.count)")
-                    .font(SidebarStyle.captionFont)
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.orange.opacity(0.14), in: Capsule())
+                if !approvals.isEmpty {
+                    Text("\(approvals.count)")
+                        .font(SidebarStyle.captionFont)
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.14), in: Capsule())
+                }
             }
-
+            .sidebarRowHitArea(
+                trailing: (isHovering && !projects.isEmpty)
+                    ? SidebarStyle.topBarButtonSize + SidebarStyle.rowTrailingActionInset
+                    : SidebarStyle.rowContentTrailing
+            )
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .trailing) {
             if isHovering && !projects.isEmpty {
                 Menu {
                     ForEach(projects.prefix(10)) { project in
@@ -221,18 +241,20 @@ private struct SidebarRemoteHostRow: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "plus")
+                    Text(Image(systemName: "plus"))
                         .font(.system(size: 11, weight: .regular))
                         .foregroundStyle(.secondary)
+                        .frame(width: SidebarStyle.topBarButtonSize, height: SidebarStyle.rowPillHeight)
+                        .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .pointerStyle(.link)
                 .help(L10n.string("New session on \(host.displayName)"))
+                .padding(.trailing, SidebarStyle.rowTrailingActionInset)
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onToggleExpand)
         .sidebarRow(fill: isHovering ? SidebarStyle.rowHighlightFill : .clear)
         .onHover { isHovering = $0 }
         .contextMenu {
@@ -256,6 +278,7 @@ private struct SidebarRemoteHostRow: View {
                 Task { await state.unpairRemoteHost(host) }
             }
         }
+        .sidebarRowOuterPadding()
     }
 }
 
@@ -294,12 +317,12 @@ private struct SidebarRemoteSessionRow: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.leading, SidebarStyle.titleIndent)
-            .contentShape(Rectangle())
+            .sidebarRowHitArea(leading: SidebarStyle.rowContentLeading + SidebarStyle.titleIndent)
         }
         .buttonStyle(.plain)
         .sidebarRow(fill: (isSelected || isHovering) ? SidebarStyle.rowHighlightFill : .clear)
         .onHover { isHovering = $0 }
+        .sidebarRowOuterPadding()
     }
 }
 
@@ -330,12 +353,12 @@ private struct SidebarRemoteWorkspaceRow: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.leading, SidebarStyle.titleIndent)
-            .contentShape(Rectangle())
+            .sidebarRowHitArea(leading: SidebarStyle.rowContentLeading + SidebarStyle.titleIndent)
         }
         .buttonStyle(.plain)
         .sidebarRow(fill: isHovering ? SidebarStyle.rowHighlightFill : .clear)
         .onHover { isHovering = $0 }
         .help(project.rootPath)
+        .sidebarRowOuterPadding()
     }
 }

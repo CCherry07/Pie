@@ -104,16 +104,16 @@ struct ComposerAccessControl: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, isCompact ? 0 : 8)
+            .padding(.horizontal, isCompact ? 0 : 9)
             .frame(minWidth: isCompact ? 28 : nil)
             .frame(height: 28)
-            .background(
-                Capsule()
-                    .fill(pillBackground(active: isActive))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(pillBorderStyle(active: isActive), lineWidth: hasWarningOrError ? 0.6 : 0)
+            .piGlassSurface(
+                in: Capsule(),
+                interactive: true,
+                fallbackFill: pillBackground(active: isActive),
+                fallbackStroke: hasWarningOrError
+                    ? tint.opacity(0.40)
+                    : (isActive ? AppTheme.composerControlHoverStroke : AppTheme.composerControlStroke)
             )
             .contentShape(Capsule())
         }

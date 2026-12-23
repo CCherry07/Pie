@@ -15,6 +15,8 @@ enum SubagentLifecycleState: String, Equatable, Hashable, Sendable {
     case starting
     case queued
     case running
+    case suspending
+    case suspended
     case completed
     case failed
     case interrupted
@@ -25,6 +27,9 @@ enum SubagentLifecycleState: String, Equatable, Hashable, Sendable {
             switch outcome {
             case "succeeded", "completed":
                 self = .completed
+                return
+            case "suspended", "paused":
+                self = .suspended
                 return
             case "failed", "error":
                 self = .failed
@@ -44,8 +49,12 @@ enum SubagentLifecycleState: String, Equatable, Hashable, Sendable {
             self = .starting
         case "queued":
             self = .queued
-        case "running", "working", "suspended":
+        case "running", "working":
             self = .running
+        case "suspending":
+            self = .suspending
+        case "suspended", "paused":
+            self = .suspended
         case "idle", "completed", "succeeded", "done":
             self = .completed
         case "failed", "error":
@@ -60,6 +69,14 @@ enum SubagentLifecycleState: String, Equatable, Hashable, Sendable {
     }
 
     var isLive: Bool {
+        self == .starting || self == .queued || self == .running || self == .suspending
+    }
+
+    var isPaused: Bool {
+        self == .suspended
+    }
+
+    var canPause: Bool {
         self == .starting || self == .queued || self == .running
     }
 
@@ -72,6 +89,8 @@ enum SubagentLifecycleState: String, Equatable, Hashable, Sendable {
         case .starting: return L10n.string("Starting")
         case .queued: return L10n.string("Queued")
         case .running: return L10n.string("Running")
+        case .suspending: return L10n.string("Pausing")
+        case .suspended: return L10n.string("Paused")
         case .completed: return L10n.string("Completed")
         case .failed: return L10n.string("Failed")
         case .interrupted: return L10n.string("Interrupted")
@@ -644,7 +663,7 @@ enum SubagentSessionParser {
                     for agentObj in agents {
                         absorbAgentSnapshot(agentObj, from: item)
                     }
-                } else if (name == "pause_agent" || name == "interrupt_agent"),
+                } else if (name == "pause_agent" || name == "resume_agent" || name == "interrupt_agent"),
                           let agentObj = item.toolDetails?.object("agent") {
                     absorbAgentSnapshot(agentObj, from: item)
                 }

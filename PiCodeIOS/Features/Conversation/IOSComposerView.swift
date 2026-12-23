@@ -115,6 +115,9 @@ struct IOSComposerView: View {
     var onSend: () -> Void
     var onSteer: (String) -> Void
     var onFollowUp: (String) -> Void
+    var onPause: () -> Void
+    var onResume: () -> Void
+    var onAbandonRecovery: () -> Void
     var onAbort: () -> Void
     var onFocusChange: ((Bool) -> Void)? = nil
 
@@ -159,11 +162,28 @@ struct IOSComposerView: View {
             && (!trimmedDraft.isEmpty || !pendingAttachments.isEmpty)
     }
 
+    private var canResumeFromPrimaryButton: Bool {
+        !sessionStore.isSending
+            && !sessionStore.transcript.isStreaming
+            && sessionStore.canWriteSession
+            && (sessionStore.transcript.isSuspended
+                || sessionStore.transcript.canContinueStopped
+                || sessionStore.transcript.pendingRecovery != nil)
+    }
+
+    private var showsRunResumeBanner: Bool {
+        !sessionStore.isSending
+            && !sessionStore.transcript.isStreaming
+            && sessionStore.canWriteSession
+            && sessionStore.transcript.pendingRecovery != nil
+    }
+
     private var hasTrayContent: Bool {
         !sessionStore.transcript.pendingPermissions.isEmpty
             || !sessionStore.transcript.pendingExtensionUI.isEmpty
             || !sessionStore.transcript.steeringQueue.isEmpty
             || !sessionStore.transcript.followUpQueue.isEmpty
+            || showsRunResumeBanner
             || sessionStore.transcript.profile == .background
     }
 
@@ -173,6 +193,9 @@ struct IOSComposerView: View {
         }
         if sessionStore.transcript.isStreaming {
             return IOSL10n.string("Steer Pi, or queue a follow-up…")
+        }
+        if sessionStore.transcript.isSuspended {
+            return IOSL10n.string("Paused — tap ▶ to resume, or type a new message…")
         }
         if isCompactWidth {
             return IOSL10n.string("Do anything")
@@ -506,11 +529,25 @@ struct IOSComposerView: View {
                 .fixedSize()
 
                 IOSComposerPrimaryActionButton(
-                    isStreaming: sessionStore.transcript.isStreaming,
+                    isStreaming: sessionStore.transcript.isStreaming || sessionStore.isSending,
+                    canPause: (sessionStore.transcript.isStreaming || sessionStore.isSending)
+                        && sessionStore.transcript.supportsSuspend
+                        && !sessionStore.transcript.isSuspending
+                        && sessionStore.canWriteSession,
+                    isSuspending: sessionStore.transcript.isSuspending,
                     canSend: canSend,
+                    canResume: canResumeFromPrimaryButton,
+                    onPause: {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onPause()
+                    },
                     onStop: {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         onAbort()
+                    },
+                    onResume: {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        onResume()
                     },
                     onSend: {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -546,11 +583,21 @@ struct IOSComposerView: View {
                 backgroundTakeoverRow
             }
 
+            if showsRunResumeBanner {
+                if !sessionStore.transcript.pendingPermissions.isEmpty
+                    || !sessionStore.transcript.pendingExtensionUI.isEmpty
+                    || sessionStore.transcript.profile == .background {
+                    Divider().opacity(0.5)
+                }
+                runResumeBannerRow
+            }
+
             let queuedCount = sessionStore.transcript.steeringQueue.count + sessionStore.transcript.followUpQueue.count
             if queuedCount > 0 {
                 if !sessionStore.transcript.pendingPermissions.isEmpty
                     || !sessionStore.transcript.pendingExtensionUI.isEmpty
-                    || sessionStore.transcript.profile == .background {
+                    || sessionStore.transcript.profile == .background
+                    || showsRunResumeBanner {
                     Divider().opacity(0.5)
                 }
                 queuedPromptsStrip
@@ -855,6 +902,83 @@ struct IOSComposerView: View {
         .padding(12)
     }
 
+    private var runResumeBannerRow: some View {
+        let recovery = sessionStore.transcript.pendingRecovery
+        let isPaused = sessionStore.transcript.isSuspended
+        let iconName = recovery != nil ? "exclamationmark.triangle.fill" : (isPaused ? "pause.circle.fill" : "play.circle.fill")
+        let tint: Color = (recovery != nil || isPaused) ? .orange : IOSTheme.accent
+        let title: String = {
+            if recovery != nil {
+                return IOSL10n.string("Run interrupted")
+            }
+            if isPaused {
+                return IOSL10n.string("Paused")
+            }
+            return IOSL10n.string("Stopped before finishing")
+        }()
+        let subtitle: String? = {
+            if let recovery {
+                return recovery.summaryText
+            }
+            if isPaused {
+                return sessionStore.transcript.suspendReason?.summary
+            }
+            return nil
+        }()
+        let actionLabel = (recovery != nil || isPaused) ? IOSL10n.string("Resume") : IOSL10n.string("Continue")
+
+        return HStack(spacing: 10) {
+            Image(systemName: iconName)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(tint)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(IOSTheme.foreground)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(verbatim: subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(IOSTheme.secondaryForeground)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 6)
+
+            if recovery != nil {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onAbandonRecovery()
+                } label: {
+                    Text("Discard")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(IOSTheme.secondaryForeground)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(IOSTheme.composerControlFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(IOSTheme.composerControlStroke, lineWidth: 0.6))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                onResume()
+            } label: {
+                Text(verbatim: actionLabel)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(IOSTheme.composerSendActiveForeground)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(IOSTheme.composerSendActiveFill, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 9)
+    }
+
     private var backgroundTakeoverRow: some View {
         HStack(spacing: 10) {
             Image(systemName: "clock.arrow.trianglehead.counterclockwise.rotate.90")
@@ -1149,76 +1273,124 @@ private struct IOSDictationMicButton: View {
     }
 }
 
-// MARK: - Primary Send / Stop Anchor Button (Matched to Desktop ComposerPrimaryActionButton)
+// MARK: - Primary Send / Pause / Stop / Resume Anchor Button (Matched to Desktop ComposerPrimaryActionButton)
 
 private struct IOSComposerPrimaryActionButton: View {
+    private enum ActionMode: Equatable {
+        case pause
+        case stop(draining: Bool)
+        case resume
+        case send
+        case disabled
+    }
+
     var isStreaming: Bool
+    var canPause: Bool
+    var isSuspending: Bool
     var canSend: Bool
+    var canResume: Bool
+    var onPause: () -> Void
     var onStop: () -> Void
+    var onResume: () -> Void
     var onSend: () -> Void
 
-    var body: some View {
+    private var mode: ActionMode {
         if isStreaming {
-            Button(action: onStop) {
-                ZStack {
-                    Circle()
-                        .fill(IOSTheme.composerSendActiveFill)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(IOSTheme.composerControlHoverStroke, lineWidth: 0.75)
-                        )
-                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                        .fill(IOSTheme.composerSendActiveForeground)
-                        .frame(width: 9.5, height: 9.5)
-                }
-                .frame(width: 30, height: 30)
-                .shadow(color: IOSTheme.composerShadow, radius: 4, y: 1.5)
-                .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Stop")
-        } else {
-            Button(action: onSend) {
-                ZStack {
-                    if canSend {
-                        Circle()
-                            .fill(IOSTheme.composerSendActiveFill)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(
-                                        LinearGradient(
-                                            colors: [Color.white.opacity(0.22), Color.clear],
-                                            startPoint: .top,
-                                            endPoint: .bottom
-                                        ),
-                                        lineWidth: 0.75
-                                    )
-                            )
-                    } else {
-                        Circle()
-                            .fill(IOSTheme.composerSendDisabledFill)
-                    }
+            return canPause ? .pause : .stop(draining: isSuspending)
+        }
+        if !canSend && canResume {
+            return .resume
+        }
+        return canSend ? .send : .disabled
+    }
 
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 13, weight: canSend ? .bold : .semibold))
-                        .foregroundStyle(
-                            canSend
-                                ? IOSTheme.composerSendActiveForeground
-                                : IOSTheme.composerSendDisabledForeground
-                        )
-                }
-                .frame(width: 30, height: 30)
-                .shadow(
-                    color: canSend ? IOSTheme.composerShadow.opacity(0.75) : .clear,
-                    radius: canSend ? 4 : 0,
-                    y: canSend ? 1.5 : 0
-                )
-                .contentShape(Circle())
+    private var isEnabled: Bool {
+        mode != .disabled
+    }
+
+    private var accessibilityTitle: String {
+        switch mode {
+        case .pause: return IOSL10n.string("Pause after current step")
+        case .stop(draining: true): return IOSL10n.string("Stop immediately")
+        case .stop(draining: false): return IOSL10n.string("Stop")
+        case .resume: return IOSL10n.string("Resume")
+        case .send, .disabled: return IOSL10n.string("Send")
+        }
+    }
+
+    @ViewBuilder
+    private var iconGlyph: some View {
+        switch mode {
+        case .pause:
+            Image(systemName: "pause.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.primary)
+        case .stop(let draining):
+            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                .fill(draining ? Color.red : Color.primary)
+                .frame(width: 9.5, height: 9.5)
+        case .resume:
+            Image(systemName: "play.fill")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .offset(x: 1)
+        case .send:
+            Image(systemName: "arrow.up")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.primary)
+        case .disabled:
+            Image(systemName: "arrow.up")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(IOSTheme.composerSendDisabledForeground)
+        }
+    }
+
+    var body: some View {
+        Button {
+            switch mode {
+            case .pause: onPause()
+            case .stop: onStop()
+            case .resume: onResume()
+            case .send: onSend()
+            case .disabled: break
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .animation(.spring(response: 0.24, dampingFraction: 0.78), value: canSend)
-            .accessibilityLabel("Send")
+        } label: {
+            buttonSurface
+                .opacity(isEnabled ? 1.0 : 0.65)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .animation(.spring(response: 0.24, dampingFraction: 0.78), value: mode)
+        .accessibilityLabel(accessibilityTitle)
+    }
+
+    @ViewBuilder
+    private var buttonSurface: some View {
+        if #available(iOS 26.0, *) {
+            let glass = isEnabled ? Glass.regular.interactive() : Glass.regular
+            ZStack { iconGlyph }
+                .frame(width: 30, height: 30)
+                .glassEffect(glass, in: Circle())
+        } else {
+            let fill: Color = {
+                switch mode {
+                case .stop(draining: true): return Color.orange.opacity(0.18)
+                case .disabled: return IOSTheme.composerSendDisabledFill
+                default: return IOSTheme.composerControlFill
+                }
+            }()
+            let stroke: Color = {
+                if case .stop(draining: true) = mode { return Color.orange.opacity(0.55) }
+                return isEnabled ? IOSTheme.composerControlHoverStroke : IOSTheme.composerControlStroke
+            }()
+            ZStack {
+                Circle()
+                    .fill(fill)
+                    .overlay(Circle().strokeBorder(stroke, lineWidth: 0.75))
+                iconGlyph
+            }
+            .frame(width: 30, height: 30)
         }
     }
 }

@@ -57,16 +57,11 @@ struct ComposerPermissionControl: View {
                 .padding(.horizontal, pendingCount > 0 ? 7 : 0)
                 .frame(minWidth: 28)
                 .frame(height: 28)
-                .background(
-                    Capsule()
-                        .fill(Self.pillBackground(for: mode, active: isActive))
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(
-                            Self.pillBorderStyle(for: mode, active: isActive, isPresented: isShowingPopover),
-                            lineWidth: isShowingPopover ? 0.9 : 0.6
-                        )
+                .piGlassSurface(
+                    in: Capsule(),
+                    interactive: true,
+                    fallbackFill: Self.pillBackground(for: mode, active: isActive),
+                    fallbackStroke: tint.opacity(isShowingPopover ? 0.44 : (isActive ? 0.30 : 0.20))
                 )
                 .contentShape(Capsule())
             }

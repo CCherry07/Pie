@@ -34,6 +34,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case toggleDictation
     case runProjectScript
     case interrupt
+    case pauseRun
+    case resumeRun
     case abortRun
     case cycleModel
     case cycleThinkingLevel
@@ -96,6 +98,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .toggleDictation: return "Start / Stop Voice Dictation"
         case .runProjectScript: return "Run Project Script…"
         case .interrupt: return "Interrupt and Restore Queue"
+        case .pauseRun: return "Pause After Current Step"
+        case .resumeRun: return "Resume Paused or Interrupted Run"
         case .abortRun: return "Stop the Agent"
         case .cycleModel: return "Cycle Model"
         case .cycleThinkingLevel: return "Cycle Thinking Level"
@@ -155,6 +159,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .toggleDictation: return L10n.string("Start / Stop Voice Dictation")
         case .runProjectScript: return L10n.string("Run Project Script…")
         case .interrupt: return L10n.string("Interrupt and Restore Queue")
+        case .pauseRun: return L10n.string("Pause After Current Step")
+        case .resumeRun: return L10n.string("Resume Paused or Interrupted Run")
         case .abortRun: return L10n.string("Stop the Agent")
         case .cycleModel: return L10n.string("Cycle Model")
         case .cycleThinkingLevel: return L10n.string("Cycle Thinking Level")
@@ -224,6 +230,8 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .toggleDictation: return "mic-01"
         case .runProjectScript: return "terminal"
         case .interrupt: return "stop"
+        case .pauseRun: return "stop"
+        case .resumeRun: return "arrow-right-01"
         case .abortRun: return "stop-circle"
         case .cycleModel: return "cpu"
         case .cycleThinkingLevel: return "bulb"
@@ -296,6 +304,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .toggleDictation: return "⇧⌘D"
         case .cyclePermissionMode: return "⇧⌘A"
         case .interrupt: return "esc"
+        case .pauseRun: return "⌥⌘P"
         case .abortRun: return "⌘."
         case .toggleInspector: return "⌥⌘I"
         case .toggleSidebar: return "⌃⌘S"
@@ -314,7 +323,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .newSession, .newWorktreeSession, .removeWorktree, .gitCommitPush, .workOnPR, .jumpToNextAttentionSession, .createProject, .createWorkspace, .addProject, .deleteProject, .refreshSessions, .renameSession, .cloneSession,
              .forkLatest, .compactContext, .compactWithInstructions, .exportSession, .deleteSession:
             return .session
-        case .focusComposer, .findInConversation, .toggleDictation, .runProjectScript, .interrupt, .abortRun, .cycleModel, .cycleThinkingLevel, .cyclePermissionMode:
+        case .focusComposer, .findInConversation, .toggleDictation, .runProjectScript, .interrupt, .pauseRun, .resumeRun, .abortRun, .cycleModel, .cycleThinkingLevel, .cyclePermissionMode:
             return .run
         case .toggleInspector, .toggleSidebar, .toggleTerminal, .toggleBrowser, .newBrowserTab, .toggleSidecar, .askSidecar, .packages:
             return .view

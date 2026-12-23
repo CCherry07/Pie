@@ -73,6 +73,7 @@ struct SidebarFooterBar: View {
             }
             .buttonStyle(.plain)
             .onHover { isMobileHovering = $0 }
+            .pointerStyle(.link)
             .help(devicesTooltip(
                 isGatewayLive: isGatewayLive,
                 liveRemoteCount: liveRemoteCount,
@@ -137,6 +138,7 @@ struct SidebarFooterBar: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering.wrappedValue = $0 }
+        .pointerStyle(.link)
         .help(help)
         .accessibilityLabel(help)
     }
@@ -174,6 +176,7 @@ struct UpdateButton: View {
             }
             .buttonStyle(.plain)
             .disabled(updater.isBusy)
+            .pointerStyle(updater.isBusy ? .default : .link)
             .help(helpText(release))
             .accessibilityLabel("Update to \(release.version)")
         }

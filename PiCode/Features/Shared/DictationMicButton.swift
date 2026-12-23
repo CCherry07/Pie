@@ -122,6 +122,7 @@ struct DictationMicButton: View {
     var controlSize: CGFloat = 24
     var compactPill: Bool = false
     var showsChrome: Bool = false
+    var useLiquidGlass: Bool = false
     var registerShortcut: Bool = false
     var onError: (@MainActor (String) -> Void)? = nil
 
@@ -196,12 +197,13 @@ struct DictationMicButton: View {
         }
     }
 
+    @ViewBuilder
     private var listeningPill: some View {
         let stopDiameter = max(14, controlSize - 8)
         let stopSquareSize: CGFloat = compactPill ? 5.5 : 7
         let trailingInset = max(3, (controlSize - stopDiameter) / 2)
 
-        return HStack(spacing: compactPill ? 6 : 8) {
+        let content = HStack(spacing: compactPill ? 6 : 8) {
             DictationWaveformView(
                 samples: controller.audioSamples,
                 liveLevel: controller.audioLevel,
@@ -237,72 +239,115 @@ struct DictationMicButton: View {
         .padding(.leading, compactPill ? 7 : 10)
         .padding(.trailing, trailingInset)
         .frame(height: controlSize)
-        .background(activeGradient, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.34), Color.white.opacity(0.06)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.75
+
+        if useLiquidGlass {
+            content
+                .piGlassSurface(
+                    in: Capsule(),
+                    interactive: true,
+                    tint: Color(red: 0.95, green: 0.22, blue: 0.27).opacity(isHovered ? 0.78 : 0.68),
+                    fallbackFill: Color(red: 0.92, green: 0.20, blue: 0.26),
+                    fallbackStroke: Color.white.opacity(0.24)
                 )
-        )
-        .shadow(color: activeGlowColor, radius: isHovered ? 7 : 4.5, y: 1.5)
-        .scaleEffect(!reduceMotion && isHovered ? 1.02 : 1.0)
-        .contentShape(Capsule())
-    }
-
-    private var requestingCircle: some View {
-        ProgressView()
-            .controlSize(.mini)
-            .tint(Color(red: 0.94, green: 0.24, blue: 0.28))
-            .frame(width: controlSize, height: controlSize)
-            .background {
-                Circle()
-                    .fill(Color(red: 0.95, green: 0.22, blue: 0.27).opacity(colorScheme == .dark ? 0.18 : 0.10))
-                    .overlay(
-                        Circle()
-                            .strokeBorder(
-                                Color(red: 0.95, green: 0.22, blue: 0.27).opacity(0.26),
-                                lineWidth: 0.75
-                            )
-                    )
-            }
-            .contentShape(Circle())
-    }
-
-    private var idleMicButton: some View {
-        HugeIcon(name: "mic-01", size: iconSize)
-            .foregroundStyle(
-                isHovered ? AppTheme.composerControlText : AppTheme.composerControlIcon
-            )
-            .frame(width: controlSize, height: controlSize)
-            .background(
-                Circle()
-                    .fill(
-                        showsChrome
-                            ? (isHovered ? AppTheme.composerControlHoverFill : AppTheme.composerControlFill)
-                            : (isHovered ? AppTheme.composerGhostHoverFill : .clear)
-                    )
-            )
-            .overlay {
-                if showsChrome {
-                    Circle()
+                .shadow(color: activeGlowColor, radius: isHovered ? 7 : 4.5, y: 1.5)
+                .scaleEffect(!reduceMotion && isHovered ? 1.02 : 1.0)
+                .contentShape(Capsule())
+        } else {
+            content
+                .background(activeGradient, in: Capsule())
+                .overlay(
+                    Capsule()
                         .strokeBorder(
                             LinearGradient(
-                                colors: isHovered
-                                    ? [AppTheme.composerControlHoverStroke, AppTheme.composerControlHoverStroke]
-                                    : [AppTheme.composerControlStrokeTop, AppTheme.composerControlStroke],
+                                colors: [Color.white.opacity(0.34), Color.white.opacity(0.06)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             ),
                             lineWidth: 0.75
                         )
+                )
+                .shadow(color: activeGlowColor, radius: isHovered ? 7 : 4.5, y: 1.5)
+                .scaleEffect(!reduceMotion && isHovered ? 1.02 : 1.0)
+                .contentShape(Capsule())
+        }
+    }
+
+    @ViewBuilder
+    private var requestingCircle: some View {
+        let spinner = ProgressView()
+            .controlSize(.mini)
+            .tint(Color(red: 0.94, green: 0.24, blue: 0.28))
+            .frame(width: controlSize, height: controlSize)
+        if useLiquidGlass {
+            spinner
+                .piGlassSurface(
+                    in: Circle(),
+                    interactive: false,
+                    fallbackFill: Color(red: 0.95, green: 0.22, blue: 0.27).opacity(colorScheme == .dark ? 0.18 : 0.10),
+                    fallbackStroke: Color(red: 0.95, green: 0.22, blue: 0.27).opacity(0.26)
+                )
+                .contentShape(Circle())
+        } else {
+            spinner
+                .background {
+                    Circle()
+                        .fill(Color(red: 0.95, green: 0.22, blue: 0.27).opacity(colorScheme == .dark ? 0.18 : 0.10))
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    Color(red: 0.95, green: 0.22, blue: 0.27).opacity(0.26),
+                                    lineWidth: 0.75
+                                )
+                        )
                 }
-            }
-            .contentShape(Circle())
+                .contentShape(Circle())
+        }
+    }
+
+    @ViewBuilder
+    private var idleMicButton: some View {
+        let glyph = HugeIcon(name: "mic-01", size: iconSize)
+            .foregroundStyle(
+                isHovered ? AppTheme.composerControlText : AppTheme.composerControlIcon
+            )
+            .frame(width: controlSize, height: controlSize)
+        if useLiquidGlass {
+            glyph
+                .piGlassSurface(
+                    in: Circle(),
+                    interactive: true,
+                    fallbackFill: isHovered ? AppTheme.composerControlHoverFill : AppTheme.composerControlFill,
+                    fallbackStroke: isHovered ? AppTheme.composerControlHoverStroke : AppTheme.composerControlStroke
+                )
+                .scaleEffect(!reduceMotion && isHovered ? 1.04 : 1.0)
+                .contentShape(Circle())
+        } else {
+            glyph
+                .background(
+                    Circle()
+                        .fill(
+                            showsChrome
+                                ? (isHovered ? AppTheme.composerControlHoverFill : AppTheme.composerControlFill)
+                                : (isHovered ? AppTheme.composerGhostHoverFill : .clear)
+                        )
+                )
+                .overlay {
+                    if showsChrome {
+                        Circle()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: isHovered
+                                        ? [AppTheme.composerControlHoverStroke, AppTheme.composerControlHoverStroke]
+                                        : [AppTheme.composerControlStrokeTop, AppTheme.composerControlStroke],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.75
+                            )
+                    }
+                }
+                .contentShape(Circle())
+        }
     }
 
     private var helpText: String {

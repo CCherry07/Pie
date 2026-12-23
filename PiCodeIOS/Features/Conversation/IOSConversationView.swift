@@ -404,6 +404,15 @@ struct IOSConversationView: View {
                     model.speechDictation.stop()
                     Task { await sessionStore.sendFollowUp(text: text) }
                 },
+                onPause: {
+                    Task { await sessionStore.pause() }
+                },
+                onResume: {
+                    Task { await sessionStore.resumeOrContinue() }
+                },
+                onAbandonRecovery: {
+                    Task { await sessionStore.abandonInterrupted() }
+                },
                 onAbort: {
                     model.speechDictation.stop()
                     Task { await sessionStore.abort() }

@@ -256,10 +256,30 @@ final class PiSessionController {
         }
     }
     private(set) var isCompacting = false
+    private(set) var isSubmittingPrompt = false
+    private(set) var isSuspending = false
+    private(set) var isSuspended = false
+    private(set) var suspendReason: PiSuspendReason?
+    private(set) var canContinueStopped = false
+    private(set) var pendingRecovery: PiPendingRecovery?
+    private(set) var supportsSuspend = false
     private(set) var streamingModel: String?
     private(set) var streamingStartedAt: Date?
     private(set) var currentTurnStartedAt: Date?
     private(set) var lastTurnDuration: TimeInterval?
+
+    /// Monotonic token bumped on every run lifecycle boundary (new prompt submission,
+    /// `agent_start`, resume/continue, `agent_settled`, abort) so stale `get_state`
+    /// responses from an earlier turn can never overwrite a newly started turn.
+    @ObservationIgnored private var runLifecycleEpoch: UInt64 = 0
+    @ObservationIgnored private var postSettleRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var submissionAbortRequested = false
+    @ObservationIgnored private var submissionPromptDispatched = false
+    @ObservationIgnored private var submissionOptimisticBody: String?
+    @ObservationIgnored private var submissionOriginalUserText: String?
+    @ObservationIgnored private var pendingSuspendRequested = false
+    @ObservationIgnored private var pendingSuspendReason: String?
+    @ObservationIgnored private var hasReceivedAgentStartForCurrentRun = false
 
     private struct LiveToolCall {
         var id: String
@@ -607,6 +627,17 @@ final class PiSessionController {
         }
     }
 
+    // MARK: - Warm harness metadata cache (instant composer chrome on new/resumed sessions)
+
+    private static var warmModelsByHarness: [HarnessID: [PiModel]] = [:]
+    private static var warmSupportsPermissionsByHarness: [HarnessID: Bool] = [:]
+    private static var warmPermissionModeByHarness: [HarnessID: PiPermissionMode] = [:]
+    private static var warmCommandsByHarness: [HarnessID: [PiCommand]] = [:]
+
+    /// Preserves a new session's pre-seeded default thinking level across the initial
+    /// Wave 1 `get_state` response until `applyDefaultThinkingLevel()` commits it.
+    @ObservationIgnored private var pendingInitialThinkingLevel: String?
+
     // MARK: - Init
 
     init(projectPath: String,
@@ -654,6 +685,9 @@ final class PiSessionController {
         self.piVersion = installation.version
         self.sessionId = remoteTarget?.sessionID ?? sessionFile.flatMap { Self.sessionID(fromFile: $0) }
         self.trustState = initialTrustState
+        if !isReadOnlySubagent, remoteTarget == nil {
+            seedWarmComposerMetadata()
+        }
         if !isSidecar && !isReadOnlySubagent && remoteTarget == nil {
             self.checkpoints = checkpointCatalog.load(sessionKey: self.checkpointSessionKey)
             recomputeSessionTurnSnapshots()
@@ -663,6 +697,51 @@ final class PiSessionController {
         if sessionFile != nil, !isReadOnlySubagent, remoteTarget == nil {
             beginLocalHistoryLoad()
         }
+    }
+
+    /// Pre-populates composer metadata (model catalog, permissions capability,
+    /// slash commands, and for brand-new sessions the expected default model &
+    /// thinking level) from in-process warm caches so the composer renders
+    /// immediately on Frame 0 while `pi --mode rpc` boots in the background.
+    private func seedWarmComposerMetadata() {
+        if let cachedModels = Self.warmModelsByHarness[harness.id], !cachedModels.isEmpty {
+            self.availableModels = cachedModels
+        }
+        if let cachedCommands = Self.warmCommandsByHarness[harness.id], !cachedCommands.isEmpty {
+            self.commands = cachedCommands
+        }
+        if let cachedSupportsPerm = Self.warmSupportsPermissionsByHarness[harness.id] {
+            self.supportsPermissions = cachedSupportsPerm
+        }
+        if let cachedPermMode = Self.warmPermissionModeByHarness[harness.id] {
+            self.permissionMode = cachedPermMode
+        }
+        guard sessionFile == nil else { return }
+        let desiredModelID = modelOverride ?? preferences.defaultModelByHarness[harness.id.rawValue]
+        let matchedModel = resolveWarmModel(qualifiedOrRawID: desiredModelID)
+        let desiredThinking = preferences.defaultThinkingLevel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard matchedModel != nil || (desiredThinking?.isEmpty == false) else { return }
+        var seeded = PiSessionState(json: nil)
+        seeded.model = matchedModel
+        if let desiredThinking, !desiredThinking.isEmpty {
+            seeded.thinkingLevel = desiredThinking
+            pendingInitialThinkingLevel = desiredThinking
+        }
+        seeded.supportsPermissions = self.supportsPermissions
+        seeded.permissionMode = self.supportsPermissions ? self.permissionMode : nil
+        self.state = seeded
+        if let efforts = matchedModel?.thinkingEfforts, !efforts.isEmpty {
+            self.thinkingLevels = efforts
+        }
+    }
+
+    private func resolveWarmModel(qualifiedOrRawID: String?) -> PiModel? {
+        guard let raw = qualifiedOrRawID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        if let exact = availableModels.first(where: { $0.qualifiedID == raw }) {
+            return exact
+        }
+        return availableModels.first(where: { $0.id == raw })
     }
 
     #if DEBUG
@@ -1128,8 +1207,7 @@ final class PiSessionController {
         Task { [weak self] in
             await self?.refreshGit(immediately: true)
         }
-        await refreshAll()
-        if isNewSession { await applyDefaultThinkingLevel() }
+        await refreshAll(applyDefaultThinking: isNewSession)
     }
 
     private func startRemoteSession(target: RemoteSessionTarget, generation: UInt64) async {
@@ -1237,15 +1315,34 @@ final class PiSessionController {
     /// effort, so a new chat would start at the harness default. Resumed chats
     /// keep their own level.
     private func applyDefaultThinkingLevel() async {
+        defer { pendingInitialThinkingLevel = nil }
         guard let level = preferences.defaultThinkingLevel,
-              level != thinkingLevel,
-              thinkingLevels.contains(level),
-              (try? await request(.setThinkingLevel(level: level))) != nil else { return }
+              !level.isEmpty,
+              thinkingLevels.contains(level) else {
+            // Re-sync if we held an optimistic thinking level that the chosen model doesn't support.
+            if pendingInitialThinkingLevel != nil {
+                pendingInitialThinkingLevel = nil
+                await refreshState()
+            }
+            return
+        }
+        // `pendingInitialThinkingLevel` may have kept `state?.thinkingLevel` equal to `level`
+        // while Pi actually booted at its own default; always commit when pending, or when mismatched.
+        let needsRPC = (pendingInitialThinkingLevel != nil) || (level != thinkingLevel)
+        guard needsRPC else { return }
+        state?.thinkingLevel = level
+        guard (try? await request(.setThinkingLevel(level: level))) != nil else {
+            pendingInitialThinkingLevel = nil
+            await refreshState()
+            return
+        }
+        pendingInitialThinkingLevel = nil
         await refreshState()
     }
 
     func stop() {
         clientGeneration &+= 1
+        pendingInitialThinkingLevel = nil
         localHistoryTask?.cancel()
         localHistoryTask = nil
         recomposeTask?.cancel()
@@ -1361,6 +1458,82 @@ final class PiSessionController {
         }
     }
 
+    /// Synchronously marks an idle controller as submitting before the composer's
+    /// async `Task { await controller.send(...) }` begins, preventing even a single
+    /// frame of disabled-Send (`↑`) flash between pressing Return and `send()` entry.
+    func beginPendingSubmissionIfIdle() {
+        guard connection.isConnected, !runtime.isBusy else { return }
+        beginRunLifecycleTransition()
+        isSubmittingPrompt = true
+        submissionAbortRequested = false
+        submissionPromptDispatched = false
+        pendingSuspendRequested = false
+        pendingSuspendReason = nil
+        hasReceivedAgentStartForCurrentRun = false
+        isSuspending = false
+        isSuspended = false
+        suspendReason = nil
+        canContinueStopped = false
+        pendingRecovery = nil
+    }
+
+    private func beginRunLifecycleTransition() {
+        runLifecycleEpoch &+= 1
+        refreshTask?.cancel()
+        postSettleRefreshTask?.cancel()
+    }
+
+    private func cleanupAbortedPendingCheckpoint() {
+        guard let aborted = pendingTurnCheckpoint else { return }
+        pendingTurnCheckpoint = nil
+        let service = checkpointService
+        let dir = aborted.directory
+        let ref = aborted.beforeRef
+        let repoSnaps = aborted.repoSnapshots
+        Task {
+            if let repoSnaps, !repoSnaps.isEmpty {
+                for (repoDir, snap) in repoSnaps {
+                    await service.deleteRef(directory: repoDir, refName: snap.refName)
+                }
+            } else {
+                await service.deleteRef(directory: dir, refName: ref)
+            }
+        }
+    }
+
+    /// True whenever Pi is running a turn or a new prompt is actively being submitted.
+    var isActiveOrSubmitting: Bool { runtime.isBusy || isSubmittingPrompt }
+
+    private func sendSuspendRequest(reason: String?, deferUntilAgentStartIfNotReady: Bool) async {
+        do {
+            let response = try await request(.suspend(reason: reason))
+            if response.data?.bool("isSuspending") == true || response.data?.bool("accepted") == true {
+                pendingSuspendRequested = false
+                pendingSuspendReason = nil
+                isSuspending = true
+                record(kind: .agentEnd, title: L10n.string("Pausing after current step…"))
+            } else if deferUntilAgentStartIfNotReady
+                        && (runtime.isBusy || isSubmittingPrompt)
+                        && !hasReceivedAgentStartForCurrentRun {
+                // `pi-rs` admitted the prompt (`disposition: "started"`) but has not
+                // installed the agent's `active_run` yet; keep the pending pause armed
+                // and retry automatically once `agent_start` arrives.
+                pendingSuspendRequested = true
+                pendingSuspendReason = reason
+                isSuspending = true
+            } else {
+                pendingSuspendRequested = false
+                pendingSuspendReason = nil
+                isSuspending = false
+            }
+        } catch {
+            pendingSuspendRequested = false
+            pendingSuspendReason = nil
+            isSuspending = false
+            report(error, context: "Pausing failed")
+        }
+    }
+
     @discardableResult
     func send(
         text: String,
@@ -1379,7 +1552,10 @@ final class PiSessionController {
         }
         let images = preservedImages + attachments.compactMap(\.imagePayload)
         let explicitContexts = contexts ?? composerContexts
-        guard !userBody.isEmpty || !images.isEmpty || !explicitContexts.isEmpty else { return false }
+        guard !userBody.isEmpty || !images.isEmpty || !explicitContexts.isEmpty else {
+            if !runtime.isBusy { isSubmittingPrompt = false }
+            return false
+        }
 
         let shouldInjectLinked = isSidecar
             && pendingSidecarContext != nil
@@ -1399,7 +1575,10 @@ final class PiSessionController {
         }
 
         let body = PromptContextCodec.compose(userText: userBody, contexts: allContexts)
-        guard !body.isEmpty || !images.isEmpty else { return false }
+        guard !body.isEmpty || !images.isEmpty else {
+            if !runtime.isBusy { isSubmittingPrompt = false }
+            return false
+        }
 
         if showsPlanExecuteBanner {
             showsPlanExecuteBanner = false
@@ -1413,25 +1592,87 @@ final class PiSessionController {
         // transcript like any other message. An idle send still gets an optimistic
         // row, so pressing Return looks immediate.
         let queuesForLater = busy || delivery != .automatic
+        let prevIsSuspended = isSuspended
+        let prevSuspendReason = suspendReason
+        let prevCanContinueStopped = canContinueStopped
+        let prevPendingRecovery = pendingRecovery
         if !queuesForLater {
+            let alreadyMarkedPending = isSubmittingPrompt
+            if !alreadyMarkedPending {
+                beginRunLifecycleTransition()
+                submissionAbortRequested = false
+                pendingSuspendRequested = false
+                pendingSuspendReason = nil
+                isSuspending = false
+            }
+            isSubmittingPrompt = true
+            submissionPromptDispatched = false
+            submissionOptimisticBody = body
+            submissionOriginalUserText = userBody
+            hasReceivedAgentStartForCurrentRun = false
+            isSuspended = false
+            suspendReason = nil
+            canContinueStopped = false
+            pendingRecovery = nil
             addOptimisticUserItem(text: body, images: images)
             if !isSidecar && !isReadOnlySubagent && preferences.checkpointEnabled {
                 await captureBeforeTurnCheckpoint(promptText: userBody)
             }
+            if submissionAbortRequested {
+                cleanupAbortedPendingCheckpoint()
+                removeOptimisticUserItem(matching: body)
+                isSubmittingPrompt = false
+                submissionOptimisticBody = nil
+                submissionOriginalUserText = nil
+                return true
+            }
+        }
+        defer {
+            if !queuesForLater {
+                isSubmittingPrompt = false
+                submissionPromptDispatched = false
+                submissionOptimisticBody = nil
+                submissionOriginalUserText = nil
+            }
         }
 
         do {
+            let response: RPCResponse
             switch delivery {
             case .steer:
-                try await request(.steer(message: body, images: images))
+                response = try await request(.steer(message: body, images: images))
             case .followUp:
-                try await request(.followUp(message: body, images: images))
+                response = try await request(.followUp(message: body, images: images))
             case .automatic:
-                try await request(.prompt(
+                if !queuesForLater {
+                    submissionPromptDispatched = true
+                }
+                response = try await request(.prompt(
                     message: body,
                     images: images,
                     behavior: busy ? .steer : nil
                 ), timeout: promptTimeout(for: body))
+            }
+            if !queuesForLater, submissionAbortRequested {
+                cleanupAbortedPendingCheckpoint()
+                removeOptimisticUserItem(matching: body)
+                return true
+            }
+            if !queuesForLater, response.data?.string("disposition") == "started" {
+                if !runtime.isBusy {
+                    runtime = .working
+                    isStreaming = true
+                }
+                if pendingSuspendRequested {
+                    let reason = pendingSuspendReason
+                    Task { [weak self] in
+                        await self?.sendSuspendRequest(reason: reason, deferUntilAgentStartIfNotReady: true)
+                    }
+                }
+            } else if !queuesForLater {
+                pendingSuspendRequested = false
+                pendingSuspendReason = nil
+                isSuspending = false
             }
             if clearComposerDraft {
                 drafts.clear(for: draftKey)
@@ -1444,6 +1685,23 @@ final class PiSessionController {
             }
             return true
         } catch {
+            if !queuesForLater, submissionAbortRequested {
+                cleanupAbortedPendingCheckpoint()
+                removeOptimisticUserItem(matching: body)
+                pendingSuspendRequested = false
+                pendingSuspendReason = nil
+                isSuspending = false
+                return true
+            }
+            if !queuesForLater {
+                isSuspended = prevIsSuspended
+                suspendReason = prevSuspendReason
+                canContinueStopped = prevCanContinueStopped
+                pendingRecovery = prevPendingRecovery
+                pendingSuspendRequested = false
+                pendingSuspendReason = nil
+                isSuspending = false
+            }
             if let injectedLinkedContext {
                 pendingSidecarContext = injectedLinkedContext
                 didInjectSidecarContext = false
@@ -1453,22 +1711,7 @@ final class PiSessionController {
                 drafts.setContexts(composerContexts, for: draftKey)
             }
             removeOptimisticUserItem(matching: body)
-            if let aborted = pendingTurnCheckpoint {
-                pendingTurnCheckpoint = nil
-                let service = checkpointService
-                let dir = aborted.directory
-                let ref = aborted.beforeRef
-                let repoSnaps = aborted.repoSnapshots
-                Task {
-                    if let repoSnaps, !repoSnaps.isEmpty {
-                        for (repoDir, snap) in repoSnaps {
-                            await service.deleteRef(directory: repoDir, refName: snap.refName)
-                        }
-                    } else {
-                        await service.deleteRef(directory: dir, refName: ref)
-                    }
-                }
-            }
+            cleanupAbortedPendingCheckpoint()
             report(error, context: "Sending the prompt failed")
             return false
         }
@@ -1629,6 +1872,10 @@ final class PiSessionController {
     /// Esc behavior from Pi's documentation: pull queued messages back into the
     /// composer, then abort.
     func interrupt() async {
+        if isSubmittingPrompt && !submissionPromptDispatched && !runtime.isBusy {
+            await abort()
+            return
+        }
         var restored: [String] = []
         if let response = try? await request(.clearQueue) {
             let steering = response.data?.array("steering")?.compactMap(\.stringValue) ?? []
@@ -1643,7 +1890,35 @@ final class PiSessionController {
     }
 
     func abort() async {
-        guard runtime.isBusy else { return }
+        guard runtime.isBusy || isSubmittingPrompt || isStreaming else { return }
+        pendingSuspendRequested = false
+        pendingSuspendReason = nil
+        isSuspending = false
+
+        // Pre-dispatch cancellation (e.g., during git checkpoint capture before
+        // `.prompt` has been written to Pi): stop immediately without waiting.
+        if isSubmittingPrompt && !submissionPromptDispatched && !runtime.isBusy {
+            submissionAbortRequested = true
+            beginRunLifecycleTransition()
+            isSubmittingPrompt = false
+            runtime = .idle
+            isStreaming = false
+            pendingPermissionRequests = []
+            if let body = submissionOptimisticBody {
+                removeOptimisticUserItem(matching: body)
+            }
+            if let originalText = submissionOriginalUserText, !originalText.isEmpty {
+                restoreRawPromptsIntoComposer([originalText])
+            }
+            submissionOptimisticBody = nil
+            submissionOriginalUserText = nil
+            cleanupAbortedPendingCheckpoint()
+            record(kind: .agentEnd, title: L10n.string("Aborted by you"))
+            return
+        }
+
+        submissionAbortRequested = true
+        beginRunLifecycleTransition()
         runtime = .stopping
         pendingPermissionRequests = []
         do {
@@ -1652,9 +1927,149 @@ final class PiSessionController {
         } catch {
             report(error, context: "Aborting failed")
         }
+        // Only refresh if the user has not already started a brand-new turn while
+        // the abort settled, otherwise this refresh would race the new run.
+        guard !runtime.isBusy && !isSubmittingPrompt else { return }
         await refreshAll()
         if !isSidecar && !isReadOnlySubagent {
             onSessionMetadataChanged?()
+        }
+    }
+
+    func pause(reason: String? = nil) async {
+        guard (runtime.isBusy || isSubmittingPrompt), runtime != .stopping, supportsSuspend, !isSuspending else { return }
+        isSuspending = true
+        pendingSuspendReason = reason
+        if isSubmittingPrompt && !runtime.isBusy {
+            pendingSuspendRequested = true
+            record(kind: .agentEnd, title: L10n.string("Pausing after current step…"))
+            return
+        }
+        await sendSuspendRequest(reason: reason, deferUntilAgentStartIfNotReady: !hasReceivedAgentStartForCurrentRun)
+    }
+
+    func resumeSuspended() async {
+        guard !runtime.isBusy else { return }
+        beginRunLifecycleTransition()
+        hasReceivedAgentStartForCurrentRun = false
+        pendingSuspendRequested = false
+        pendingSuspendReason = nil
+        do {
+            let response = try await request(.continueSuspended)
+            if response.data?.string("status") == "started" {
+                isSuspended = false
+                suspendReason = nil
+                runtime = .working
+                isStreaming = true
+                record(kind: .agentStart, title: L10n.string("Resumed paused run"))
+            } else {
+                await refreshState()
+            }
+        } catch {
+            report(error, context: "Resuming paused run failed")
+        }
+    }
+
+    func continueStopped() async {
+        guard !runtime.isBusy else { return }
+        beginRunLifecycleTransition()
+        hasReceivedAgentStartForCurrentRun = false
+        pendingSuspendRequested = false
+        pendingSuspendReason = nil
+        do {
+            let response = try await request(.continueStopped)
+            if response.data?.string("status") == "started" {
+                canContinueStopped = false
+                runtime = .working
+                isStreaming = true
+                record(kind: .agentStart, title: L10n.string("Continued stopped run"))
+            } else {
+                await refreshState()
+            }
+        } catch {
+            report(error, context: "Continuing run failed")
+        }
+    }
+
+    func resumeInterrupted() async {
+        guard !runtime.isBusy else { return }
+        beginRunLifecycleTransition()
+        hasReceivedAgentStartForCurrentRun = false
+        pendingSuspendRequested = false
+        pendingSuspendReason = nil
+        runtime = .working
+        isStreaming = true
+        pendingRecovery = nil
+        do {
+            _ = try await request(.resumeInterrupted(restartLimit: nil), timeout: 600)
+            await refreshState()
+        } catch {
+            runtime = .idle
+            isStreaming = false
+            await refreshState()
+            report(error, context: "Resuming interrupted run failed")
+        }
+    }
+
+    func abandonInterrupted() async {
+        guard !runtime.isBusy else { return }
+        do {
+            _ = try await request(.abandonInterrupted)
+            pendingRecovery = nil
+            await refreshState()
+            await refreshMessages()
+        } catch {
+            report(error, context: "Discarding interrupted run failed")
+        }
+    }
+
+    func resumeOrContinue() async {
+        if pendingRecovery != nil {
+            await resumeInterrupted()
+        } else if isSuspended {
+            await resumeSuspended()
+        } else if canContinueStopped {
+            await continueStopped()
+        }
+    }
+
+    func pauseSubagent(agentID: String, reason: String? = nil) async -> Bool {
+        guard connection.isConnected, !isReadOnlySubagent else { return false }
+        var payload: [String: Any] = ["target": agentID]
+        if let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+            payload["reason"] = reason
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let jsonArgs = String(data: data, encoding: .utf8) else {
+            return false
+        }
+        do {
+            _ = try await request(.prompt(message: "/subagents:suspend \(jsonArgs)", images: [], behavior: nil))
+            await refreshEntries()
+            return true
+        } catch {
+            report(error, context: "Pausing subagent failed")
+            return false
+        }
+    }
+
+    func resumeSubagent(agentID: String, task: String? = nil) async -> Bool {
+        guard connection.isConnected, !isReadOnlySubagent else { return false }
+        var payload: [String: Any] = ["target": agentID]
+        if let task = task?.trimmingCharacters(in: .whitespacesAndNewlines), !task.isEmpty {
+            payload["task"] = task
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let jsonArgs = String(data: data, encoding: .utf8) else {
+            return false
+        }
+        do {
+            _ = try await request(.prompt(message: "/subagents:resume \(jsonArgs)", images: [], behavior: nil))
+            await refreshEntries()
+            return true
+        } catch {
+            report(error, context: "Resuming subagent failed")
+            return false
         }
     }
 
@@ -1997,6 +2412,22 @@ final class PiSessionController {
     // MARK: - Model and thinking
 
     func setModel(_ model: PiModel) async {
+        let previousState = state
+        let previousThinkingLevels = thinkingLevels
+        pendingInitialThinkingLevel = nil
+
+        // Optimistically update composer model & effort options so selection feels immediate.
+        if state == nil {
+            var nextState = PiSessionState(json: nil)
+            nextState.model = model
+            state = nextState
+        } else {
+            state?.model = model
+        }
+        if !model.thinkingEfforts.isEmpty {
+            thinkingLevels = model.thinkingEfforts
+        }
+
         do {
             try await request(.setModel(provider: model.provider, modelId: model.id))
             preferences.defaultModelByHarness[harness.id.rawValue] = model.qualifiedID
@@ -2005,10 +2436,13 @@ final class PiSessionController {
             if harness.id == .pi { preferences.defaultModelQualifiedID = model.qualifiedID }
             preferences.persist()
             record(kind: .sessionChange, title: L10n.string("Model set to \(model.displayName)"))
-            await refreshState()
+            async let stateTask: Void = refreshState()
+            async let statsTask: Void = refreshStats()
+            _ = await (stateTask, statsTask)
             await refreshThinkingLevels()
-            await refreshStats()
         } catch {
+            state = previousState
+            thinkingLevels = previousThinkingLevels
             report(error, context: "Switching models failed")
         }
     }
@@ -2017,19 +2451,24 @@ final class PiSessionController {
         do {
             let response = try await request(.cycleModel)
             if let modelJSON = response.data?["model"], let model = PiModel(json: modelJSON) {
+                state?.model = model
                 record(kind: .sessionChange, title: L10n.string("Model cycled to \(model.displayName)"))
             } else if response.data?["model"]?.isNull ?? true {
                 record(kind: .sessionChange, title: L10n.string("Only one model is available"))
             }
-            await refreshState()
+            async let stateTask: Void = refreshState()
+            async let statsTask: Void = refreshStats()
+            _ = await (stateTask, statsTask)
             await refreshThinkingLevels()
-            await refreshStats()
         } catch {
             report(error, context: "Cycling models failed")
         }
     }
 
     func setThinkingLevel(_ level: String) async {
+        let previousLevel = state?.thinkingLevel
+        pendingInitialThinkingLevel = nil
+        state?.thinkingLevel = level
         do {
             try await request(.setThinkingLevel(level: level))
             preferences.defaultThinkingLevel = level
@@ -2037,6 +2476,7 @@ final class PiSessionController {
             await refreshState()
             record(kind: .sessionChange, title: L10n.string("Thinking level set to \(level.localizedReasoningEffort)"))
         } catch {
+            state?.thinkingLevel = previousLevel
             report(error, context: "Setting the thinking level failed")
         }
     }
@@ -2102,6 +2542,12 @@ final class PiSessionController {
 
     func setPermissionMode(_ mode: PiPermissionMode) async {
         guard supportsPermissions else { return }
+        let previousMode = permissionMode
+        let previousShowsPlanBanner = showsPlanExecuteBanner
+        permissionMode = mode
+        if mode != .plan {
+            showsPlanExecuteBanner = false
+        }
         do {
             let response = try await request(.setPermissionMode(mode: mode))
             if let confirmed = response.data?.string("mode").flatMap(PiPermissionMode.init(wireValue:)) {
@@ -2112,11 +2558,16 @@ final class PiSessionController {
             if permissionMode != .plan {
                 showsPlanExecuteBanner = false
             }
+            if !isReadOnlySubagent, remoteTarget == nil {
+                Self.warmPermissionModeByHarness[harness.id] = permissionMode
+            }
             record(
                 kind: .permission,
                 title: L10n.string("Permission mode set to \(permissionMode.title)")
             )
         } catch {
+            permissionMode = previousMode
+            showsPlanExecuteBanner = previousShowsPlanBanner
             report(error, context: "Changing the permission mode failed")
         }
     }
@@ -2294,29 +2745,42 @@ final class PiSessionController {
     private var catalogFollowUpTask: Task<Void, Never>?
 
     /// Refreshes everything the UI needs after a launch, a session switch, or a
-    /// fork using two pipelined concurrent waves:
-    ///   Wave 1: `get_state`, `get_messages`, `get_available_models` (needed for first paint & thinking levels)
-    ///   Wave 2: `get_available_thinking_levels`, `get_commands`, `get_session_stats`, `get_fork_messages`, `get_entries`
-    func refreshAll() async {
+    /// fork using two priority-tiered concurrent waves:
+    ///   Wave 1 (lightweight composer & chrome metadata, 1–20 KB): `get_state`,
+    ///           `get_session_stats`, `get_available_models`, `get_commands`,
+    ///           followed immediately by `refreshThinkingLevels` (and default
+    ///           thinking level for brand-new sessions) so the composer never
+    ///           blocks behind multi-MB transcript history payloads.
+    ///   Wave 2 (heavy durable history): `get_messages`, `get_fork_messages`,
+    ///           `get_entries`, `get_runs`.
+    func refreshAll(applyDefaultThinking: Bool = false) async {
         guard connection.isConnected, client != nil else { return }
+        if !applyDefaultThinking {
+            pendingInitialThinkingLevel = nil
+        }
         let sp = PiPerfSignpost.begin("session.refreshAll")
         defer { PiPerfSignpost.end("session.refreshAll", sp) }
         refreshTask?.cancel()
         let task = Task { [weak self] in
             guard let self else { return }
             async let stateTask: Void = self.refreshState()
-            async let messagesTask: Void = self.refreshMessages()
+            async let statsTask: Void = self.refreshStats()
             async let modelsTask: Void = self.refreshModels()
-            _ = await (stateTask, messagesTask, modelsTask)
+            async let commandsTask: Void = self.refreshCommands()
+            _ = await (stateTask, statsTask, modelsTask, commandsTask)
 
             guard !Task.isCancelled else { return }
-            async let thinkingTask: Void = self.refreshThinkingLevels()
-            async let commandsTask: Void = self.refreshCommands()
-            async let statsTask: Void = self.refreshStats()
+            await self.refreshThinkingLevels()
+            if applyDefaultThinking {
+                await self.applyDefaultThinkingLevel()
+            }
+
+            guard !Task.isCancelled else { return }
+            async let messagesTask: Void = self.refreshMessages()
             async let forkTask: Void = self.refreshForkPoints()
             async let entriesTask: Void = self.refreshEntries()
             async let runsTask: Void = self.refreshRuns()
-            _ = await (thinkingTask, commandsTask, statsTask, forkTask, entriesTask, runsTask)
+            _ = await (messagesTask, forkTask, entriesTask, runsTask)
         }
         refreshTask = task
         await task.value
@@ -2339,23 +2803,34 @@ final class PiSessionController {
     }
 
     func refreshState() async {
+        let requestEpoch = runLifecycleEpoch
         guard let response = try? await request(.getState) else { return }
-        let newState = PiSessionState(json: response.data)
+        guard requestEpoch == runLifecycleEpoch else { return }
+        var newState = PiSessionState(json: response.data)
         let previousSessionFile = sessionFile
         let prevStreaming = isStreaming
         let prevCompacting = isCompacting
+        if let pendingThinking = pendingInitialThinkingLevel,
+           newState.thinkingLevel != pendingThinking {
+            newState.thinkingLevel = pendingThinking
+        }
         state = newState
+        if !isReadOnlySubagent, remoteTarget == nil {
+            Self.warmSupportsPermissionsByHarness[harness.id] = newState.supportsPermissions
+            if let mode = newState.permissionMode {
+                Self.warmPermissionModeByHarness[harness.id] = mode
+            }
+        }
         sessionFile = newState.sessionFile ?? sessionFile
         if let discovered = sessionFile, discovered != previousSessionFile, !discovered.isEmpty {
             onSessionFileDiscovered?(discovered)
         }
         sessionId = newState.sessionId ?? sessionId
         sessionName = newState.sessionName
-        isStreaming = newState.isStreaming
-        isCompacting = newState.isCompacting
         supportsPermissions = newState.supportsPermissions
         supportsEphemeralMCP = newState.supportsEphemeralMCP
         supportsRuns = newState.supportsRuns
+        supportsSuspend = newState.supportsSuspend
         if let ws = newState.workspace {
             let rootsChanged = ws.roots != workspaceRoots || ws.presetName != workspacePresetName
             workspacePresetName = ws.presetName ?? workspacePresetName
@@ -2374,7 +2849,28 @@ final class PiSessionController {
         if let rules = newState.permissionRules {
             permissionRules = rules
         }
-        if !newState.isStreaming, case .working = runtime { runtime = .idle }
+        // Never let a `get_state` snapshot overwrite live run-status fields while a
+        // prompt is actively being submitted or awaiting `agent_start` (when older
+        // runtimes may still report `isStreaming: false`).
+        if !isSubmittingPrompt {
+            let awaitingAgentStartAfterAdmission = (runtime == .working) && !hasReceivedAgentStartForCurrentRun
+            if !(awaitingAgentStartAfterAdmission && !newState.isStreaming) {
+                isStreaming = newState.isStreaming
+                isCompacting = newState.isCompacting
+                if !pendingSuspendRequested {
+                    isSuspending = newState.isSuspending
+                }
+                isSuspended = newState.isSuspended
+                suspendReason = newState.isSuspended || newState.isSuspending ? (newState.suspendReason ?? suspendReason) : nil
+                canContinueStopped = newState.canContinueStopped
+                pendingRecovery = newState.pendingRecovery
+                if !newState.isStreaming, case .working = runtime {
+                    runtime = .idle
+                } else if newState.isStreaming, case .idle = runtime {
+                    runtime = .working
+                }
+            }
+        }
         // `isStreaming.didSet` already re-projects the active turn when liveness flips;
         // avoid redundant full recompose on cold-open steady state when nothing changed.
         if prevCompacting != isCompacting
@@ -2471,7 +2967,11 @@ final class PiSessionController {
     func refreshModels() async {
         do {
             let response = try await request(.getAvailableModels)
-            availableModels = response.data?.array("models")?.compactMap(PiModel.init(json:)) ?? []
+            let fetched = response.data?.array("models")?.compactMap(PiModel.init(json:)) ?? []
+            availableModels = fetched
+            if !fetched.isEmpty, !isReadOnlySubagent, remoteTarget == nil {
+                Self.warmModelsByHarness[harness.id] = fetched
+            }
             modelCatalogError = nil
         } catch {
             modelCatalogError = error.localizedDescription
@@ -2501,7 +3001,11 @@ final class PiSessionController {
 
     func refreshCommands() async {
         guard let response = try? await request(.getCommands) else { return }
-        commands = response.data?.array("commands")?.map(PiCommand.init(json:)) ?? []
+        let fetched = response.data?.array("commands")?.map(PiCommand.init(json:)) ?? []
+        commands = fetched
+        if !fetched.isEmpty, !isReadOnlySubagent, remoteTarget == nil {
+            Self.warmCommandsByHarness[harness.id] = fetched
+        }
     }
 
     func refreshStats() async {
@@ -3342,9 +3846,19 @@ final class PiSessionController {
             (detail.isEmpty ? L10n.string("connection lost") : detail, true)
         }
         connection = .disconnected(reason: reasonText)
+        beginRunLifecycleTransition()
         runtime = .disconnected
         isStreaming = false
         isCompacting = false
+        isSubmittingPrompt = false
+        isSuspending = false
+        submissionAbortRequested = false
+        submissionPromptDispatched = false
+        submissionOptimisticBody = nil
+        submissionOriginalUserText = nil
+        pendingSuspendRequested = false
+        pendingSuspendReason = nil
+        hasReceivedAgentStartForCurrentRun = false
         liveTurn = nil
         liveCompaction = false
         pendingPermissionRequests = []
@@ -3718,8 +4232,17 @@ final class PiSessionController {
     private func handle(event: PiEvent, raw: JSONValue) {
         switch event {
         case .agentStart(let runId):
+            beginRunLifecycleTransition()
+            hasReceivedAgentStartForCurrentRun = true
             runtime = .working
             isStreaming = true
+            if !pendingSuspendRequested {
+                isSuspending = false
+                suspendReason = nil
+            }
+            isSuspended = false
+            canContinueStopped = false
+            pendingRecovery = nil
             turnMayHaveModifiedWorkspace = false
             notifiedAgentCompletedInTurn = false
             bashURLScanOffsetByToolID.removeAll(keepingCapacity: true)
@@ -3735,6 +4258,12 @@ final class PiSessionController {
             beginLiveTurn()
             showsPlanExecuteBanner = false
             record(kind: .agentStart, title: L10n.string("Agent started"))
+            if pendingSuspendRequested {
+                let reason = pendingSuspendReason
+                Task { [weak self] in
+                    await self?.sendSuspendRequest(reason: reason, deferUntilAgentStartIfNotReady: false)
+                }
+            }
 
         case .agentEnd(let messages, let willRetry, let runId):
             lastTurnDuration = currentTurnStartedAt.map { Date().timeIntervalSince($0) }
@@ -3777,19 +4306,46 @@ final class PiSessionController {
                 showsPlanExecuteBanner = true
             }
 
-        case .agentSettled(let runId):
+        case .suspendRequested(let reason, _):
+            isSuspending = true
+            if let reason { suspendReason = reason }
+            record(kind: .agentEnd, title: L10n.string("Pausing after current step…"), detail: reason?.summary)
+
+        case .sessionSuspended(let reason, let runId):
+            isSuspending = false
+            isSuspended = true
+            canContinueStopped = false
+            suspendReason = reason ?? suspendReason ?? PiSuspendReason()
+            if let settledRunId = runId ?? activeRunId {
+                var run = runsByID[settledRunId] ?? PiSessionRun(runId: settledRunId)
+                run.outcome = .suspended
+                runsByID[settledRunId] = run
+            }
+            record(kind: .settled, title: L10n.string("Paused"), detail: suspendReason?.summary)
+
+        case .agentSettled(let aborted, let runId):
             let settledRunId = runId ?? activeRunId
             if let settledRunId {
                 var run = runsByID[settledRunId] ?? PiSessionRun(runId: settledRunId)
                 run.finishedAt = run.finishedAt ?? Date()
                 if !run.outcome.isTerminal {
-                    run.outcome = .completed
+                    run.outcome = aborted ? .aborted : (isSuspended ? .suspended : .completed)
                 }
                 runsByID[settledRunId] = run
             }
             activeRunId = nil
+            hasReceivedAgentStartForCurrentRun = false
+            pendingSuspendRequested = false
+            pendingSuspendReason = nil
+            submissionAbortRequested = false
+            runLifecycleEpoch &+= 1
             runtime = .idle
             isStreaming = false
+            isSuspending = false
+            if aborted {
+                isSuspended = false
+                suspendReason = nil
+            }
             liveTurn = nil
             streamingModel = nil
             streamingStartedAt = nil
@@ -3804,17 +4360,23 @@ final class PiSessionController {
             notifiedAgentCompletedInTurn = false
             record(kind: .settled, title: L10n.string("Session settled"))
             recomposeItems()
-            Task { [weak self] in
+            postSettleRefreshTask?.cancel()
+            postSettleRefreshTask = Task { [weak self] in
                 guard let self else { return }
-                // Pipeline post-turn metadata refreshes concurrently instead of 6 sequential RPCs,
-                // derive `lastAssistantText` locally, and only spawn git when workspace tools ran.
-                async let messagesTask: Void = self.refreshMessages()
+                // Wave 1: Tiny metadata RPCs first so context budget % and composer state
+                // update immediately without queuing behind multi-MB `get_messages` decoding.
                 async let stateTask: Void = self.refreshState()
                 async let statsTask: Void = self.refreshStats()
+                _ = await (stateTask, statsTask)
+                guard !Task.isCancelled else { return }
+
+                // Wave 2: Heavy durable history sync.
+                async let messagesTask: Void = self.refreshMessages()
                 async let entriesTask: Void = self.refreshEntries()
                 async let runsTask: Void = self.refreshRuns()
                 async let forkTask: Void = self.refreshForkPoints()
-                _ = await (messagesTask, stateTask, statsTask, entriesTask, runsTask, forkTask)
+                _ = await (messagesTask, entriesTask, runsTask, forkTask)
+                guard !Task.isCancelled else { return }
                 if needsPostSettleIndexRefresh {
                     self.onSessionMetadataChanged?()
                 }
@@ -3847,6 +4409,8 @@ final class PiSessionController {
                 activeRunId = runId
             }
             if message.isAssistant {
+                if case .idle = runtime { runtime = .working }
+                if !isStreaming { isStreaming = true }
                 beginLiveTurn()
                 streamingModel = message.model
                 streamingStartedAt = streamingStartedAt ?? Date()
@@ -4174,6 +4738,7 @@ final class PiSessionController {
             _ = usage
         }
 
+        if case .idle = runtime { runtime = .working }
         if isStreaming == false { isStreaming = true }
         scheduleRecompose()
     }
@@ -4293,6 +4858,14 @@ final class PiSessionController {
             entries.append(entry)
         }
 
+        // While the initial local JSONL history load is still in flight, buffer
+        // unsolicited `entry_appended` records so `beginLocalHistoryLoad()` merges
+        // them in one pass instead of triggering premature 5MB `get_entries` gap
+        // repairs or repeated main-thread `recomputeSubagents()` scans.
+        if isLoadingTranscriptHistory {
+            return
+        }
+
         let parentPresent: Bool
         if let parentId = entry.parentId {
             parentPresent = entries.contains(where: { $0.id == parentId })
@@ -4320,7 +4893,7 @@ final class PiSessionController {
 
         if entry.type == "custom_message" {
             rebuildBaseItems()
-        } else {
+        } else if entry.type == "message" || entry.type == "custom" {
             recomputeSubagents()
         }
     }
@@ -4587,12 +5160,36 @@ final class PiSessionController {
                         messageOffset: 0,
                         items: [TranscriptItem](),
                         fileChanges: [FileChange](),
-                        subagents: [String: SubagentSessionSummary]()
+                        subagents: [String: SubagentSessionSummary](),
+                        lastModel: (provider: String, modelId: String)?.none,
+                        lastThinkingLevel: String?.none
                     )
                 }
                 let indexedRuns = PiSessionController.indexRuns(loadedRuns)
                 let leaf = loaded.last?.id
                 let activeBranch = TranscriptBuilder.activeBranchEntries(entries: loaded, leafId: leaf)
+                var lastModel: (provider: String, modelId: String)?
+                var lastThinkingLevel: String?
+                for entry in activeBranch.reversed() {
+                    if lastModel == nil {
+                        if entry.type == "model_change",
+                           let provider = entry.provider, !provider.isEmpty,
+                           let modelId = entry.modelId, !modelId.isEmpty {
+                            lastModel = (provider: provider, modelId: modelId)
+                        } else if entry.type == "message",
+                                  entry.message?.isAssistant == true,
+                                  let provider = entry.message?.provider, !provider.isEmpty,
+                                  let modelId = entry.message?.model, !modelId.isEmpty {
+                            lastModel = (provider: provider, modelId: modelId)
+                        }
+                    }
+                    if lastThinkingLevel == nil,
+                       entry.type == "thinking_level_change",
+                       let level = entry.thinkingLevel, !level.isEmpty {
+                        lastThinkingLevel = level
+                    }
+                    if lastModel != nil && lastThinkingLevel != nil { break }
+                }
                 let projected = TranscriptHistory.messagesWithEntryIDs(activeBranch: activeBranch, context: snapshotBaseMessages)
                 let history = projected.messages
                 let offset = history.count - snapshotBaseMessages.count
@@ -4623,12 +5220,38 @@ final class PiSessionController {
                     messageOffset: offset,
                     items: built,
                     fileChanges: fileChanges,
-                    subagents: subagents
+                    subagents: subagents,
+                    lastModel: lastModel,
+                    lastThinkingLevel: lastThinkingLevel
                 )
             }.value
             guard !Task.isCancelled, !prepared.entries.isEmpty, self.sessionFile == path else {
                 self.localHistoryFile = nil
                 return
+            }
+            // Pre-seed composer model & thinking level from the local JSONL while
+            // `pi --mode rpc` is still booting, unless authoritative `get_state` has already arrived.
+            if self.state == nil, (prepared.lastModel != nil || prepared.lastThinkingLevel != nil) {
+                var seeded = PiSessionState(json: nil)
+                if let lastModel = prepared.lastModel {
+                    let qualified = "\(lastModel.provider)/\(lastModel.modelId)"
+                    if let cached = self.resolveWarmModel(qualifiedOrRawID: qualified) {
+                        seeded.model = cached
+                        if !cached.thinkingEfforts.isEmpty, self.thinkingLevels.isEmpty {
+                            self.thinkingLevels = cached.thinkingEfforts
+                        }
+                    } else {
+                        seeded.model = PiModel(json: .object([
+                            "id": .string(lastModel.modelId),
+                            "provider": .string(lastModel.provider),
+                            "name": .string(lastModel.modelId)
+                        ]))
+                    }
+                }
+                seeded.thinkingLevel = prepared.lastThinkingLevel
+                seeded.supportsPermissions = self.supportsPermissions
+                seeded.permissionMode = self.supportsPermissions ? self.permissionMode : nil
+                self.state = seeded
             }
             if !prepared.runs.isEmpty {
                 self.mergeSessionRuns(prepared.runs)
@@ -4896,8 +5519,18 @@ final class PiSessionController {
         forkPoints = []
         queue = QueueSnapshot()
         lastAssistantText = nil
+        beginRunLifecycleTransition()
         isStreaming = false
         isCompacting = false
+        isSubmittingPrompt = false
+        isSuspending = false
+        submissionAbortRequested = false
+        submissionPromptDispatched = false
+        submissionOptimisticBody = nil
+        submissionOriginalUserText = nil
+        pendingSuspendRequested = false
+        pendingSuspendReason = nil
+        hasReceivedAgentStartForCurrentRun = false
         streamingModel = nil
         streamingStartedAt = nil
         currentTurnStartedAt = nil
@@ -4935,8 +5568,18 @@ final class PiSessionController {
         liveTurn = nil
         liveCompaction = false
         lastAssistantText = nil
+        beginRunLifecycleTransition()
         isStreaming = false
         isCompacting = false
+        isSubmittingPrompt = false
+        isSuspending = false
+        submissionAbortRequested = false
+        submissionPromptDispatched = false
+        submissionOptimisticBody = nil
+        submissionOriginalUserText = nil
+        pendingSuspendRequested = false
+        pendingSuspendReason = nil
+        hasReceivedAgentStartForCurrentRun = false
         streamingModel = nil
         streamingStartedAt = nil
         currentTurnStartedAt = nil
@@ -4969,11 +5612,19 @@ final class PiSessionController {
         )
     }
 
-    var hasPendingWork: Bool { isStreaming || isCompacting || runtime.isBusy }
+    var hasPendingWork: Bool { isStreaming || isCompacting || runtime.isBusy || isSubmittingPrompt }
 }
 
 #if DEBUG
 extension PiSessionController {
+    /// Clears process-wide warm metadata caches for deterministic unit tests.
+    static func debugResetWarmMetadataCache() {
+        warmModelsByHarness.removeAll()
+        warmSupportsPermissionsByHarness.removeAll()
+        warmPermissionModeByHarness.removeAll()
+        warmCommandsByHarness.removeAll()
+    }
+
     /// Attaches a mock runtime for unit tests without spawning a child process.
     func debugAttachMockRuntime(_ runtime: any AgentRuntime) {
         self.client = runtime

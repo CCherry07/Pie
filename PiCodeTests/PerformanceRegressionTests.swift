@@ -874,6 +874,337 @@ final class PerformanceRegressionTests: XCTestCase {
         XCTAssertTrue((afterHydrate["wellText"] as? String)?.contains("Executed 76 tests") == true)
     }
 
+    @MainActor
+    func testTwoStageLazyHydrationKeepsStage1GroupPayloadTinyAndHydratesSingleStepsOnDemand() throws {
+        let suite = "app.picode.perf.twostage.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let installation = PiInstallation(
+            executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+            version: "1.0.0",
+            shellPath: nil,
+            origin: "test"
+        )
+        let controller = PiSessionController(
+            projectPath: "/tmp/two-stage-lazy-test",
+            sessionFile: nil,
+            installation: installation,
+            preferences: PreferencesStore(defaults: defaults),
+            drafts: DraftStore()
+        )
+        let bigOutput = String(repeating: "compile line output 0123456789abcdef\n", count: 350)
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+
+        var items: [TranscriptItem] = [
+            TranscriptItem(id: "u-turn-1", kind: .user, text: "Refactor and verify everything", timestamp: t0),
+            TranscriptItem(
+                id: "th-1",
+                kind: .thinking,
+                text: String(repeating: "Deep reasoning paragraph about module boundaries.\n\n", count: 60),
+                timestamp: t0.addingTimeInterval(1)
+            )
+        ]
+        for i in 0..<6 {
+            items.append(
+                TranscriptItem(
+                    id: "tool-a-\(i)",
+                    kind: .toolCall,
+                    text: "",
+                    timestamp: t0.addingTimeInterval(Double(2 + i)),
+                    toolName: "bash",
+                    toolArguments: .object(["command": .string("cargo test -p crate-\(i)")]),
+                    toolOutput: bigOutput,
+                    toolStatus: .success,
+                    toolDurationMs: 250
+                )
+            )
+        }
+        items.append(
+            TranscriptItem(
+                id: "mid-commentary",
+                kind: .assistant,
+                text: "First pass done, now checking remaining targets.",
+                timestamp: t0.addingTimeInterval(10),
+                hasSiblingToolCall: true
+            )
+        )
+        for i in 0..<4 {
+            items.append(
+                TranscriptItem(
+                    id: "tool-b-\(i)",
+                    kind: .toolCall,
+                    text: "",
+                    timestamp: t0.addingTimeInterval(Double(11 + i)),
+                    toolName: "edit",
+                    toolArguments: .object([
+                        "path": .string("Sources/Module\(i).swift"),
+                        "oldText": .string("let old\(i) = 1"),
+                        "newText": .string("let new\(i) = 2")
+                    ]),
+                    toolStatus: .success,
+                    toolDurationMs: 120,
+                    toolDetails: .object([
+                        "patch": .string("@@ -1,1 +1,1 @@\n-let old\(i) = 1\n+let new\(i) = 2\n" + String(repeating: "+// extra line\n", count: 120))
+                    ])
+                )
+            )
+        }
+        items.append(
+            TranscriptItem(
+                id: "a-final",
+                kind: .assistant,
+                text: "All done.",
+                timestamp: t0.addingTimeInterval(20),
+                stopReason: "stop"
+            )
+        )
+
+        controller.configureForPreview(items: items)
+
+        let deferredRows = TranscriptWebPayloadBuilder.buildRows(
+            controller: controller,
+            thinkingDisplayMode: .summary,
+            showTurnMetadata: true,
+            rowSpacing: 16,
+            thinkingIndicatorStartedAt: nil,
+            rowCache: controller.webRowCache,
+            deferCollapsedDetails: true
+        )
+        let deferredFold = try XCTUnwrap(
+            deferredRows.compactMap { $0.activityGroup }.first(where: { $0.headerStyle == "turnSummary" })
+        )
+        XCTAssertEqual(deferredFold.stepsDeferred, true)
+
+        // Stage 1 with deferStepDetails: true emits lightweight subGroup skeletons + commentary only.
+        let stage1 = try XCTUnwrap(
+            TranscriptWebPayloadBuilder.buildHydratedActivityGroup(
+                groupID: deferredFold.groupId,
+                controller: controller,
+                thinkingDisplayMode: .summary,
+                rowCache: controller.webRowCache,
+                deferStepDetails: true
+            )
+        )
+        let eagerFull = try XCTUnwrap(
+            TranscriptWebPayloadBuilder.buildHydratedActivityGroup(
+                groupID: deferredFold.groupId,
+                controller: controller,
+                thinkingDisplayMode: .summary,
+                rowCache: nil,
+                deferStepDetails: false
+            )
+        )
+
+        let stage1Bytes = try JSONEncoder().encode(stage1).count
+        let eagerFullBytes = try JSONEncoder().encode(eagerFull).count
+        XCTAssertLessThan(stage1Bytes * 5, eagerFullBytes, "Stage 1 group hydration should be drastically smaller than eager full step hydration")
+        XCTAssertEqual(stage1.steps.map(\.kind), ["subGroup", "commentary", "subGroup"])
+        XCTAssertEqual(stage1.steps[0].detailDeferred, true)
+        XCTAssertNil(stage1.steps[0].subSteps)
+        XCTAssertEqual(stage1.steps[2].detailDeferred, true)
+        XCTAssertNil(stage1.steps[2].subSteps)
+
+        // Stage 2a: Hydrating a subGroup returns lightweight child step rows without full tool outputs.
+        let hydratedSubGroup = try XCTUnwrap(
+            TranscriptWebPayloadBuilder.buildHydratedActivityStep(
+                groupID: deferredFold.groupId,
+                stepID: stage1.steps[0].id,
+                controller: controller,
+                thinkingDisplayMode: .summary,
+                rowCache: controller.webRowCache,
+                deferNestedStepDetails: true
+            )
+        )
+        XCTAssertNil(hydratedSubGroup.detailDeferred)
+        let childSteps = try XCTUnwrap(hydratedSubGroup.subSteps)
+        XCTAssertEqual(childSteps.count, 7) // 1 thinking + 6 bash steps
+        XCTAssertEqual(childSteps[0].detailDeferred, true)
+        XCTAssertTrue(childSteps[0].thinkingBlocks.isEmpty)
+        XCTAssertEqual(childSteps[1].detailDeferred, true)
+        XCTAssertNil(childSteps[1].toolDetail)
+
+        // Stage 2b: Hydrating a single leaf tool step restores its full toolDetail.
+        let hydratedLeaf = try XCTUnwrap(
+            TranscriptWebPayloadBuilder.buildHydratedActivityStep(
+                groupID: deferredFold.groupId,
+                stepID: "tool-a-0",
+                controller: controller,
+                thinkingDisplayMode: .summary,
+                rowCache: controller.webRowCache
+            )
+        )
+        XCTAssertNil(hydratedLeaf.detailDeferred)
+        XCTAssertEqual(hydratedLeaf.toolDetail?.kind, "terminal")
+        XCTAssertTrue(hydratedLeaf.toolDetail?.output?.contains("compile line output") == true)
+    }
+
+    @MainActor
+    func testWebViewTwoStageStepHydrationAndSilentPrefetchFlow() async throws {
+        let config = WKWebViewConfiguration()
+        let bridgeRecorder = PerfTestBridgeRecorder()
+        config.userContentController.add(bridgeRecorder, name: "pieBridge")
+
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 720, height: 500), configuration: config)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 500),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = webView
+        defer {
+            config.userContentController.removeScriptMessageHandler(forName: "pieBridge")
+            window.contentView = nil
+        }
+
+        let loader = PerfTestWebNavDelegate()
+        webView.navigationDelegate = loader
+        let loadExp = XCTestExpectation(description: "Transcript HTML loaded")
+        loader.onFinish = { loadExp.fulfill() }
+        webView.loadHTMLString(TranscriptWebTemplate.html, baseURL: nil)
+        await fulfillment(of: [loadExp], timeout: 5.0)
+
+        let deferredGroupRow = TranscriptWebRow(
+            id: "turn-work-prefetch",
+            kind: "activityGroup",
+            scrollTargets: ["turn-work-prefetch"],
+            bottomGap: 16,
+            activityGroup: WebActivityGroupPayload(
+                groupId: "turn-work-prefetch",
+                title: "Worked for 12s",
+                subtitle: nil,
+                icon: "sparkles",
+                isActive: false,
+                isThinkingOnly: false,
+                liveStartMs: nil,
+                settledDurationText: nil,
+                liveThinkingPreviewBlocks: [],
+                additions: nil,
+                deletions: nil,
+                failedCount: 0,
+                defaultExpanded: false,
+                singleAction: nil,
+                steps: [],
+                stepsDeferred: true,
+                hasExpandableBody: true,
+                isDirectStyle: false,
+                headerStyle: "turnSummary"
+            )
+        )
+        let patch = TranscriptWebPatch(op: "full", rows: [deferredGroupRow], pinToBottom: false, resetExpansion: true)
+        let patchJSON = String(data: try JSONEncoder().encode(patch), encoding: .utf8)!
+
+        let shallowStep = WebActivityStep(
+            id: "step-shallow-1",
+            kind: "tool",
+            icon: "terminal",
+            fileIcon: nil,
+            label: "Ran command",
+            summary: "swift test",
+            directoryHint: nil,
+            metaBadge: nil,
+            isCommand: true,
+            status: "success",
+            durationText: "0.4s",
+            additions: nil,
+            deletions: nil,
+            isStreaming: false,
+            thinkingBlocks: [],
+            images: [],
+            subagentId: nil,
+            opensToolDiff: false,
+            diffPaths: [],
+            filePath: nil,
+            startLine: nil,
+            nestedCalls: [],
+            nestedOmitted: 0,
+            codemode: nil,
+            toolDetail: nil,
+            detailDeferred: true,
+            hasExpandableBody: true
+        )
+        let stage1Group = WebActivityGroupPayload(
+            groupId: "turn-work-prefetch",
+            title: "Worked for 12s",
+            subtitle: nil,
+            icon: "sparkles",
+            isActive: false,
+            isThinkingOnly: false,
+            liveStartMs: nil,
+            settledDurationText: nil,
+            liveThinkingPreviewBlocks: [],
+            additions: nil,
+            deletions: nil,
+            failedCount: 0,
+            defaultExpanded: false,
+            singleAction: nil,
+            steps: [shallowStep],
+            headerStyle: "turnSummary"
+        )
+        var fullStep = shallowStep
+        fullStep.detailDeferred = nil
+        fullStep.toolDetail = WebToolDetailPayload(
+            kind: "terminal",
+            command: "swift test",
+            language: "sh",
+            code: nil,
+            arguments: nil,
+            output: "Two-stage hydration passed!",
+            details: nil,
+            isError: false,
+            isTruncated: false,
+            filePath: nil,
+            startLine: nil,
+            lineCountLabel: "1 line"
+        )
+
+        let stage1JSON = String(data: try JSONEncoder().encode(stage1Group), encoding: .utf8)!
+        let fullStepJSON = String(data: try JSONEncoder().encode(fullStep), encoding: .utf8)!
+
+        // 1. Silent prefetch (autoExpand = false) hydrates group payload without expanding DOM.
+        let afterPrefetchEval = try await webView.evaluateJavaScript("""
+            (() => {
+              window.__pie.applyPatch(\(patchJSON));
+              window.__pie.hydrateGroup('turn-work-prefetch', \(stage1JSON), false);
+              const row = document.querySelector('[data-row-id="turn-work-prefetch"]');
+              const expandedBeforeClick = row?.dataset.expanded || '';
+              // 2. Clicking the prefetched group expands synchronously without posting hydrateGroup.
+              row?.querySelector('[data-action="toggle-group"]')?.click();
+              const expandedAfterClick = row?.dataset.expanded || '';
+              const stepBtn = row?.querySelector('[data-action="toggle-step"][data-step-id="step-shallow-1"]');
+              // 3. Clicking the shallow step rotates chevron immediately and requests hydrateStep.
+              stepBtn?.click();
+              const stepAriaAfterClick = stepBtn?.getAttribute('aria-expanded') || '';
+              return JSON.stringify({ expandedBeforeClick, expandedAfterClick, stepAriaAfterClick });
+            })();
+            """)
+        let afterPrefetchRaw = try XCTUnwrap(afterPrefetchEval as? String)
+        let afterPrefetch = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(afterPrefetchRaw.utf8)) as? [String: Any])
+        XCTAssertEqual(afterPrefetch["expandedBeforeClick"] as? String, "0")
+        XCTAssertEqual(afterPrefetch["expandedAfterClick"] as? String, "1")
+        XCTAssertEqual(afterPrefetch["stepAriaAfterClick"] as? String, "true")
+
+        // No hydrateGroup message needed because prefetch already populated it; hydrateStep WAS emitted.
+        XCTAssertFalse(bridgeRecorder.messages.contains { ($0["type"] as? String) == "hydrateGroup" })
+        let stepReq = bridgeRecorder.messages.first { ($0["type"] as? String) == "hydrateStep" }
+        XCTAssertEqual(stepReq?["groupId"] as? String, "turn-work-prefetch")
+        XCTAssertEqual(stepReq?["stepId"] as? String, "step-shallow-1")
+
+        // 4. Delivering hydrated step populates inline tool detail cleanly.
+        let afterStepEval = try await webView.evaluateJavaScript("""
+            (() => {
+              window.__pie.hydrateStep('turn-work-prefetch', 'turn-work-prefetch', \(fullStepJSON), true);
+              const wellText = document.querySelector('[data-row-id="turn-work-prefetch"] .tool-well')?.textContent || '';
+              return JSON.stringify({ wellText });
+            })();
+            """)
+        let afterStepRaw = try XCTUnwrap(afterStepEval as? String)
+        let afterStep = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(afterStepRaw.utf8)) as? [String: Any])
+        XCTAssertTrue((afterStep["wellText"] as? String)?.contains("Two-stage hydration passed!") == true)
+    }
+
     // MARK: - Review Diff Accordion Scroll Optimizations
 
     func testTurnDiffCollapsedEntriesDoNotEmitDuplicateDividerRows() {

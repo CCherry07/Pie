@@ -180,6 +180,67 @@ public struct RemoteTranscriptMessage: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct RemoteSuspendReason: Equatable, Sendable {
+    public var kind: String
+    public var summary: String
+    public var suspendID: String?
+
+    public init(kind: String = "user_paused", summary: String = "Paused", suspendID: String? = nil) {
+        self.kind = kind
+        self.summary = summary
+        self.suspendID = suspendID
+    }
+
+    public init?(json: RemoteJSONValue) {
+        let kind = json.string("kind")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let summary = json.string("summary")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !kind.isEmpty || !summary.isEmpty else { return nil }
+        self.kind = kind.isEmpty ? "user_paused" : kind
+        self.summary = summary.isEmpty ? "Paused" : summary
+        self.suspendID = json.string("suspendId")
+    }
+}
+
+public struct RemotePendingRecovery: Equatable, Sendable {
+    public var runID: String
+    public var phaseType: String
+    public var unresolvedToolNames: [String]
+
+    public init(runID: String, phaseType: String, unresolvedToolNames: [String] = []) {
+        self.runID = runID
+        self.phaseType = phaseType
+        self.unresolvedToolNames = unresolvedToolNames
+    }
+
+    public init?(json: RemoteJSONValue) {
+        guard let runID = json.string("runId"), !runID.isEmpty else { return nil }
+        self.runID = runID
+        self.phaseType = json["phase"]?.string("type") ?? "model_step"
+        self.unresolvedToolNames = (json.array("unresolvedTools") ?? []).compactMap { tool in
+            guard tool.bool("resultExists") != true else { return nil }
+            return tool.string("toolName")
+        }
+    }
+
+    public var summaryText: String {
+        switch phaseType {
+        case "tool_batch":
+            if unresolvedToolNames.isEmpty {
+                return "Interrupted tool batch"
+            }
+            return "Interrupted tools: \(unresolvedToolNames.joined(separator: ", "))"
+        case "deferred_poll":
+            return "Interrupted deferred response"
+        case "compaction":
+            return "Interrupted compaction"
+        case "navigation":
+            return "Interrupted branch summary"
+        default:
+            return "Interrupted model response"
+        }
+    }
+}
+
 /// Complete, pure-value state of one remote session's transcript & metadata.
 public struct RemoteTranscriptState: Equatable, Sendable {
     public var profile: RemoteSessionProfile = .interactive
@@ -189,6 +250,12 @@ public struct RemoteTranscriptState: Equatable, Sendable {
     public var thinkingLevel: String = "off"
     public var permissionMode: String = "default"
     public var isStreaming: Bool = false
+    public var isSuspending: Bool = false
+    public var isSuspended: Bool = false
+    public var suspendReason: RemoteSuspendReason?
+    public var canContinueStopped: Bool = false
+    public var pendingRecovery: RemotePendingRecovery?
+    public var supportsSuspend: Bool = false
     public var messages: [RemoteTranscriptMessage] = []
     public var pendingPermissions: [RemotePermissionPrompt] = []
     public var pendingExtensionUI: [RemoteExtensionUIPrompt] = []
@@ -269,7 +336,28 @@ public enum RemoteTranscriptReducer {
         switch kind {
         case "agent_start":
             state.isStreaming = true
+            state.isSuspending = false
+            state.isSuspended = false
+            state.suspendReason = nil
+            state.canContinueStopped = false
+            state.pendingRecovery = nil
             state.lastError = nil
+
+        case "suspend_requested":
+            state.isSuspending = true
+            if let reasonJSON = payload["reason"], let reason = RemoteSuspendReason(json: reasonJSON) {
+                state.suspendReason = reason
+            }
+
+        case "session_suspended":
+            state.isSuspending = false
+            state.isSuspended = true
+            state.canContinueStopped = false
+            if let reasonJSON = payload["reason"], let reason = RemoteSuspendReason(json: reasonJSON) {
+                state.suspendReason = reason
+            } else {
+                state.suspendReason = state.suspendReason ?? RemoteSuspendReason()
+            }
 
         case "agent_end":
             let willRetry = payload.bool("willRetry") ?? false
@@ -278,6 +366,11 @@ public enum RemoteTranscriptReducer {
 
         case "agent_settled":
             state.isStreaming = false
+            state.isSuspending = false
+            if payload.bool("aborted") == true {
+                state.isSuspended = false
+                state.suspendReason = nil
+            }
             finalizeStreamingAssistant(state: &state)
 
         case "message_start":
@@ -510,6 +603,32 @@ public enum RemoteTranscriptReducer {
         }
         if let streaming = rpcState.bool("isStreaming") {
             state.isStreaming = streaming
+        }
+        if let suspending = rpcState.bool("isSuspending") {
+            state.isSuspending = suspending
+        }
+        if let suspended = rpcState.bool("isSuspended") {
+            state.isSuspended = suspended
+            if suspended {
+                if let reasonJSON = rpcState["suspendReason"], let reason = RemoteSuspendReason(json: reasonJSON) {
+                    state.suspendReason = reason
+                } else {
+                    state.suspendReason = state.suspendReason ?? RemoteSuspendReason()
+                }
+            } else if !state.isSuspending {
+                state.suspendReason = nil
+            }
+        }
+        if let canContinue = rpcState.bool("canContinueStopped") {
+            state.canContinueStopped = canContinue
+        }
+        if let recoveryJSON = rpcState["pendingRecovery"], recoveryJSON != .null {
+            state.pendingRecovery = RemotePendingRecovery(json: recoveryJSON)
+        } else if rpcState.bool("isStreaming") != nil {
+            state.pendingRecovery = nil
+        }
+        if let supportsSuspend = rpcState["capabilities"]?.bool("suspend") {
+            state.supportsSuspend = supportsSuspend
         }
         if let thinking = rpcState.string("thinkingLevel"), !thinking.isEmpty {
             state.thinkingLevel = thinking

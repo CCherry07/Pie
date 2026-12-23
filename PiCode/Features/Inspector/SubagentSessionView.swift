@@ -30,6 +30,7 @@ struct SubagentSessionView: View {
     }
 
     private var statusColor: Color {
+        if lifecycle == .suspending || lifecycle == .suspended { return .orange }
         if lifecycle.isLive { return AppTheme.accent }
         if lifecycle.isFailure { return AppTheme.diffRemovedAccent }
         return AppTheme.diffAddedAccent
@@ -93,6 +94,40 @@ struct SubagentSessionView: View {
             }
 
             Spacer(minLength: 4)
+
+            if lifecycle.canPause {
+                Button {
+                    Task { await state.pauseSubagent(agentID) }
+                } label: {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(AppTheme.sidebarRowHighlight.opacity(0.65)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .help("Pause subagent at next safepoint")
+            } else if lifecycle.isPaused {
+                Button {
+                    Task { await state.resumeSubagent(agentID) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("Resume")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(Capsule().fill(AppTheme.accent))
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .help("Resume paused subagent")
+            }
 
             if hasReportToSend {
                 DiffCircularIconButton(

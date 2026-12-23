@@ -14,7 +14,9 @@ import Foundation
 enum PiEvent: Equatable {
     case agentStart(runId: String? = nil)
     case agentEnd(messages: [PiMessage], willRetry: Bool, runId: String? = nil)
-    case agentSettled(runId: String? = nil)
+    case agentSettled(aborted: Bool = false, runId: String? = nil)
+    case suspendRequested(reason: PiSuspendReason?, runId: String? = nil)
+    case sessionSuspended(reason: PiSuspendReason?, runId: String? = nil)
     case turnStart(runId: String? = nil)
     case turnEnd(message: PiMessage?, toolResults: [PiMessage], runId: String? = nil)
     case messageStart(PiMessage, runId: String? = nil)
@@ -56,7 +58,11 @@ enum PiEvent: Equatable {
                 runId: runId
             )
         case "agent_settled":
-            self = .agentSettled(runId: runId)
+            self = .agentSettled(aborted: json.bool("aborted") ?? false, runId: runId)
+        case "suspend_requested":
+            self = .suspendRequested(reason: PiSuspendReason(json: json.object("reason")), runId: runId)
+        case "session_suspended":
+            self = .sessionSuspended(reason: PiSuspendReason(json: json.object("reason")), runId: runId)
         case "turn_start":
             self = .turnStart(runId: runId)
         case "turn_end":
@@ -187,6 +193,8 @@ enum PiEvent: Equatable {
         case .agentStart: return "agent_start"
         case .agentEnd: return "agent_end"
         case .agentSettled: return "agent_settled"
+        case .suspendRequested: return "suspend_requested"
+        case .sessionSuspended: return "session_suspended"
         case .turnStart: return "turn_start"
         case .turnEnd: return "turn_end"
         case .messageStart: return "message_start"

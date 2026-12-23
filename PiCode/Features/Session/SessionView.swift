@@ -326,6 +326,17 @@ struct SessionView: View {
 
     // MARK: - Tray
 
+    /// Crash / interrupted-tool recovery stays as a tray banner because it surfaces
+    /// unresolved tools and a Discard option; normal Paused and Stopped turns surface
+    /// directly as a Play button in the composer's primary action slot.
+    private var showsRunResumeBanner: Bool {
+        role == .main
+            && !controller.hasPendingWork
+            && !controller.isSubmittingPrompt
+            && controller.connection.isConnected
+            && controller.pendingRecovery != nil
+    }
+
     private var showsPlanExecuteBanner: Bool {
         PlanExecutePolicy.shouldDisplayBanner(
             hasCompletedPlanTurn: controller.showsPlanExecuteBanner,
@@ -388,6 +399,10 @@ struct SessionView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.top, 2)
+                }
+
+                if showsRunResumeBanner {
+                    runResumeBanner
                 }
 
                 if showsPlanExecuteBanner {
@@ -480,6 +495,70 @@ struct SessionView: View {
         .padding(.vertical, 9)
     }
 
+    private var runResumeBanner: some View {
+        let recovery = controller.pendingRecovery
+        let isPaused = controller.isSuspended
+        let iconName = recovery != nil ? "exclamationmark.triangle.fill" : (isPaused ? "pause.circle.fill" : "play.circle.fill")
+        let tint: Color = (recovery != nil || isPaused) ? .orange : AppTheme.accent
+        let title: String = {
+            if recovery != nil {
+                return L10n.string("Run interrupted")
+            }
+            if isPaused {
+                return L10n.string("Paused")
+            }
+            return L10n.string("Stopped before finishing")
+        }()
+        let subtitle: String? = {
+            if let recovery {
+                return recovery.summaryText
+            }
+            if isPaused {
+                return controller.suspendReason?.summary
+            }
+            return nil
+        }()
+        let actionLabel = (recovery != nil || isPaused) ? L10n.string("Resume") : L10n.string("Continue")
+
+        return HStack(spacing: 8) {
+            Image(systemName: iconName)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(tint)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: title)
+                    .font(Typography.noticeSemibold)
+                    .foregroundStyle(.primary)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(verbatim: subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if recovery != nil {
+                Button("Discard") {
+                    Task { await controller.abandonInterrupted() }
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
+            Button {
+                Task { await controller.resumeOrContinue() }
+            } label: {
+                Text(verbatim: actionLabel)
+            }
+            .buttonStyle(.settingsPillProminent)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+    }
+
     private var hasTrayContent: Bool {
         !controller.pendingPermissionRequests.isEmpty
             || !(controller.extensionWidgets[.aboveEditor] ?? [:]).isEmpty
@@ -487,6 +566,7 @@ struct SessionView: View {
             || !controller.compatibilityNotices.isEmpty
             || needsTrustDecision
             || controller.trustState == .untrusted
+            || showsRunResumeBanner
             || showsPlanExecuteBanner
             || (role == .main && !controller.reviewAnnotations.isEmpty)
             || !controller.queue.isEmpty

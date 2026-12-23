@@ -273,12 +273,21 @@ struct ComposerTextView: NSViewRepresentable {
             let selected = textView.selectedRange()
             let rawOffset = selected.location == NSNotFound ? 0 : selected.location
             let clampedOffset = max(0, min(rawOffset, utf16Length))
-            let rect = Self.caretScreenRect(for: textView, utf16Offset: clampedOffset, utf16Length: utf16Length)
+            // Only force TextKit 2 layout + screen-rect projection while the caret
+            // sits inside an active `/`, `@`, or `#` completion trigger; plain prose
+            // typing never shows the floating popover and skips per-keystroke layout.
+            let hasTrigger = ComposerTriggerScanner.activeTrigger(
+                in: currentText,
+                caretUTF16Offset: clampedOffset
+            ) != nil
+            let rect: NSRect = hasTrigger
+                ? Self.caretScreenRect(for: textView, utf16Offset: clampedOffset, utf16Length: utf16Length)
+                : .zero
             let context = ComposerCaretContext(
                 text: currentText,
                 utf16Offset: clampedOffset,
                 caretScreenRect: rect,
-                window: textView.window
+                window: hasTrigger ? textView.window : nil
             )
             // Deduplicate identical consecutive emissions (e.g. textViewDidChangeText +
             // textViewDidChangeSelection firing back-to-back for the same keystroke).

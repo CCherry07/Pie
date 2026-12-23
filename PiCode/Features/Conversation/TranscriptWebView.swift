@@ -129,11 +129,13 @@ struct TranscriptWebView: NSViewRepresentable {
         private var pendingForceFull = false
         private var patchGeneration: UInt64 = 0
         private var encodeTask: Task<Void, Never>?
+        private var hydrateTasks: [String: Task<Void, Never>] = [:]
 
         private var lastSentTheme: TranscriptWebTheme?
         private var lastSentRows: [TranscriptWebRow] = []
         private var committedRows: [TranscriptWebRow] = []
         private var hydratedGroupIDs: Set<String> = []
+        private var hydratedStepIDs: Set<String> = []
         private var pendingFullReset = true
         private var pendingPinToBottom: Bool? = true
         private var thinkingIndicatorStartedAt: Date?
@@ -210,9 +212,17 @@ struct TranscriptWebView: NSViewRepresentable {
             return host
         }
 
+        private func cancelHydrateTasks() {
+            for task in hydrateTasks.values {
+                task.cancel()
+            }
+            hydrateTasks.removeAll(keepingCapacity: true)
+        }
+
         private func parkCurrentWebViewIfEligible(for previousController: PiSessionController) {
             encodeTask?.cancel()
             encodeTask = nil
+            cancelHydrateTasks()
             patchGeneration &+= 1
             inFlightPatch = false
             hasPendingSync = false
@@ -238,6 +248,7 @@ struct TranscriptWebView: NSViewRepresentable {
                         lastSentTheme: lastSentTheme,
                         committedRows: committedRows,
                         hydratedGroupIDs: hydratedGroupIDs,
+                        hydratedStepIDs: hydratedStepIDs,
                         isPinnedToBottom: status.isPinnedToBottom,
                         sessionFile: lastObservedSessionFile,
                         localeIdentifier: localeIdentifier
@@ -260,6 +271,7 @@ struct TranscriptWebView: NSViewRepresentable {
             prependCooldownTask = nil
             encodeTask?.cancel()
             encodeTask = nil
+            cancelHydrateTasks()
             patchGeneration &+= 1
             inFlightPatch = false
             hasPendingSync = false
@@ -283,6 +295,7 @@ struct TranscriptWebView: NSViewRepresentable {
                     self.committedRows = cached.committedRows
                     self.lastSentRows = cached.committedRows
                     self.hydratedGroupIDs = cached.hydratedGroupIDs
+                    self.hydratedStepIDs = cached.hydratedStepIDs
                     self.pendingFullReset = false
                     self.pendingPinToBottom = nil
                     self.thinkingIndicatorStartedAt = nil
@@ -321,6 +334,7 @@ struct TranscriptWebView: NSViewRepresentable {
                 self.committedRows = []
                 self.lastSentRows = []
                 self.hydratedGroupIDs = []
+                self.hydratedStepIDs = []
                 startObservationLoop()
                 beginOpeningSession(deferSyncToNextTick: !isInitialMount)
                 return
@@ -337,6 +351,7 @@ struct TranscriptWebView: NSViewRepresentable {
             self.committedRows = []
             self.lastSentRows = []
             self.hydratedGroupIDs = []
+            self.hydratedStepIDs = []
             hostView?.mount(wv)
 
             startObservationLoop()
@@ -444,6 +459,7 @@ struct TranscriptWebView: NSViewRepresentable {
             prependCooldownTask = nil
             encodeTask?.cancel()
             encodeTask = nil
+            cancelHydrateTasks()
             patchGeneration &+= 1
             inFlightPatch = false
             hasPendingSync = false
@@ -598,6 +614,7 @@ struct TranscriptWebView: NSViewRepresentable {
             prependCooldownTask?.cancel()
             encodeTask?.cancel()
             encodeTask = nil
+            cancelHydrateTasks()
             patchGeneration &+= 1
             inFlightPatch = false
             hasPendingSync = false
@@ -608,6 +625,7 @@ struct TranscriptWebView: NSViewRepresentable {
             lastSentRows = []
             committedRows = []
             hydratedGroupIDs = []
+            hydratedStepIDs = []
             pendingFullReset = true
             pendingPinToBottom = true
             thinkingIndicatorStartedAt = nil
@@ -746,7 +764,8 @@ struct TranscriptWebView: NSViewRepresentable {
                 showsThinking: showsThinking,
                 rowCache: activeRowCache,
                 deferCollapsedDetails: true,
-                hydratedGroupIDs: hydratedGroupIDs
+                hydratedGroupIDs: hydratedGroupIDs,
+                hydratedStepIDs: hydratedStepIDs
             )
             PiPerfSignpost.end("webview.buildRows", buildSP)
 
@@ -887,7 +906,27 @@ struct TranscriptWebView: NSViewRepresentable {
             case "hydrateGroup":
                 if let groupId = dict["groupId"] as? String {
                     let rowId = (dict["rowId"] as? String) ?? groupId
-                    hydrateActivityGroup(groupId: groupId, rowId: rowId)
+                    hydrateActivityGroup(groupId: groupId, rowId: rowId, autoExpand: true)
+                }
+
+            case "prefetchGroup":
+                if let groupId = dict["groupId"] as? String {
+                    let rowId = (dict["rowId"] as? String) ?? groupId
+                    hydrateActivityGroup(groupId: groupId, rowId: rowId, autoExpand: false)
+                }
+
+            case "hydrateStep":
+                if let groupId = dict["groupId"] as? String,
+                   let stepId = dict["stepId"] as? String {
+                    let rowId = (dict["rowId"] as? String) ?? groupId
+                    hydrateActivityStep(groupId: groupId, rowId: rowId, stepId: stepId, autoExpand: true)
+                }
+
+            case "prefetchStep":
+                if let groupId = dict["groupId"] as? String,
+                   let stepId = dict["stepId"] as? String {
+                    let rowId = (dict["rowId"] as? String) ?? groupId
+                    hydrateActivityStep(groupId: groupId, rowId: rowId, stepId: stepId, autoExpand: false)
                 }
 
             case "pinnedChanged":
@@ -1012,17 +1051,21 @@ struct TranscriptWebView: NSViewRepresentable {
             }
         }
 
-        private func hydrateActivityGroup(groupId: String, rowId: String) {
+        private func hydrateActivityGroup(groupId: String, rowId: String, autoExpand: Bool) {
             guard isWebReady, !isTornDown else { return }
+            let taskKey = "group::\(groupId)"
+            if !autoExpand, hydrateTasks[taskKey] != nil {
+                return
+            }
             hydratedGroupIDs.insert(groupId)
             guard let hydrated = TranscriptWebPayloadBuilder.buildHydratedActivityGroup(
                 groupID: groupId,
                 controller: controller,
                 thinkingDisplayMode: state.preferences.thinkingDisplayMode,
-                rowCache: activeRowCache
-            ),
-            let data = try? encoder.encode(hydrated),
-            let rawJSON = String(data: data, encoding: .utf8) else {
+                rowCache: activeRowCache,
+                deferStepDetails: true,
+                hydratedStepIDs: hydratedStepIDs
+            ) else {
                 return
             }
 
@@ -1034,15 +1077,82 @@ struct TranscriptWebView: NSViewRepresentable {
             }
 
             let generation = patchGeneration
-            webView?.callAsyncJavaScript(
-                "window.__pie.hydrateGroup(rowId, JSON.parse(raw));",
-                arguments: ["rowId": rowId, "raw": rawJSON],
-                in: nil,
-                in: .page
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self, !self.isTornDown, self.patchGeneration == generation else { return }
+            hydrateTasks[taskKey]?.cancel()
+            hydrateTasks[taskKey] = Task { @MainActor [weak self] in
+                let rawJSON: String? = await Task.detached(priority: .userInitiated) {
+                    guard let data = try? JSONEncoder().encode(hydrated) else { return nil }
+                    return String(data: data, encoding: .utf8)
+                }.value
+                guard let self, !self.isTornDown, self.patchGeneration == generation else { return }
+                self.hydrateTasks.removeValue(forKey: taskKey)
+                guard let rawJSON else { return }
+                self.webView?.callAsyncJavaScript(
+                    "window.__pie.hydrateGroup(rowId, JSON.parse(raw), autoExpand);",
+                    arguments: ["rowId": rowId, "raw": rawJSON, "autoExpand": autoExpand],
+                    in: nil,
+                    in: .page
+                ) { _ in }
+            }
+        }
+
+        private func hydrateActivityStep(groupId: String, rowId: String, stepId: String, autoExpand: Bool) {
+            guard isWebReady, !isTornDown else { return }
+            let taskKey = "step::\(groupId)::\(stepId)"
+            if !autoExpand, hydrateTasks[taskKey] != nil {
+                return
+            }
+            hydratedStepIDs.insert(stepId)
+            guard let hydratedStep = TranscriptWebPayloadBuilder.buildHydratedActivityStep(
+                groupID: groupId,
+                stepID: stepId,
+                controller: controller,
+                thinkingDisplayMode: state.preferences.thinkingDisplayMode,
+                rowCache: activeRowCache,
+                deferNestedStepDetails: true,
+                hydratedStepIDs: hydratedStepIDs
+            ) else {
+                return
+            }
+
+            func replaceStep(_ step: WebActivityStep, in group: inout WebActivityGroupPayload) {
+                for i in group.steps.indices {
+                    if group.steps[i].id == step.id {
+                        group.steps[i] = step
+                        return
+                    }
+                    if var subs = group.steps[i].subSteps,
+                       let subIdx = subs.firstIndex(where: { $0.id == step.id }) {
+                        subs[subIdx] = step
+                        group.steps[i].subSteps = subs
+                        return
+                    }
                 }
+            }
+            if let idx = lastSentRows.firstIndex(where: { $0.id == rowId || $0.activityGroup?.groupId == groupId }),
+               lastSentRows[idx].activityGroup != nil {
+                replaceStep(hydratedStep, in: &lastSentRows[idx].activityGroup!)
+            }
+            if let idx = committedRows.firstIndex(where: { $0.id == rowId || $0.activityGroup?.groupId == groupId }),
+               committedRows[idx].activityGroup != nil {
+                replaceStep(hydratedStep, in: &committedRows[idx].activityGroup!)
+            }
+
+            let generation = patchGeneration
+            hydrateTasks[taskKey]?.cancel()
+            hydrateTasks[taskKey] = Task { @MainActor [weak self] in
+                let rawJSON: String? = await Task.detached(priority: .userInitiated) {
+                    guard let data = try? JSONEncoder().encode(hydratedStep) else { return nil }
+                    return String(data: data, encoding: .utf8)
+                }.value
+                guard let self, !self.isTornDown, self.patchGeneration == generation else { return }
+                self.hydrateTasks.removeValue(forKey: taskKey)
+                guard let rawJSON else { return }
+                self.webView?.callAsyncJavaScript(
+                    "window.__pie.hydrateStep(rowId, groupId, JSON.parse(raw), autoExpand);",
+                    arguments: ["rowId": rowId, "groupId": groupId, "raw": rawJSON, "autoExpand": autoExpand],
+                    in: nil,
+                    in: .page
+                ) { _ in }
             }
         }
 
@@ -1244,6 +1354,7 @@ final class TranscriptWebViewPool {
         var lastSentTheme: TranscriptWebTheme?
         var committedRows: [TranscriptWebRow]
         var hydratedGroupIDs: Set<String>
+        var hydratedStepIDs: Set<String>
         var isPinnedToBottom: Bool
         var sessionFile: String?
         var localeIdentifier: String
@@ -1256,6 +1367,7 @@ final class TranscriptWebViewPool {
             lastSentTheme: TranscriptWebTheme?,
             committedRows: [TranscriptWebRow],
             hydratedGroupIDs: Set<String>,
+            hydratedStepIDs: Set<String> = [],
             isPinnedToBottom: Bool,
             sessionFile: String?,
             localeIdentifier: String
@@ -1267,6 +1379,7 @@ final class TranscriptWebViewPool {
             self.lastSentTheme = lastSentTheme
             self.committedRows = committedRows
             self.hydratedGroupIDs = hydratedGroupIDs
+            self.hydratedStepIDs = hydratedStepIDs
             self.isPinnedToBottom = isPinnedToBottom
             self.sessionFile = sessionFile
             self.localeIdentifier = localeIdentifier

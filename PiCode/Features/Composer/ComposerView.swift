@@ -63,6 +63,15 @@ enum ComposerMetrics {
     }
 }
 
+/// Non-observable box holding the latest composer text & caret offset so
+/// dictation and pill expansion read live coordinates without invalidating
+/// `ComposerView.body` or `ComposerControlRowView` on every keystroke.
+@MainActor
+private final class ComposerCaretTracker {
+    var text: String = ""
+    var utf16Offset: Int = 0
+}
+
 struct ComposerView: View {
     @Bindable var state: AppState
     var controller: PiSessionController
@@ -84,6 +93,7 @@ struct ComposerView: View {
     @State private var gitHubRefsLoadedForPath: String?
     @State private var gitHubRefsTask: Task<Void, Never>?
     @State private var caretContext: ComposerCaretContext?
+    @State private var caretTracker = ComposerCaretTracker()
     @State private var pendingReplacement: ComposerRangeReplacement?
     @State private var dismissedTriggerSignature: DismissedTriggerSignature?
     @State private var lastFileQuery: FileQueryKey?
@@ -96,7 +106,6 @@ struct ComposerView: View {
     @State private var attachmentError: String?
     @State private var isDropTargeted = false
     @State private var isEditorFocused = false
-    @State private var isModelPickerPresented = false
     @State private var previewingSnippetID: UUID?
     @State private var previewingImageID: UUID?
     @State private var decodedImages: [UUID: ComposerDecodedImage] = [:]
@@ -138,27 +147,25 @@ struct ComposerView: View {
                 BannerView(level: .warning, title: "Attachment not added", verbatimMessage: attachmentError, onDismiss: { self.attachmentError = nil })
             }
 
-            GlassEffectContainer(spacing: 8) {
-                VStack(spacing: ComposerMetrics.traySpacing) {
-                    if isTucked {
-                        VStack(alignment: .leading, spacing: 0) {
-                            if let tray {
-                                tray.environment(\.isInComposerTray, true)
-                            }
-                            if role == .main, controller.items.isEmpty {
-                                ComposerContextStrip(state: state, controller: controller)
-                            }
+            VStack(spacing: ComposerMetrics.traySpacing) {
+                if isTucked {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let tray {
+                            tray.environment(\.isInComposerTray, true)
                         }
-                        .piGlassSurface(
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous),
-                            interactive: false,
-                            fallbackFill: AppTheme.composerContextFill,
-                            fallbackStroke: AppTheme.cardStroke
-                        )
-                        .padding(.horizontal, ComposerMetrics.contextStripInset)
+                        if role == .main, controller.items.isEmpty {
+                            ComposerContextStrip(state: state, controller: controller)
+                        }
                     }
-                    composerBox
+                    .piGlassSurface(
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous),
+                        interactive: false,
+                        fallbackFill: AppTheme.composerContextFill,
+                        fallbackStroke: AppTheme.cardStroke
+                    )
+                    .padding(.horizontal, ComposerMetrics.contextStripInset)
                 }
+                composerBox
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -194,6 +201,7 @@ struct ComposerView: View {
             controller.composerInsertion = nil
         }
         .onChange(of: text) { _, newValue in
+            caretTracker.text = newValue
             let key = controller.draftKey
             if loadedDraftKey == key, newValue != controller.drafts.text(for: key) || !attachments.isEmpty {
                 controller.drafts.setText(newValue, for: key, attachments: attachments)
@@ -201,8 +209,10 @@ struct ComposerView: View {
             if let dismissedTriggerSignature, dismissedTriggerSignature.text != newValue {
                 self.dismissedTriggerSignature = nil
             }
-            refreshFileMatchesIfNeeded()
-            updateCompletionPanel()
+            if caretContext != nil || isCompletionPanelVisible {
+                refreshFileMatchesIfNeeded()
+                updateCompletionPanel()
+            }
         }
         .onChange(of: attachments.map(\.id)) { _, _ in
             syncDecodedImages()
@@ -210,14 +220,30 @@ struct ComposerView: View {
         .onChange(of: caretContext) { _, newContext in
             handleCaretContextChange(newContext)
         }
-        .onChange(of: visibleSuggestions) { _, _ in
-            updateCompletionPanel()
+        .onChange(of: fileMatches) { _, _ in
+            if caretContext != nil || isCompletionPanelVisible {
+                updateCompletionPanel()
+            }
+        }
+        .onChange(of: gitHubReferences) { _, _ in
+            if caretContext != nil || isCompletionPanelVisible {
+                updateCompletionPanel()
+            }
+        }
+        .onChange(of: controller.commands) { _, _ in
+            if caretContext != nil || isCompletionPanelVisible {
+                updateCompletionPanel()
+            }
         }
         .onChange(of: controller.connection.isConnected) { _, _ in
-            updateCompletionPanel()
+            if caretContext != nil || isCompletionPanelVisible {
+                updateCompletionPanel()
+            }
         }
         .onChange(of: locale) { _, _ in
-            updateCompletionPanel()
+            if caretContext != nil || isCompletionPanelVisible {
+                updateCompletionPanel()
+            }
         }
         .onDisappear {
             fileSearchTask?.cancel()
@@ -270,7 +296,7 @@ struct ComposerView: View {
                 placeholder: placeholder,
                 focusTick: focusTick &+ localFocusTick,
                 sendKey: state.preferences.sendKey,
-                suggestionsActive: isCompletionPanelVisible && !visibleSuggestions.isEmpty,
+                suggestionsActive: isCompletionPanelVisible,
                 isEnabled: controller.connection.isConnected,
                 onSend: { send() },
                 onFollowUp: { send(delivery: .followUp) },
@@ -278,7 +304,7 @@ struct ComposerView: View {
                 onDismissSuggestions: dismissSuggestions,
                 onMoveSuggestion: moveSuggestion,
                 onAcceptSuggestion: acceptCurrentSuggestion,
-                onCaretContextChange: { caretContext = $0 },
+                onCaretContextChange: { handleIncomingCaretContext($0) },
                 onPastePayload: handlePastePayload,
                 onFocusChange: { isEditorFocused = $0 },
                 pendingReplacement: $pendingReplacement,
@@ -301,8 +327,32 @@ struct ComposerView: View {
                 attachmentRow.padding(.top, ComposerMetrics.attachmentGap)
             }
 
-            controlRow.padding(.top, ComposerMetrics.editorControlGap)
-                .environment(\.composerLayoutTier, layoutTier)
+            ComposerControlRowView(
+                state: state,
+                controller: controller,
+                role: role,
+                layoutTier: layoutTier,
+                canSend: canSend,
+                isSending: isSending,
+                hasOpenContext: onOpenContext != nil,
+                caretTracker: caretTracker,
+                dictationText: Binding(
+                    get: { caretTracker.text },
+                    set: { next in
+                        caretTracker.text = next
+                        text = next
+                    }
+                ),
+                onChooseAttachments: { chooseAttachments() },
+                onOpenContext: onOpenContext,
+                onStopRestoreDraft: {
+                    text = controller.drafts.text(for: controller.draftKey)
+                },
+                onSend: { send(delivery: .automatic) }
+            )
+            .equatable()
+            .padding(.top, ComposerMetrics.editorControlGap)
+            .environment(\.composerLayoutTier, layoutTier)
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, ComposerMetrics.boxHorizontalPadding)
@@ -336,7 +386,10 @@ struct ComposerView: View {
 
     private var placeholder: String {
         if !controller.connection.isConnected { return L10n.string("Pi is not running…") }
-        if controller.runtime.isBusy { return L10n.string("Steer Pi, or queue a follow-up…") }
+        if controller.isActiveOrSubmitting { return L10n.string("Steer Pi, or queue a follow-up…") }
+        if role == .main && controller.isSuspended {
+            return L10n.string("Paused — click ▶ to resume, or type a new message…")
+        }
         if layoutTier == .tight { return L10n.string("Do anything") }
         return L10n.string("Ask anything, @ to mention, / for actions")
     }
@@ -622,8 +675,8 @@ struct ComposerView: View {
         guard let snippet = controller.takeComposerContextContentForExpansion(id: id), !snippet.isEmpty else { return }
         let utf16Length = (text as NSString).length
         let caretOffset: Int
-        if let caretContext, caretContext.text == text {
-            caretOffset = max(0, min(caretContext.utf16Offset, utf16Length))
+        if caretTracker.text == text {
+            caretOffset = max(0, min(caretTracker.utf16Offset, utf16Length))
         } else {
             caretOffset = utf16Length
         }
@@ -640,8 +693,8 @@ struct ComposerView: View {
         let snippet = attachment.textContent ?? ""
         let utf16Length = (text as NSString).length
         let caretOffset: Int
-        if let caretContext, caretContext.text == text {
-            caretOffset = max(0, min(caretContext.utf16Offset, utf16Length))
+        if caretTracker.text == text {
+            caretOffset = max(0, min(caretTracker.utf16Offset, utf16Length))
         } else {
             caretOffset = utf16Length
         }
@@ -653,175 +706,16 @@ struct ComposerView: View {
         state.run(.focusComposer)
     }
 
-    // MARK: - Controls
-
-    /// Left: what goes into the prompt. Right: how Pi will run it. One row, and
-    /// no more: everything that used to sit here (a queue counter, a separate
-    /// interrupt, a steering/follow-up dropdown) is either redundant with Return
-    /// or lives on the stop button's own shortcut.
-    /// Left: attach + model & reasoning intensity (flowing right under the prompt
-    /// reading origin). Right: compact context ring, risk-calibrated permission
-    /// selector, voice dictation, and high-contrast primary send/stop anchor.
-    private var controlRow: some View {
-        let leadingSpacing: CGFloat = layoutTier == .regular ? 4 : 2
-        let trailingSpacing: CGFloat = layoutTier == .regular ? 4 : 3
-
-        return HStack(spacing: leadingSpacing) {
-            iconButton("add-01", size: 15, help: "Attach images or text files — drag and drop works too") {
-                chooseAttachments()
-            }
-            .fixedSize()
-
-            modelThinkingMenu
-
-            Spacer(minLength: layoutTier == .regular ? 12 : 6)
-
-            HStack(spacing: trailingSpacing) {
-                if let budgetSnapshot = controller.contextBudgetSnapshot {
-                    ComposerContextBudgetChip(
-                        snapshot: budgetSnapshot,
-                        modelName: controller.model?.displayName,
-                        spendBudgetStatus: controller.extensionStatuses["budget"],
-                        onOpenContext: onOpenContext,
-                        onOpenBudgetSettings: { state.openSettings(tab: .usageBudget) }
-                    )
-                }
-                if shouldShowAccessControlInRow {
-                    ComposerAccessControl(controller: controller)
-                }
-                ComposerPermissionControl(
-                    controller: controller,
-                    onOpenPermissionsSettings: { state.openSettings(tab: .permissions) }
-                )
-                if layoutTier != .tight || state.speechDictation.isActive(for: composerDictationTargetID) {
-                    DictationMicButton(
-                        targetID: composerDictationTargetID,
-                        controller: state.speechDictation,
-                        text: $text,
-                        insertionUTF16Offset: {
-                            guard let caretContext, caretContext.text == text else { return nil }
-                            return caretContext.utf16Offset
-                        },
-                        preferOnDevice: state.preferences.speechDictationPreferOnDevice,
-                        localeIdentifier: state.preferences.speechDictationLocale,
-                        iconSize: 14.5,
-                        controlSize: 28,
-                        compactPill: layoutTier != .regular,
-                        showsChrome: false,
-                        registerShortcut: role == .main,
-                        onError: { message in
-                            state.showToast(message, duration: 3.5)
-                        }
-                    )
-                    .fixedSize()
-                }
-                primaryActionButton
-                    .fixedSize()
-                    .padding(.leading, layoutTier == .regular ? 2 : 1)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-        }
-        .frame(minWidth: 0, maxWidth: .infinity)
-        .frame(height: ComposerMetrics.controlRowHeight)
-        .font(.system(size: 13))
-    }
-
-    /// Project trust stays tucked inside the Permission Mode popover when healthy
-    /// on Pi runtimes that support permissions, surfacing directly in the toolbar
-    /// only when action/attention is needed or on legacy Pi without permission modes.
-    private var shouldShowAccessControlInRow: Bool {
-        if !controller.supportsPermissions {
-            return true
-        }
-        if controller.connection.isProblem
-            || controller.trustState == .asked
-            || controller.trustState == .untrusted {
-            return true
-        }
-        if case .retrying = controller.runtime {
-            return true
-        }
-        return false
-    }
-
-    private var composerDictationTargetID: String {
-        "composer-\(role == .main ? "main" : "sidecar")-\(controller.draftKey)"
-    }
-
-    private func iconButton(_ systemImage: String, size: CGFloat = 15, help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        ComposerIconCircleButton(
-            systemImage: systemImage,
-            size: size,
-            help: help,
-            action: action
-        )
-    }
-
-    /// Idle it sends; working it stops. Both are one button, in the place the
-    /// hand already is.
-    private var primaryActionButton: some View {
-        ComposerPrimaryActionButton(
-            isStreaming: isStreamingRun,
-            canSend: canSend,
-            onStop: {
-                Task {
-                    // The documented Stop: clear the queue, put what was queued
-                    // back in the box, then abort. `⌘.` in the menu is the
-                    // hard stop that leaves the queue to Pi.
-                    await controller.interrupt()
-                    text = controller.drafts.text(for: controller.draftKey)
-                }
-            },
-            onSend: {
-                send(delivery: .automatic)
-            }
-        )
-    }
-
-    /// Model and reasoning effort remain one control, but the catalog opens in a
-    /// popover rather than a native menu so provider and model names are
-    /// searchable. The popover also names the harness that supplied the catalog.
-    private var modelThinkingMenu: some View {
-        ComposerModelPickerTrigger(
-            modelName: controller.model?.displayName ?? L10n.string("Model"),
-            effortRaw: effort,
-            effortLabel: effort?.localizedReasoningEffort,
-            layoutTier: layoutTier,
-            isPresented: isModelPickerPresented,
-            onToggle: { isModelPickerPresented.toggle() }
-        )
-        .frame(minWidth: 0, alignment: .leading)
-        .layoutPriority(-1)
-        .help("Model and reasoning effort used for new prompts")
-        .popover(isPresented: $isModelPickerPresented, arrowEdge: .bottom) {
-            ComposerModelPicker(
-                controller: controller,
-                state: state,
-                onDismiss: { isModelPickerPresented = false }
-            )
-        }
-    }
-
-    /// The reasoning effort to draw beside the model, or `nil` when the model is
-    /// not reasoning: an "off" level is not a second word to read, it is silence.
-    private var effort: String? {
-        guard let level = controller.thinkingLevel?.trimmingCharacters(in: .whitespaces),
-              !level.isEmpty,
-              level.lowercased() != "off"
-        else { return nil }
-        return level
-    }
-
     // MARK: - Send
 
-    private var isStreamingRun: Bool { controller.runtime.isBusy }
+    private var isStreamingRun: Bool { controller.isActiveOrSubmitting }
 
     private var canSend: Bool {
         let sanitized = PromptContextCodec.strippingNonPrintableControls(text)
         let hasContent = !sanitized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !controller.composerContexts.isEmpty
             || attachments.contains { $0.imagePayload != nil || $0.kind == .text }
-        return hasContent && controller.connection.isConnected && !isSending
+        return hasContent && controller.connection.isConnected && !isSending && !controller.isSubmittingPrompt
     }
 
     private func send(delivery: PiSessionController.PromptDelivery = .automatic) {
@@ -829,12 +723,22 @@ struct ComposerView: View {
         let outgoing = PromptContextCodec.strippingNonPrintableControls(text)
         let outgoingAttachments = attachments
         let outgoingContexts = controller.composerContexts
+        let promotesToWorktree = role == .main
+            && controller.items.isEmpty
+            && !controller.isWorktreeSession
+            && controller.prefersWorktreeOnFirstSend
+        if !promotesToWorktree && delivery == .automatic && !controller.runtime.isBusy {
+            controller.beginPendingSubmissionIfIdle()
+        }
         isSending = true
         // Cleared now rather than once Pi answers, so the prompt leaves the box
         // the moment it appears in the transcript (a new chat's first prompt
         // visibly flies out of it). A failed send puts it back, unless the user
         // has started typing something else meanwhile.
         text = ""
+        caretTracker.text = ""
+        caretTracker.utf16Offset = 0
+        caretContext = nil
         attachments = []
         previewingSnippetID = nil
         previewingImageID = nil
@@ -850,10 +754,7 @@ struct ComposerView: View {
         isCompletionPanelVisible = false
         Task {
             let delivered: Bool
-            if role == .main,
-               controller.items.isEmpty,
-               !controller.isWorktreeSession,
-               controller.prefersWorktreeOnFirstSend {
+            if promotesToWorktree {
                 delivered = await state.promoteEmptySessionToWorktreeAndSend(
                     from: controller,
                     text: outgoing,
@@ -933,6 +834,8 @@ struct ComposerView: View {
         dismissedTriggerSignature = nil
         pendingReplacement = nil
         caretContext = nil
+        caretTracker.text = nextText
+        caretTracker.utf16Offset = (nextText as NSString).length
         previewingSnippetID = nil
         previewingImageID = nil
         for task in decodedImageTasks.values { task.cancel() }
@@ -1063,6 +966,22 @@ struct ComposerView: View {
         }
     }
 
+    private func handleIncomingCaretContext(_ newContext: ComposerCaretContext) {
+        caretTracker.text = newContext.text
+        caretTracker.utf16Offset = newContext.utf16Offset
+        let hasTrigger = ComposerTriggerScanner.activeTrigger(
+            in: newContext.text,
+            caretUTF16Offset: newContext.utf16Offset
+        ) != nil
+        if hasTrigger {
+            if caretContext != newContext {
+                caretContext = newContext
+            }
+        } else if caretContext != nil {
+            caretContext = nil
+        }
+    }
+
     private func handleCaretContextChange(_ newContext: ComposerCaretContext?) {
         if let dismissedTriggerSignature {
             guard let newContext,
@@ -1143,13 +1062,19 @@ struct ComposerView: View {
     }
 
     private func updateCompletionPanel(resetSelection: Bool = false) {
+        if !isCompletionPanelVisible
+            && (caretContext == nil || !controller.connection.isConnected || pendingReplacement != nil) {
+            return
+        }
         completionPanel.onDidHide = handleCompletionPanelAutoHide
         let currentSuggestions = visibleSuggestions
         guard controller.connection.isConnected,
               pendingReplacement == nil,
               !currentSuggestions.isEmpty,
               let caretContext else {
-            completionPanel.hide()
+            if isCompletionPanelVisible || completionPanel.isVisible {
+                completionPanel.hide()
+            }
             isCompletionPanelVisible = false
             return
         }
@@ -1656,8 +1581,206 @@ private struct ComposerSuggestionRow: View {
     }
 }
 
-/// Borderless-at-rest circular icon button with a ghost hover disc and local
-/// hover state so hovering never invalidates `ComposerView.body`.
+/// Isolated composer control row (`+`, model/effort picker, context budget,
+/// permission lock, dictation mic, send/pause/stop). Conforming to `Equatable`
+/// on value inputs (like `canSend: Bool` instead of `text: String`) lets SwiftUI
+/// skip re-evaluating all Liquid Glass controls on every prose keystroke while
+/// still reacting immediately to `@Observable` `controller`/`state` changes.
+private struct ComposerControlRowView: View, @MainActor Equatable {
+    var state: AppState
+    var controller: PiSessionController
+    var role: SessionPresentationRole
+    var layoutTier: ComposerLayoutTier
+    var canSend: Bool
+    var isSending: Bool
+    var hasOpenContext: Bool
+    var caretTracker: ComposerCaretTracker
+    var dictationText: Binding<String>
+    var onChooseAttachments: () -> Void
+    var onOpenContext: (() -> Void)?
+    var onStopRestoreDraft: () -> Void
+    var onSend: () -> Void
+
+    @State private var isModelPickerPresented = false
+    @Environment(\.locale) private var locale
+
+    static func == (lhs: ComposerControlRowView, rhs: ComposerControlRowView) -> Bool {
+        lhs.state === rhs.state
+            && lhs.controller === rhs.controller
+            && lhs.role == rhs.role
+            && lhs.layoutTier == rhs.layoutTier
+            && lhs.canSend == rhs.canSend
+            && lhs.isSending == rhs.isSending
+            && lhs.hasOpenContext == rhs.hasOpenContext
+            && lhs.caretTracker === rhs.caretTracker
+    }
+
+    private var isStreamingRun: Bool { controller.isActiveOrSubmitting }
+
+    private var shouldShowAccessControlInRow: Bool {
+        if !controller.supportsPermissions {
+            return true
+        }
+        if controller.connection.isProblem
+            || controller.trustState == .asked
+            || controller.trustState == .untrusted {
+            return true
+        }
+        if case .retrying = controller.runtime {
+            return true
+        }
+        return false
+    }
+
+    private var composerDictationTargetID: String {
+        "composer-\(role == .main ? "main" : "sidecar")-\(controller.draftKey)"
+    }
+
+    private var canResumeFromPrimaryButton: Bool {
+        role == .main
+            && !isSending
+            && !isStreamingRun
+            && controller.connection.isConnected
+            && !controller.hasPendingWork
+            && !controller.isSubmittingPrompt
+            && (controller.isSuspended
+                || controller.canContinueStopped
+                || controller.pendingRecovery != nil)
+    }
+
+    private var resumeButtonHelpText: String {
+        if controller.pendingRecovery != nil {
+            return L10n.string("Resume interrupted run")
+        }
+        if controller.isSuspended {
+            if let summary = controller.suspendReason?.summary.trimmingCharacters(in: .whitespacesAndNewlines),
+               !summary.isEmpty {
+                return L10n.string("Resume paused run (\(summary))")
+            }
+            return L10n.string("Resume paused run")
+        }
+        return L10n.string("Continue stopped run")
+    }
+
+    private var effort: String? {
+        guard let level = controller.thinkingLevel?.trimmingCharacters(in: .whitespaces),
+              !level.isEmpty,
+              level.lowercased() != "off"
+        else { return nil }
+        return level
+    }
+
+    var body: some View {
+        let _ = locale
+        let _ = state.preferences.appearanceRevision
+        let leadingSpacing: CGFloat = layoutTier == .regular ? 6 : 4
+        let trailingSpacing: CGFloat = layoutTier == .regular ? 6 : 4
+
+        HStack(spacing: leadingSpacing) {
+            ComposerIconCircleButton(
+                systemImage: "add-01",
+                size: 14.5,
+                help: "Attach images or text files — drag and drop works too",
+                action: onChooseAttachments
+            )
+            .fixedSize()
+
+            ComposerModelPickerTrigger(
+                modelName: controller.model?.displayName ?? L10n.string("Model"),
+                effortRaw: effort,
+                effortLabel: effort?.localizedReasoningEffort,
+                layoutTier: layoutTier,
+                isPresented: isModelPickerPresented,
+                onToggle: { isModelPickerPresented.toggle() }
+            )
+            .frame(minWidth: 0, alignment: .leading)
+            .layoutPriority(-1)
+            .help("Model and reasoning effort used for new prompts")
+            .popover(isPresented: $isModelPickerPresented, arrowEdge: .bottom) {
+                ComposerModelPicker(
+                    controller: controller,
+                    state: state,
+                    onDismiss: { isModelPickerPresented = false }
+                )
+            }
+
+            Spacer(minLength: layoutTier == .regular ? 12 : 6)
+
+            HStack(spacing: trailingSpacing) {
+                if let budgetSnapshot = controller.contextBudgetSnapshot {
+                    ComposerContextBudgetChip(
+                        snapshot: budgetSnapshot,
+                        modelName: controller.model?.displayName,
+                        spendBudgetStatus: controller.extensionStatuses["budget"],
+                        onOpenContext: onOpenContext,
+                        onOpenBudgetSettings: { state.openSettings(tab: .usageBudget) }
+                    )
+                }
+                if shouldShowAccessControlInRow {
+                    ComposerAccessControl(controller: controller)
+                }
+                ComposerPermissionControl(
+                    controller: controller,
+                    onOpenPermissionsSettings: { state.openSettings(tab: .permissions) }
+                )
+                if layoutTier != .tight || state.speechDictation.isActive(for: composerDictationTargetID) {
+                    DictationMicButton(
+                        targetID: composerDictationTargetID,
+                        controller: state.speechDictation,
+                        text: dictationText,
+                        insertionUTF16Offset: {
+                            caretTracker.utf16Offset
+                        },
+                        preferOnDevice: state.preferences.speechDictationPreferOnDevice,
+                        localeIdentifier: state.preferences.speechDictationLocale,
+                        iconSize: 14.5,
+                        controlSize: 28,
+                        compactPill: layoutTier != .regular,
+                        showsChrome: false,
+                        useLiquidGlass: true,
+                        registerShortcut: role == .main,
+                        onError: { message in
+                            state.showToast(message, duration: 3.5)
+                        }
+                    )
+                    .fixedSize()
+                }
+                ComposerPrimaryActionButton(
+                    isStreaming: isStreamingRun,
+                    canPause: isStreamingRun
+                        && controller.runtime != .stopping
+                        && controller.supportsSuspend
+                        && !controller.isSuspending,
+                    isSuspending: controller.isSuspending,
+                    canSend: canSend,
+                    canResume: canResumeFromPrimaryButton,
+                    resumeHelp: resumeButtonHelpText,
+                    onPause: {
+                        Task { await controller.pause() }
+                    },
+                    onStop: {
+                        Task {
+                            await controller.interrupt()
+                            onStopRestoreDraft()
+                        }
+                    },
+                    onResume: {
+                        Task { await controller.resumeOrContinue() }
+                    },
+                    onSend: onSend
+                )
+                .fixedSize()
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .frame(height: ComposerMetrics.controlRowHeight)
+        .font(.system(size: 13))
+    }
+}
+
+/// Liquid Glass circular icon button with local hover state so hovering never
+/// invalidates `ComposerView.body`.
 private struct ComposerIconCircleButton: View {
     var systemImage: String
     var size: CGFloat
@@ -1665,29 +1788,33 @@ private struct ComposerIconCircleButton: View {
     var action: () -> Void
 
     @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
             HugeIcon(name: systemImage, size: size)
                 .foregroundStyle(isHovered ? AppTheme.composerControlText : AppTheme.composerControlIcon)
                 .frame(width: 28, height: 28)
-                .background(
-                    Circle()
-                        .fill(isHovered ? AppTheme.composerGhostHoverFill : .clear)
+                .piGlassSurface(
+                    in: Circle(),
+                    interactive: true,
+                    fallbackFill: isHovered ? AppTheme.composerControlHoverFill : AppTheme.composerControlFill,
+                    fallbackStroke: isHovered ? AppTheme.composerControlHoverStroke : AppTheme.composerControlStroke
                 )
+                .scaleEffect(!reduceMotion && isHovered ? 1.04 : 1.0)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .pointerStyle(.link)
-        .animation(.easeOut(duration: 0.12), value: isHovered)
+        .animation(reduceMotion ? nil : .spring(response: 0.20, dampingFraction: 0.78), value: isHovered)
         .help(help)
     }
 }
 
-/// Airy, borderless-at-rest model & reasoning trigger anchored on the leading
-/// side of the composer control row, pairing a subtle intensity-tinted model
-/// glyph, crisp model title, and the 4-bar reasoning effort badge.
+/// Liquid Glass model & reasoning trigger anchored on the leading side of the
+/// composer control row, pairing a subtle intensity-tinted model glyph, crisp
+/// model title, and the 4-bar reasoning effort badge.
 private struct ComposerModelPickerTrigger: View {
     var modelName: String
     var effortRaw: String?
@@ -1745,11 +1872,13 @@ private struct ComposerModelPickerTrigger: View {
                     .fixedSize()
                     .layoutPriority(1)
             }
-            .padding(.horizontal, layoutTier == .regular ? 7.5 : 5)
+            .padding(.horizontal, layoutTier == .regular ? 10 : 7)
             .frame(height: 28)
-            .background(
-                Capsule()
-                    .fill(isActive ? AppTheme.composerGhostHoverFill : .clear)
+            .piGlassSurface(
+                in: Capsule(),
+                interactive: true,
+                fallbackFill: isActive ? AppTheme.composerControlHoverFill : AppTheme.composerControlFill,
+                fallbackStroke: isActive ? AppTheme.composerControlHoverStroke : AppTheme.composerControlStroke
             )
             .contentShape(Capsule())
         }
@@ -1761,99 +1890,138 @@ private struct ComposerModelPickerTrigger: View {
     }
 }
 
-/// High-contrast circular send / stop anchor button: obsidian ink on light,
-/// crisp luminous ivory on dark, with a calm neutral resting well when empty.
+/// Single Liquid Glass circular primary action button:
+/// - Active run (suspend-capable): `⏸` pauses cleanly at the next safepoint; while
+///   draining (`isSuspending`), morphs into a warm-tinted `⏹` so a second click
+///   force-stops immediately.
+/// - Active run (legacy runtime): `⏹` stops immediately.
+/// - Idle & empty & resumable: `▶` resumes paused/stopped/interrupted runs.
+/// - Idle with input (or empty resting): `↑` sends.
 private struct ComposerPrimaryActionButton: View {
+    private enum ActionMode: Equatable {
+        case pause
+        case stop(draining: Bool)
+        case resume
+        case send
+        case disabled
+    }
+
     var isStreaming: Bool
+    var canPause: Bool
+    var isSuspending: Bool
     var canSend: Bool
+    var canResume: Bool
+    var resumeHelp: String
+    var onPause: () -> Void
     var onStop: () -> Void
+    var onResume: () -> Void
     var onSend: () -> Void
 
     @State private var isHovered = false
     @Environment(\.piAppearanceRevision) private var appearanceRevision
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var activeFillColor: Color {
-        let _ = appearanceRevision
-        return isHovered ? AppTheme.composerSendActiveHoverFill : AppTheme.composerSendActiveFill
+    private var mode: ActionMode {
+        if isStreaming {
+            return canPause ? .pause : .stop(draining: isSuspending)
+        }
+        if !canSend && canResume {
+            return .resume
+        }
+        return canSend ? .send : .disabled
     }
 
-    private var activeForegroundColor: Color {
-        let _ = appearanceRevision
-        return AppTheme.composerSendActiveForeground
+    private var isEnabled: Bool {
+        mode != .disabled
+    }
+
+    private var fallbackFill: Color {
+        switch mode {
+        case .disabled:
+            return AppTheme.composerSendDisabledFill
+        case .pause, .stop, .resume, .send:
+            return isHovered ? AppTheme.composerControlHoverFill : AppTheme.composerControlFill
+        }
+    }
+
+    private var fallbackStroke: Color {
+        switch mode {
+        case .disabled:
+            return AppTheme.composerControlStroke
+        case .pause, .stop, .resume, .send:
+            return isHovered ? AppTheme.composerControlHoverStroke : AppTheme.composerControlStroke
+        }
+    }
+
+    private var helpText: String {
+        switch mode {
+        case .pause:
+            return L10n.string("Pause cleanly after the current step (⌥⌘P; Esc to stop immediately)")
+        case .stop(draining: true):
+            return L10n.string("Pausing after current step — click again to stop immediately (esc)")
+        case .stop(draining: false):
+            return L10n.string("Stop Pi and put anything queued back in the box (esc; ⌘. aborts without restoring)")
+        case .resume:
+            return resumeHelp
+        case .send, .disabled:
+            return L10n.string("Send (⏎)")
+        }
     }
 
     var body: some View {
-        if isStreaming {
-            Button(action: onStop) {
-                ZStack {
-                    Circle()
-                        .fill(activeFillColor)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(
-                                    AppTheme.composerControlHoverStroke,
-                                    lineWidth: 0.75
-                                )
-                        )
-
+        let _ = appearanceRevision
+        Button {
+            switch mode {
+            case .pause: onPause()
+            case .stop: onStop()
+            case .resume: onResume()
+            case .send: onSend()
+            case .disabled: break
+            }
+        } label: {
+            ZStack {
+                switch mode {
+                case .pause:
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                case .stop(let draining):
                     RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                        .fill(activeForegroundColor)
+                        .fill(draining ? Color.red : Color.primary)
                         .frame(width: 9, height: 9)
-                }
-                .frame(width: 28, height: 28)
-                .shadow(color: AppTheme.composerShadow, radius: 4, y: 1.5)
-                .scaleEffect(!reduceMotion && isHovered ? 1.04 : 1.0)
-                .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .onHover { isHovered = $0 }
-            .pointerStyle(.link)
-            .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHovered)
-            .help("Stop Pi and put anything queued back in the box (esc; ⌘. aborts without restoring)")
-        } else {
-            Button(action: onSend) {
-                ZStack {
-                    if canSend {
-                        Circle()
-                            .fill(activeFillColor)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(
-                                        LinearGradient(
-                                            colors: [Color.white.opacity(0.22), Color.clear],
-                                            startPoint: .top,
-                                            endPoint: .bottom
-                                        ),
-                                        lineWidth: 0.75
-                                    )
-                            )
-                    } else {
-                        Circle()
-                            .fill(AppTheme.composerSendDisabledFill)
-                    }
-
+                case .resume:
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .offset(x: 1)
+                case .send:
                     Image(systemName: "arrow.up")
-                        .font(.system(size: 12.5, weight: canSend ? .bold : .semibold))
-                        .foregroundStyle(canSend ? activeForegroundColor : AppTheme.composerSendDisabledForeground)
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(.primary)
+                case .disabled:
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.composerSendDisabledForeground)
                 }
-                .frame(width: 28, height: 28)
-                .shadow(
-                    color: canSend ? AppTheme.composerShadow.opacity(isHovered ? 1.0 : 0.7) : .clear,
-                    radius: canSend ? (isHovered ? 6 : 4) : 0,
-                    y: canSend ? 1.5 : 0
-                )
-                .scaleEffect(!reduceMotion && canSend && isHovered ? 1.045 : 1.0)
-                .contentShape(Circle())
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .onHover { isHovered = $0 }
-            .pointerStyle(canSend ? .link : .default)
-            .animation(.spring(response: 0.24, dampingFraction: 0.78), value: canSend)
-            .animation(.spring(response: 0.20, dampingFraction: 0.78), value: isHovered)
-            .help("Send (⏎)")
+            .frame(width: 28, height: 28)
+            .piGlassSurface(
+                in: Circle(),
+                interactive: isEnabled,
+                fallbackFill: fallbackFill,
+                fallbackStroke: fallbackStroke
+            )
+            .opacity(isEnabled ? 1.0 : 0.65)
+            .scaleEffect(!reduceMotion && isEnabled && isHovered ? 1.045 : 1.0)
+            .contentShape(Circle())
         }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .onHover { isHovered = $0 }
+        .pointerStyle(isEnabled ? .link : .default)
+        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.8), value: mode)
+        .animation(reduceMotion ? nil : .spring(response: 0.20, dampingFraction: 0.78), value: isHovered)
+        .help(helpText)
     }
 }
 

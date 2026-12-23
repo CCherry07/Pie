@@ -3911,4 +3911,264 @@ final class ConversationRichnessTests: XCTestCase {
         XCTAssertLessThanOrEqual(rowsWidth, 737, "Rows flex container must not expand beyond max content width")
         XCTAssertGreaterThan(preScrollWidth, preClientWidth + 100, "Wide code block must overflow-scroll inside its card rather than blowing out flex column width")
     }
+
+    @MainActor
+    func testStreamingMultiStepThinkingPreservesDomIdentityAndClearsStagger() async throws {
+        final class FinishDelegate: NSObject, WKNavigationDelegate {
+            var onFinish: (() -> Void)?
+            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                onFinish?()
+            }
+        }
+
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = webView
+        window.orderBack(nil)
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+
+        let loader = FinishDelegate()
+        webView.navigationDelegate = loader
+        let loadExp = XCTestExpectation(description: "Transcript HTML loaded")
+        loader.onFinish = { loadExp.fulfill() }
+        webView.loadHTMLString(TranscriptWebTemplate.html, baseURL: nil)
+        await fulfillment(of: [loadExp], timeout: 5.0)
+
+        let startMs = Date().timeIntervalSince1970 * 1000 - 2000
+
+        let toolStep = WebActivityStep(
+            id: "step-tool-1",
+            kind: "tool",
+            icon: "note-01",
+            fileIcon: nil,
+            label: "Read",
+            summary: "Makefile",
+            directoryHint: nil,
+            metaBadge: nil,
+            isCommand: false,
+            status: "success",
+            durationText: "0.2s",
+            additions: nil,
+            deletions: nil,
+            isStreaming: false,
+            thinkingBlocks: [],
+            images: [],
+            subagentId: nil,
+            opensToolDiff: false,
+            diffPaths: [],
+            filePath: "Makefile",
+            startLine: nil,
+            nestedCalls: [],
+            nestedOmitted: 0,
+            codemode: nil,
+            toolDetail: nil
+        )
+
+        func makeThinkingRow(
+            title: String,
+            isActive: Bool,
+            settledDurationText: String?,
+            isStreaming: Bool,
+            blocks: [WebMarkdownBlock]
+        ) -> TranscriptWebRow {
+            let thinkingStep = WebActivityStep(
+                id: "step-think-1",
+                kind: "thinking",
+                icon: "bulb",
+                fileIcon: nil,
+                label: "思考中",
+                summary: "Analyzing build process",
+                directoryHint: nil,
+                metaBadge: nil,
+                isCommand: false,
+                status: isStreaming ? "running" : "success",
+                durationText: nil,
+                additions: nil,
+                deletions: nil,
+                isStreaming: isStreaming,
+                thinkingBlocks: blocks,
+                images: [],
+                subagentId: nil,
+                opensToolDiff: false,
+                diffPaths: [],
+                filePath: nil,
+                startLine: nil,
+                nestedCalls: [],
+                nestedOmitted: 0,
+                codemode: nil,
+                toolDetail: nil
+            )
+            return TranscriptWebRow(
+                id: "row-group-1",
+                kind: "activityGroup",
+                scrollTargets: ["row-group-1", "step-tool-1", "step-think-1"],
+                bottomGap: 16,
+                activityGroup: WebActivityGroupPayload(
+                    groupId: "group-1",
+                    title: title,
+                    subtitle: nil,
+                    icon: "bulb",
+                    isActive: isActive,
+                    isThinkingOnly: false,
+                    liveStartMs: isActive ? startMs : nil,
+                    settledDurationText: settledDurationText,
+                    liveThinkingPreviewBlocks: [],
+                    additions: nil,
+                    deletions: nil,
+                    failedCount: 0,
+                    defaultExpanded: false,
+                    singleAction: nil,
+                    steps: [toolStep, thinkingStep]
+                )
+            )
+        }
+
+        let initialRow = makeThinkingRow(
+            title: "Analyzing build process",
+            isActive: true,
+            settledDurationText: nil,
+            isStreaming: true,
+            blocks: [
+                WebMarkdownBlock(id: 0, markdown: "**Analyzing build process**", isStreaming: false),
+                WebMarkdownBlock(id: 1, markdown: "Checking cached dependencies with `go mod download`.", isStreaming: true)
+            ]
+        )
+        let fullPatch = TranscriptWebPatch(op: "full", rows: [initialRow], pinToBottom: true, resetExpansion: true)
+        let fullJSON = String(data: try JSONEncoder().encode(fullPatch), encoding: .utf8)!
+
+        _ = try await webView.evaluateJavaScript("""
+        (() => {
+          window.__pie.applyPatch(\(fullJSON));
+          const header = document.querySelector('[data-group-id="group-1"]');
+          header.click();
+          window.__refs = {
+            badge: header.querySelector(':scope > .tool-badge'),
+            title: header.querySelector(':scope > .group-title'),
+            toolRow: document.querySelector('[data-step-row="step-tool-1"]'),
+            thinkRow: document.querySelector('[data-step-row="step-think-1"]'),
+            thinkBtn: document.querySelector('[data-step-row="step-think-1"] > .step-btn'),
+            firstBlock: document.querySelector('[data-step-row="step-think-1"] .thinking-body > .md-block')
+          };
+          return true;
+        })()
+        """)
+
+        // Streaming delta: group title changes + thinking appends new streaming paragraph.
+        let streamingRow = makeThinkingRow(
+            title: "Configuring VS Code project",
+            isActive: true,
+            settledDurationText: nil,
+            isStreaming: true,
+            blocks: [
+                WebMarkdownBlock(id: 0, markdown: "**Analyzing build process**", isStreaming: false),
+                WebMarkdownBlock(id: 1, markdown: "Checking cached dependencies with `go mod download`.", isStreaming: false),
+                WebMarkdownBlock(id: 2, markdown: "**Configuring VS Code project**\n\nInspecting `go.toolsEnvVars`.", isStreaming: true)
+            ]
+        )
+        let deltaPatch = TranscriptWebPatch(
+            op: "delta",
+            commonPrefix: 1,
+            removeMidCount: 0,
+            insertMidRows: [],
+            updatedRows: [TranscriptWebUpdatedRow(index: 0, row: streamingRow)],
+            pinToBottom: true
+        )
+        let deltaJSON = String(data: try JSONEncoder().encode(deltaPatch), encoding: .utf8)!
+
+        let midCheck = try await webView.evaluateJavaScript("""
+        (() => {
+          window.__pie.applyPatch(\(deltaJSON));
+          const header = document.querySelector('[data-group-id="group-1"]');
+          const thinkRow = document.querySelector('[data-step-row="step-think-1"]');
+          const blocks = thinkRow ? thinkRow.querySelectorAll('.thinking-body > .md-block') : [];
+          return {
+            sameBadge: header.querySelector(':scope > .tool-badge') === window.__refs.badge,
+            sameTitle: header.querySelector(':scope > .group-title') === window.__refs.title,
+            titleText: header.querySelector(':scope > .group-title')?.textContent || '',
+            titleHasShimmer: !!header.querySelector(':scope > .group-title')?.classList.contains('shimmer-text'),
+            sameToolRow: document.querySelector('[data-step-row="step-tool-1"]') === window.__refs.toolRow,
+            sameThinkRow: thinkRow === window.__refs.thinkRow,
+            sameThinkBtn: thinkRow?.querySelector(':scope > .step-btn') === window.__refs.thinkBtn,
+            sameFirstBlock: blocks[0] === window.__refs.firstBlock,
+            blockCount: blocks.length,
+            tailText: blocks[2]?.textContent || ''
+          };
+        })()
+        """) as? [String: Any]
+
+        let mid = try XCTUnwrap(midCheck)
+        XCTAssertEqual(mid["sameBadge"] as? Bool, true, "Group header badge DOM must be preserved in-place so pulse animation never restarts")
+        XCTAssertEqual(mid["sameTitle"] as? Bool, true, "Group header title DOM must be preserved in-place so shimmer animation never restarts")
+        XCTAssertEqual(mid["titleText"] as? String, "Configuring VS Code project")
+        XCTAssertEqual(mid["titleHasShimmer"] as? Bool, true)
+        XCTAssertEqual(mid["sameToolRow"] as? Bool, true, "Unchanged sibling tool step must not be replaced on thinking deltas")
+        XCTAssertEqual(mid["sameThinkRow"] as? Bool, true, "Streaming thinking step row must be patched in-place without replaceChild")
+        XCTAssertEqual(mid["sameThinkBtn"] as? Bool, true, "Thinking step header button must not be recreated on deltas")
+        XCTAssertEqual(mid["sameFirstBlock"] as? Bool, true, "Settled thinking paragraph must remain frozen without DOM replacement")
+        XCTAssertEqual(mid["blockCount"] as? Int, 3)
+        XCTAssertTrue((mid["tailText"] as? String ?? "").contains("go.toolsEnvVars"))
+
+        // Wait past the 360ms stagger cleanup timeout and verify `.pie-stagger` was removed.
+        _ = try await webView.callAsyncJavaScript(
+            "await new Promise(resolve => setTimeout(resolve, 420)); return true;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+
+        // Final settled delta: thinking finishes and group settles with final duration.
+        let settledRow = makeThinkingRow(
+            title: "Analyzing build process",
+            isActive: false,
+            settledDurationText: "4.2s",
+            isStreaming: false,
+            blocks: [
+                WebMarkdownBlock(id: 0, markdown: "**Analyzing build process**\n\nDone.", isStreaming: false)
+            ]
+        )
+        let settlePatch = TranscriptWebPatch(
+            op: "delta",
+            commonPrefix: 1,
+            removeMidCount: 0,
+            insertMidRows: [],
+            updatedRows: [TranscriptWebUpdatedRow(index: 0, row: settledRow)],
+            pinToBottom: true
+        )
+        let settleJSON = String(data: try JSONEncoder().encode(settlePatch), encoding: .utf8)!
+
+        let endCheck = try await webView.evaluateJavaScript("""
+        (() => {
+          const listBeforeSettle = document.querySelector('.group-steps');
+          const hadStaggerAfterExpand = !!(listBeforeSettle && listBeforeSettle.classList.contains('pie-stagger'));
+          window.__pie.applyPatch(\(settleJSON));
+          const header = document.querySelector('[data-group-id="group-1"]');
+          const thinkRow = document.querySelector('[data-step-row="step-think-1"]');
+          const durEl = header.querySelector(':scope > .group-dur');
+          return {
+            hadStaggerAfterExpand,
+            sameThinkRow: thinkRow === window.__refs.thinkRow,
+            glyphActive: !!thinkRow?.querySelector(':scope > .step-btn > .tool-glyph')?.classList.contains('active'),
+            titleHasShimmer: !!header.querySelector(':scope > .group-title')?.classList.contains('shimmer-text'),
+            durText: durEl?.textContent || '',
+            durIsLive: !!durEl?.classList.contains('live-timer')
+          };
+        })()
+        """) as? [String: Any]
+
+        let end = try XCTUnwrap(endCheck)
+        XCTAssertEqual(end["hadStaggerAfterExpand"] as? Bool, false, ".pie-stagger must be cleaned up after expand finishes")
+        XCTAssertEqual(end["sameThinkRow"] as? Bool, true, "Settling thinking step must keep its DOM node")
+        XCTAssertEqual(end["glyphActive"] as? Bool, false, "Bulb glyph must drop .active once streaming finishes")
+        XCTAssertEqual(end["titleHasShimmer"] as? Bool, false, "Settled header title must drop shimmer-text")
+        XCTAssertEqual(end["durText"] as? String, "4.2s")
+        XCTAssertEqual(end["durIsLive"] as? Bool, false)
+    }
 }

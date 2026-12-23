@@ -712,4 +712,121 @@ struct PieCoreTests {
         let reloaded = RemoteHostStore(storageURL: storeURL, tokenStore: InMemoryTokenStore())
         #expect(reloaded.hosts.first?.displayName == "Office Linux Box")
     }
+
+    @Test("RemoteTranscriptReducer tracks suspend, resume, and recovery state across events and snapshots")
+    func remoteTranscriptReducerSuspendAndRecoveryLifecycle() {
+        var state = RemoteTranscriptState()
+
+        // Snapshot hydration with suspend capability + pending recovery
+        RemoteTranscriptReducer.applySnapshot(
+            state: &state,
+            profile: .interactive,
+            epoch: 1,
+            seq: 1,
+            snapshot: .object([
+                "cwd": .string("/tmp/demo"),
+                "state": .object([
+                    "isStreaming": .bool(true),
+                    "isSuspending": .bool(false),
+                    "isSuspended": .bool(false),
+                    "canContinueStopped": .bool(false),
+                    "capabilities": .object(["suspend": .bool(true)]),
+                ]),
+                "messages": .array([]),
+            ])
+        )
+        #expect(state.supportsSuspend)
+        #expect(state.isStreaming)
+        #expect(!state.isSuspending)
+        #expect(!state.isSuspended)
+
+        // Cooperative pause requested while streaming
+        RemoteTranscriptReducer.applyRPCEvent(
+            state: &state,
+            epoch: 1,
+            seq: 2,
+            payload: .object([
+                "type": .string("suspend_requested"),
+                "reason": .object([
+                    "kind": .string("user_paused"),
+                    "summary": .string("Checking git diff"),
+                ]),
+            ])
+        )
+        #expect(state.isSuspending)
+        #expect(!state.isSuspended)
+        #expect(state.suspendReason?.summary == "Checking git diff")
+
+        // Safepoint reached -> session_suspended then agent_settled
+        RemoteTranscriptReducer.applyRPCEvent(
+            state: &state,
+            epoch: 1,
+            seq: 3,
+            payload: .object([
+                "type": .string("session_suspended"),
+                "reason": .object([
+                    "kind": .string("user_paused"),
+                    "summary": .string("Checking git diff"),
+                ]),
+            ])
+        )
+        RemoteTranscriptReducer.applyRPCEvent(
+            state: &state,
+            epoch: 1,
+            seq: 4,
+            payload: .object([
+                "type": .string("agent_settled"),
+                "aborted": .bool(false),
+            ])
+        )
+        #expect(!state.isStreaming)
+        #expect(!state.isSuspending)
+        #expect(state.isSuspended)
+        #expect(state.suspendReason?.summary == "Checking git diff")
+
+        // Resuming starts a new agent run and clears suspended state
+        RemoteTranscriptReducer.applyRPCEvent(
+            state: &state,
+            epoch: 1,
+            seq: 5,
+            payload: .object(["type": .string("agent_start")])
+        )
+        #expect(state.isStreaming)
+        #expect(!state.isSuspended)
+        #expect(state.suspendReason == nil)
+
+        // Snapshot hydration restores suspended state + pendingRecovery after reconnect
+        RemoteTranscriptReducer.applySnapshot(
+            state: &state,
+            profile: .interactive,
+            epoch: 2,
+            seq: 1,
+            snapshot: .object([
+                "state": .object([
+                    "isStreaming": .bool(false),
+                    "isSuspending": .bool(false),
+                    "isSuspended": .bool(true),
+                    "suspendReason": .object([
+                        "kind": .string("user_paused"),
+                        "summary": .string("Waiting for user"),
+                    ]),
+                    "pendingRecovery": .object([
+                        "runId": .string("run-99"),
+                        "phase": .object(["type": .string("tool_batch")]),
+                        "unresolvedTools": .array([
+                            .object([
+                                "toolName": .string("read"),
+                                "resultExists": .bool(false),
+                            ]),
+                        ]),
+                    ]),
+                ]),
+                "messages": .array([]),
+            ])
+        )
+        #expect(state.isSuspended)
+        #expect(state.suspendReason?.summary == "Waiting for user")
+        #expect(state.pendingRecovery?.runID == "run-99")
+        #expect(state.pendingRecovery?.summaryText == "Interrupted tools: read")
+    }
 }
