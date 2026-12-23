@@ -12,6 +12,7 @@ import Foundation
 enum InspectorTab: Hashable, Identifiable, Sendable {
     case changes
     case files
+    case sessionInfo
     case terminal(id: UUID)
     case sidecar(id: UUID)
     case subagent(id: String)
@@ -29,6 +30,7 @@ enum InspectorTab: Hashable, Identifiable, Sendable {
         switch self {
         case .changes: return "changes"
         case .files: return "files"
+        case .sessionInfo: return "sessionInfo"
         case .terminal(let tabID): return "terminal:\(tabID.uuidString)"
         case .sidecar(let threadID): return "sidecar:\(threadID.uuidString)"
         case .subagent(let agentID): return "subagent:\(agentID)"

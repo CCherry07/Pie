@@ -365,20 +365,10 @@ final class AppState {
         return MenuBarStatusIndicator(attentionCount: attentionCount, runningCount: runningCount)
     }
 
-    /// One active/attention session surfaced in the dynamic sidebar `Active (N)` inbox.
-    struct ActiveSidebarEntry: Identifiable {
-        var id: String { session.controllerKey }
-        var session: SessionRef
-        var isEphemeral: Bool
-    }
-
-    /// Prioritized list of active/attention sessions across ALL projects (including
-    /// collapsed projects and sessions past the per-project 10-row cap) for the
-    /// active harness. Returns empty when everything is idle/read so the section
-    /// takes zero vertical space.
-    var activeSidebarEntries: [ActiveSidebarEntry] {
+    /// Active/attention candidates across all projects and live ephemeral
+    /// controllers for the active harness, used by `jumpToNextAttentionSession()`.
+    private var activeAttentionCandidates: [AttentionCandidate] {
         let harnessID = preferences.defaultHarnessID
-        var entryByKey: [String: ActiveSidebarEntry] = [:]
         var candidateByKey: [String: AttentionCandidate] = [:]
 
         // 1. Persisted sessions across all projects (including collapsed / capped ones)
@@ -388,7 +378,6 @@ final class AppState {
                 let running = isRunning(session)
                 guard att != .none || running else { continue }
                 let key = session.controllerKey
-                entryByKey[key] = ActiveSidebarEntry(session: session, isEphemeral: false)
                 candidateByKey[key] = AttentionCandidate(
                     controllerKey: key,
                     attention: att,
@@ -410,52 +399,23 @@ final class AppState {
             } else {
                 effectiveKey = key
             }
-            if entryByKey[effectiveKey] != nil { continue }
-            let timestamp = lastAccess[key] ?? Date()
-            let ephemeral = SessionRef(
-                id: key,
-                sessionId: controller.sessionId,
-                filePath: nil,
-                name: controller.sessionName,
-                cwd: controller.projectPath,
-                createdAt: timestamp,
-                updatedAt: timestamp,
-                messageCount: controller.hasTranscriptItems ? 1 : 0,
-                firstUserMessage: controller.firstUserMessageText,
-                parentSession: nil,
-                isPinned: false,
-                isEphemeral: true,
-                harnessID: controller.harness.id,
-                mainRepositoryRoot: controller.worktreeIdentity?.mainRepositoryRoot,
-                worktreeBranch: controller.worktreeIdentity?.branch,
-                workspacePresetName: controller.workspacePresetName,
-                workspaceRoots: controller.workspaceRoots
-            )
-            entryByKey[effectiveKey] = ActiveSidebarEntry(session: ephemeral, isEphemeral: true)
+            if candidateByKey[effectiveKey] != nil { continue }
             candidateByKey[effectiveKey] = AttentionCandidate(
                 controllerKey: effectiveKey,
                 attention: att,
                 isRunning: running,
-                updatedAt: timestamp
+                updatedAt: lastAccess[key] ?? Date()
             )
         }
 
-        let ordered = AttentionNavigationResolver.prioritizedActive(Array(candidateByKey.values))
-        return ordered.compactMap { entryByKey[$0.controllerKey] }
+        return Array(candidateByKey.values)
     }
 
     /// Jumps straight to the next session requiring user attention (`.needsInput` >
     /// `.failed` > `.unreadDone`, falling back to running sessions), cycling cleanly
     /// past the currently active session.
     func jumpToNextAttentionSession() async {
-        let candidates: [AttentionCandidate] = activeSidebarEntries.map { entry in
-            AttentionCandidate(
-                controllerKey: entry.session.controllerKey,
-                attention: attention(for: entry.session),
-                isRunning: isRunning(entry.session),
-                updatedAt: lastAccess[entry.session.controllerKey] ?? entry.session.updatedAt
-            )
-        }
+        let candidates = activeAttentionCandidates
         let currentKey: String? = {
             if let controller = activeController,
                controller.harness.id == .pi,
@@ -733,6 +693,7 @@ final class AppState {
     @discardableResult func openTerminalTab() -> UUID { inspector.openTerminalTab() }
     func openReviewTab() { inspector.openReviewTab() }
     func openFilesTab() { inspector.openFilesTab() }
+    func openSessionInfoTab() { inspector.openSessionInfoTab() }
     func closeInspectorTab(_ tab: InspectorTab) { inspector.closeTab(tab) }
     func moveInspectorTab(_ source: InspectorTab, to target: InspectorTab) { inspector.moveTab(source, to: target) }
     func closeOtherInspectorTabs(except keptTab: InspectorTab) { inspector.closeOtherTabs(except: keptTab) }

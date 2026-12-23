@@ -353,7 +353,7 @@ final class InspectorCoordinator {
         case .tool:
             // Tool details are expanded inline in the conversation; never open a tool detail tab.
             return
-        case .changes, .files, .turnReview, .terminal, .toolDiff, .subagent, .browser, .visualPreview:
+        case .changes, .files, .sessionInfo, .turnReview, .terminal, .toolDiff, .subagent, .browser, .visualPreview:
             normalizedTab = tab
         case .sidecar(let threadID):
             normalizedTab = .sidecar(id: threadID)
@@ -364,6 +364,12 @@ final class InspectorCoordinator {
             requestReviewRoom()
         } else if case .turnReview = normalizedTab {
             requestReviewRoom()
+        } else if case .sessionInfo = normalizedTab {
+            if let controller = app.activeController,
+               controller.sessionInspect == nil,
+               !controller.isSessionInspectUnsupported {
+                Task { await controller.refreshSessionInspect() }
+            }
         } else if case .visualPreview = normalizedTab {
             requestBrowserRoom()
         } else if case .browser = normalizedTab {
@@ -553,6 +559,7 @@ final class InspectorCoordinator {
 
     func openReviewTab() { openTab(.changes, line: nil) }
     func openFilesTab() { openTab(.files, line: nil) }
+    func openSessionInfoTab() { openTab(.sessionInfo, line: nil) }
 
     func closeTab(_ tab: InspectorTab) {
         guard let app, !tab.isPinned, let key = app.currentWorkspaceKey else { return }

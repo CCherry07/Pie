@@ -742,6 +742,9 @@ struct RootView: View {
         case .toggleInspector:
             state.toggleInspector()
 
+        case .openSessionInfo:
+            state.openSessionInfoTab()
+
         case .toggleTerminal:
             state.toggleTerminal()
 

@@ -303,7 +303,7 @@ struct SessionView: View {
                 focusTick: composerFocusTick,
                 role: role,
                 tray: hasTrayContent ? AnyView(trayContent) : nil,
-                onOpenContext: { state.openSettings(tab: .sessions) }
+                onOpenContext: { state.openSessionInfoTab() }
             )
         }
         .padding(.top, 8)

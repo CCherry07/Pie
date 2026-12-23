@@ -42,6 +42,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
     case cyclePermissionMode
 
     case toggleInspector
+    case openSessionInfo
     case toggleSidebar
     case toggleTerminal
     case toggleBrowser
@@ -105,6 +106,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .cycleThinkingLevel: return "Cycle Thinking Level"
         case .cyclePermissionMode: return "Cycle Permission Mode"
         case .toggleInspector: return "Toggle Inspector"
+        case .openSessionInfo: return "Session Info"
         case .toggleSidebar: return "Toggle Sidebar"
         case .toggleTerminal: return "Toggle Terminal"
         case .toggleBrowser: return "Toggle Browser"
@@ -166,6 +168,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .cycleThinkingLevel: return L10n.string("Cycle Thinking Level")
         case .cyclePermissionMode: return L10n.string("Cycle Permission Mode")
         case .toggleInspector: return L10n.string("Toggle Inspector")
+        case .openSessionInfo: return L10n.string("Session Info")
         case .toggleSidebar: return L10n.string("Toggle Sidebar")
         case .toggleTerminal: return L10n.string("Toggle Terminal")
         case .toggleBrowser: return L10n.string("Toggle Browser")
@@ -237,6 +240,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
         case .cycleThinkingLevel: return "bulb"
         case .cyclePermissionMode: return "shield-01"
         case .toggleInspector: return "layout-align-right"
+        case .openSessionInfo: return "information-circle"
         case .toggleSidebar: return "layout-align-left"
         case .toggleTerminal: return "terminal"
         case .toggleBrowser, .newBrowserTab: return "globe"
@@ -325,7 +329,7 @@ enum PaletteCommand: String, CaseIterable, Identifiable, Hashable {
             return .session
         case .focusComposer, .findInConversation, .toggleDictation, .runProjectScript, .interrupt, .pauseRun, .resumeRun, .abortRun, .cycleModel, .cycleThinkingLevel, .cyclePermissionMode:
             return .run
-        case .toggleInspector, .toggleSidebar, .toggleTerminal, .toggleBrowser, .newBrowserTab, .toggleSidecar, .askSidecar, .packages:
+        case .toggleInspector, .openSessionInfo, .toggleSidebar, .toggleTerminal, .toggleBrowser, .newBrowserTab, .toggleSidecar, .askSidecar, .packages:
             return .view
         case .copyTranscript, .copyLastResponse, .openInTerminal, .openInVSCode, .revealInFinder,
              .revealPiDirectory:

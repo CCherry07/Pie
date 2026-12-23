@@ -391,7 +391,6 @@ struct SidebarView: View {
         ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 0) {
                 newChatRow
-                SidebarActiveSessionsGroup(state: state)
                 // Pinned projects get their own group above the rest, and only when
                 // there is one: an empty "Pinned" heading would be a section that says
                 // nothing. Projects keep one heading of their own either way. Each
@@ -694,64 +693,6 @@ private struct SidebarSelectionSync: View {
         Color.clear
             .onAppear { selection.update(selectedKey: key) }
             .onChange(of: key) { _, next in selection.update(selectedKey: next) }
-    }
-}
-
-/// Isolated dynamic "Active (N)" section surfaced at the top of the sidebar
-/// ONLY when at least one session across any project (including collapsed or
-/// capped projects) is running, waiting for approval, failed, or unread-done.
-/// Keeps `SidebarView.body` unsubscribed from `state.controllers` while making
-/// parallel Worktree/Agent sessions impossible to lose behind collapsed folders.
-private struct SidebarActiveSessionsGroup: View {
-    @Bindable var state: AppState
-    @AppStorage("sidebar.activeCollapsed") private var isCollapsed = false
-
-    var body: some View {
-        let entries = state.activeSidebarEntries
-        if !entries.isEmpty {
-            let title = L10n.string("Active (\(entries.count))")
-            Button {
-                isCollapsed.toggle()
-            } label: {
-                HStack(spacing: 4) {
-                    Text(title)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .semibold))
-                        .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                }
-                .font(SidebarStyle.rowFont)
-                .fontWeight(.regular)
-                .foregroundStyle(.secondary)
-                .opacity(0.90)
-                .padding(.trailing, 4)
-                .frame(minHeight: 22, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityLabel(isCollapsed
-                ? L10n.string("\(title), collapsed")
-                : L10n.string("\(title), expanded"))
-            .help(isCollapsed ? "Show Active" : "Hide Active")
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, SidebarStyle.trafficLightColumn)
-            .padding(.trailing, SidebarStyle.rowHighlightInset + SidebarStyle.rowTrailingActionInset)
-            .padding(.top, SidebarStyle.sectionLabelTopPadding)
-            .padding(.bottom, SidebarStyle.sectionLabelBottomPadding)
-
-            if !isCollapsed {
-                ForEach(entries) { entry in
-                    SessionRow(
-                        state: state,
-                        session: entry.session,
-                        isSelected: entry.session.controllerKey == state.selectedSessionKey,
-                        isEphemeral: entry.isEphemeral
-                    )
-                    .id("active::\(entry.id)")
-                }
-            }
-        }
     }
 }
 

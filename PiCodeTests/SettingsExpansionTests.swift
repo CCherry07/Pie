@@ -335,6 +335,19 @@ final class SettingsExpansionTests: XCTestCase {
         state.closeInspectorTab(.changes)
         XCTAssertNil(state.activeInspectorWorkspace.activeTab)
         XCTAssertTrue(state.activeInspectorWorkspace.openTabs.isEmpty)
+
+        state.openSessionInfoTab()
+        XCTAssertTrue(state.isInspectorVisible)
+        XCTAssertEqual(state.activeInspectorWorkspace.activeTab, .sessionInfo)
+        XCTAssertEqual(state.activeInspectorWorkspace.openTabs, [.sessionInfo])
+
+        // Re-opening deduplicates the singleton Session Info tab.
+        state.openSessionInfoTab()
+        XCTAssertEqual(state.activeInspectorWorkspace.openTabs, [.sessionInfo])
+
+        state.closeInspectorTab(.sessionInfo)
+        XCTAssertNil(state.activeInspectorWorkspace.activeTab)
+        XCTAssertTrue(state.activeInspectorWorkspace.openTabs.isEmpty)
     }
 
     func testResponsiveSettingsLayoutTiersAndContentWidths() {
