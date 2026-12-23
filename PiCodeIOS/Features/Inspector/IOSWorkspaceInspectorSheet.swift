@@ -2,8 +2,9 @@
 //  IOSWorkspaceInspectorSheet.swift
 //  PiCodeIOS
 //
-//  Mobile remote Workspace Inspector: Git status + colored unified diff viewer
-//  + commit action (scope-gated) and root-confined remote file browser/viewer.
+//  Mobile remote Workspace Inspector backed directly by `PieCore.PiSessionController`
+//  (`WorkspaceBackend`): Git status + Uncommitted / Staged / Branch unified diff
+//  viewer + commit action (scope-gated) and root-confined remote file browser/viewer.
 //
 
 import PieCore
@@ -24,22 +25,28 @@ struct IOSWorkspaceInspectorSheet: View {
         }
     }
 
+    enum DiffScope: String, CaseIterable, Identifiable {
+        case uncommitted
+        case staged
+        case branch
+        var id: String { rawValue }
+    }
+
     let host: HostDescriptor
-    let supervisor: RemoteConnectionSupervisor
-    let cwd: String
-    let projects: [RemoteProjectSummary]
+    @Bindable var controller: PiSessionController
     var onSendReviewComment: ((String) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @State private var selectedTab: Tab = .git
-    @State private var workspaceID: String?
 
     // Git state
-    @State private var gitStatus: RemoteGitStatusResponse?
-    @State private var diffScope: String = "uncommitted"
+    @State private var diffScope: DiffScope = .uncommitted
+    @State private var availableBranches: [String] = []
+    @State private var selectedBaseRef: String = ""
+    @State private var branchChangedFiles: [GitFileChange] = []
     @State private var selectedDiffFile: String?
-    @State private var gitDiff: RemoteGitDiffResponse?
+    @State private var diffText: String = ""
     @State private var commitMessage = ""
     @State private var isCommitAlertPresented = false
     @State private var annotatingDiffLine: String?
@@ -54,6 +61,21 @@ struct IOSWorkspaceInspectorSheet: View {
 
     @State private var isLoading = false
     @State private var errorMessage: String?
+
+    private var supportsBranchReview: Bool {
+        controller.workspaceCapabilities.contains(.gitBranchReview)
+    }
+
+    private var displayedGitFiles: [GitFileChange] {
+        switch diffScope {
+        case .uncommitted:
+            return controller.git.changes
+        case .staged:
+            return controller.git.changes.filter(\.hasStagedChanges)
+        case .branch:
+            return branchChangedFiles
+        }
+    }
 
     var body: some View {
         let _ = locale
@@ -88,12 +110,15 @@ struct IOSWorkspaceInspectorSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                 }
-                if selectedTab == .git, host.scopes.contains(.gitWrite), gitStatus?.isGitRepo == true {
+                if selectedTab == .git,
+                   controller.canWriteGit,
+                   controller.workspaceCapabilities.contains(.gitCommit),
+                   controller.git.isRepository {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Commit") {
                             isCommitAlertPresented = true
                         }
-                        .disabled((gitStatus?.files.isEmpty ?? true))
+                        .disabled(controller.git.changes.isEmpty)
                     }
                 }
             }
@@ -139,7 +164,7 @@ struct IOSWorkspaceInspectorSheet: View {
                 IOSRemoteFileViewerSheet(file: wrapper.response)
             }
             .task {
-                await resolveWorkspaceAndLoad()
+                await initialLoad()
             }
         }
     }
@@ -148,50 +173,75 @@ struct IOSWorkspaceInspectorSheet: View {
 
     private var gitInspectorBody: some View {
         List {
-            if let status = gitStatus {
+            if controller.git.isRepository {
                 Section("Repository") {
-                    LabeledContent("Branch", value: status.branch ?? IOSL10n.string("(detached)"))
+                    LabeledContent("Branch", value: controller.git.branch ?? IOSL10n.string("(detached)"))
                     Picker("Diff Scope", selection: $diffScope) {
-                        Text("Uncommitted").tag("uncommitted")
-                        Text("Staged").tag("staged")
+                        Text("Uncommitted").tag(DiffScope.uncommitted)
+                        Text("Staged").tag(DiffScope.staged)
+                        if supportsBranchReview {
+                            Text("Branch").tag(DiffScope.branch)
+                        }
                     }
                     .pickerStyle(.segmented)
-                    .onChange(of: diffScope) { _, _ in
-                        Task { await loadGitDiff() }
+                    .onChange(of: diffScope) { _, next in
+                        selectedDiffFile = nil
+                        Task {
+                            if next == .branch {
+                                await loadBranchReview()
+                            } else {
+                                await loadGitDiff()
+                            }
+                        }
+                    }
+
+                    if diffScope == .branch && !availableBranches.isEmpty {
+                        Picker("Base Branch", selection: $selectedBaseRef) {
+                            ForEach(availableBranches, id: \.self) { ref in
+                                Text(verbatim: ref).tag(ref)
+                            }
+                        }
+                        .onChange(of: selectedBaseRef) { _, _ in
+                            selectedDiffFile = nil
+                            Task { await loadBranchChangesAndDiff() }
+                        }
                     }
                 }
 
-                Section(IOSL10n.string("Changed Files (\(status.files.count))")) {
-                    if status.files.isEmpty {
+                let files = displayedGitFiles
+                Section(IOSL10n.string("Changed Files (\(files.count))")) {
+                    if files.isEmpty {
                         Text("Working tree clean")
                             .foregroundStyle(.secondary)
                     } else {
-                        Button {
-                            selectedDiffFile = nil
-                            Task { await loadGitDiff() }
-                        } label: {
-                            HStack {
-                                Text("All Changed Files")
-                                    .font(.subheadline.weight(.medium))
-                                Spacer()
-                                if selectedDiffFile == nil {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(.blue)
+                        if diffScope != .branch {
+                            Button {
+                                selectedDiffFile = nil
+                                Task { await loadGitDiff() }
+                            } label: {
+                                HStack {
+                                    Text("All Changed Files")
+                                        .font(.subheadline.weight(.medium))
+                                    Spacer()
+                                    if selectedDiffFile == nil {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(.blue)
+                                    }
                                 }
                             }
                         }
 
-                        ForEach(status.files, id: \.path) { file in
+                        ForEach(files) { file in
                             Button {
                                 selectedDiffFile = file.path
                                 Task { await loadGitDiff() }
                             } label: {
                                 HStack {
-                                    Text(file.indexStatus + file.worktreeStatus)
+                                    Text(verbatim: file.status.rawValue)
                                         .font(.system(.caption, design: .monospaced).weight(.bold))
                                         .foregroundStyle(.orange)
                                         .frame(width: 26, alignment: .leading)
-                                    Text(file.path)
+                                    Text(verbatim: file.path)
                                         .font(.system(.footnote, design: .monospaced))
                                         .lineLimit(1)
                                         .truncationMode(.middle)
@@ -207,32 +257,30 @@ struct IOSWorkspaceInspectorSheet: View {
                     }
                 }
 
-                if let diff = gitDiff {
-                    Section(diff.truncated ? IOSL10n.string("Diff (Truncated)") : IOSL10n.string("Diff")) {
-                        if diff.diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text("No diff lines for this scope.")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ScrollView(.horizontal) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    ForEach(Array(diff.diff.split(separator: "\n", omittingEmptySubsequences: false).enumerated()), id: \.offset) { _, line in
-                                        let text = String(line)
-                                        Text(text.isEmpty ? " " : text)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundStyle(diffLineColor(text))
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(.horizontal, 4)
-                                            .background(diffLineBackground(text))
-                                            .contentShape(Rectangle())
-                                            .onTapGesture {
-                                                if onSendReviewComment != nil, !text.trimmingCharacters(in: .whitespaces).isEmpty {
-                                                    annotatingDiffLine = text
-                                                }
+                Section(IOSL10n.string("Diff")) {
+                    if diffText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("No diff lines for this scope.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ScrollView(.horizontal) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                ForEach(Array(diffText.split(separator: "\n", omittingEmptySubsequences: false).enumerated()), id: \.offset) { _, line in
+                                    let text = String(line)
+                                    Text(text.isEmpty ? " " : text)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(diffLineColor(text))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 4)
+                                        .background(diffLineBackground(text))
+                                        .contentShape(Rectangle())
+                                        .onTapGesture {
+                                            if onSendReviewComment != nil, !text.trimmingCharacters(in: .whitespaces).isEmpty {
+                                                annotatingDiffLine = text
                                             }
-                                    }
+                                        }
                                 }
-                                .padding(.vertical, 4)
                             }
+                            .padding(.vertical, 4)
                         }
                     }
                 }
@@ -331,57 +379,81 @@ struct IOSWorkspaceInspectorSheet: View {
         }
     }
 
-    // MARK: - Networking
+    // MARK: - Unified Controller Backend Operations
 
-    private func resolveWorkspaceAndLoad() async {
+    private func initialLoad() async {
         isLoading = true
         defer { isLoading = false }
-
-        if let match = projects.first(where: { cwd.hasPrefix($0.rootPath) }) ?? projects.first {
-            workspaceID = match.id
-        } else if let client = try? await supervisor.makeRestClient(),
-                  let fetched = try? await client.listProjects() {
-            workspaceID = (fetched.first(where: { cwd.hasPrefix($0.rootPath) }) ?? fetched.first)?.id
-        }
-
         await loadGit()
         await loadFileTree()
     }
 
     private func loadGit() async {
-        guard let workspaceID else { return }
         errorMessage = nil
-        do {
-            let client = try await supervisor.makeRestClient()
-            gitStatus = try await client.gitStatus(workspaceID: workspaceID)
+        await controller.refreshGit(immediately: true)
+        if let gitErr = controller.git.error {
+            errorMessage = gitErr
+        }
+        if diffScope == .branch {
+            await loadBranchReview()
+        } else {
             await loadGitDiff()
-        } catch {
-            errorMessage = IOSL10n.localizeError(error)
         }
     }
 
+    private func loadBranchReview() async {
+        let inventory = await controller.branchInventory()
+        availableBranches = inventory.branches
+        if selectedBaseRef.isEmpty || !availableBranches.contains(selectedBaseRef) {
+            selectedBaseRef = inventory.defaultBaseRef ?? availableBranches.first ?? "main"
+        }
+        await loadBranchChangesAndDiff()
+    }
+
+    private func loadBranchChangesAndDiff() async {
+        guard !selectedBaseRef.isEmpty else {
+            branchChangedFiles = []
+            diffText = ""
+            return
+        }
+        branchChangedFiles = await controller.branchChanges(baseRef: selectedBaseRef)
+        if selectedDiffFile == nil {
+            selectedDiffFile = branchChangedFiles.first?.path
+        }
+        await loadGitDiff()
+    }
+
     private func loadGitDiff() async {
-        guard let workspaceID else { return }
-        do {
-            let client = try await supervisor.makeRestClient()
-            gitDiff = try await client.gitDiff(
-                workspaceID: workspaceID,
-                scope: diffScope,
-                file: selectedDiffFile,
-                maxBytes: 200_000
-            )
-        } catch {
-            errorMessage = IOSL10n.localizeError(error)
+        switch diffScope {
+        case .branch:
+            guard !selectedBaseRef.isEmpty, let filePath = selectedDiffFile else {
+                diffText = ""
+                return
+            }
+            diffText = await controller.branchDiff(baseRef: selectedBaseRef, path: filePath)
+
+        case .uncommitted, .staged:
+            let source: DiffSource = diffScope == .staged ? .staged : .workingTree
+            if let filePath = selectedDiffFile,
+               let change = displayedGitFiles.first(where: { $0.path == filePath }) {
+                diffText = await controller.diff(for: change, source: source)
+            } else if diffScope == .uncommitted {
+                diffText = await controller.fullGitDiff()
+            } else if let first = displayedGitFiles.first {
+                selectedDiffFile = first.path
+                diffText = await controller.diff(for: first, source: .staged)
+            } else {
+                diffText = ""
+            }
         }
     }
 
     private func commitAll() async {
-        guard let workspaceID else { return }
         let msg = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !msg.isEmpty else { return }
+        errorMessage = nil
         do {
-            let client = try await supervisor.makeRestClient()
-            _ = try await client.gitCommit(workspaceID: workspaceID, message: msg, stageAll: true)
+            _ = try await controller.commitChanges(message: msg, stageAll: true, amend: false)
             commitMessage = ""
             await loadGit()
         } catch {
@@ -390,14 +462,11 @@ struct IOSWorkspaceInspectorSheet: View {
     }
 
     private func loadFileTree() async {
-        guard let workspaceID else { return }
+        guard controller.canReadFiles else { return }
         do {
-            let client = try await supervisor.makeRestClient()
-            let tree = try await client.fileTree(
-                workspaceID: workspaceID,
-                path: currentRelPath.isEmpty ? nil : currentRelPath,
-                maxDepth: 1,
-                maxEntries: 200
+            let tree = try await controller.listFileTree(
+                relativePath: currentRelPath.isEmpty ? nil : currentRelPath,
+                depth: 1
             )
             fileEntries = tree.entries.sorted { (lhs: RemoteFileEntry, rhs: RemoteFileEntry) in
                 if lhs.isDir != rhs.isDir { return lhs.isDir }
@@ -409,27 +478,19 @@ struct IOSWorkspaceInspectorSheet: View {
     }
 
     private func performFileSearch() async {
-        guard let workspaceID else { return }
         let q = fileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else {
             fileSearchMatches = []
             return
         }
-        do {
-            let client = try await supervisor.makeRestClient()
-            fileSearchMatches = try await client.searchFiles(workspaceID: workspaceID, query: q, limit: 50)
-        } catch {
-            errorMessage = IOSL10n.localizeError(error)
-        }
+        let matches = await controller.searchWorkspaceFiles(query: q, limit: 50)
+        fileSearchMatches = matches.map(\.relativePath)
     }
 
     private func openRemoteFile(path: String) async {
-        guard let workspaceID else { return }
         do {
-            let client = try await supervisor.makeRestClient()
-            openedFile = try await client.fileContent(
-                workspaceID: workspaceID,
-                path: path,
+            openedFile = try await controller.readFileContent(
+                relativePath: path,
                 startLine: 1,
                 endLine: 400,
                 maxBytes: 150_000

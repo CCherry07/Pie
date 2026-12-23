@@ -26,6 +26,8 @@ struct ActiveRemoteSessionRoute: Identifiable, Hashable, Sendable {
 @MainActor
 final class IOSAppModel {
     let remoteHosts: RemoteHostStore
+    let sessionPreferences: IOSSessionPreferences
+    let drafts: DraftStore
     let speechDictation = IOSSpeechDictationController()
 
     var selectedHostID: String?
@@ -66,10 +68,16 @@ final class IOSAppModel {
 
     private let defaults: UserDefaults
     private var dashboardsByHostID: [String: RemoteHostDashboardStore] = [:]
-    private var sessionStoresByKey: [String: RemoteSessionStore] = [:]
+    private var sessionControllersByKey: [String: PiSessionController] = [:]
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        remoteHosts: RemoteHostStore? = nil,
+        drafts: DraftStore = DraftStore()
+    ) {
         self.defaults = defaults
+        self.sessionPreferences = IOSSessionPreferences(defaults: defaults)
+        self.drafts = drafts
         let storedLanguage = IOSLocalization.loadLanguage(from: defaults)
         IOSLocalization.setLanguage(storedLanguage)
         self.language = storedLanguage
@@ -78,15 +86,19 @@ final class IOSAppModel {
         self.dictationLocale = IOSLocalization.loadDictationLocale(from: defaults)
         self.dictationPreferOnDevice = IOSLocalization.loadDictationPreferOnDevice(from: defaults)
 
-        let appSupport = FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first
-            ?? FileManager.default.temporaryDirectory
-        let storageURL = appSupport
-            .appendingPathComponent("PieIOS", isDirectory: true)
-            .appendingPathComponent("remote-hosts.json")
-        self.remoteHosts = RemoteHostStore(storageURL: storageURL)
-        self.selectedHostID = remoteHosts.hosts.first?.id
+        if let remoteHosts {
+            self.remoteHosts = remoteHosts
+        } else {
+            let appSupport = FileManager.default
+                .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+                .first
+                ?? FileManager.default.temporaryDirectory
+            let storageURL = appSupport
+                .appendingPathComponent("PieIOS", isDirectory: true)
+                .appendingPathComponent("remote-hosts.json")
+            self.remoteHosts = RemoteHostStore(storageURL: storageURL)
+        }
+        self.selectedHostID = self.remoteHosts.hosts.first?.id
     }
 
     var effectiveLocale: Locale {
@@ -135,24 +147,53 @@ final class IOSAppModel {
         return store
     }
 
-    func sessionStore(for route: ActiveRemoteSessionRoute) -> RemoteSessionStore? {
+    func sessionController(for route: ActiveRemoteSessionRoute) -> PiSessionController? {
         guard let host = remoteHosts.hosts.first(where: { $0.id == route.hostID }),
               let supervisor = remoteHosts.supervisor(for: host.id) else {
             return nil
         }
-        if let existing = sessionStoresByKey[route.id], existing.supervisor === supervisor {
+        if let existing = sessionControllersByKey[route.id],
+           existing.remoteTarget?.supervisor === supervisor {
             return existing
         }
-        let store = RemoteSessionStore(
-            host: host,
+        let knownProjects = dashboardsByHostID[host.id]?.projects ?? []
+        let workspaceID = RemoteWorkspaceBackend.resolveWorkspaceID(
+            for: route.cwd,
+            in: knownProjects
+        )
+        let target = RemoteSessionTarget(
+            hostID: host.id,
+            hostDisplayName: host.displayName,
             sessionID: route.sessionID,
+            workspaceID: workspaceID,
             cwd: route.cwd,
-            profile: route.profile,
-            title: route.title,
+            initialProfile: route.profile,
+            isLocalManagedDaemon: false,
+            grantedScopes: Set(host.scopes),
+            hostCapabilities: host.capabilities,
             supervisor: supervisor
         )
-        sessionStoresByKey[route.id] = store
-        return store
+        let runtimeFactory = RemoteRuntimeFactory(target: target)
+        let workspaceBackend = RemoteWorkspaceBackend(target: target)
+        let controller = PiSessionController(
+            projectPath: route.cwd,
+            sessionFile: nil,
+            runtimeFactory: runtimeFactory,
+            workspaceBackend: workspaceBackend,
+            installation: nil,
+            preferences: sessionPreferences,
+            drafts: drafts,
+            harness: .descriptor(for: .pi)
+        )
+        sessionControllersByKey[route.id] = controller
+        return controller
+    }
+
+    func evictSessionController(hostID: String, sessionID: String) {
+        let key = "\(hostID)::\(sessionID)"
+        if let controller = sessionControllersByKey.removeValue(forKey: key) {
+            controller.stop()
+        }
     }
 
     func openSession(_ summary: RemoteUnifiedSessionSummary, on host: HostDescriptor) {
@@ -191,9 +232,9 @@ final class IOSAppModel {
     }
 
     func removeHost(id: String, revokeRemotely: Bool = true) async {
-        for key in sessionStoresByKey.keys where key.hasPrefix("\(id)::") {
-            if let store = sessionStoresByKey.removeValue(forKey: key) {
-                await store.disconnect()
+        for key in sessionControllersByKey.keys where key.hasPrefix("\(id)::") {
+            if let controller = sessionControllersByKey.removeValue(forKey: key) {
+                controller.stop()
             }
         }
         dashboardsByHostID.removeValue(forKey: id)

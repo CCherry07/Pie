@@ -2,11 +2,12 @@
 //  IOSConversationView.swift
 //  PiCodeIOS
 //
-//  Live streaming conversation view for a remote `pi-daemon` session styled to
-//  match desktop Pie: `#FFFFFF`/`#171717` canvas, `BuildPromptHero` landing,
-//  desktop user bubbles, block-level Markdown with copyable fenced code cards,
-//  soft-tinted tool-call badges, understated collapsible thinking rails, floating
-//  double-bezel composer with tucked approval/queue tray, and jump-to-latest pill.
+//  Live streaming conversation view powered directly by `PieCore.PiSessionController`,
+//  `ConversationTurn`, and `ProcessFocusNarrator`, styled to match desktop Pie:
+//  `#FFFFFF`/`#171717` canvas, `BuildPromptHero` landing, desktop user bubbles,
+//  block-level Markdown with copyable fenced code cards, soft-tinted tool-call
+//  badges, understated collapsible thinking rails, floating double-bezel composer
+//  with tucked approval/queue tray, and jump-to-latest pill.
 //
 
 import PhotosUI
@@ -16,7 +17,9 @@ import UIKit
 
 struct IOSConversationView: View {
     @Bindable var model: IOSAppModel
-    @Bindable var sessionStore: RemoteSessionStore
+    let host: HostDescriptor
+    @Bindable var controller: PiSessionController
+    var routeTitle: String? = nil
     var dashboard: RemoteHostDashboardStore?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -75,17 +78,15 @@ struct IOSConversationView: View {
         }
         .sheet(isPresented: $isInspectorPresented) {
             IOSWorkspaceInspectorSheet(
-                host: sessionStore.host,
-                supervisor: sessionStore.supervisor,
-                cwd: sessionStore.transcript.cwd,
-                projects: dashboard?.projects ?? [],
-                onSendReviewComment: { comment in
+                host: host,
+                controller: controller,
+                onSendReviewComment: controller.canWriteSession ? { comment in
                     if draftText.isEmpty {
                         draftText = comment
                     } else {
                         draftText += "\n\n" + comment
                     }
-                }
+                } : nil
             )
             .environment(\.locale, model.effectiveLocale)
             .preferredColorScheme(model.resolvedColorScheme)
@@ -93,8 +94,9 @@ struct IOSConversationView: View {
         .sheet(isPresented: $isControlsSheetPresented) {
             IOSSessionControlsSheet(
                 model: model,
-                sessionStore: sessionStore,
-                models: dashboard?.models ?? []
+                host: host,
+                controller: controller,
+                fallbackModels: dashboard?.models ?? []
             )
             .environment(\.locale, model.effectiveLocale)
             .preferredColorScheme(model.resolvedColorScheme)
@@ -102,8 +104,17 @@ struct IOSConversationView: View {
         .onChange(of: selectedPhotoItems) { _, newItems in
             Task { await loadPickedPhotos(newItems) }
         }
+        .onChange(of: draftText) { _, newValue in
+            controller.drafts.setText(newValue, for: controller.draftKey)
+        }
         .task {
-            await sessionStore.connect()
+            let savedDraft = controller.drafts.text(for: controller.draftKey)
+            if draftText.isEmpty && !savedDraft.isEmpty {
+                draftText = savedDraft
+            }
+            if !controller.connection.isConnected && controller.connection != .starting {
+                await controller.start()
+            }
         }
         .onDisappear {
             if model.speechDictation.isListening(for: composerDictationTargetID) {
@@ -113,14 +124,22 @@ struct IOSConversationView: View {
     }
 
     private var composerDictationTargetID: String {
-        "ios-composer-\(sessionStore.host.id)-\(sessionStore.sessionID)"
+        "ios-composer-\(host.id)-\(controller.sessionId ?? controller.projectPath)"
     }
 
     private var sessionTitle: String {
-        if let derived = sessionStore.transcript.derivedTitle, !derived.isEmpty {
-            return derived
+        if let name = controller.sessionName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
         }
-        let cwd = sessionStore.transcript.cwd
+        if let routeTitle = routeTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !routeTitle.isEmpty {
+            return routeTitle
+        }
+        if let firstPrompt = controller.firstUserMessageText,
+           let clean = PromptContextCodec.cleanPromptSummary(from: firstPrompt, limit: 60),
+           !clean.isEmpty {
+            return clean
+        }
+        let cwd = controller.projectPath
         if !cwd.isEmpty {
             return URL(fileURLWithPath: cwd).lastPathComponent
         }
@@ -128,14 +147,14 @@ struct IOSConversationView: View {
     }
 
     private var projectDisplayName: String? {
-        let cwd = sessionStore.transcript.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cwd = controller.projectPath.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cwd.isEmpty {
             let name = URL(fileURLWithPath: cwd).lastPathComponent
             if !name.isEmpty, name != "/" {
                 return name
             }
         }
-        return sessionStore.host.displayName.isEmpty ? nil : sessionStore.host.displayName
+        return host.displayName.isEmpty ? nil : host.displayName
     }
 
     // MARK: - Subtle Status Header Bar
@@ -154,16 +173,9 @@ struct IOSConversationView: View {
 
                 Spacer()
 
-                if case .reconnecting = sessionStore.connectionState {
+                if showsRetryButton {
                     Button("Retry") {
-                        Task { await sessionStore.retryConnection() }
-                    }
-                    .font(.caption2.weight(.semibold))
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                } else if case .disconnected = sessionStore.connectionState {
-                    Button("Retry") {
-                        Task { await sessionStore.retryConnection() }
+                        Task { await controller.retryRemoteConnection() }
                     }
                     .font(.caption2.weight(.semibold))
                     .buttonStyle(.bordered)
@@ -181,46 +193,86 @@ struct IOSConversationView: View {
         .background(IOSTheme.background)
     }
 
+    private var showsRetryButton: Bool {
+        if let remoteState = controller.remoteConnectionState {
+            switch remoteState {
+            case .reconnecting, .disconnected: return true
+            case .live, .connecting, .syncingSnapshot: return false
+            }
+        }
+        return !controller.connection.isConnected && controller.connection != .starting
+    }
+
     private var connectionColor: Color {
-        switch sessionStore.connectionState {
-        case .live: return .green
-        case .connecting, .syncingSnapshot, .reconnecting: return .orange
-        case .disconnected: return .red
+        if let remoteState = controller.remoteConnectionState {
+            switch remoteState {
+            case .live: return .green
+            case .connecting, .syncingSnapshot, .reconnecting: return .orange
+            case .disconnected: return .red
+            }
+        }
+        switch controller.connection {
+        case .connected: return .green
+        case .starting, .idle: return .orange
+        case .failed, .disconnected: return .red
         }
     }
 
     private var connectionLabel: String {
-        switch sessionStore.connectionState {
-        case .live(_, let seq):
-            return IOSL10n.string("\(sessionStore.host.displayName) · Live (#\(seq))")
-        case .connecting:
-            return IOSL10n.string("Connecting to \(sessionStore.host.displayName)…")
-        case .syncingSnapshot:
-            return IOSL10n.string("Syncing transcript…")
-        case .reconnecting(let attempt, _):
-            return IOSL10n.string("Reconnecting (#\(attempt))…")
-        case .disconnected:
+        if let remoteState = controller.remoteConnectionState {
+            switch remoteState {
+            case .live(_, let seq):
+                return IOSL10n.string("\(host.displayName) · Live (#\(seq))")
+            case .connecting:
+                return IOSL10n.string("Connecting to \(host.displayName)…")
+            case .syncingSnapshot:
+                return IOSL10n.string("Syncing transcript…")
+            case .reconnecting(let attempt, _):
+                return IOSL10n.string("Reconnecting (#\(attempt))…")
+            case .disconnected:
+                return IOSL10n.string("Disconnected")
+            }
+        }
+        switch controller.connection {
+        case .connected:
+            return IOSL10n.string("\(host.displayName) · Live (#\(UInt64(0)))")
+        case .starting, .idle:
+            return IOSL10n.string("Connecting to \(host.displayName)…")
+        case .failed, .disconnected:
             return IOSL10n.string("Disconnected")
         }
     }
 
-    // MARK: - Transcript Timeline & Floating Composer
+    // MARK: - Unified Turn-Centric Transcript Timeline & Floating Composer
 
-    private var transcriptSegments: [RemoteTranscriptSegment] {
-        RemoteTranscriptTurnBuilder.buildSegments(
-            from: sessionStore.transcript.messages,
-            isSessionStreaming: sessionStore.transcript.isStreaming,
-            thinkingDisplayMode: model.thinkingDisplayMode
+    private var turns: [ConversationTurn] {
+        controller.turns
+    }
+
+    private var hidingThinking: Bool {
+        model.thinkingDisplayMode == .hidden
+    }
+
+    private var showsBottomThinkingIndicator: Bool {
+        ConversationTurnBuilder.showsThinkingIndicator(
+            turns: turns,
+            hidingThinking: hidingThinking,
+            hasPendingWork: controller.isActiveOrSubmitting || controller.isStreaming,
+            hasStatusBlocker: !controller.pendingPermissionRequests.isEmpty
+                || !controller.pendingDaemonApprovals.isEmpty
+                || !controller.dialogs.isEmpty
         )
     }
 
     private var streamingScrollSignature: Int {
-        guard let last = sessionStore.transcript.messages.last else { return 0 }
         var hasher = Hasher()
-        hasher.combine(sessionStore.transcript.messages.count)
-        hasher.combine(last.text.count)
-        hasher.combine(last.thinking.count)
-        hasher.combine(last.toolCalls.count)
+        hasher.combine(controller.items.count)
+        if let last = controller.items.last {
+            hasher.combine(last.id)
+            hasher.combine(last.text.count)
+            hasher.combine(last.toolOutput?.count ?? 0)
+            hasher.combine(last.isStreaming)
+        }
         return hasher.finalize()
     }
 
@@ -230,30 +282,42 @@ struct IOSConversationView: View {
     }
 
     private var transcriptScrollArea: some View {
-        let segments = transcriptSegments
+        let currentTurns = turns
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if segments.isEmpty {
+                    if currentTurns.isEmpty {
                         IOSBuildPromptHero(
                             projectName: projectDisplayName,
-                            hostName: sessionStore.host.displayName,
-                            cwd: sessionStore.transcript.cwd
+                            hostName: host.displayName,
+                            cwd: controller.projectPath
                         )
                         .frame(maxWidth: .infinity)
                         .padding(.top, 96)
                         .padding(.bottom, 32)
                     } else {
-                        ForEach(segments) { segment in
-                            IOSTranscriptSegmentView(
-                                segment: segment,
-                                thinkingDisplayMode: model.thinkingDisplayMode
+                        ForEach(currentTurns) { turn in
+                            IOSConversationTurnView(
+                                turn: turn,
+                                thinkingDisplayMode: model.thinkingDisplayMode,
+                                subagentsByID: controller.subagentsByID
                             )
-                            .id(segment.id)
+                            .id(turn.id)
+                        }
+
+                        if showsBottomThinkingIndicator {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text(verbatim: IOSL10n.string("Thinking…"))
+                                    .font(.caption)
+                                    .foregroundStyle(IOSTheme.secondaryForeground)
+                            }
+                            .padding(.top, 2)
                         }
                     }
 
-                    if let error = sessionStore.actionError ?? sessionStore.transcript.lastError {
+                    if let error = controller.lastError {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.footnote)
@@ -295,9 +359,7 @@ struct IOSConversationView: View {
             } action: { oldMetrics, newMetrics in
                 let viewportShrank = oldMetrics.visibleHeight > 0
                     && newMetrics.visibleHeight < oldMetrics.visibleHeight - 2
-                if viewportShrank && (autoScrollPinned || isComposerFocused) && !segments.isEmpty {
-                    // Keyboard rose or multiline composer grew: keep chat pinned above the composer
-                    // instead of letting the reduced viewport flip `autoScrollPinned` to false.
+                if viewportShrank && (autoScrollPinned || isComposerFocused) && !currentTurns.isEmpty {
                     autoScrollPinned = true
                     withAnimation(.easeOut(duration: keyboardAnimationDuration)) {
                         proxy.scrollTo("transcript-bottom-anchor", anchor: .bottom)
@@ -316,18 +378,18 @@ struct IOSConversationView: View {
                    duration > 0 {
                     keyboardAnimationDuration = duration
                 }
-                guard !segments.isEmpty, autoScrollPinned || isComposerFocused else { return }
+                guard !currentTurns.isEmpty, autoScrollPinned || isComposerFocused else { return }
                 autoScrollPinned = true
                 keyboardScrollToken &+= 1
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                guard !segments.isEmpty, autoScrollPinned || isComposerFocused else { return }
+                guard !currentTurns.isEmpty, autoScrollPinned || isComposerFocused else { return }
                 withAnimation(.easeOut(duration: 0.18)) {
                     proxy.scrollTo("transcript-bottom-anchor", anchor: .bottom)
                 }
             }
             .onChange(of: keyboardScrollToken) { _, _ in
-                guard !segments.isEmpty else { return }
+                guard !currentTurns.isEmpty else { return }
                 withAnimation(.easeOut(duration: keyboardAnimationDuration)) {
                     proxy.scrollTo("transcript-bottom-anchor", anchor: .bottom)
                 }
@@ -340,7 +402,7 @@ struct IOSConversationView: View {
                 }
             }
             .onChange(of: streamingScrollSignature) { _, _ in
-                if !hasPerformedInitialScroll && !segments.isEmpty {
+                if !hasPerformedInitialScroll && !currentTurns.isEmpty {
                     hasPerformedInitialScroll = true
                     autoScrollPinned = true
                     proxy.scrollTo("transcript-bottom-anchor", anchor: .bottom)
@@ -355,7 +417,7 @@ struct IOSConversationView: View {
                 }
             }
             .onAppear {
-                if !hasPerformedInitialScroll && !segments.isEmpty {
+                if !hasPerformedInitialScroll && !currentTurns.isEmpty {
                     hasPerformedInitialScroll = true
                     proxy.scrollTo("transcript-bottom-anchor", anchor: .bottom)
                 }
@@ -365,7 +427,7 @@ struct IOSConversationView: View {
 
     private var floatingComposerContainer: some View {
         VStack(spacing: 8) {
-            if !sessionStore.transcript.messages.isEmpty && !autoScrollPinned {
+            if !controller.items.isEmpty && !autoScrollPinned {
                 Button {
                     scrollToBottomTick &+= 1
                 } label: {
@@ -386,8 +448,8 @@ struct IOSConversationView: View {
             }
 
             IOSComposerView(
-                sessionStore: sessionStore,
-                models: dashboard?.models ?? [],
+                controller: controller,
+                fallbackModels: dashboard?.models ?? [],
                 speechDictation: model.speechDictation,
                 dictationTargetID: composerDictationTargetID,
                 dictationLocale: model.dictationLocale,
@@ -398,28 +460,28 @@ struct IOSConversationView: View {
                 onSend: sendCurrentDraft,
                 onSteer: { text in
                     model.speechDictation.stop()
-                    Task { await sessionStore.sendSteer(text: text) }
+                    Task { _ = await controller.send(text: text, delivery: .steer, clearComposerDraft: false) }
                 },
                 onFollowUp: { text in
                     model.speechDictation.stop()
-                    Task { await sessionStore.sendFollowUp(text: text) }
+                    Task { _ = await controller.send(text: text, delivery: .followUp, clearComposerDraft: false) }
                 },
                 onPause: {
-                    Task { await sessionStore.pause() }
+                    Task { await controller.pause() }
                 },
                 onResume: {
-                    Task { await sessionStore.resumeOrContinue() }
+                    Task { await controller.resumeOrContinue() }
                 },
                 onAbandonRecovery: {
-                    Task { await sessionStore.abandonInterrupted() }
+                    Task { await controller.abandonInterrupted() }
                 },
                 onAbort: {
                     model.speechDictation.stop()
-                    Task { await sessionStore.abort() }
+                    Task { await controller.abort() }
                 },
                 onFocusChange: { focused in
                     isComposerFocused = focused
-                    if focused && !sessionStore.transcript.messages.isEmpty {
+                    if focused && !controller.items.isEmpty {
                         autoScrollPinned = true
                     }
                 }
@@ -451,12 +513,27 @@ struct IOSConversationView: View {
             model.speechDictation.stop()
         }
         let text = draftText
-        let attachments = pendingAttachments.map { (data: $0.data, mimeType: $0.mimeType) }
+        let pieAttachments: [PieCore.Attachment] = pendingAttachments.map { item in
+            PieCore.Attachment(
+                kind: .image,
+                fileName: item.fileName,
+                mimeType: item.mimeType,
+                byteSize: item.data.count,
+                imageData: item.data.base64EncodedString()
+            )
+        }
         draftText = ""
         pendingAttachments = []
         selectedPhotoItems = []
         autoScrollPinned = true
-        Task { await sessionStore.sendPrompt(text: text, attachments: attachments) }
+        Task {
+            _ = await controller.send(
+                text: text,
+                attachments: pieAttachments,
+                delivery: .automatic,
+                clearComposerDraft: true
+            )
+        }
     }
 
     private func loadPickedPhotos(_ items: [PhotosPickerItem]) async {
@@ -464,7 +541,6 @@ struct IOSConversationView: View {
         for (index, item) in items.enumerated() {
             if let data = try? await item.loadTransferable(type: Data.self) {
                 let image = UIImage(data: data)
-                // Re-encode large images as JPEG for mobile bandwidth efficiency.
                 let jpegData = image?.jpegData(compressionQuality: 0.82) ?? data
                 let fileName = IOSL10n.string("Image \(index + 1)")
                 loaded.append(
@@ -518,82 +594,129 @@ private struct IOSBuildPromptHero: View {
     }
 }
 
-// MARK: - Turn-Folded Transcript Segments & Collapsible Process Rail (Desktop Parity)
+// MARK: - Turn-Centric Transcript Rendering (`ConversationTurn` + `ProcessFocusNarrator`)
 
-private struct IOSTranscriptSegmentView: View {
-    let segment: RemoteTranscriptSegment
+private struct IOSConversationTurnView: View {
+    let turn: ConversationTurn
     let thinkingDisplayMode: RemoteThinkingDisplayMode
+    let subagentsByID: [String: SubagentSessionSummary]
 
     var body: some View {
-        switch segment {
-        case .userMessage(let message):
-            HStack {
-                Spacer(minLength: 42)
-                Text(verbatim: message.text)
-                    .font(.system(size: 15))
-                    .lineSpacing(4)
-                    .foregroundStyle(IOSTheme.foreground)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(
-                        IOSTheme.userBubble,
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
-                    .frame(maxWidth: 520, alignment: .trailing)
-                    .textSelection(.enabled)
-            }
-            .padding(.top, 4)
-
-        case .systemNotice(let message):
-            HStack {
-                Spacer()
-                Text(verbatim: IOSL10n.localizeSystemMessage(message.text))
-                    .font(.caption)
-                    .foregroundStyle(IOSTheme.secondaryForeground)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 4)
-                    .background(IOSTheme.composerContextFill, in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(IOSTheme.cardStroke.opacity(0.6), lineWidth: 0.5)
-                    )
-                Spacer()
+        VStack(alignment: .leading, spacing: 14) {
+            if let prompt = turn.prompt {
+                let parsed = PromptContextCodec.parse(prompt.text)
+                let displayText = parsed.userText.isEmpty ? prompt.text : parsed.userText
+                HStack {
+                    Spacer(minLength: 42)
+                    Text(verbatim: displayText)
+                        .font(.system(size: 15))
+                        .lineSpacing(4)
+                        .foregroundStyle(IOSTheme.foreground)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(
+                            IOSTheme.userBubble,
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .frame(maxWidth: 520, alignment: .trailing)
+                        .textSelection(.enabled)
+                }
+                .padding(.top, 4)
             }
 
-        case .processGroup(let group):
-            IOSProcessGroupView(
-                group: group,
-                thinkingDisplayMode: thinkingDisplayMode
-            )
-
-        case .assistantProse(_, let text, let isStreaming, let isError):
-            VStack(alignment: .leading, spacing: 10) {
-                if !text.isEmpty {
-                    IOSMarkdownContentView(
-                        raw: text,
-                        isError: isError
+            ForEach(turn.visibleSegments(hidingThinking: thinkingDisplayMode == .hidden)) { segment in
+                switch segment {
+                case .activityGroup(let row):
+                    IOSProcessGroupView(
+                        row: row,
+                        thinkingDisplayMode: thinkingDisplayMode,
+                        subagentsByID: subagentsByID
                     )
-                    .contextMenu {
-                        Button {
-                            UIPasteboard.general.string = text
-                        } label: {
-                            Label("Copy Response", systemImage: "doc.on.doc")
+
+                case .assistantProse(let item):
+                    let isError = item.stopReason == "error" || (item.errorMessage?.isEmpty == false)
+                    let bodyText = item.text.isEmpty ? (item.errorMessage ?? "") : item.text
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !bodyText.isEmpty {
+                            IOSMarkdownContentView(
+                                raw: bodyText,
+                                isError: isError
+                            )
+                            .contextMenu {
+                                Button {
+                                    UIPasteboard.general.string = bodyText
+                                } label: {
+                                    Label("Copy Response", systemImage: "doc.on.doc")
+                                }
+                            }
+                        }
+
+                        if item.isStreaming {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text("Streaming…")
+                                    .font(.caption)
+                                    .foregroundStyle(IOSTheme.secondaryForeground)
+                            }
+                            .padding(.top, 2)
                         }
                     }
-                }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                if isStreaming {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.mini)
-                        Text("Streaming…")
-                            .font(.caption)
-                            .foregroundStyle(IOSTheme.secondaryForeground)
-                    }
-                    .padding(.top, 2)
+                case .notice(let item):
+                    noticeRow(item)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func noticeRow(_ item: TranscriptItem) -> some View {
+        let noticeText: String = {
+            if item.kind == .compaction {
+                return IOSL10n.string("Context compacted")
+            }
+            if !item.text.isEmpty {
+                return IOSL10n.localizeSystemMessage(item.text)
+            }
+            return item.errorMessage ?? ""
+        }()
+
+        if !noticeText.isEmpty {
+            if item.kind == .error {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(IOSTheme.errorForeground)
+                        .padding(.top, 1)
+                    Text(verbatim: noticeText)
+                        .font(.footnote)
+                        .foregroundStyle(IOSTheme.errorForeground)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    IOSTheme.errorBackground,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+            } else if item.kind != .turnDuration {
+                HStack {
+                    Spacer()
+                    Text(verbatim: noticeText)
+                        .font(.caption)
+                        .foregroundStyle(IOSTheme.secondaryForeground)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 4)
+                        .background(IOSTheme.composerContextFill, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(IOSTheme.cardStroke.opacity(0.6), lineWidth: 0.5)
+                        )
+                    Spacer()
+                }
+            }
         }
     }
 }
@@ -636,10 +759,6 @@ private nonisolated struct IOSCollapsibleModifier: ViewModifier, Animatable {
     }
 }
 
-/// Zero-ghosting accordion container for `LazyVStack` rows: animates true
-/// layout height `0 <-> fullHeight` while clipping content flush at the bottom
-/// edge (eliminating SwiftUI `.transition` text overlap / smearing), and
-/// unmounts collapsed content once closed.
 private struct IOSCollapsibleSection<Content: View>: View {
     let isExpanded: Bool
     @ViewBuilder var content: () -> Content
@@ -695,29 +814,63 @@ private struct IOSCollapsibleSection<Content: View>: View {
 }
 
 private struct IOSProcessGroupView: View {
-    let group: RemoteProcessGroup
+    let row: TranscriptRow
     let thinkingDisplayMode: RemoteThinkingDisplayMode
+    let subagentsByID: [String: SubagentSessionSummary]
 
-    /// Explicit user disclosure override; `nil` follows automatic desktop-parity
-    /// behavior (minimalist collapsed rail on settled turns; live preview while thinking).
     @State private var userExpandedOverride: Bool?
 
-    private var isTurnSummary: Bool {
-        group.headerStyle == .turnSummary
+    private var includingThinking: Bool {
+        thinkingDisplayMode != .hidden
+    }
+
+    private var summary: ProcessFocusSummary {
+        ProcessFocusNarrator.summarize(
+            row: row,
+            includingThinking: includingThinking,
+            subagentsByID: subagentsByID
+        )
+    }
+
+    private var steps: [TranscriptItem] {
+        row.steps(includingThinking: includingThinking)
+    }
+
+    private var failedToolCount: Int {
+        row.visibleSteps.filter { $0.toolStatus == .failure }.count
+    }
+
+    private var singleDirectToolItem: TranscriptItem? {
+        guard steps.count == 1, let only = steps.first, only.kind == .toolCall else { return nil }
+        return only
+    }
+
+    private var singleDirectThinkingText: String? {
+        guard steps.count == 1, let only = steps.first, only.kind == .thinking else { return nil }
+        let trimmed = only.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private var isExpanded: Bool {
         if let override = userExpandedOverride {
             return override
         }
-        return thinkingDisplayMode == .expanded && group.hasThinking
+        return thinkingDisplayMode == .expanded && !row.thinkingItems.isEmpty
+    }
+
+    private var liveThinkingPreview: String? {
+        guard includingThinking, let streamingThought = row.streamingThinkingItem else { return nil }
+        let trimmed = streamingThought.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lines = trimmed.split(separator: "\n", omittingEmptySubsequences: true)
+        return lines.suffix(3).joined(separator: "\n")
     }
 
     private var shouldShowLivePreview: Bool {
         !isExpanded
-            && group.isLive
-            && group.liveThinkingPreview != nil
-            && group.runningToolCall == nil
+            && summary.isActive
+            && liveThinkingPreview != nil
+            && row.activeToolStep == nil
     }
 
     var body: some View {
@@ -730,7 +883,7 @@ private struct IOSProcessGroupView: View {
             }
 
             IOSCollapsibleSection(isExpanded: shouldShowLivePreview) {
-                if let preview = group.liveThinkingPreview {
+                if let preview = liveThinkingPreview {
                     liveThinkingPreviewView(preview)
                         .padding(.top, 6)
                 }
@@ -738,31 +891,27 @@ private struct IOSProcessGroupView: View {
         }
     }
 
-    /// Understated, borderless header matching desktop Pie's `.group-header`
-    /// (`background: none; border: none; padding: 2px 0`).
     private var headerButton: some View {
         Button {
             userExpandedOverride = !isExpanded
         } label: {
-            HStack(spacing: isTurnSummary ? 5 : 8) {
-                if !isTurnSummary {
-                    leadingBadge
-                }
+            HStack(spacing: 8) {
+                leadingBadge
 
-                Text(verbatim: primaryHeadline)
+                Text(verbatim: summary.title)
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(
-                        !isTurnSummary && group.failedToolCount > 0 && !group.isLive
+                        failedToolCount > 0 && !summary.isActive
                             ? IOSTheme.errorForeground
                             : IOSTheme.secondaryForeground
                     )
                     .lineLimit(1)
                     .truncationMode(.tail)
 
-                if let subtitle = inlineSubtitle {
+                if let subtitle = summary.subtitle, !subtitle.isEmpty {
                     Text(verbatim: subtitle)
                         .font(
-                            group.singleDirectToolCall != nil
+                            singleDirectToolItem != nil
                                 ? .system(size: 12, design: .monospaced)
                                 : .system(size: 12.5)
                         )
@@ -771,21 +920,19 @@ private struct IOSProcessGroupView: View {
                         .truncationMode(.middle)
                 }
 
-                if !isTurnSummary {
-                    if group.isLive, let startedAt = group.startedAt {
-                        TimelineView(.periodic(from: .now, by: 0.5)) { context in
-                            let elapsed = context.date.timeIntervalSince(startedAt)
-                            if elapsed >= 0.5 {
-                                Text(verbatim: IOSL10n.processDuration(elapsed))
-                                    .font(.system(size: 11.5).monospacedDigit())
-                                    .foregroundStyle(IOSTheme.tertiaryForeground)
-                            }
+                if summary.isActive, let startedAt = summary.liveStartDate {
+                    TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                        let elapsed = context.date.timeIntervalSince(startedAt)
+                        if elapsed >= 0.5 {
+                            Text(verbatim: IOSL10n.processDuration(elapsed))
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(IOSTheme.tertiaryForeground)
                         }
-                    } else if let duration = group.durationSeconds {
-                        Text(verbatim: IOSL10n.processDuration(duration))
-                            .font(.system(size: 11.5).monospacedDigit())
-                            .foregroundStyle(IOSTheme.tertiaryForeground)
                     }
+                } else if let duration = summary.settledDuration, duration >= 0.5 {
+                    Text(verbatim: IOSL10n.processDuration(duration))
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(IOSTheme.tertiaryForeground)
                 }
 
                 Image(systemName: "chevron.right")
@@ -794,11 +941,11 @@ private struct IOSProcessGroupView: View {
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     .animation(.easeOut(duration: 0.18), value: isExpanded)
 
-                if !isTurnSummary && group.failedToolCount > 0 && !group.isLive {
+                if failedToolCount > 0 && !summary.isActive {
                     HStack(spacing: 3) {
                         Image(systemName: "xmark.circle")
                             .font(.system(size: 10.5))
-                        Text(verbatim: IOSL10n.string("\(group.failedToolCount) failed"))
+                        Text(verbatim: IOSL10n.string("\(failedToolCount) failed"))
                             .font(.system(size: 11, weight: .medium))
                     }
                     .foregroundStyle(IOSTheme.errorForeground)
@@ -815,20 +962,20 @@ private struct IOSProcessGroupView: View {
     @ViewBuilder
     private var leadingBadge: some View {
         let visual: (symbol: String, tint: Color) = {
-            if let direct = group.singleDirectToolCall {
-                return IOSTheme.toolVisuals(for: direct.name, isError: direct.status == .failed)
+            if let direct = singleDirectToolItem {
+                return IOSTheme.toolVisuals(for: direct.toolName ?? "tool", isError: direct.toolStatus == .failure)
             }
-            if let running = group.runningToolCall {
-                return IOSTheme.toolVisuals(for: running.name, isError: false)
+            if let running = row.activeToolStep {
+                return IOSTheme.toolVisuals(for: running.toolName ?? "tool", isError: false)
             }
-            if group.failedToolCount > 0 {
+            if failedToolCount > 0 {
                 return ("exclamationmark.circle", IOSTheme.errorForeground)
             }
-            if group.isThinkingOnly {
+            if row.isThinkingOnly {
                 return ("lightbulb", IOSTheme.secondaryForeground)
             }
-            if let firstTool = group.toolCalls.first {
-                return IOSTheme.toolVisuals(for: firstTool.name, isError: false)
+            if let firstTool = row.visibleSteps.first {
+                return IOSTheme.toolVisuals(for: firstTool.toolName ?? "tool", isError: false)
             }
             return ("sparkles", IOSTheme.secondaryForeground)
         }()
@@ -841,7 +988,7 @@ private struct IOSProcessGroupView: View {
                         .strokeBorder(visual.tint.opacity(0.24), lineWidth: 0.75)
                 )
 
-            if group.isLive {
+            if summary.isActive {
                 ProgressView()
                     .controlSize(.mini)
                     .tint(visual.tint)
@@ -852,64 +999,6 @@ private struct IOSProcessGroupView: View {
             }
         }
         .frame(width: 22, height: 22)
-    }
-
-    private var primaryHeadline: String {
-        if isTurnSummary {
-            return IOSL10n.turnFoldSummaryTitle(
-                isThinkingOnly: group.isThinkingOnly,
-                duration: group.durationSeconds,
-                actionCount: group.actionCount
-            )
-        }
-
-        if group.isLive {
-            if let running = group.runningToolCall {
-                return IOSL10n.runningToolVerb(for: running.name)
-            }
-            if let focus = group.focusHeadline {
-                return focus
-            }
-            return IOSL10n.string("Thinking…")
-        }
-
-        if let direct = group.singleDirectToolCall {
-            return direct.name
-        }
-
-        if group.isThinkingOnly {
-            if let focus = group.focusHeadline {
-                return focus
-            }
-            return IOSL10n.string("Thought")
-        }
-
-        if let focus = group.focusHeadline {
-            return focus
-        }
-
-        let toolSummary = IOSL10n.toolFamilySummary(group.toolFamilyCounts)
-        if !toolSummary.isEmpty {
-            return toolSummary
-        }
-        return IOSL10n.string("Worked")
-    }
-
-    private var inlineSubtitle: String? {
-        guard !isTurnSummary else { return nil }
-        if group.isLive, let running = group.runningToolCall, !running.argumentsPreview.isEmpty {
-            return running.argumentsPreview
-        }
-        if let direct = group.singleDirectToolCall, !direct.argumentsPreview.isEmpty {
-            return direct.argumentsPreview
-        }
-        if !group.isThinkingOnly, group.focusHeadline != nil {
-            let summary = IOSL10n.toolFamilySummary(group.toolFamilyCounts)
-            if !summary.isEmpty {
-                return "· \(summary)"
-            }
-        }
-        return nil
     }
 
     private func liveThinkingPreviewView(_ preview: String) -> some View {
@@ -934,9 +1023,7 @@ private struct IOSProcessGroupView: View {
 
     @ViewBuilder
     private var expandedBody: some View {
-        // Direct single-step expansion (no redundant nested header row),
-        // matching desktop `groupHasDirectToolDetail` / `groupHasDirectThinkingDetail`.
-        if let directTool = group.singleDirectToolCall {
+        if let directTool = singleDirectToolItem {
             toolDetailBody(for: directTool)
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) {
@@ -946,7 +1033,7 @@ private struct IOSProcessGroupView: View {
                         .padding(.vertical, 2)
                 }
                 .padding(.leading, 10)
-        } else if let directThought = group.singleDirectThinkingText {
+        } else if let directThought = singleDirectThinkingText {
             IOSMarkdownContentView(
                 raw: directThought,
                 isError: false,
@@ -960,37 +1047,34 @@ private struct IOSProcessGroupView: View {
                     .frame(width: 2)
                     .padding(.vertical, 2)
             }
-            .padding(.leading, isTurnSummary ? 4 : 10)
+            .padding(.leading, 10)
         } else {
-            let showThinkingLabel = !group.isThinkingOnly
+            let showThinkingLabel = !row.isThinkingOnly
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(group.steps) { step in
-                    switch step {
-                    case .thinking(_, let text, let isStreaming):
+                ForEach(steps) { step in
+                    if step.kind == .thinking {
                         VStack(alignment: .leading, spacing: 4) {
                             if showThinkingLabel {
                                 HStack(spacing: 5) {
                                     Image(systemName: "lightbulb")
                                         .font(.system(size: 10.5, weight: .medium))
-                                    Text(verbatim: isStreaming ? IOSL10n.string("Thinking") : IOSL10n.string("Thought"))
+                                    Text(verbatim: step.isStreaming ? IOSL10n.string("Thinking") : IOSL10n.string("Thought"))
                                         .font(.system(size: 11, weight: .semibold))
                                 }
                                 .foregroundStyle(IOSTheme.tertiaryForeground)
                             }
                             IOSMarkdownContentView(
-                                raw: text,
+                                raw: step.text,
                                 isError: false,
                                 baseFontSize: 13,
                                 foreground: IOSTheme.secondaryForeground
                             )
                         }
-
-                    case .commentary(_, let text):
-                        IOSMarkdownContentView(raw: text, isError: false)
+                    } else if step.kind == .assistant {
+                        IOSMarkdownContentView(raw: step.text, isError: false)
                             .opacity(0.88)
-
-                    case .toolCall(let call):
-                        IOSToolCallRow(call: call)
+                    } else {
+                        IOSToolCallRow(item: step)
                     }
                 }
             }
@@ -1002,24 +1086,26 @@ private struct IOSProcessGroupView: View {
                     .frame(width: 2)
                     .padding(.vertical, 2)
             }
-            .padding(.leading, isTurnSummary ? 4 : 10)
+            .padding(.leading, 10)
         }
     }
 
     @ViewBuilder
-    private func toolDetailBody(for call: RemoteToolCallRecord) -> some View {
+    private func toolDetailBody(for item: TranscriptItem) -> some View {
+        let argsPreview = iosToolArgumentsPreview(for: item)
+        let output = item.toolOutput ?? ""
         VStack(alignment: .leading, spacing: 6) {
-            if !call.argumentsPreview.isEmpty {
-                Text(verbatim: call.argumentsPreview)
+            if !argsPreview.isEmpty {
+                Text(verbatim: argsPreview)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(IOSTheme.secondaryForeground)
                     .textSelection(.enabled)
             }
-            if !call.outputText.isEmpty {
+            if !output.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    Text(verbatim: String(call.outputText.prefix(2000)))
+                    Text(verbatim: String(output.prefix(2000)))
                         .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(call.status == .failed ? IOSTheme.errorForeground : IOSTheme.foreground)
+                        .foregroundStyle(item.toolStatus == .failure ? IOSTheme.errorForeground : IOSTheme.foreground)
                         .textSelection(.enabled)
                 }
                 .padding(10)
@@ -1037,14 +1123,50 @@ private struct IOSProcessGroupView: View {
     }
 }
 
+private func iosToolArgumentsPreview(for item: TranscriptItem) -> String {
+    guard let args = item.toolArguments, !args.isNull else { return "" }
+    if let cmd = args.string("command") ?? args.string("cmd"), !cmd.isEmpty {
+        return cmd.oneLinePreview(limit: 160)
+    }
+    if let path = args.string("path") ?? args.string("file_path") ?? args.string("filePath"), !path.isEmpty {
+        return path
+    }
+    if let pattern = args.string("pattern") ?? args.string("query"), !pattern.isEmpty {
+        return pattern.oneLinePreview(limit: 120)
+    }
+    let compact = args.prettyDescription.replacingOccurrences(of: "\n", with: " ")
+    if compact == "{}" || compact == "null" { return "" }
+    return compact.oneLinePreview(limit: 140)
+}
+
 // MARK: - Tool Call Row (Matched to Desktop Hybrid Tool Badge Hierarchy)
 
 private struct IOSToolCallRow: View {
-    let call: RemoteToolCallRecord
+    let item: TranscriptItem
     @State private var isExpanded = false
 
+    private var toolName: String {
+        item.toolName ?? (item.kind == .subagentEvent ? "subagent" : "tool")
+    }
+
+    private var argsPreview: String {
+        iosToolArgumentsPreview(for: item)
+    }
+
+    private var outputText: String {
+        item.toolOutput ?? (item.kind == .subagentEvent ? item.text : "")
+    }
+
+    private var isFailed: Bool {
+        item.toolStatus == .failure
+    }
+
+    private var isRunning: Bool {
+        !item.toolStatus.isTerminal || item.isStreaming
+    }
+
     private var visuals: (symbol: String, tint: Color) {
-        IOSTheme.toolVisuals(for: call.name, isError: call.status == .failed)
+        IOSTheme.toolVisuals(for: toolName, isError: isFailed)
     }
 
     var body: some View {
@@ -1055,13 +1177,13 @@ private struct IOSToolCallRow: View {
                 HStack(spacing: 8) {
                     toolBadge
 
-                    Text(verbatim: call.name)
+                    Text(verbatim: toolName)
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(call.status == .failed ? IOSTheme.errorForeground : IOSTheme.secondaryForeground)
+                        .foregroundStyle(isFailed ? IOSTheme.errorForeground : IOSTheme.secondaryForeground)
                         .lineLimit(1)
 
-                    if !call.argumentsPreview.isEmpty {
-                        Text(verbatim: call.argumentsPreview)
+                    if !argsPreview.isEmpty {
+                        Text(verbatim: argsPreview)
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(IOSTheme.tertiaryForeground)
                             .lineLimit(1)
@@ -1070,7 +1192,7 @@ private struct IOSToolCallRow: View {
 
                     Spacer(minLength: 4)
 
-                    if let ms = call.durationMs {
+                    if let ms = item.toolDurationMs {
                         Text(verbatim: String(format: "%.1fs", ms / 1000.0))
                             .font(.system(size: 11.5).monospacedDigit())
                             .foregroundStyle(IOSTheme.tertiaryForeground)
@@ -1089,17 +1211,17 @@ private struct IOSToolCallRow: View {
 
             IOSCollapsibleSection(isExpanded: isExpanded) {
                 VStack(alignment: .leading, spacing: 6) {
-                    if !call.argumentsPreview.isEmpty {
-                        Text(verbatim: call.argumentsPreview)
+                    if !argsPreview.isEmpty {
+                        Text(verbatim: argsPreview)
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(IOSTheme.secondaryForeground)
                             .textSelection(.enabled)
                     }
-                    if !call.outputText.isEmpty {
+                    if !outputText.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
-                            Text(verbatim: String(call.outputText.prefix(2000)))
+                            Text(verbatim: String(outputText.prefix(2000)))
                                 .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(call.status == .failed ? IOSTheme.errorForeground : IOSTheme.foreground)
+                                .foregroundStyle(isFailed ? IOSTheme.errorForeground : IOSTheme.foreground)
                                 .textSelection(.enabled)
                         }
                         .padding(10)
@@ -1130,7 +1252,7 @@ private struct IOSToolCallRow: View {
                         .strokeBorder(tint.opacity(0.28), lineWidth: 0.75)
                 )
 
-            if call.status == .running {
+            if isRunning {
                 ProgressView()
                     .controlSize(.mini)
                     .tint(tint)
@@ -1148,33 +1270,48 @@ private struct IOSToolCallRow: View {
 
 private struct IOSSessionControlsSheet: View {
     @Bindable var model: IOSAppModel
-    @Bindable var sessionStore: RemoteSessionStore
-    let models: [RemoteModelOption]
+    let host: HostDescriptor
+    @Bindable var controller: PiSessionController
+    let fallbackModels: [RemoteModelOption]
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
 
-    private let thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh"]
+    private var availableThinkingLevels: [String] {
+        controller.thinkingLevels.isEmpty
+            ? ["off", "minimal", "low", "medium", "high", "xhigh"]
+            : controller.thinkingLevels
+    }
+
+    private var effectiveModels: [RemoteModelOption] {
+        if !controller.availableModels.isEmpty {
+            return controller.availableModels.map {
+                RemoteModelOption(provider: $0.provider, modelID: $0.id, name: $0.displayName)
+            }
+        }
+        return fallbackModels
+    }
 
     var body: some View {
         let _ = locale
         NavigationStack {
             Form {
                 Section("Session Info") {
-                    LabeledContent("Host", value: sessionStore.host.displayName)
-                    LabeledContent("Directory", value: sessionStore.transcript.cwd)
-                    LabeledContent("Profile", value: IOSL10n.profileLabel(sessionStore.transcript.profile))
+                    LabeledContent("Host", value: host.displayName)
+                    LabeledContent("Directory", value: controller.projectPath)
+                    LabeledContent("Profile", value: IOSL10n.profileLabel(controller.sessionProfile))
                 }
 
                 Section("Reasoning effort") {
                     Picker("Thinking", selection: Binding(
-                        get: { sessionStore.transcript.thinkingLevel },
-                        set: { next in Task { await sessionStore.setThinkingLevel(next) } }
+                        get: { controller.thinkingLevel ?? "off" },
+                        set: { next in Task { await controller.setThinkingLevel(next) } }
                     )) {
-                        ForEach(thinkingLevels, id: \.self) { level in
+                        ForEach(availableThinkingLevels, id: \.self) { level in
                             Text(verbatim: level.iosLocalizedReasoningEffort).tag(level)
                         }
                     }
                     .pickerStyle(.segmented)
+                    .disabled(!controller.canWriteSession)
 
                     Picker("Thinking Process", selection: $model.thinkingDisplayMode) {
                         ForEach(RemoteThinkingDisplayMode.allCases) { mode in
@@ -1183,11 +1320,11 @@ private struct IOSSessionControlsSheet: View {
                     }
                 }
 
-                if sessionStore.canChangePermissionMode {
+                if controller.canChangePermissionMode {
                     Section("Permission Mode") {
                         Picker("Mode", selection: Binding(
-                            get: { IOSPermissionMode(wireValue: sessionStore.transcript.permissionMode) },
-                            set: { next in Task { await sessionStore.setPermissionMode(next.rawValue) } }
+                            get: { IOSPermissionMode(controller.permissionMode) },
+                            set: { next in Task { await controller.setPermissionMode(next.piPermissionMode) } }
                         )) {
                             ForEach(IOSPermissionMode.popoverRiskOrder) { mode in
                                 Text(verbatim: mode.title).tag(mode)
@@ -1196,12 +1333,12 @@ private struct IOSSessionControlsSheet: View {
                     }
                 }
 
-                if !models.isEmpty {
+                if !effectiveModels.isEmpty && controller.canWriteSession {
                     Section("Model") {
-                        ForEach(models) { option in
+                        ForEach(effectiveModels) { option in
                             Button {
                                 Task {
-                                    await sessionStore.setModel(provider: option.provider, modelID: option.modelID)
+                                    await controller.setModel(provider: option.provider, modelID: option.modelID)
                                     dismiss()
                                 }
                             } label: {
@@ -1214,7 +1351,7 @@ private struct IOSSessionControlsSheet: View {
                                             .foregroundStyle(.secondary)
                                     }
                                     Spacer()
-                                    if sessionStore.transcript.modelLabel == option.id {
+                                    if controller.model?.qualifiedID == option.id {
                                         Image(systemName: "checkmark")
                                             .foregroundStyle(IOSTheme.accent)
                                     }

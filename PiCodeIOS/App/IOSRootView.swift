@@ -139,13 +139,14 @@ struct IOSRootView: View {
 
     @ViewBuilder
     private func conversationDestination(for route: ActiveRemoteSessionRoute) -> some View {
-        if let store = model.sessionStore(for: route) {
+        if let host = model.remoteHosts.hosts.first(where: { $0.id == route.hostID }),
+           let controller = model.sessionController(for: route) {
             IOSConversationView(
                 model: model,
-                sessionStore: store,
-                dashboard: model.remoteHosts.hosts
-                    .first(where: { $0.id == route.hostID })
-                    .flatMap { model.dashboard(for: $0) }
+                host: host,
+                controller: controller,
+                routeTitle: route.title,
+                dashboard: model.dashboard(for: host)
             )
             .id(route.id)
         } else {

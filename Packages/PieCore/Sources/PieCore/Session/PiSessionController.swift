@@ -1297,6 +1297,7 @@ public final class PiSessionController {
                         self.applyDaemonSnapshot(snapshot)
                     } else {
                         self.pendingDaemonApprovals = []
+                        self.applyInteractiveSnapshotInteractions(snapshot)
                         Task { [weak self] in
                             await self?.refreshAll()
                         }
@@ -1539,6 +1540,35 @@ public final class PiSessionController {
         var current = transcript.allBaseItems
         current.append(item)
         transcript.updateBaseItems(current, optimisticUserItems: [], liveItems: [], isStreaming: isStreaming)
+    }
+
+    /// Hydrates any already-pending interactive tool permissions or extension UI
+    /// dialogs delivered inside an initial/reconnected `RemoteInteractiveSnapshot`.
+    public func applyInteractiveSnapshotInteractions(_ snapshot: JSONValue) {
+        if let rawPerms = snapshot.array("pendingPermissions") {
+            let parsed = rawPerms.compactMap(PiPermissionApprovalRequest.init(json:))
+            pendingPermissionRequests = parsed
+        }
+        if let rawDialogs = snapshot.array("pendingExtensionUi") {
+            var hydrated: [ExtensionDialog] = []
+            for entry in rawDialogs {
+                let req = ExtensionUIRequest(json: entry)
+                guard req.isDialog else { continue }
+                hydrated.append(ExtensionDialog(id: req.id, request: req))
+            }
+            dialogs = hydrated
+        }
+    }
+
+    /// Triggers an immediate reconnect probe on the underlying remote supervisor
+    /// and restarts the remote session stream if currently disconnected.
+    public func retryRemoteConnection() async {
+        guard let target = remoteTarget else { return }
+        await target.supervisor.start()
+        await target.supervisor.retryNow()
+        if !connection.isConnected {
+            await start()
+        }
     }
 
     /// Resolves a pending background daemon approval (`"approve"`, `"approve_session"`, or `"reject"`).
@@ -2749,6 +2779,22 @@ public final class PiSessionController {
             thinkingLevels = previousThinkingLevels
             report(error, context: "Switching models failed")
         }
+    }
+
+    public func setModel(provider: String, modelID: String) async {
+        if let matched = availableModels.first(where: { $0.provider == provider && $0.id == modelID }) {
+            await setModel(matched)
+            return
+        }
+        let fallback = PiModel(
+            id: modelID,
+            name: modelID,
+            provider: provider,
+            reasoning: false,
+            thinkingEfforts: thinkingLevels,
+            input: ["text"]
+        )
+        await setModel(fallback)
     }
 
     public func cycleModel() async {

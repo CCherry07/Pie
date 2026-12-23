@@ -430,4 +430,54 @@ struct UnifiedSessionControllerTests {
         #expect(sent == false)
         #expect(runtime.sentCommands.count == commandsBeforeSend)
     }
+
+    @Test("Interactive snapshot hydrates pending tool permissions and extension dialogs")
+    @MainActor
+    func testInteractiveSnapshotHydratesPendingInteractions() async {
+        let target = makeRemoteTarget(profile: .interactive)
+        let runtime = StubAgentRuntime()
+        let factory = StubRuntimeFactory(remoteTarget: target, runtime: runtime)
+        let backend = StubWorkspaceBackend(
+            capabilities: [.gitStatusAndDiff, .fileTreeAndRead],
+            remoteTarget: target
+        )
+        let drafts = DraftStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("drafts-\(UUID().uuidString).json"))
+        let controller = PiSessionController(
+            projectPath: target.cwd,
+            sessionFile: nil,
+            runtimeFactory: factory,
+            workspaceBackend: backend,
+            preferences: StubPreferencesPort(),
+            drafts: drafts
+        )
+
+        controller.applyInteractiveSnapshotInteractions(.object([
+            "pendingPermissions": .array([
+                .object([
+                    "id": .string("perm-snap-1"),
+                    "toolCallId": .string("tc-1"),
+                    "toolName": .string("write"),
+                    "summary": .string("Write src/main.rs"),
+                    "risk": .string("high"),
+                    "mode": .string("default"),
+                    "args": .object(["path": .string("src/main.rs")]),
+                ]),
+            ]),
+            "pendingExtensionUi": .array([
+                .object([
+                    "id": .string("dlg-1"),
+                    "method": .string("confirm"),
+                    "title": .string("Proceed?"),
+                    "message": .string("Confirm migration"),
+                ]),
+            ]),
+        ]))
+
+        #expect(controller.pendingPermissionRequests.count == 1)
+        #expect(controller.pendingPermissionRequests.first?.id == "perm-snap-1")
+        #expect(controller.pendingPermissionRequests.first?.primaryDetail == "src/main.rs")
+        #expect(controller.dialogs.count == 1)
+        #expect(controller.dialogs.first?.id == "dlg-1")
+        #expect(controller.dialogs.first?.title == "Proceed?")
+    }
 }

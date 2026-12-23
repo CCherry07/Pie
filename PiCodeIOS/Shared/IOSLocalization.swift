@@ -331,7 +331,7 @@ enum IOSL10n {
     }
 
     static func runningToolVerb(for toolName: String) -> String {
-        switch RemoteToolFamily.classify(toolName: toolName) {
+        switch QuietFamily.of(toolName: toolName) {
         case .read: return string("Reading")
         case .search: return string("Searching")
         case .edit: return string("Editing")
@@ -341,11 +341,12 @@ enum IOSL10n {
         case .todo: return string("Updating tasks")
         case .mcp: return string("Calling MCP")
         case .subagent: return string("Running subagent")
-        case .other: return toolName
+        case .thinking: return string("Thinking…")
+        case nil: return toolName
         }
     }
 
-    static func toolFamilyBadge(_ family: RemoteToolFamily, count: Int) -> String {
+    static func toolFamilyBadge(_ family: QuietFamily, count: Int) -> String {
         switch family {
         case .read:
             return count == 1 ? string("1 read") : string("\(count) reads")
@@ -365,12 +366,12 @@ enum IOSL10n {
             return count == 1 ? string("1 MCP call") : string("\(count) MCP calls")
         case .subagent:
             return count == 1 ? string("1 subagent") : string("\(count) subagents")
-        case .other:
-            return count == 1 ? string("1 tool") : string("\(count) tools")
+        case .thinking:
+            return string("Thought")
         }
     }
 
-    static func toolFamilySummary(_ counts: [(family: RemoteToolFamily, count: Int)]) -> String {
+    static func toolFamilySummary(_ counts: [(family: QuietFamily, count: Int)]) -> String {
         counts.prefix(3)
             .map { toolFamilyBadge($0.family, count: $0.count) }
             .joined(separator: " · ")
@@ -500,6 +501,28 @@ enum IOSPermissionMode: String, CaseIterable, Identifiable, Hashable, Sendable {
             self = .bypass
         default:
             self = .default
+        }
+    }
+
+    init(_ mode: PiPermissionMode) {
+        switch mode {
+        case .plan: self = .plan
+        case .dontAsk: self = .dontAsk
+        case .default: self = .default
+        case .acceptEdits: self = .acceptEdits
+        case .auto: self = .auto
+        case .bypass: self = .bypass
+        }
+    }
+
+    var piPermissionMode: PiPermissionMode {
+        switch self {
+        case .plan: return .plan
+        case .dontAsk: return .dontAsk
+        case .default: return .default
+        case .acceptEdits: return .acceptEdits
+        case .auto: return .auto
+        case .bypass: return .bypass
         }
     }
 

@@ -227,7 +227,10 @@ struct IOSSessionsView: View {
         .tint(.primary)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {
-                Task { await dashboard.deleteSession(id: session.sessionId) }
+                Task {
+                    model.evictSessionController(hostID: host.id, sessionID: session.sessionId)
+                    await dashboard.deleteSession(id: session.sessionId)
+                }
             } label: {
                 Label("Delete", systemImage: "trash")
             }
@@ -235,6 +238,7 @@ struct IOSSessionsView: View {
                 Button {
                     Task {
                         if let opened = try? await dashboard.takeoverSession(id: session.sessionId) {
+                            model.evictSessionController(hostID: host.id, sessionID: session.sessionId)
                             model.activeSessionRoute = ActiveRemoteSessionRoute(
                                 hostID: host.id,
                                 sessionID: opened.sessionId,

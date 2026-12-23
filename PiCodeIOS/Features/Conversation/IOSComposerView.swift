@@ -103,8 +103,8 @@ struct IOSComposerBoxChrome: ViewModifier {
 // MARK: - Composer View
 
 struct IOSComposerView: View {
-    @Bindable var sessionStore: RemoteSessionStore
-    let models: [RemoteModelOption]
+    @Bindable var controller: PiSessionController
+    let fallbackModels: [RemoteModelOption]
     var speechDictation: IOSSpeechDictationController
     var dictationTargetID: String
     var dictationLocale: IOSSpeechLocaleOption
@@ -132,69 +132,87 @@ struct IOSComposerView: View {
 
     private var isCompactWidth: Bool { availableWidth < 370 }
 
+    private var models: [RemoteModelOption] {
+        if !controller.availableModels.isEmpty {
+            return controller.availableModels.map {
+                RemoteModelOption(provider: $0.provider, modelID: $0.id, name: $0.displayName)
+            }
+        }
+        return fallbackModels
+    }
+
     private var currentPermissionMode: IOSPermissionMode {
-        IOSPermissionMode(wireValue: sessionStore.transcript.permissionMode)
+        IOSPermissionMode(controller.permissionMode)
     }
 
     private var activeEffort: String? {
-        let trimmed = sessionStore.transcript.thinkingLevel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = (controller.thinkingLevel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.lowercased() != "off" else { return nil }
         return trimmed
     }
 
     private var shortModelName: String {
-        guard let raw = sessionStore.transcript.modelLabel, !raw.isEmpty else {
-            return IOSL10n.string("Model")
+        if let model = controller.model {
+            return model.displayName
         }
-        if let matched = models.first(where: { $0.id == raw }) {
-            return matched.name
-        }
-        return raw.split(separator: "/").last.map(String.init) ?? raw
+        return IOSL10n.string("Model")
     }
 
     private var trimmedDraft: String {
         draftText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var canWriteInteractive: Bool {
+        controller.canWriteSession && !controller.isBackgroundDaemonSession
+    }
+
     private var canSend: Bool {
-        sessionStore.canWriteSession
-            && !sessionStore.isSending
+        canWriteInteractive
+            && !controller.isSubmittingPrompt
             && (!trimmedDraft.isEmpty || !pendingAttachments.isEmpty)
     }
 
     private var canResumeFromPrimaryButton: Bool {
-        !sessionStore.isSending
-            && !sessionStore.transcript.isStreaming
-            && sessionStore.canWriteSession
-            && (sessionStore.transcript.isSuspended
-                || sessionStore.transcript.canContinueStopped
-                || sessionStore.transcript.pendingRecovery != nil)
+        !controller.isSubmittingPrompt
+            && !controller.isStreaming
+            && canWriteInteractive
+            && (controller.isSuspended
+                || controller.canContinueStopped
+                || controller.pendingRecovery != nil)
     }
 
     private var showsRunResumeBanner: Bool {
-        !sessionStore.isSending
-            && !sessionStore.transcript.isStreaming
-            && sessionStore.canWriteSession
-            && sessionStore.transcript.pendingRecovery != nil
+        !controller.isSubmittingPrompt
+            && !controller.isStreaming
+            && canWriteInteractive
+            && controller.pendingRecovery != nil
+    }
+
+    private var totalPendingApprovalsCount: Int {
+        controller.pendingPermissionRequests.count + controller.pendingDaemonApprovals.count
     }
 
     private var hasTrayContent: Bool {
-        !sessionStore.transcript.pendingPermissions.isEmpty
-            || !sessionStore.transcript.pendingExtensionUI.isEmpty
-            || !sessionStore.transcript.steeringQueue.isEmpty
-            || !sessionStore.transcript.followUpQueue.isEmpty
+        !controller.pendingPermissionRequests.isEmpty
+            || !controller.pendingDaemonApprovals.isEmpty
+            || !controller.dialogs.isEmpty
+            || !controller.queue.steering.isEmpty
+            || !controller.queue.followUp.isEmpty
             || showsRunResumeBanner
-            || sessionStore.transcript.profile == .background
+            || controller.isBackgroundDaemonSession
     }
 
     private var placeholderText: String {
-        if !sessionStore.canWriteSession {
+        if !controller.canWriteSession {
             return IOSL10n.string("Observer mode (read-only)")
         }
-        if sessionStore.transcript.isStreaming {
+        if controller.isBackgroundDaemonSession {
+            return IOSL10n.string("Take over to send prompts…")
+        }
+        if controller.isStreaming {
             return IOSL10n.string("Steer Pi, or queue a follow-up…")
         }
-        if sessionStore.transcript.isSuspended {
+        if controller.isSuspended {
             return IOSL10n.string("Paused — tap ▶ to resume, or type a new message…")
         }
         if isCompactWidth {
@@ -225,7 +243,7 @@ struct IOSComposerView: View {
         }
         .sheet(isPresented: $isModelPickerPresented) {
             IOSModelReasoningSheet(
-                sessionStore: sessionStore,
+                controller: controller,
                 models: models
             )
             .environment(\.locale, locale)
@@ -237,7 +255,7 @@ struct IOSComposerView: View {
                 selectedMode: currentPermissionMode,
                 onSelect: { mode in
                     isPermissionPickerPresented = false
-                    Task { await sessionStore.setPermissionMode(mode.rawValue) }
+                    Task { await controller.setPermissionMode(mode.piPermissionMode) }
                 }
             )
             .environment(\.locale, locale)
@@ -274,7 +292,7 @@ struct IOSComposerView: View {
             .foregroundStyle(IOSTheme.foreground)
             .lineLimit(1...7)
             .focused($isEditorFocused)
-            .disabled(!sessionStore.canWriteSession)
+            .disabled(!canWriteInteractive)
             .padding(.top, 13)
             .padding(.bottom, 2)
             .frame(maxWidth: .infinity, minHeight: 46, alignment: .topLeading)
@@ -282,7 +300,7 @@ struct IOSComposerView: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        if sessionStore.canWriteSession {
+                        if canWriteInteractive {
                             isEditorFocused = true
                         }
                     }
@@ -310,7 +328,7 @@ struct IOSComposerView: View {
         .modifier(
             IOSComposerBoxChrome(
                 isFocused: isEditorFocused,
-                isStreaming: sessionStore.transcript.isStreaming
+                isStreaming: controller.isStreaming
             )
         )
     }
@@ -428,7 +446,7 @@ struct IOSComposerView: View {
     // MARK: - Control Row (Matched to Desktop ComposerView.controlRow)
 
     private var controlRow: some View {
-        let canWrite = sessionStore.canWriteSession
+        let canWrite = canWriteInteractive
         return HStack(spacing: isCompactWidth ? 3 : 5) {
             PhotosPicker(selection: $selectedPhotoItems, maxSelectionCount: 4, matching: .images) {
                 Image(systemName: "plus")
@@ -457,6 +475,7 @@ struct IOSComposerView: View {
                     isModelPickerPresented = true
                 }
             )
+            .disabled(!canWrite)
             .frame(minWidth: 0, alignment: .leading)
             .layoutPriority(-1)
 
@@ -465,8 +484,8 @@ struct IOSComposerView: View {
             HStack(spacing: isCompactWidth ? 4 : 6) {
                 IOSPermissionModePill(
                     mode: currentPermissionMode,
-                    pendingCount: sessionStore.transcript.pendingPermissions.count,
-                    isInteractive: sessionStore.canChangePermissionMode,
+                    pendingCount: totalPendingApprovalsCount,
+                    isInteractive: controller.canChangePermissionMode && !controller.isBackgroundDaemonSession,
                     isPresented: isPermissionPickerPresented,
                     onToggle: {
                         isEditorFocused = false
@@ -475,7 +494,7 @@ struct IOSComposerView: View {
                 )
                 .fixedSize()
 
-                if sessionStore.transcript.isStreaming && !trimmedDraft.isEmpty && sessionStore.canWriteSession {
+                if controller.isStreaming && !trimmedDraft.isEmpty && canWrite {
                     Menu {
                         Button {
                             let text = draftText
@@ -513,7 +532,7 @@ struct IOSComposerView: View {
                 IOSDictationMicButton(
                     targetID: dictationTargetID,
                     controller: speechDictation,
-                    isEnabled: sessionStore.canWriteSession,
+                    isEnabled: canWrite,
                     onToggle: {
                         speechDictation.toggle(
                             targetID: dictationTargetID,
@@ -530,12 +549,12 @@ struct IOSComposerView: View {
                 .fixedSize()
 
                 IOSComposerPrimaryActionButton(
-                    isStreaming: sessionStore.transcript.isStreaming || sessionStore.isSending,
-                    canPause: (sessionStore.transcript.isStreaming || sessionStore.isSending)
-                        && sessionStore.transcript.supportsSuspend
-                        && !sessionStore.transcript.isSuspending
-                        && sessionStore.canWriteSession,
-                    isSuspending: sessionStore.transcript.isSuspending,
+                    isStreaming: controller.isStreaming || controller.isSubmittingPrompt,
+                    canPause: (controller.isStreaming || controller.isSubmittingPrompt)
+                        && controller.supportsSuspend
+                        && !controller.isSuspending
+                        && canWrite,
+                    isSuspending: controller.isSuspending,
                     canSend: canSend,
                     canResume: canResumeFromPrimaryButton,
                     onPause: {
@@ -566,39 +585,42 @@ struct IOSComposerView: View {
     // MARK: - Detached Tucked Tray (Matched to Desktop SessionView.trayContent)
 
     private var tuckedTray: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let permission = sessionStore.transcript.pendingPermissions.first {
+        let hasTopCard = !controller.pendingPermissionRequests.isEmpty
+            || !controller.pendingDaemonApprovals.isEmpty
+            || !controller.dialogs.isEmpty
+
+        return VStack(alignment: .leading, spacing: 0) {
+            if let permission = controller.pendingPermissionRequests.first {
                 inlinePermissionCard(
                     permission,
-                    totalPending: sessionStore.transcript.pendingPermissions.count
+                    totalPending: controller.pendingPermissionRequests.count
                 )
-            } else if let extUI = sessionStore.transcript.pendingExtensionUI.first {
-                inlineExtensionUICard(extUI)
+            } else if let daemonApproval = controller.pendingDaemonApprovals.first {
+                inlineDaemonApprovalCard(
+                    daemonApproval,
+                    totalPending: controller.pendingDaemonApprovals.count
+                )
+            } else if let dialog = controller.dialogs.first {
+                inlineExtensionUICard(dialog)
             }
 
-            if sessionStore.transcript.profile == .background {
-                if !sessionStore.transcript.pendingPermissions.isEmpty
-                    || !sessionStore.transcript.pendingExtensionUI.isEmpty {
+            if controller.isBackgroundDaemonSession {
+                if hasTopCard {
                     Divider().opacity(0.5)
                 }
                 backgroundTakeoverRow
             }
 
             if showsRunResumeBanner {
-                if !sessionStore.transcript.pendingPermissions.isEmpty
-                    || !sessionStore.transcript.pendingExtensionUI.isEmpty
-                    || sessionStore.transcript.profile == .background {
+                if hasTopCard || controller.isBackgroundDaemonSession {
                     Divider().opacity(0.5)
                 }
                 runResumeBannerRow
             }
 
-            let queuedCount = sessionStore.transcript.steeringQueue.count + sessionStore.transcript.followUpQueue.count
+            let queuedCount = controller.queue.steering.count + controller.queue.followUp.count
             if queuedCount > 0 {
-                if !sessionStore.transcript.pendingPermissions.isEmpty
-                    || !sessionStore.transcript.pendingExtensionUI.isEmpty
-                    || sessionStore.transcript.profile == .background
-                    || showsRunResumeBanner {
+                if hasTopCard || controller.isBackgroundDaemonSession || showsRunResumeBanner {
                     Divider().opacity(0.5)
                 }
                 queuedPromptsStrip
@@ -614,13 +636,14 @@ struct IOSComposerView: View {
         )
     }
 
-    private func inlinePermissionCard(_ prompt: RemotePermissionPrompt, totalPending: Int) -> some View {
-        let riskColor = permissionRiskColor(prompt.risk)
+    private func inlinePermissionCard(_ prompt: PiPermissionApprovalRequest, totalPending: Int) -> some View {
+        let riskColor = permissionRiskColor(prompt.risk.rawValue)
         let isExpanded = expandedPermissionID == prompt.id
+        let formattedArgs = prompt.formattedArgumentsJSON
 
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
-                Image(systemName: prompt.risk.lowercased() == "high" ? "exclamationmark.triangle.fill" : "exclamationmark.shield.fill")
+                Image(systemName: prompt.risk == .high ? "exclamationmark.triangle.fill" : "exclamationmark.shield.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(riskColor)
 
@@ -643,7 +666,7 @@ struct IOSComposerView: View {
 
                 Spacer(minLength: 4)
 
-                Text(verbatim: IOSL10n.riskLabel(prompt.risk))
+                Text(verbatim: IOSL10n.riskLabel(prompt.risk.rawValue))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(riskColor)
                     .padding(.horizontal, 6)
@@ -678,7 +701,7 @@ struct IOSComposerView: View {
                     .textSelection(.enabled)
             }
 
-            if isExpanded, let args = prompt.formattedArgs {
+            if isExpanded, let args = formattedArgs {
                 ScrollView {
                     Text(verbatim: args)
                         .font(.system(size: 11, design: .monospaced))
@@ -694,41 +717,27 @@ struct IOSComposerView: View {
                 )
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        Task { await sessionStore.respondToPermission(id: prompt.id, decision: .allowOnce) }
-                    } label: {
-                        Text("Allow Once")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(IOSTheme.composerSendActiveForeground)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(IOSTheme.composerSendActiveFill, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
+            if controller.canDecideApprovals {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            controller.respondToPermission(prompt, decision: .allowOnce)
+                        } label: {
+                            Text("Allow Once")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(IOSTheme.composerSendActiveForeground)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(IOSTheme.composerSendActiveFill, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
 
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        Task { await sessionStore.respondToPermission(id: prompt.id, decision: .allowSession) }
-                    } label: {
-                        Text("Allow for Session")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(IOSTheme.composerControlText)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(IOSTheme.composerControlFill, in: Capsule())
-                            .overlay(Capsule().strokeBorder(IOSTheme.composerControlStroke, lineWidth: 0.6))
-                    }
-                    .buttonStyle(.plain)
-
-                    if let rule = prompt.suggestedRule {
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            Task { await sessionStore.respondToPermission(id: prompt.id, decision: .allowAlways(rule: rule)) }
+                            controller.respondToPermission(prompt, decision: .allowSession)
                         } label: {
-                            Text("Allow Always")
+                            Text("Allow for Session")
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(IOSTheme.composerControlText)
                                 .padding(.horizontal, 11)
@@ -737,39 +746,53 @@ struct IOSComposerView: View {
                                 .overlay(Capsule().strokeBorder(IOSTheme.composerControlStroke, lineWidth: 0.6))
                         }
                         .buttonStyle(.plain)
-                    }
 
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        Task {
-                            await sessionStore.respondToPermission(
-                                id: prompt.id,
+                        if let rule = prompt.suggestedRule {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                controller.respondToPermission(prompt, decision: .allowAlways(rule: rule))
+                            } label: {
+                                Text("Allow Always")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(IOSTheme.composerControlText)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(IOSTheme.composerControlFill, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(IOSTheme.composerControlStroke, lineWidth: 0.6))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            controller.respondToPermission(
+                                prompt,
                                 decision: .reject(reason: "Denied from iOS")
                             )
-                        }
-                    } label: {
-                        Text("Deny")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(IOSTheme.errorForeground)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(IOSTheme.errorBackground, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    if prompt.formattedArgs != nil {
-                        Button {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                expandedPermissionID = isExpanded ? nil : prompt.id
-                            }
                         } label: {
-                            Text(isExpanded ? IOSL10n.string("Hide Details") : IOSL10n.string("Details"))
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(IOSTheme.secondaryForeground)
-                                .padding(.horizontal, 8)
+                            Text("Deny")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(IOSTheme.errorForeground)
+                                .padding(.horizontal, 11)
                                 .padding(.vertical, 6)
+                                .background(IOSTheme.errorBackground, in: Capsule())
                         }
                         .buttonStyle(.plain)
+
+                        if formattedArgs != nil {
+                            Button {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    expandedPermissionID = isExpanded ? nil : prompt.id
+                                }
+                            } label: {
+                                Text(isExpanded ? IOSL10n.string("Hide Details") : IOSL10n.string("Details"))
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(IOSTheme.secondaryForeground)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
             }
@@ -786,23 +809,118 @@ struct IOSComposerView: View {
         .padding(6)
     }
 
-    private func inlineExtensionUICard(_ prompt: RemoteExtensionUIPrompt) -> some View {
+    private func inlineDaemonApprovalCard(_ approval: RemotePendingApproval, totalPending: Int) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.badge.exclamationmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.orange)
+
+                Text(verbatim: approval.toolName)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(IOSTheme.foreground)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(IOSTheme.sidebarRowHighlight, in: Capsule())
+
+                Spacer(minLength: 4)
+
+                if totalPending > 1 {
+                    Text(IOSL10n.string("1 of \(totalPending)"))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(IOSTheme.secondaryForeground)
+                }
+            }
+
+            Text(verbatim: approval.summary)
+                .font(.system(size: 13))
+                .foregroundStyle(IOSTheme.foreground)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !approval.canonicalArgsJSON.isEmpty {
+                Text(verbatim: approval.canonicalArgsJSON)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(IOSTheme.secondaryForeground)
+                    .lineLimit(3)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(IOSTheme.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            if controller.canDecideApprovals {
+                HStack(spacing: 7) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        Task { await controller.resolveDaemonApproval(id: approval.id, action: "approve") }
+                    } label: {
+                        Text("Approve")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(IOSTheme.composerSendActiveForeground)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(IOSTheme.composerSendActiveFill, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        Task { await controller.resolveDaemonApproval(id: approval.id, action: "approve_session") }
+                    } label: {
+                        Text("Allow for Session")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(IOSTheme.composerControlText)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(IOSTheme.composerControlFill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(IOSTheme.composerControlStroke, lineWidth: 0.6))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        Task { await controller.resolveDaemonApproval(id: approval.id, action: "reject") }
+                    } label: {
+                        Text("Deny")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(IOSTheme.errorForeground)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(IOSTheme.errorBackground, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(IOSTheme.composerFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.45), lineWidth: 1)
+        )
+        .padding(6)
+    }
+
+    private func inlineExtensionUICard(_ dialog: ExtensionDialog) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: prompt.title == "Action Required" ? IOSL10n.string("Action Required") : prompt.title)
+            Text(verbatim: dialog.title)
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(IOSTheme.foreground)
 
-            if let message = prompt.message, !message.isEmpty {
+            if let message = dialog.message, !message.isEmpty {
                 Text(verbatim: message)
                     .font(.footnote)
                     .foregroundStyle(IOSTheme.secondaryForeground)
             }
 
-            switch prompt.method {
-            case "confirm":
+            switch dialog.request.method {
+            case .confirm:
                 HStack(spacing: 8) {
                     Button {
-                        Task { await sessionStore.respondToExtensionUI(id: prompt.id, confirmed: true) }
+                        controller.confirm(dialog, confirmed: true)
                     } label: {
                         Text("Confirm")
                             .font(.system(size: 12.5, weight: .semibold))
@@ -814,7 +932,7 @@ struct IOSComposerView: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        Task { await sessionStore.respondToExtensionUI(id: prompt.id, cancelled: true) }
+                        controller.cancel(dialog)
                     } label: {
                         Text("Cancel")
                             .font(.system(size: 12.5, weight: .medium))
@@ -827,12 +945,12 @@ struct IOSComposerView: View {
                     .buttonStyle(.plain)
                 }
 
-            case "select":
+            case .select:
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
-                        ForEach(prompt.options, id: \.self) { option in
+                        ForEach(dialog.request.options, id: \.self) { option in
                             Button {
-                                Task { await sessionStore.respondToExtensionUI(id: prompt.id, value: option) }
+                                controller.respond(to: dialog, value: option)
                             } label: {
                                 Text(verbatim: option)
                                     .font(.system(size: 12.5, weight: .medium))
@@ -845,7 +963,7 @@ struct IOSComposerView: View {
                             .buttonStyle(.plain)
                         }
                         Button {
-                            Task { await sessionStore.respondToExtensionUI(id: prompt.id, cancelled: true) }
+                            controller.cancel(dialog)
                         } label: {
                             Text("Cancel")
                                 .font(.system(size: 12.5, weight: .medium))
@@ -863,7 +981,7 @@ struct IOSComposerView: View {
                     TextField(
                         "",
                         text: $extensionInputText,
-                        prompt: Text(verbatim: prompt.placeholder ?? IOSL10n.string("Enter response…"))
+                        prompt: Text(verbatim: dialog.request.placeholder ?? IOSL10n.string("Enter response…"))
                     )
                     .font(.system(size: 13.5))
                     .padding(.horizontal, 10)
@@ -877,7 +995,7 @@ struct IOSComposerView: View {
                     Button {
                         let val = extensionInputText
                         extensionInputText = ""
-                        Task { await sessionStore.respondToExtensionUI(id: prompt.id, value: val) }
+                        controller.respond(to: dialog, value: val)
                     } label: {
                         Text("Submit")
                             .font(.system(size: 12.5, weight: .semibold))
@@ -890,7 +1008,7 @@ struct IOSComposerView: View {
 
                     Button {
                         extensionInputText = ""
-                        Task { await sessionStore.respondToExtensionUI(id: prompt.id, cancelled: true) }
+                        controller.cancel(dialog)
                     } label: {
                         Text("Cancel")
                             .font(.system(size: 12.5, weight: .medium))
@@ -904,8 +1022,8 @@ struct IOSComposerView: View {
     }
 
     private var runResumeBannerRow: some View {
-        let recovery = sessionStore.transcript.pendingRecovery
-        let isPaused = sessionStore.transcript.isSuspended
+        let recovery = controller.pendingRecovery
+        let isPaused = controller.isSuspended
         let iconName = recovery != nil ? "exclamationmark.triangle.fill" : (isPaused ? "pause.circle.fill" : "play.circle.fill")
         let tint: Color = (recovery != nil || isPaused) ? .orange : IOSTheme.accent
         let title: String = {
@@ -922,7 +1040,7 @@ struct IOSComposerView: View {
                 return recovery.summaryText
             }
             if isPaused {
-                return sessionStore.transcript.suspendReason?.summary
+                return controller.suspendReason?.summary
             }
             return nil
         }()
@@ -997,17 +1115,19 @@ struct IOSComposerView: View {
 
             Spacer(minLength: 6)
 
-            Button {
-                Task { await sessionStore.takeoverBackgroundSession() }
-            } label: {
-                Text("Take Over")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(IOSTheme.composerSendActiveForeground)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 5)
-                    .background(IOSTheme.composerSendActiveFill, in: Capsule())
+            if controller.canWriteSession {
+                Button {
+                    Task { _ = await controller.takeoverBackgroundSession() }
+                } label: {
+                    Text("Take Over")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(IOSTheme.composerSendActiveForeground)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(IOSTheme.composerSendActiveFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 9)
@@ -1015,8 +1135,8 @@ struct IOSComposerView: View {
 
     private var queuedPromptsStrip: some View {
         let items: [(text: String, caption: String)] =
-            sessionStore.transcript.steeringQueue.map { ($0, IOSL10n.string("steers this turn")) }
-            + sessionStore.transcript.followUpQueue.map { ($0, IOSL10n.string("runs after this turn")) }
+            controller.queue.steering.map { ($0.text, IOSL10n.string("steers this turn")) }
+            + controller.queue.followUp.map { ($0.text, IOSL10n.string("runs after this turn")) }
 
         return VStack(alignment: .leading, spacing: 5) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, entry in
@@ -1399,7 +1519,7 @@ private struct IOSComposerPrimaryActionButton: View {
 // MARK: - Model & Reasoning Picker Sheet (Matched to Desktop ComposerModelPicker + ReasoningSlider)
 
 struct IOSModelReasoningSheet: View {
-    @Bindable var sessionStore: RemoteSessionStore
+    @Bindable var controller: PiSessionController
     let models: [RemoteModelOption]
 
     @Environment(\.dismiss) private var dismiss
@@ -1410,7 +1530,11 @@ struct IOSModelReasoningSheet: View {
     @State private var sliderIndex: Int = 0
     @State private var isSliding = false
 
-    private let thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh"]
+    private var thinkingLevels: [String] {
+        controller.thinkingLevels.isEmpty
+            ? ["off", "minimal", "low", "medium", "high", "xhigh"]
+            : controller.thinkingLevels
+    }
 
     private var providers: [String] {
         Array(Set(models.map(\.provider))).sorted {
@@ -1442,7 +1566,7 @@ struct IOSModelReasoningSheet: View {
     }
 
     private var activeLevel: String {
-        thinkingLevels.indices.contains(sliderIndex) ? thinkingLevels[sliderIndex] : sessionStore.transcript.thinkingLevel
+        thinkingLevels.indices.contains(sliderIndex) ? thinkingLevels[sliderIndex] : (controller.thinkingLevel ?? "off")
     }
 
     private var effortStyle: IOSReasoningEffortVisualStyle {
@@ -1473,7 +1597,7 @@ struct IOSModelReasoningSheet: View {
             .onAppear {
                 syncSliderFromStore()
             }
-            .onChange(of: sessionStore.transcript.thinkingLevel) { _, _ in
+            .onChange(of: controller.thinkingLevel) { _, _ in
                 if !isSliding {
                     syncSliderFromStore()
                 }
@@ -1641,11 +1765,11 @@ struct IOSModelReasoningSheet: View {
                         }
 
                         ForEach(group.items) { option in
-                            let isSelected = sessionStore.transcript.modelLabel == option.id
+                            let isSelected = controller.model?.qualifiedID == option.id
                             Button {
                                 UISelectionFeedbackGenerator().selectionChanged()
                                 Task {
-                                    await sessionStore.setModel(provider: option.provider, modelID: option.modelID)
+                                    await controller.setModel(provider: option.provider, modelID: option.modelID)
                                     dismiss()
                                 }
                             } label: {
@@ -1713,15 +1837,15 @@ struct IOSModelReasoningSheet: View {
     }
 
     private func syncSliderFromStore() {
-        let normalized = sessionStore.transcript.thinkingLevel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalized = (controller.thinkingLevel ?? "off").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         sliderIndex = thinkingLevels.firstIndex(of: normalized) ?? 0
     }
 
     private func commitThinkingLevel(at index: Int) {
         guard thinkingLevels.indices.contains(index) else { return }
         let level = thinkingLevels[index]
-        guard level != sessionStore.transcript.thinkingLevel else { return }
-        Task { await sessionStore.setThinkingLevel(level) }
+        guard level != (controller.thinkingLevel ?? "off") else { return }
+        Task { await controller.setThinkingLevel(level) }
     }
 }
 

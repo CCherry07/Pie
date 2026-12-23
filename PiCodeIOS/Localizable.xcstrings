@@ -551,6 +551,23 @@
         }
       }
     },
+    "Base Branch": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Base Branch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基准分支"
+          }
+        }
+      }
+    },
     "Bonjour LAN": {
       "localizations": {
         "zh-Hans": {
@@ -852,6 +869,16 @@
         }
       }
     },
+    "Continue": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续"
+          }
+        }
+      }
+    },
     "Conversation": {
       "localizations": {
         "zh-Hans": {
@@ -1078,6 +1105,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "目录"
+          }
+        }
+      }
+    },
+    "Discard": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢弃"
           }
         }
       }
@@ -2082,6 +2119,46 @@
         }
       }
     },
+    "Pause after current step": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在当前步骤完成后暂停"
+          }
+        }
+      }
+    },
+    "Paused": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停"
+          }
+        }
+      }
+    },
+    "Paused — tap ▶ to resume, or type a new message…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停 — 点击 ▶ 恢复，或输入新消息…"
+          }
+        }
+      }
+    },
+    "Pausing after current step": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待当前步骤完成后暂停"
+          }
+        }
+      }
+    },
     "Pending (%lld)": {
       "localizations": {
         "zh-Hans": {
@@ -2372,6 +2449,16 @@
         }
       }
     },
+    "Resume": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复"
+          }
+        }
+      }
+    },
     "Retry": {
       "localizations": {
         "zh-Hans": {
@@ -2488,6 +2575,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "在你的 Mac 或 Linux 主机上运行 `pi daemon start --remote-addr ...` 和 `pi daemon pair --device`，然后扫码或粘贴配对链接。"
+          }
+        }
+      }
+    },
+    "Run interrupted": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行已中断"
           }
         }
       }
@@ -2903,12 +3000,32 @@
         }
       }
     },
+    "Stop immediately": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即停止"
+          }
+        }
+      }
+    },
     "Stop voice input": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "停止语音输入"
+          }
+        }
+      }
+    },
+    "Stopped before finishing": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在完成前已停止"
           }
         }
       }
@@ -2979,6 +3096,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "接管"
+          }
+        }
+      }
+    },
+    "Take over to send prompts…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Take over to send prompts…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接管会话后即可发送指令…"
           }
         }
       }
@@ -3478,106 +3612,6 @@
     },
     "◦": {
       "shouldTranslate": false
-    },
-    "Run interrupted": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "运行已中断"
-          }
-        }
-      }
-    },
-    "Paused": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已暂停"
-          }
-        }
-      }
-    },
-    "Stopped before finishing": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在完成前已停止"
-          }
-        }
-      }
-    },
-    "Pausing after current step": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在等待当前步骤完成后暂停"
-          }
-        }
-      }
-    },
-    "Pause after current step": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在当前步骤完成后暂停"
-          }
-        }
-      }
-    },
-    "Resume": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复"
-          }
-        }
-      }
-    },
-    "Continue": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "继续"
-          }
-        }
-      }
-    },
-    "Discard": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "丢弃"
-          }
-        }
-      }
-    },
-    "Paused — tap ▶ to resume, or type a new message…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已暂停 — 点击 ▶ 恢复，或输入新消息…"
-          }
-        }
-      }
-    },
-    "Stop immediately": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "立即停止"
-          }
-        }
-      }
     }
   },
   "version": "1.0"

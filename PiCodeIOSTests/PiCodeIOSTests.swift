@@ -417,4 +417,159 @@ final class PiCodeIOSTests: XCTestCase {
         XCTAssertEqual(reloaded.dictationLocale, .zhCN)
         XCTAssertFalse(reloaded.dictationPreferOnDevice)
     }
+
+    // MARK: - Unified PieCore.PiSessionController Convergence
+
+    func testIOSSessionPreferencesPersistsDefaultsAcrossInstances() {
+        let suiteName = "com.pi-rs.pieios.prefs.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let prefs = IOSSessionPreferences(defaults: defaults)
+        prefs.defaultModelQualifiedID = "anthropic/claude-sonnet-4"
+        prefs.defaultThinkingLevel = "high"
+        prefs.persist()
+
+        let reloaded = IOSSessionPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.defaultModelQualifiedID, "anthropic/claude-sonnet-4")
+        XCTAssertEqual(reloaded.defaultThinkingLevel, "high")
+        XCTAssertFalse(reloaded.checkpointEnabled)
+        XCTAssertFalse(reloaded.browserAgentAutomationEnabled)
+    }
+
+    func testIOSAppModelCachesUnifiedPiSessionControllerAndHandlesBackgroundProfile() async {
+        let suiteName = "com.pi-rs.pieios.ctrl.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pieios-ctrl-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let remoteHosts = RemoteHostStore(
+            storageURL: tempDir.appendingPathComponent("hosts.json"),
+            tokenStore: InMemoryTokenStore()
+        )
+        let host = HostDescriptor(
+            id: "host-mac",
+            displayName: "Studio Mac",
+            hostname: "studio.local",
+            os: "macos",
+            arch: "arm64",
+            serverVersion: "1.0.6",
+            routes: [HostRoute(kind: .lanDirect, baseURL: URL(string: "https://192.168.1.10:7432")!, priority: 10)],
+            capabilities: [.remoteTransport, .interactiveRPC, .gitRead, .gitWrite, .gitBranchReview, .filesRead, .blobs],
+            deviceId: "dev_ios_1",
+            deviceName: "iPhone",
+            role: .owner,
+            scopes: [.hostRead, .sessionRead, .sessionWrite, .approvalDecide, .gitRead, .gitWrite, .filesRead, .permissionMode]
+        )
+        remoteHosts.upsertHost(host)
+
+        let model = IOSAppModel(defaults: defaults, remoteHosts: remoteHosts)
+        let route = ActiveRemoteSessionRoute(
+            hostID: host.id,
+            sessionID: "sess_bg_42",
+            cwd: "/Users/dev/project",
+            profile: .background,
+            title: "Nightly CI Fix"
+        )
+
+        let first = model.sessionController(for: route)
+        let second = model.sessionController(for: route)
+        XCTAssertNotNil(first)
+        XCTAssertTrue(first === second, "IOSAppModel must cache unified PiSessionController per route")
+        XCTAssertEqual(first?.isExternalRemoteWorkspace, true)
+        XCTAssertEqual(first?.remoteTarget?.sessionID, "sess_bg_42")
+        XCTAssertEqual(first?.sessionProfile, .background)
+        XCTAssertEqual(first?.canWriteSession, true)
+        XCTAssertEqual(first?.workspaceCapabilities.contains(.gitBranchReview), true)
+
+        // Hydrating a DaemonSessionSnapshot updates pendingDaemonApprovals and transcript turns directly.
+        first?.applyDaemonSnapshot(.object([
+            "sessionId": .string("sess_bg_42"),
+            "cwd": .string("/Users/dev/project"),
+            "isRunning": .bool(true),
+            "messages": .array([
+                .object(["role": .string("user"), "content": .string("Fix flaky test")]),
+                .object([
+                    "role": .string("assistant"),
+                    "content": .array([
+                        .object(["type": .string("thinking"), "thinking": .string("**Inspecting test log**")]),
+                        .object(["type": .string("text"), "text": .string("Found the root cause.")]),
+                    ]),
+                ]),
+            ]),
+            "pendingApprovals": .array([
+                .object([
+                    "approvalId": .string("appr-9"),
+                    "sessionId": .string("sess_bg_42"),
+                    "toolName": .string("bash"),
+                    "summary": .string("Run cargo test"),
+                    "status": .string("pending"),
+                ]),
+            ]),
+        ]))
+        XCTAssertEqual(first?.pendingDaemonApprovals.map(\.id), ["appr-9"])
+        XCTAssertEqual(first?.turns.count, 1)
+        XCTAssertEqual(first?.turns.first?.prompt?.text, "Fix flaky test")
+
+        // Evicting removes cached controller cleanly.
+        model.evictSessionController(hostID: host.id, sessionID: "sess_bg_42")
+        let fresh = model.sessionController(for: route)
+        XCTAssertNotNil(fresh)
+        XCTAssertFalse(fresh === first)
+
+        await model.removeHost(id: host.id, revokeRemotely: false)
+        XCTAssertNil(model.sessionController(for: route))
+    }
+
+    func testUnifiedConversationTurnAndProcessFocusNarratorOnIOS() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let items: [TranscriptItem] = [
+            TranscriptItem(id: "u1", kind: .user, text: "Check git status", timestamp: t0),
+            TranscriptItem(
+                id: "th1",
+                kind: .thinking,
+                text: "**Checking workspace status**\nInspecting changed files.",
+                timestamp: t0.addingTimeInterval(1)
+            ),
+            TranscriptItem(
+                id: "tc1",
+                kind: .toolCall,
+                timestamp: t0.addingTimeInterval(2),
+                toolCallId: "call-1",
+                toolName: "read",
+                toolArguments: .object(["path": .string("Sources/App.swift")]),
+                toolOutput: "import Foundation",
+                toolStatus: .success,
+                toolStartedAt: t0.addingTimeInterval(2),
+                toolEndedAt: t0.addingTimeInterval(3)
+            ),
+            TranscriptItem(
+                id: "a1",
+                kind: .assistant,
+                text: "Everything is clean.",
+                timestamp: t0.addingTimeInterval(4)
+            ),
+        ]
+
+        let turns = ConversationTurnBuilder.buildTurns(from: items, isWorking: false)
+        XCTAssertEqual(turns.count, 1)
+        let turn = turns[0]
+        XCTAssertEqual(turn.prompt?.text, "Check git status")
+        XCTAssertEqual(turn.segments.count, 2)
+
+        guard case .activityGroup(let row) = turn.segments[0] else {
+            return XCTFail("Expected folded activityGroup segment")
+        }
+        let summary = ProcessFocusNarrator.summarize(row: row, includingThinking: true)
+        XCTAssertFalse(summary.isActive)
+        XCTAssertFalse(summary.title.isEmpty)
+
+        guard case .assistantProse(let prose) = turn.segments[1] else {
+            return XCTFail("Expected final assistantProse segment")
+        }
+        XCTAssertEqual(prose.text, "Everything is clean.")
+    }
 }

@@ -115,7 +115,7 @@ public final class RemoteHostDashboardStore {
         lastError = nil
         do {
             if item.profile == .interactive {
-                let decision: RemotePermissionDecision
+                let decision: PiPermissionDecision
                 switch action {
                 case "approve": decision = .allowOnce
                 case "approve_session": decision = .allowSession
@@ -124,7 +124,7 @@ public final class RemoteHostDashboardStore {
                 }
                 try await supervisor.sendRPCRaw(
                     sessionID: item.sessionId,
-                    payload: decision.wirePayload(requestID: item.id)
+                    payload: decision.responseJSON(requestId: item.id)
                 )
             } else {
                 _ = try await supervisor.resolveDaemonApproval(
