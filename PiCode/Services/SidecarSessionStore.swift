@@ -11,17 +11,32 @@ import Foundation
 
 struct SidecarBinding: Codable, Equatable, Sendable {
     var sidecarSessionFile: String?
+    var remoteHostID: String?
+    var remoteSidecarSessionID: String?
     var includeMainContextSummary: Bool
     var updatedAt: Date
 
     init(
         sidecarSessionFile: String? = nil,
+        remoteHostID: String? = nil,
+        remoteSidecarSessionID: String? = nil,
         includeMainContextSummary: Bool = true,
         updatedAt: Date = Date()
     ) {
         self.sidecarSessionFile = sidecarSessionFile
+        self.remoteHostID = remoteHostID
+        self.remoteSidecarSessionID = remoteSidecarSessionID
         self.includeMainContextSummary = includeMainContextSummary
         self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.sidecarSessionFile = try container.decodeIfPresent(String.self, forKey: .sidecarSessionFile)
+        self.remoteHostID = try container.decodeIfPresent(String.self, forKey: .remoteHostID)
+        self.remoteSidecarSessionID = try container.decodeIfPresent(String.self, forKey: .remoteSidecarSessionID)
+        self.includeMainContextSummary = try container.decodeIfPresent(Bool.self, forKey: .includeMainContextSummary) ?? true
+        self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 }
 
@@ -58,6 +73,25 @@ final class SidecarSessionStore {
             includeMainContextSummary: defaultLinkedContext
         )
         existing.sidecarSessionFile = sidecarFile
+        existing.updatedAt = Date()
+        bindings[mainKey] = existing
+        save()
+    }
+
+    func updateRemoteSidecar(
+        hostID: String,
+        sessionID: String,
+        for mainKey: String,
+        defaultLinkedContext: Bool = true
+    ) {
+        var existing = bindings[mainKey] ?? SidecarBinding(
+            sidecarSessionFile: nil,
+            remoteHostID: hostID,
+            remoteSidecarSessionID: sessionID,
+            includeMainContextSummary: defaultLinkedContext
+        )
+        existing.remoteHostID = hostID
+        existing.remoteSidecarSessionID = sessionID
         existing.updatedAt = Date()
         bindings[mainKey] = existing
         save()

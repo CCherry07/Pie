@@ -466,27 +466,29 @@ struct RootView: View {
                 .help(LocalizedStringKey("Toggle Browser (⌥⌘B)"))
                 .accessibilityLabel(LocalizedStringKey("Toggle Browser (⌥⌘B)"))
 
-                Button {
-                    state.toggleSidecar()
-                } label: {
-                    HugeIcon(name: "message-multiple-01", size: 15)
-                        .foregroundStyle(state.isActiveSidecarDisplayedOnScreen ? AppTheme.accent : Color.primary)
-                        .overlay(alignment: .topTrailing) {
-                            if state.anySidecarBusyForActiveSession {
-                                Circle()
-                                    .fill(AppTheme.accent)
-                                    .frame(width: 6, height: 6)
-                                    .offset(x: 2, y: -2)
-                            } else if state.anySidecarAttentionForActiveSession {
-                                Circle()
-                                    .fill(Color.orange)
-                                    .frame(width: 6, height: 6)
-                                    .offset(x: 2, y: -2)
+                if state.canOpenSidecarForActiveSession {
+                    Button {
+                        state.toggleSidecar()
+                    } label: {
+                        HugeIcon(name: "message-multiple-01", size: 15)
+                            .foregroundStyle(state.isActiveSidecarDisplayedOnScreen ? AppTheme.accent : Color.primary)
+                            .overlay(alignment: .topTrailing) {
+                                if state.anySidecarBusyForActiveSession {
+                                    Circle()
+                                        .fill(AppTheme.accent)
+                                        .frame(width: 6, height: 6)
+                                        .offset(x: 2, y: -2)
+                                } else if state.anySidecarAttentionForActiveSession {
+                                    Circle()
+                                        .fill(Color.orange)
+                                        .frame(width: 6, height: 6)
+                                        .offset(x: 2, y: -2)
+                                }
                             }
-                        }
+                    }
+                    .help(sidecarToolbarHelp)
+                    .accessibilityLabel(sidecarToolbarHelp)
                 }
-                .help(sidecarToolbarHelp)
-                .accessibilityLabel(sidecarToolbarHelp)
 
                 Button {
                     state.toggleNotifications()

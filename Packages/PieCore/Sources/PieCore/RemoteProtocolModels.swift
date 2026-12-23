@@ -314,11 +314,28 @@ public struct OpenRemoteSessionResponse: Codable, Equatable, Sendable {
     public var epoch: UInt64
     public var seq: UInt64
     public var snapshot: RemoteInteractiveSnapshot
+
+    public init(
+        sessionId: String,
+        epoch: UInt64,
+        seq: UInt64,
+        snapshot: RemoteInteractiveSnapshot
+    ) {
+        self.sessionId = sessionId
+        self.epoch = epoch
+        self.seq = seq
+        self.snapshot = snapshot
+    }
 }
 
 public struct DeleteRemoteSessionResponse: Codable, Equatable, Sendable {
     public var sessionId: String
     public var deleted: Bool
+
+    public init(sessionId: String, deleted: Bool) {
+        self.sessionId = sessionId
+        self.deleted = deleted
+    }
 }
 
 public struct RemoteGitFileStatus: Codable, Equatable, Hashable, Sendable {

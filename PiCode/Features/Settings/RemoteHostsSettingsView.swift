@@ -50,6 +50,7 @@ struct RemoteHostsSettingsView: View {
 
     @State private var renamingHostID: String?
     @State private var renameDraft = ""
+    @State private var approvalsPopoverHostID: String?
 
     private var localDaemon: LocalDaemonBridge { state.localDaemon }
 
@@ -869,12 +870,33 @@ struct RemoteHostsSettingsView: View {
             }
 
             if !approvals.isEmpty {
-                HStack(spacing: 6) {
-                    HugeIcon(name: "shield-01", size: 13)
-                        .foregroundStyle(.orange)
-                    Text(L10n.string("\(approvals.count) pending approval(s)"))
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(.orange)
+                Button {
+                    approvalsPopoverHostID = host.id
+                } label: {
+                    HStack(spacing: 6) {
+                        HugeIcon(name: "shield-01", size: 13)
+                            .foregroundStyle(.orange)
+                        Text(L10n.string("\(approvals.count) pending approval(s)"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.orange)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.orange.opacity(0.75))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.orange.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .popover(
+                    isPresented: Binding(
+                        get: { approvalsPopoverHostID == host.id },
+                        set: { if !$0 && approvalsPopoverHostID == host.id { approvalsPopoverHostID = nil } }
+                    ),
+                    arrowEdge: .bottom
+                ) {
+                    RemoteApprovalsPopoverView(state: state, host: host)
                 }
             }
 
@@ -935,7 +957,8 @@ struct RemoteHostsSettingsView: View {
                                     await state.openRemoteSession(
                                         host: host,
                                         sessionID: session.sessionId,
-                                        cwd: session.cwd
+                                        cwd: session.cwd,
+                                        initialProfile: session.profile
                                     )
                                 }
                             }

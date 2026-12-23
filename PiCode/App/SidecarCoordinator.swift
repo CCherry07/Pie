@@ -100,6 +100,10 @@ final class SidecarCoordinator {
     /// Optional test hook allowing deterministic multi-Sidecar thread creation without
     /// launching live `pi` subprocesses.
     var controllerFactoryForTesting: ((_ mainKey: String, _ threadID: UUID) -> PiSessionController)?
+    /// Optional test hook overriding the `(SessionRuntimeFactory, WorkspaceBackend)` pair
+    /// created inside the external-remote Sidecar branch while still exercising the full
+    /// `createIsolatedSidecarSession` and `SidecarSessionStore` flow.
+    var remoteSidecarBackendsForTesting: ((RemoteSessionTarget) -> (any SessionRuntimeFactory, any WorkspaceBackend))?
     #endif
 
     init(store: SidecarSessionStore, defaultMainPresentation: SidecarPresentation) {
@@ -438,8 +442,24 @@ final class SidecarCoordinator {
         isLinkedToMain(for: activeID)
     }
 
+    func canOpenSidecar(for mainController: PiSessionController?) -> Bool {
+        guard let mainController else { return false }
+        if mainController.isExternalRemoteWorkspace {
+            return mainController.canWriteSession
+        }
+        return true
+    }
+
+    var isAvailableForActiveSession: Bool {
+        canOpenSidecar(for: app?.activeController)
+    }
+
     func canPromote(for id: UUID?) -> Bool {
-        guard let id, let path = controllersByID[id]?.sessionFile, !path.isEmpty else { return false }
+        guard let id, let sidecar = controllersByID[id] else { return false }
+        if sidecar.isExternalRemoteWorkspace {
+            return sidecar.remoteTarget != nil && sidecar.canWriteSession
+        }
+        guard let path = sidecar.sessionFile, !path.isEmpty else { return false }
         return FileManager.default.fileExists(atPath: path)
     }
 
@@ -762,6 +782,103 @@ final class SidecarCoordinator {
         #endif
 
         let harness = mainController.harness
+
+        // External remote workspace: spawn an isolated remote daemon Sidecar
+        // (`sessionKind: "sidecar"`) with zero local `pi` check or local disk touch.
+        if !mainController.workspaceCapabilities.contains(.localFilesystem) {
+            guard mainController.canWriteSession,
+                  let mainRemote = mainController.remoteTarget else {
+                return nil
+            }
+            let sidecarSessionID: String
+            if let existingRemoteID = thread.remoteSidecarSessionID, !existingRemoteID.isEmpty {
+                sidecarSessionID = existingRemoteID
+            } else {
+                do {
+                    let created = try await mainController.workspaceBackend.createIsolatedSidecarSession(
+                        parentSessionID: mainRemote.sessionID,
+                        model: nil,
+                        permissionMode: nil
+                    )
+                    sidecarSessionID = created.sessionId
+                } catch {
+                    app.present(error: L10n.string("Could not start remote Sidecar session: \(error.localizedDescription)"))
+                    return nil
+                }
+            }
+
+            if var list = threadsByMainKey[mainKey],
+               let idx = list.firstIndex(where: { $0.id == thread.id }) {
+                list[idx].remoteHostID = mainRemote.hostID
+                list[idx].remoteSidecarSessionID = sidecarSessionID
+                threadsByMainKey[mainKey] = list
+            }
+            store.updateRemoteSidecar(
+                hostID: mainRemote.hostID,
+                sessionID: sidecarSessionID,
+                for: mainKey,
+                defaultLinkedContext: app.preferences.sidecarLinkMainContext
+            )
+
+            let sidecarTarget = RemoteSessionTarget(
+                hostID: mainRemote.hostID,
+                hostDisplayName: mainRemote.hostDisplayName,
+                sessionID: sidecarSessionID,
+                workspaceID: mainRemote.workspaceID,
+                cwd: mainRemote.cwd,
+                initialProfile: .interactive,
+                isLocalManagedDaemon: false,
+                grantedScopes: mainRemote.grantedScopes,
+                hostCapabilities: mainRemote.hostCapabilities,
+                supervisor: mainRemote.supervisor
+            )
+
+            let sidecarRuntimeFactory: any SessionRuntimeFactory
+            let sidecarWorkspaceBackend: any WorkspaceBackend
+            #if DEBUG
+            if let testBackends = remoteSidecarBackendsForTesting {
+                let pair = testBackends(sidecarTarget)
+                sidecarRuntimeFactory = pair.0
+                sidecarWorkspaceBackend = pair.1
+            } else {
+                sidecarRuntimeFactory = RemoteRuntimeFactory(target: sidecarTarget)
+                sidecarWorkspaceBackend = RemoteWorkspaceBackend(target: sidecarTarget)
+            }
+            #else
+            sidecarRuntimeFactory = RemoteRuntimeFactory(target: sidecarTarget)
+            sidecarWorkspaceBackend = RemoteWorkspaceBackend(target: sidecarTarget)
+            #endif
+
+            let placeholderInstall = PiInstallation(
+                executableURL: URL(fileURLWithPath: "/usr/bin/env"),
+                version: mainRemote.hostDisplayName,
+                shellPath: nil,
+                origin: "remote:\(mainRemote.hostID)"
+            )
+            let sidecar = PiSessionController(
+                projectPath: mainRemote.cwd,
+                sessionFile: nil,
+                sessionDirectory: nil,
+                isSidecar: true,
+                sidecarThreadID: thread.id,
+                runtimeFactory: sidecarRuntimeFactory,
+                workspaceBackend: sidecarWorkspaceBackend,
+                installation: placeholderInstall,
+                preferences: app.preferences,
+                drafts: app.drafts,
+                systemPrompt: nil,
+                modelOverride: nil,
+                harness: .descriptor(for: .pi)
+            )
+            attachCallbacks(sidecar, threadID: thread.id)
+            if thread.remoteSidecarSessionID == nil, thread.includeMainContextSummary {
+                sidecar.pendingSidecarContext = buildMainContext(for: mainController)
+            }
+            controllersByID[thread.id] = sidecar
+            await sidecar.start()
+            return sidecar
+        }
+
         guard let installation = app.harnesses.installation(for: harness.id) else {
             app.present(error: L10n.string("\(harness.displayName) is not installed."))
             return nil
@@ -851,7 +968,10 @@ final class SidecarCoordinator {
         preferredPresentation: SidecarPresentation? = nil,
         focusComposer: Bool = true
     ) async -> PiSessionController? {
-        guard let app, let mainKey = app.selectedSessionKey, let mainController = app.activeController else { return nil }
+        guard let app,
+              let mainKey = app.selectedSessionKey,
+              let mainController = app.activeController,
+              canOpenSidecar(for: mainController) else { return nil }
         let targetPresentation = preferredPresentation ?? defaultPresentation(for: origin)
         let openInInspector = targetPresentation == .inspectorTab
         let resolvedAnchorTabID: String? = {
@@ -946,7 +1066,10 @@ final class SidecarCoordinator {
 
     @discardableResult
     func ensureController(for explicitThreadID: UUID? = nil) async -> PiSessionController? {
-        guard let app, let mainKey = app.selectedSessionKey, let mainController = app.activeController else { return nil }
+        guard let app,
+              let mainKey = app.selectedSessionKey,
+              let mainController = app.activeController,
+              canOpenSidecar(for: mainController) else { return nil }
 
         if let targetID = explicitThreadID ?? activeID {
             if let existing = controllersByID[targetID] {
@@ -967,15 +1090,34 @@ final class SidecarCoordinator {
 
         // First Sidecar thread for this main session: restore saved binding if present.
         let binding = store.binding(for: mainKey)
-        let savedPath: String? = binding?.sidecarSessionFile.flatMap { path in
-            FileManager.default.fileExists(atPath: path) ? path : nil
+        let savedPath: String?
+        let savedRemoteHostID: String?
+        let savedRemoteSessionID: String?
+        if mainController.workspaceCapabilities.contains(.localFilesystem) {
+            savedPath = binding?.sidecarSessionFile.flatMap { path in
+                FileManager.default.fileExists(atPath: path) ? path : nil
+            }
+            savedRemoteHostID = nil
+            savedRemoteSessionID = nil
+        } else {
+            savedPath = nil
+            if let mainHostID = mainController.remoteTarget?.hostID,
+               binding?.remoteHostID == mainHostID {
+                savedRemoteHostID = binding?.remoteHostID
+                savedRemoteSessionID = binding?.remoteSidecarSessionID
+            } else {
+                savedRemoteHostID = nil
+                savedRemoteSessionID = nil
+            }
         }
         let seq = nextSequence(for: mainKey)
         let thread = SidecarThread(
             id: UUID(),
             title: SidecarThread.fallbackTitle(index: seq),
             includeMainContextSummary: binding?.includeMainContextSummary ?? app.preferences.sidecarLinkMainContext,
-            sessionFile: savedPath
+            sessionFile: savedPath,
+            remoteHostID: savedRemoteHostID,
+            remoteSidecarSessionID: savedRemoteSessionID
         )
         threadsByMainKey[mainKey] = [thread]
         activeIDByMainKey[mainKey] = thread.id
@@ -1033,7 +1175,7 @@ final class SidecarCoordinator {
         origin: SidecarTriggerOrigin = .mainSession,
         focusComposer: Bool = true
     ) {
-        guard let app, app.activeController != nil else { return }
+        guard let app, canOpenSidecar(for: app.activeController) else { return }
         let mainThreadID = overlayThreadID(for: .mainPane)
         var shouldOpenSidecarWindow = false
         let expectedTarget: SidecarPresentation = {
@@ -1159,7 +1301,7 @@ final class SidecarCoordinator {
     }
 
     func dockInInspector(threadID: UUID? = nil, focusComposer: Bool = true) {
-        guard let app, let mainKey = app.selectedSessionKey, app.activeController != nil else { return }
+        guard let app, let mainKey = app.selectedSessionKey, canOpenSidecar(for: app.activeController) else { return }
         let wasPoppedOut = presentation == .poppedOutWindow
         let resolvedID = threadID ?? overlayThreadID(for: .mainPane) ?? activeID
         animatePresentationChange(for: .inspectorTab) {
@@ -1236,7 +1378,7 @@ final class SidecarCoordinator {
     }
 
     func toggle() {
-        guard let app, app.activeController != nil else { return }
+        guard let app, canOpenSidecar(for: app.activeController) else { return }
         if app.inspector.isPresentedInDetail,
            !app.inspector.isNotificationsVisible,
            let activeTabID = app.inspector.activeWorkspace.activeTab?.id,
@@ -1441,8 +1583,39 @@ final class SidecarCoordinator {
         guard let app,
               let mainKey = app.selectedSessionKey,
               let targetID = threadID ?? activeID,
-              let sidecar = controllersByID[targetID],
-              let sidecarFile = sidecar.sessionFile else {
+              let sidecar = controllersByID[targetID] else {
+            return
+        }
+
+        if sidecar.isExternalRemoteWorkspace {
+            guard let remote = sidecar.remoteTarget, sidecar.canWriteSession else { return }
+            do {
+                let promoted = try await sidecar.workspaceBackend.promoteSidecarSession(remote.sessionID)
+                app.inspector.removeSidecarTabsFromActiveWorkspace(threadID: targetID)
+                teardownThread(id: targetID, in: mainKey, deleteFile: false)
+                if store.binding(for: mainKey)?.remoteSidecarSessionID == remote.sessionID {
+                    store.removeBinding(for: mainKey)
+                }
+                if (threadsByMainKey[mainKey] ?? []).isEmpty {
+                    close()
+                }
+                if let host = app.remoteHosts.hosts.first(where: { $0.id == remote.hostID }) {
+                    await app.remoteCatalog.refresh(host: host, remoteHosts: app.remoteHosts)
+                    await app.openRemoteSession(
+                        host: host,
+                        sessionID: promoted.sessionId,
+                        cwd: remote.cwd,
+                        initialProfile: .interactive
+                    )
+                }
+                app.showToast(L10n.string("Promoted Sidecar to a regular session"), duration: 2.8)
+            } catch {
+                app.present(error: L10n.string("Could not promote Sidecar session: \(error.localizedDescription)"))
+            }
+            return
+        }
+
+        guard let sidecarFile = sidecar.sessionFile else {
             return
         }
         let projectPath = sidecar.projectPath
@@ -1867,12 +2040,24 @@ final class SidecarCoordinator {
     func teardownThread(id: UUID, in mainKey: String, deleteFile: Bool) {
         detachThreadFromTabOverlay(id, in: mainKey)
         lastAccessByID.removeValue(forKey: id)
+        let matchingThread = threadsByMainKey[mainKey]?.first(where: { $0.id == id })
         if let sidecar = controllersByID.removeValue(forKey: id) {
             let file = sidecar.sessionFile
+            let remote = sidecar.remoteTarget
+            let isExternalRemote = sidecar.isExternalRemoteWorkspace
+            let backend = sidecar.workspaceBackend
             sidecar.stop()
-            if deleteFile, let file {
-                store.deleteSidecarFile(at: file)
+            if deleteFile {
+                if isExternalRemote, let remote {
+                    Task { _ = try? await backend.deleteRemoteSession(remote.sessionID) }
+                } else if let file {
+                    store.deleteSidecarFile(at: file)
+                }
             }
+        } else if deleteFile,
+                  let remoteHostID = matchingThread?.remoteHostID,
+                  let remoteSessionID = matchingThread?.remoteSidecarSessionID {
+            deletePersistedRemoteSidecar(hostID: remoteHostID, sessionID: remoteSessionID)
         }
         if var list = threadsByMainKey[mainKey] {
             list.removeAll { $0.id == id }
@@ -1899,19 +2084,51 @@ final class SidecarCoordinator {
         suppressOverlayTransitionRecording = false
         tabOverlayTransitionsByMainKey.removeValue(forKey: mainKey)
         sequenceByMainKey.removeValue(forKey: mainKey)
+        var deletedRemoteIDs = Set<String>()
         for thread in threads {
             if let sidecar = controllersByID.removeValue(forKey: thread.id) {
                 let file = sidecar.sessionFile
+                let remote = sidecar.remoteTarget
+                let isExternalRemote = sidecar.isExternalRemoteWorkspace
+                let backend = sidecar.workspaceBackend
                 sidecar.stop()
-                if deleteBinding, let file {
+                if deleteBinding {
+                    if isExternalRemote, let remote {
+                        deletedRemoteIDs.insert(remote.sessionID)
+                        Task { _ = try? await backend.deleteRemoteSession(remote.sessionID) }
+                    } else if let file {
+                        store.deleteSidecarFile(at: file)
+                    }
+                }
+            } else if deleteBinding {
+                if let remoteHostID = thread.remoteHostID,
+                   let remoteSessionID = thread.remoteSidecarSessionID {
+                    deletedRemoteIDs.insert(remoteSessionID)
+                    deletePersistedRemoteSidecar(hostID: remoteHostID, sessionID: remoteSessionID)
+                } else if let file = thread.sessionFile {
                     store.deleteSidecarFile(at: file)
                 }
-            } else if deleteBinding, let file = thread.sessionFile {
-                store.deleteSidecarFile(at: file)
             }
         }
-        if deleteBinding, let removed = store.removeBinding(for: mainKey), let file = removed.sidecarSessionFile {
-            store.deleteSidecarFile(at: file)
+        if deleteBinding, let removed = store.removeBinding(for: mainKey) {
+            if let file = removed.sidecarSessionFile {
+                store.deleteSidecarFile(at: file)
+            }
+            if let remoteHostID = removed.remoteHostID,
+               let remoteSessionID = removed.remoteSidecarSessionID,
+               !deletedRemoteIDs.contains(remoteSessionID) {
+                deletePersistedRemoteSidecar(hostID: remoteHostID, sessionID: remoteSessionID)
+            }
+        }
+    }
+
+    private func deletePersistedRemoteSidecar(hostID: String, sessionID: String) {
+        guard let supervisor = app?.remoteHosts.supervisor(for: hostID) else { return }
+        Task {
+            await supervisor.start()
+            if let client = try? await supervisor.makeRestClient() {
+                _ = try? await client.deleteSession(sessionID)
+            }
         }
     }
 

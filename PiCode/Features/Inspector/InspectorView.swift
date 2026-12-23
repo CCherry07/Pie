@@ -343,8 +343,10 @@ struct InspectorView: View {
             PiGlassMorphContainer(spacing: 10) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        quickCreatePill("Sidecar", icon: "message-multiple-01") {
-                            Task { await state.startNewSidecarThread(preferredPresentation: .inspectorTab) }
+                        if state.canOpenSidecarForActiveSession {
+                            quickCreatePill("Sidecar", icon: "message-multiple-01") {
+                                Task { await state.startNewSidecarThread(preferredPresentation: .inspectorTab) }
+                            }
                         }
                         quickCreatePill("Terminal", icon: "terminal") {
                             _ = state.openTerminalTab()
@@ -362,8 +364,10 @@ struct InspectorView: View {
 
                     VStack(spacing: 8) {
                         HStack(spacing: 8) {
-                            quickCreatePill("Sidecar", icon: "message-multiple-01") {
-                                Task { await state.startNewSidecarThread(preferredPresentation: .inspectorTab) }
+                            if state.canOpenSidecarForActiveSession {
+                                quickCreatePill("Sidecar", icon: "message-multiple-01") {
+                                    Task { await state.startNewSidecarThread(preferredPresentation: .inspectorTab) }
+                                }
                             }
                             quickCreatePill("Terminal", icon: "terminal") {
                                 _ = state.openTerminalTab()
@@ -632,10 +636,12 @@ struct InspectorTabBar: View {
 
     private var addTabMenu: some View {
         Menu {
-            Button {
-                Task { await state.startNewSidecarThread(preferredPresentation: .inspectorTab) }
-            } label: {
-                Label("Sidecar Chat", huge: "message-multiple-01")
+            if state.canOpenSidecarForActiveSession {
+                Button {
+                    Task { await state.startNewSidecarThread(preferredPresentation: .inspectorTab) }
+                } label: {
+                    Label("Sidecar Chat", huge: "message-multiple-01")
+                }
             }
 
             Button {

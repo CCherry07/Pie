@@ -3346,6 +3346,23 @@
         }
       }
     },
+    "Background": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Background"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台"
+          }
+        }
+      }
+    },
     "Background Daemon Session": {
       "localizations": {
         "zh-Hans": {
@@ -6002,6 +6019,23 @@
         }
       }
     },
+    "Could not delete remote session: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not delete remote session: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法删除远端会话：%@"
+          }
+        }
+      }
+    },
     "Could not derive a valid skill folder name.": {
       "localizations": {
         "zh-Hans": {
@@ -6302,12 +6336,46 @@
         }
       }
     },
+    "Could not start remote Sidecar session: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not start remote Sidecar session: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法启动远端 Sidecar 会话：%@"
+          }
+        }
+      }
+    },
     "Could not switch to %@: %@": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "无法切换到 %@：%@"
+          }
+        }
+      }
+    },
+    "Could not take over remote session: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not take over remote session: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法接管远端会话：%@"
           }
         }
       }
@@ -7051,6 +7119,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "删除项目…"
+          }
+        }
+      }
+    },
+    "Delete Remote Session?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Remote Session?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除远端会话？"
           }
         }
       }
@@ -11110,6 +11195,23 @@
         }
       }
     },
+    "Interactive": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interactive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交互式"
+          }
+        }
+      }
+    },
     "Interface": {
       "localizations": {
         "zh-Hans": {
@@ -14141,6 +14243,23 @@
         }
       }
     },
+    "No pending approvals": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No pending approvals"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无待审批项"
+          }
+        }
+      }
+    },
     "No project is selected for a project-scoped MCP change.": {
       "localizations": {
         "zh-Hans": {
@@ -15997,6 +16116,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "待处理"
+          }
+        }
+      }
+    },
+    "Pending Approvals": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pending Approvals"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待审批"
           }
         }
       }
@@ -17962,6 +18098,23 @@
         }
       }
     },
+    "Read-only access — approval decisions require Approver or Owner scope.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only access — approval decisions require Approver or Owner scope."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读权限——审批操作需要审批者或所有者权限。"
+          }
+        }
+      }
+    },
     "Read-only analysis and planning. All file writes and mutating shell commands are blocked.": {
       "extractionState": "manual",
       "localizations": {
@@ -18595,6 +18748,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开远程主机设置…"
+          }
+        }
+      }
+    },
+    "Remote host connection is unavailable.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote host connection is unavailable."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远端主机连接不可用。"
           }
         }
       }
@@ -19895,6 +20065,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "审查批注"
+          }
+        }
+      }
+    },
+    "Review in Session": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review in Session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在会话中查看"
           }
         }
       }
@@ -23649,6 +23836,23 @@
         }
       }
     },
+    "Take Over as Interactive": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Take Over as Interactive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接管为交互式会话"
+          }
+        }
+      }
+    },
     "Take over this background session to send prompts…": {
       "localizations": {
         "zh-Hans": {
@@ -24354,6 +24558,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "这将从 Pi 的会话文件夹中永久删除 %@。"
+          }
+        }
+      }
+    },
+    "This permanently removes the session from %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This permanently removes the session from %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此操作将从 %@ 永久删除该会话。"
           }
         }
       }

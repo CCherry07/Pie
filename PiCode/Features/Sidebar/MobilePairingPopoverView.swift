@@ -26,6 +26,7 @@ struct MobilePairingPopoverView: View {
     @State private var activeTab: Tab = .thisMac
     @State private var selectedRole: RemoteDeviceRole = .owner
     @State private var copiedURI = false
+    @State private var approvalsPopoverHostID: String?
 
     private var isGatewayRunning: Bool {
         state.localDaemon.status?.remoteGateway != nil
@@ -461,13 +462,28 @@ struct MobilePairingPopoverView: View {
                 Spacer(minLength: 4)
 
                 if !approvals.isEmpty {
-                    Text("\(approvals.count)")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Color.orange.opacity(0.14), in: Capsule())
-                        .help(L10n.string("\(approvals.count) pending approval(s)"))
+                    Button {
+                        approvalsPopoverHostID = host.id
+                    } label: {
+                        Text("\(approvals.count)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .pointerStyle(.link)
+                    .help(L10n.string("\(approvals.count) pending approval(s)"))
+                    .popover(
+                        isPresented: Binding(
+                            get: { approvalsPopoverHostID == host.id },
+                            set: { if !$0 && approvalsPopoverHostID == host.id { approvalsPopoverHostID = nil } }
+                        ),
+                        arrowEdge: .trailing
+                    ) {
+                        RemoteApprovalsPopoverView(state: state, host: host)
+                    }
                 }
 
                 if state.remoteCatalog.isLoading(host.id) {

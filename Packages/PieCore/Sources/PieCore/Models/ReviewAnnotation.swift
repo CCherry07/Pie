@@ -186,6 +186,11 @@ public struct SidecarThread: Identifiable, Equatable, Sendable {
     public var createdAt: Date
     public var includeMainContextSummary: Bool
     public var sessionFile: String?
+    /// Paired remote host ID when this Sidecar thread runs as an isolated remote
+    /// daemon Sidecar (`sessionKind: "sidecar"`).
+    public var remoteHostID: String?
+    /// Remote daemon session ID for an isolated remote Sidecar thread.
+    public var remoteSidecarSessionID: String?
     /// When initiated as an in-tab overlay from a specific right-Inspector tab (e.g.
     /// Diff, Code Editor, Browser, Tool Output, Inspector Terminal), tracks that tab's
     /// `InspectorTab.id` so the floating panel/capsule renders on that tab.
@@ -197,6 +202,8 @@ public struct SidecarThread: Identifiable, Equatable, Sendable {
         createdAt: Date = Date(),
         includeMainContextSummary: Bool = true,
         sessionFile: String? = nil,
+        remoteHostID: String? = nil,
+        remoteSidecarSessionID: String? = nil,
         anchoredInspectorTabID: String? = nil
     ) {
         self.id = id
@@ -204,6 +211,8 @@ public struct SidecarThread: Identifiable, Equatable, Sendable {
         self.createdAt = createdAt
         self.includeMainContextSummary = includeMainContextSummary
         self.sessionFile = sessionFile
+        self.remoteHostID = remoteHostID
+        self.remoteSidecarSessionID = remoteSidecarSessionID
         self.anchoredInspectorTabID = anchoredInspectorTabID
     }
 

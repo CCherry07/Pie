@@ -706,6 +706,7 @@ final class AppState {
     var activePendingAnnotationCount: Int { activeController?.reviewAnnotations.count ?? 0 }
     func isSidecarLinkedToMain(for id: UUID?) -> Bool { sidecar.isLinkedToMain(for: id) }
     var isActiveSidecarLinkedToMain: Bool { sidecar.isActiveLinkedToMain }
+    var canOpenSidecarForActiveSession: Bool { sidecar.isAvailableForActiveSession }
     func canPromoteSidecar(for id: UUID?) -> Bool { sidecar.canPromote(for: id) }
     func sidecarLatestConclusion(for id: UUID?) -> String? { sidecar.latestConclusion(for: id) }
 
@@ -1104,7 +1105,53 @@ final class AppState {
         await supervisor.start()
         let client = try await supervisor.makeRestClient()
         let created = try await client.createSession(CreateRemoteSessionRequest(cwd: cwd))
-        await openRemoteSession(host: host, sessionID: created.sessionId, cwd: cwd)
+        await openRemoteSession(host: host, sessionID: created.sessionId, cwd: cwd, initialProfile: .interactive)
+    }
+
+    /// Takes over a background daemon session as interactive and opens it immediately.
+    func takeoverAndOpenRemoteSession(host: HostDescriptor, session: RemoteUnifiedSessionSummary) async {
+        let key = "remote:\(host.id):\(session.sessionId)"
+        if let existing = controllers[key] {
+            selectedSessionKey = key
+            selectedProjectPath = session.cwd
+            lastAccess[key] = Date()
+            sceneRouter.showMainWindow()
+            await existing.takeoverBackgroundSession()
+            await remoteCatalog.refresh(host: host, remoteHosts: remoteHosts)
+            return
+        }
+        guard let supervisor = remoteHosts.supervisor(for: host.id) else { return }
+        await supervisor.start()
+        do {
+            let client = try await supervisor.makeRestClient()
+            _ = try await client.takeoverSession(session.sessionId)
+            await remoteCatalog.refresh(host: host, remoteHosts: remoteHosts)
+            await openRemoteSession(
+                host: host,
+                sessionID: session.sessionId,
+                cwd: session.cwd,
+                initialProfile: .interactive
+            )
+        } catch {
+            present(error: L10n.string("Could not take over remote session: \(error.localizedDescription)"))
+        }
+    }
+
+    /// Deletes a session on a remote `pi-daemon` host, tears down any local controller
+    /// and associated Sidecar threads, and refreshes `remoteCatalog`.
+    func deleteRemoteSession(host: HostDescriptor, session: RemoteUnifiedSessionSummary) async {
+        guard let supervisor = remoteHosts.supervisor(for: host.id) else { return }
+        await supervisor.start()
+        do {
+            let client = try await supervisor.makeRestClient()
+            _ = try await client.deleteSession(session.sessionId)
+            let key = "remote:\(host.id):\(session.sessionId)"
+            sidecar.teardown(for: key, deleteBinding: true)
+            closeSession(key: key)
+            await remoteCatalog.refresh(host: host, remoteHosts: remoteHosts)
+        } catch {
+            present(error: L10n.string("Could not delete remote session: \(error.localizedDescription)"))
+        }
     }
 
     /// Returns the paired `HostDescriptor` corresponding to this Mac's local

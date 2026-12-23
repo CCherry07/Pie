@@ -178,36 +178,45 @@ private struct SidebarRemoteHostRow: View {
     let onToggleExpand: () -> Void
 
     @State private var isHovering = false
+    @State private var showingApprovalsPopover = false
 
     var body: some View {
         let diag = state.remoteHosts.diagnosis(for: host.id)
         let projects = state.remoteCatalog.projects(for: host.id)
         let approvals = state.remoteCatalog.approvals(for: host.id)
 
-        Button(action: onToggleExpand) {
-            HStack(spacing: SidebarStyle.iconTextSpacing) {
-                Image(systemName: RemoteUIStyle.hostSymbol(os: host.os))
-                    .font(.system(size: SidebarStyle.projectIconSize + 1, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .frame(
-                        width: SidebarStyle.projectIconSize,
-                        height: SidebarStyle.projectIconSize,
-                        alignment: .leading
-                    )
+        HStack(spacing: 4) {
+            Button(action: onToggleExpand) {
+                HStack(spacing: SidebarStyle.iconTextSpacing) {
+                    Image(systemName: RemoteUIStyle.hostSymbol(os: host.os))
+                        .font(.system(size: SidebarStyle.projectIconSize + 1, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .frame(
+                            width: SidebarStyle.projectIconSize,
+                            height: SidebarStyle.projectIconSize,
+                            alignment: .leading
+                        )
 
-                Text(host.displayName)
-                    .font(SidebarStyle.rowFont)
-                    .foregroundStyle(.primary.opacity(SidebarStyle.rowTextOpacity))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    Text(host.displayName)
+                        .font(SidebarStyle.rowFont)
+                        .foregroundStyle(.primary.opacity(SidebarStyle.rowTextOpacity))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
 
-                Circle()
-                    .fill(RemoteUIStyle.statusColor(for: diag))
-                    .frame(width: 6, height: 6)
+                    Circle()
+                        .fill(RemoteUIStyle.statusColor(for: diag))
+                        .frame(width: 6, height: 6)
 
-                Spacer(minLength: 4)
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
 
-                if !approvals.isEmpty {
+            if !approvals.isEmpty {
+                Button {
+                    showingApprovalsPopover = true
+                } label: {
                     Text("\(approvals.count)")
                         .font(SidebarStyle.captionFont)
                         .foregroundStyle(.orange)
@@ -215,14 +224,19 @@ private struct SidebarRemoteHostRow: View {
                         .padding(.vertical, 1)
                         .background(Color.orange.opacity(0.14), in: Capsule())
                 }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .help(L10n.string("\(approvals.count) pending approval(s)"))
+                .popover(isPresented: $showingApprovalsPopover, arrowEdge: .trailing) {
+                    RemoteApprovalsPopoverView(state: state, host: host)
+                }
             }
-            .sidebarRowHitArea(
-                trailing: (isHovering && !projects.isEmpty)
-                    ? SidebarStyle.topBarButtonSize + SidebarStyle.rowTrailingActionInset
-                    : SidebarStyle.rowContentTrailing
-            )
         }
-        .buttonStyle(.plain)
+        .sidebarRowHitArea(
+            trailing: (isHovering && !projects.isEmpty)
+                ? SidebarStyle.topBarButtonSize + SidebarStyle.rowTrailingActionInset
+                : SidebarStyle.rowContentTrailing
+        )
         .overlay(alignment: .trailing) {
             if isHovering && !projects.isEmpty {
                 Menu {
@@ -289,6 +303,11 @@ private struct SidebarRemoteSessionRow: View {
     let isSelected: Bool
 
     @State private var isHovering = false
+    @State private var pendingDeleteConfirmation = false
+
+    private var canWriteHost: Bool {
+        host.scopes.contains(.sessionWrite)
+    }
 
     var body: some View {
         Button {
@@ -296,7 +315,8 @@ private struct SidebarRemoteSessionRow: View {
                 await state.openRemoteSession(
                     host: host,
                     sessionID: session.sessionId,
-                    cwd: session.cwd
+                    cwd: session.cwd,
+                    initialProfile: session.profile
                 )
             }
         } label: {
@@ -322,6 +342,40 @@ private struct SidebarRemoteSessionRow: View {
         .buttonStyle(.plain)
         .sidebarRow(fill: (isSelected || isHovering) ? SidebarStyle.rowHighlightFill : .clear)
         .onHover { isHovering = $0 }
+        .contextMenu {
+            if session.profile == .background && canWriteHost {
+                Button(L10n.string("Take Over as Interactive")) {
+                    Task {
+                        await state.takeoverAndOpenRemoteSession(host: host, session: session)
+                    }
+                }
+                Divider()
+            }
+            if canWriteHost {
+                Button(L10n.string("Delete Session…"), role: .destructive) {
+                    if state.preferences.confirmBeforeDeletingSessions {
+                        pendingDeleteConfirmation = true
+                    } else {
+                        Task {
+                            await state.deleteRemoteSession(host: host, session: session)
+                        }
+                    }
+                }
+            }
+        }
+        .alert(
+            L10n.string("Delete Remote Session?"),
+            isPresented: $pendingDeleteConfirmation
+        ) {
+            Button(L10n.string("Delete"), role: .destructive) {
+                Task {
+                    await state.deleteRemoteSession(host: host, session: session)
+                }
+            }
+            Button(L10n.string("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L10n.string("This permanently removes the session from \(host.displayName)."))
+        }
         .sidebarRowOuterPadding()
     }
 }
