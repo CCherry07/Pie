@@ -17,14 +17,14 @@ import XCTest
 final class PiCodeIOSTests: XCTestCase {
     private var savedLanguage: IOSAppLanguage = .system
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         savedLanguage = IOSLocalization.currentLanguage
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         IOSLocalization.setLanguage(savedLanguage)
-        super.tearDown()
+        try await super.tearDown()
     }
 
     func testIncomingPiePairDeepLinkOpensPairingSheet() {

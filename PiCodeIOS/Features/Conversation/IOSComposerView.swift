@@ -428,12 +428,13 @@ struct IOSComposerView: View {
     // MARK: - Control Row (Matched to Desktop ComposerView.controlRow)
 
     private var controlRow: some View {
-        HStack(spacing: isCompactWidth ? 3 : 5) {
+        let canWrite = sessionStore.canWriteSession
+        return HStack(spacing: isCompactWidth ? 3 : 5) {
             PhotosPicker(selection: $selectedPhotoItems, maxSelectionCount: 4, matching: .images) {
                 Image(systemName: "plus")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(
-                        sessionStore.canWriteSession
+                        canWrite
                             ? IOSTheme.composerControlIcon
                             : IOSTheme.composerSendDisabledForeground
                     )
@@ -441,7 +442,7 @@ struct IOSComposerView: View {
                     .background(Circle().fill(Color.clear))
                     .contentShape(Circle())
             }
-            .disabled(!sessionStore.canWriteSession)
+            .disabled(!canWrite)
             .accessibilityLabel("Attach images")
             .fixedSize()
 

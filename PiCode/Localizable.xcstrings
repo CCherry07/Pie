@@ -5769,7 +5769,14 @@
       }
     },
     "Continue" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续"
+          }
+        }
+      }
     },
     "Continue stopped run" : {
       "localizations" : {
@@ -5792,7 +5799,14 @@
       }
     },
     "Continuing run failed" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续运行失败"
+          }
+        }
+      }
     },
     "Control how model reasoning appears in the chat transcript." : {
       "localizations" : {
@@ -7734,7 +7748,14 @@
       }
     },
     "Discard" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放弃"
+          }
+        }
+      }
     },
     "Discard Changes" : {
       "localizations" : {
@@ -7757,7 +7778,14 @@
       }
     },
     "Discarding interrupted run failed" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放弃中断运行失败"
+          }
+        }
+      }
     },
     "Disconnected" : {
       "localizations" : {
@@ -16277,7 +16305,14 @@
       }
     },
     "Pausing failed" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂停失败"
+          }
+        }
+      }
     },
     "Pausing subagent · %@" : {
       "localizations" : {
@@ -16290,7 +16325,14 @@
       }
     },
     "Pausing subagent failed" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂停子代理失败"
+          }
+        }
+      }
     },
     "Pausing subagent…" : {
       "localizations" : {
@@ -19780,7 +19822,14 @@
       }
     },
     "Resume" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复"
+          }
+        }
+      }
     },
     "Resume Agent" : {
       "localizations" : {
@@ -19863,10 +19912,24 @@
       }
     },
     "Resuming interrupted run failed" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复中断运行失败"
+          }
+        }
+      }
     },
     "Resuming paused run failed" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复暂停运行失败"
+          }
+        }
+      }
     },
     "Resuming subagent · %@" : {
       "localizations" : {
@@ -19879,7 +19942,14 @@
       }
     },
     "Resuming subagent failed" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复子代理失败"
+          }
+        }
+      }
     },
     "Resuming subagent…" : {
       "localizations" : {
